@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockedFolders, guardedPath } from '../../src/shared/folderAccess'
+import { blockedFolders, guardedFolderOf, guardedPath } from '../../src/shared/folderAccess'
 
 const HOME = '/Users/chad'
 
@@ -63,5 +63,43 @@ describe('guardedPath', () => {
   it('is the folder each shown name stands for under home', () => {
     expect(guardedPath('~/Documents', HOME)).toBe('/Users/chad/Documents')
     expect(guardedPath('~/Downloads', HOME)).toBe('/Users/chad/Downloads')
+  })
+})
+
+describe('guardedFolderOf', () => {
+  it.each([
+    ['/Users/chad/Documents', '~/Documents'],
+    ['/Users/chad/Documents/code/orbit', '~/Documents'],
+    ['/Users/chad/Desktop', '~/Desktop'],
+    ['/Users/chad/Desktop/notes/today', '~/Desktop'],
+    ['/Users/chad/Downloads/file.zip', '~/Downloads'],
+    ['/Users/chad/documents/code', '~/Documents'],
+  ])('names the guarded folder %s is in: %s', (path, name) => {
+    expect(guardedFolderOf(path, HOME)).toBe(name)
+  })
+
+  it.each(['/Users/chad/Documents-other', '/Users/chad/Documents-other/app', '/Users/chad/work/app', '/Users/chad', '/tmp/Documents', '/tmp', '/Users/sam/Documents/app'])(
+    'names none for %s',
+    (path) => {
+      expect(guardedFolderOf(path, HOME)).toBeNull()
+    },
+  )
+
+  it.each([
+    ['/Users/chad/./Documents/app', '~/Documents'],
+    ['/Users/chad/x/../Documents/app', '~/Documents'],
+    ['/Users/chad//Documents//app', '~/Documents'],
+    ['/Users/chad/Desktop/../Downloads/', '~/Downloads'],
+    ['/Users/chad/x/../../chad/Desktop', '~/Desktop'],
+  ])('reads %s written out plainly: %s', (path, name) => {
+    expect(guardedFolderOf(path, HOME)).toBe(name)
+  })
+
+  it.each(['/Users/chad/Documents/../work', '/Users/chad/Documents/..', '/Users/chad/./Documents-other'])('names none for %s written out plainly', (path) => {
+    expect(guardedFolderOf(path, HOME)).toBeNull()
+  })
+
+  it('reads under the home it is given', () => {
+    expect(guardedFolderOf('/Users/sam/Documents/app', '/Users/sam')).toBe('~/Documents')
   })
 })

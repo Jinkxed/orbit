@@ -17,8 +17,9 @@ import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
 import { acceptMessage, discardAttachments, savedBytes, sendOrDiscard } from './attachments'
+import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
-import type { FolderChecks } from './folderGrant'
+import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { withDeadline } from './timeout'
 import { fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields } from './outside/worktree'
@@ -63,6 +64,8 @@ export interface SessionsDeps {
    * named in its thread view only when it does.
    */
   folderChecks: FolderChecks
+  /** Records a guarded folder root a thread Chad opened got into (FolderGrants.grant); without it, none is. */
+  grantFolder?: (root: string) => void
   /** The thread view showing session `key` should read it again (a folder check answered after the load did). */
   threadChanged?: (key: string) => void
 }
@@ -563,11 +566,27 @@ function openTurn(run: Run, now: number): string | null {
 export const FOLDER_CHECK_WAIT_MS = 250
 
 /**
+ * How a thread view may read its session's folder on disk now. The view's reads are synchronous on the main thread, and
+ * a first read of a guarded folder can wait on a macOS privacy prompt: a folder in one Orbit holds no grant for is read
+ * as background work (from its path alone). When Chad opened the thread himself (`opened`: a click, not the view
+ * restored at launch nor a reload), its root's check starts too (checkGuardedRoot): the prompt is his to answer, off
+ * the main thread, and once the check gets in the grant is recorded, the rows reload, and this view reads the folder
+ * again.
+ */
+function threadAccess(deps: SessionsDeps, folder: string | null, opened: boolean): Access {
+  if (!folder || mayTouch('background', folder)) return 'user'
+  if (opened) checkGuardedRoot(deps.folderChecks, folder, deps.home, (root) => deps.grantFolder?.(root), deps.log)
+  return 'background'
+}
+
+/**
  * The named folders macOS keeps Orbit out of (folderChecks) whose checks answer within FOLDER_CHECK_WAIT_MS: a first
  * check can wait on a macOS privacy prompt until Chad answers it, and the thread must not wait with it. A root whose
  * check is still under way then (or already was, from an earlier load: that one is not waited on) is left out for now;
  * once it settles blocked, the thread `key` changed (threadChanged, once per root and thread however many loads ask), so
- * the view reads it again and finds the answer standing. A check that fails is logged and names nothing.
+ * the view reads it again and finds the answer standing. A check that fails is logged and names nothing. A root a check
+ * opened (folderChecks.opened, so not one merely missing) is Orbit's now, from Chad opening this thread: its grant is
+ * recorded (grantFolder) whenever the check settles.
  */
 async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key: string): Promise<string[]> {
   const log = deps.log ?? console.warn
@@ -575,10 +594,16 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
   const folders = named.map((name) => {
     const root = guardedPath(name, deps.home)
     const waited = !checks.pending(root)
-    const blocked = checks.blocks(root).catch((err: unknown) => {
-      log(`[orbit] could not check whether macOS keeps Orbit out of ${name}: ${errorMessage(err)}`)
-      return false
-    })
+    const blocked = checks
+      .blocks(root)
+      .then((answer) => {
+        if (!answer && checks.opened(root)) deps.grantFolder?.(root)
+        return answer
+      })
+      .catch((err: unknown) => {
+        log(`[orbit] could not check whether macOS keeps Orbit out of ${name}: ${errorMessage(err)}`)
+        return false
+      })
     return { name, root, waited, blocked }
   })
   const waitedOn = Promise.all(folders.filter((f) => f.waited).map((f) => f.blocked))
@@ -595,7 +620,7 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
   return answered.filter((_, i) => kept[i]).map((f) => f.name)
 }
 
-async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string): Promise<SessionThread> {
+async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const ways = runOpenWays(deps.sources, run)
   const record = run.nativeRef ? await recordOf(deps, run.provider, run.nativeRef) : null
@@ -621,7 +646,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     title: runTitle(db, run),
     sync: run.sessionSync,
     renamable: run.nativeRef !== null,
-    ...folderFields(run.folder, home),
+    ...folderFields(run.folder, home, threadAccess(deps, run.folder, opened)),
     status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
     working: isActive(run.status) && !isObserved(run),
     thread,
@@ -649,14 +674,15 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
 
 /**
  * What the thread view shows for one session. An outside session already filed (replied to, or filed under a goal)
- * shows as its run, with the run's ref, so the view moves to it. Rejects an unknown session.
+ * shows as its run, with the run's ref, so the view moves to it. Rejects an unknown session. `opened` when Chad opened
+ * the view himself just now (threadAccess); a view restored at launch and every reload are not.
  */
-export async function sessionThread(deps: SessionsDeps, ref: SessionRef): Promise<SessionThread> {
+export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false }: { opened?: boolean } = {}): Promise<SessionThread> {
   const now = (deps.now ?? Date.now)()
   const resolved = resolveSession(deps.db, ref)
   const shellsKey = shellsKeyOf(deps.db, resolved)
   const shells = deps.shells?.list(shellsKey) ?? []
-  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey)
+  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey, opened)
   const s = resolved.outside
   const ways = openWays(deps.sources, s)
   const record = await recordOf(deps, s.provider, s.nativeRef)
@@ -668,7 +694,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef): Promis
     title: outsideTitle(s),
     sync: s.sessionSync,
     renamable: true,
-    ...folderFields(s.folder, deps.home),
+    ...folderFields(s.folder, deps.home, threadAccess(deps, s.folder, opened)),
     status: outsideStatus(s, approvals.length > 0),
     working: false,
     thread,
@@ -954,9 +980,11 @@ export class HeldReplies {
 
 /**
  * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
- * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once.
+ * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once. A folder
+ * `access` may not touch (for `background`: mayTouchInBackground) is listed unchecked; the composer asks as it mounts,
+ * and picking one starts a session there, which is Chad's own access.
  */
-export function recentFolders(db: DatabaseSync, limit = RECENT_FOLDERS): string[] {
+export function recentFolders(db: DatabaseSync, access: Access, limit = RECENT_FOLDERS): string[] {
   const rows = db
     .prepare(
       `SELECT folder, max(at) AS at FROM (
@@ -969,7 +997,7 @@ export function recentFolders(db: DatabaseSync, limit = RECENT_FOLDERS): string[
   const out: string[] = []
   for (const { folder } of rows) {
     if (out.length >= limit) break
-    if (existsSync(folder)) out.push(folder)
+    if (!mayTouch(access, folder) || existsSync(folder)) out.push(folder)
   }
   return out
 }

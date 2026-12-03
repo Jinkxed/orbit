@@ -43,7 +43,7 @@ export async function buildOpinionPacket(db: DatabaseSync, goalId: string, runId
   const record = packetRecord(db, goalId)
   const fromRun = new Set(record.rows.filter((d) => d.sourceRunId === runId).map((d) => d.id))
   const decisions = record.decisions.filter((d) => !fromRun.has(d.id))
-  const versions = await currentVersions(db, goalId)
+  const versions = await currentVersions(db, goalId, 'user')
   const files = versions.filter((v) => v.runId !== runId)
   return {
     goalId,
@@ -77,7 +77,7 @@ export async function reviewPacketAndVersion(
     }
     return { packet, version: null }
   }
-  const v = (await versionsById(db, goalId, [target.versionId])).get(target.versionId)
+  const v = (await versionsById(db, goalId, [target.versionId], 'user')).get(target.versionId)
   if (!v) throw new Error(FILE_GONE)
   const { objective, decisions } = packetRecord(db, goalId)
   const packet: ReviewPacket = {

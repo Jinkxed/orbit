@@ -1,0 +1,6 @@
+#!/bin/sh
+# A codex whose app-server never answers on its socket: it reports a version, then blocks until it is killed. Committed,
+# not written by the test: macOS scans every newly written executable on its first run, one at a time for the whole
+# machine, so a script made and run at once can wait seconds behind every other new executable being started.
+if [ "$1" = --version ]; then echo "codex-cli 1.0.0"; exit 0; fi
+exec sleep 60

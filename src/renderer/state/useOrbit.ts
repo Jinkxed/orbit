@@ -60,8 +60,14 @@ export function keep<T>(old: T | undefined, next: T): T {
  */
 export function worktreeShared(row: OutsideRow, rows: OutsideRow[], layout: BoardLayout, doneAt: ReadonlyMap<string, string>, now: number): boolean {
   const kept = keptOnBoard(layout)
+  const path = row.worktree?.path
+  // A card whose folder was not read to tell (worktreeUnchecked) works in this worktree when its folder is inside it.
+  const inTree = (card: OutsideRow) =>
+    card.worktree
+      ? card.worktree.path === path
+      : card.worktreeUnchecked === true && path !== undefined && card.folder !== null && (card.folder === path || card.folder.startsWith(`${path}/`))
   return oneRowPerCard(rows).some((card) => {
-    if (card.cardKey === row.cardKey || card.worktree?.path !== row.worktree?.path) return false
+    if (card.cardKey === row.cardKey || !inTree(card)) return false
     const marked = doneAt.get(card.cardKey)
     const other = marked && !(card.markedDoneAt && Date.parse(card.markedDoneAt) >= Date.parse(marked)) ? { ...card, markedDoneAt: marked } : card
     const placement = sessionPlacement(other, now, kept(other))
@@ -89,6 +95,8 @@ export function useOrbit(bridge: OrbitBridge) {
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
   const [intent, setIntent] = useState<{ key: string; intent: ViewIntent } | null>(null)
+  /** The view key Chad last navigated to himself (select); null for the view restored at launch. */
+  const [openedKey, setOpenedKey] = useState<string | null>(null)
   const [detail, setDetail] = useState<GoalDetail | null>(null)
   // Kept apart: a successful refresh clears its own error, never an action's.
   const [actionError, setActionError] = useState<string | null>(null)
@@ -268,6 +276,7 @@ export function useOrbit(bridge: OrbitBridge) {
     async (next: View, withIntent: ViewIntent | null = null) => {
       const key = viewKey(next)
       setSelectedSetting(key)
+      setOpenedKey(key)
       setIntent(withIntent ? { key, intent: withIntent } : null)
       selectedRef.current = key
       if (detailRef.current?.goalId !== key) {
@@ -347,6 +356,8 @@ export function useOrbit(bridge: OrbitBridge) {
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
     intent: intent && intent.key === viewKey(view) ? intent.intent : null,
     consumeIntent,
+    /** Whether Chad navigated to the view on screen himself (a click, a link), not the view restored at launch. */
+    opened: openedKey !== null && openedKey === viewKey(view),
     detail: detail && selected && detail.goalId === selected.id ? detail : null,
     select,
     /** The hit the open goal should scroll to, while it has not yet. */
@@ -401,7 +412,8 @@ export function useOrbit(bridge: OrbitBridge) {
      * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):
      * removed when nothing would be lost, else kept for the confirm. By the time cleanup settles the done card has
      * moved to Previous work as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
-     * mark itself is saved, before any cleanup (the thread view leaves for the board then, not seconds later).
+     * mark itself is saved, before any cleanup (the thread view leaves for the board then, not seconds later). A row whose
+     * folder the lists could not read (worktreeUnchecked) has its worktree read by main first (board.worktreeOf).
      */
     setRowDone: async (row: OutsideRow, done: boolean, recorded?: () => void) => {
       await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
@@ -413,8 +425,18 @@ export function useOrbit(bridge: OrbitBridge) {
         return
       }
       doneAt.current.set(row.cardKey, new Date().toISOString())
-      const path = row.worktree?.path
-      if (!path || cleaning.current.has(path) || shared(row)) return
+      // A folder the lists could not read (worktreeUnchecked) is read now, with Chad's own access, before anything else.
+      let tree = row.worktree
+      if (!tree && row.worktreeUnchecked) {
+        try {
+          tree = (await bridge.board.worktreeOf(rowRef(row))) ?? undefined
+        } catch (err) {
+          setActionError(errorMessage(err))
+          return
+        }
+      }
+      const path = tree?.path
+      if (!path || cleaning.current.has(path) || shared({ ...row, worktree: tree })) return
       cleaning.current.add(path)
       try {
         const cleanup = await bridge.board.cleanUpWorktree(rowRef(row), false)

@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setBackgroundAccess } from '../../src/main/backgroundAccess'
+import { checkGuardedRoot, FolderGrants, macOSBlocks } from '../../src/main/folderGrant'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { KEEPER_ANSWER_MS } from '../../src/main/keeper/trust'
@@ -829,6 +831,74 @@ describe('Final review: missing folder', () => {
     expect(after.status).toBe('failed')
     expect(after.error).toBe(`Folder not found: ${folder}`)
     expect(claude.callsOf('send')).toHaveLength(0)
+  })
+})
+
+describe('the folders runs get into (onFolderReached)', () => {
+  const supervisorReaching = (reached: (folder: string) => void): RunSupervisor =>
+    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onFolderReached: (run) => reached(run.folder) })
+
+  it('a run that starts or continues in its folder records it; one whose folder is gone records nothing', async () => {
+    const reached: string[] = []
+    const s = supervisorReaching((f) => reached.push(f))
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const run = await s.startRun(goalId, 'claude', msg('Go'), { folder })
+    expect(reached).toEqual([folder])
+    claude.emit(run.id, { type: 'turn.completed' })
+    await s.continueRun(run.id, msg('again'))
+    expect(reached).toEqual([folder, folder])
+    rmSync(folder, { recursive: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await s.continueRun(run.id, msg('once more'))
+    await s.startRun(goalId, 'claude', msg('Go'), { folder: join(root, 'missing') })
+    expect(reached).toEqual([folder, folder])
+  })
+
+  /**
+   * A run started in a guarded folder, wired as the launch wires it: the folder reached starts its root's check
+   * (checkGuardedRoot), whose open `opens` (or EPERM). The grants it records, once that check settled.
+   */
+  async function startInGuarded(opens: boolean) {
+    const home = join(root, `home-${opens}`)
+    const folder = join(home, 'Documents/app')
+    mkdirSync(folder, { recursive: true })
+    const grants = new FolderGrants(db, home)
+    setBackgroundAccess((p) => grants.mayTouch(p))
+    const opened: string[] = []
+    const checks = macOSBlocks(async (path) => {
+      opened.push(path)
+      if (!opens) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    })
+    const s = supervisorReaching((f) => void checkGuardedRoot(checks, f, home, (r) => grants.grant(r)))
+    expect(grants.mayTouch(join(home, 'Documents/other'))).toBe(false)
+    await s.startRun(null, 'claude', msg('Go'), { folder })
+    await vi.waitFor(() => expect(opened).toEqual([join(home, 'Documents')]))
+    await checks.blocks(join(home, 'Documents'))
+    return { grants, home }
+  }
+
+  it("grants the guarded folder Orbit's own session got into once its root's check opens it", async () => {
+    const { grants, home } = await startInGuarded(true)
+    expect(grants.mayTouch(join(home, 'Documents/other'))).toBe(true)
+    expect(grants.mayTouch(join(home, 'Desktop/x'))).toBe(false)
+  })
+
+  it('records no grant when the folder could be stat-ed but its root will not open', async () => {
+    const { grants, home } = await startInGuarded(false)
+    expect(grants.mayTouch(join(home, 'Documents/other'))).toBe(false)
+  })
+
+  it('an onFolderReached that throws never fails the run', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const run = await supervisorReaching(() => {
+      throw new Error('disk full')
+    }).startRun(goalId, 'claude', msg('Go'), { folder })
+    expect(getRun(db, run.id)?.status).toBe('running')
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('disk full'))
+    errors.mockRestore()
   })
 })
 

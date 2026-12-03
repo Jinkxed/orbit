@@ -23,7 +23,7 @@ export async function snapshotVersion(
   goalId: string,
   version: string | ArtifactVersion,
 ): Promise<{ path: string; sha256: string }> {
-  const v = typeof version === 'string' ? (await versionsById(db, goalId, [version])).get(version) : version
+  const v = typeof version === 'string' ? (await versionsById(db, goalId, [version], 'user')).get(version) : version
   if (!v) throw new Error(FILE_GONE)
   // Hash the bytes as they are now, not the recorded stat: the snapshot must be exactly the version. Only a regular
   // file is read.

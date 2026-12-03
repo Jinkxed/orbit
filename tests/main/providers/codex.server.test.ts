@@ -616,9 +616,7 @@ describe("Orbit's server around a quit and a stop", () => {
 
   it('a quit while the server takes long to start decides what becomes of it within the quit bound', async () => {
     // A codex whose app-server never answers on its socket: the start polls for it far longer than a quit may take.
-    const bin = join(home, 'slow-codex')
-    writeFileSync(bin, '#!/bin/sh\nif [ "$1" = --version ]; then echo "codex-cli 1.0.0"; exit 0; fi\nexec sleep 60\n')
-    chmodSync(bin, 0o755)
+    const bin = join(__dirname, '../../fixtures/codex/slow-codex')
     const steps = { watch: vi.fn(), busyThreads: vi.fn(async (): Promise<string[] | null> => null), stopServer: vi.fn(async () => {}), leave: vi.fn() }
     const adapter = new CodexAdapter({ binPath: bin, env: {}, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})

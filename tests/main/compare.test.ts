@@ -66,7 +66,7 @@ async function answeredRun(instruction: string, answer: string, files: Record<st
     writeFileSync(path, body)
     return path
   })
-  if (paths.length) await recordVersions(db, goalId, run.id, paths)
+  if (paths.length) await recordVersions(db, goalId, run.id, paths, 'background')
   claude.emit(run.id, { type: 'message', role: 'assistant', text: answer, final: true })
   claude.emit(run.id, { type: 'turn.completed' })
   return getRun(db, run.id)!

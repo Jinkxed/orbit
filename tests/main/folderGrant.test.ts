@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { FOLDER_CHECK_MS, macOSBlocks } from '../../src/main/folderGrant'
+// @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setBackgroundAccess } from '../../src/main/backgroundAccess'
+import { checkGuardedRoot, FOLDER_CHECK_MS, FOLDER_GRANTS_KEY, FolderGrants, macOSBlocks } from '../../src/main/folderGrant'
+import { openDb } from '../../src/main/store/db'
+import { getSetting } from '../../src/main/store/settings'
 
 const errno = (code: string) => Object.assign(new Error(code), { code })
 
@@ -88,5 +95,107 @@ describe('macOSBlocks while a check waits (a macOS privacy prompt Chad has not a
     checks.whenSettled('/h/Documents', 'c', () => told.push('late'))
     await Promise.resolve()
     expect(told).toEqual(['a:true', 'b:true'])
+  })
+})
+
+describe('checkGuardedRoot', () => {
+  const HOME = '/h'
+  it("checks a guarded folder's root background work may not touch yet, and grants it only once the open got in", async () => {
+    setBackgroundAccess((p) => !p.startsWith('/h/D'))
+    const answers: Record<string, () => Promise<unknown>> = {
+      '/h/Documents': async () => {},
+      '/h/Desktop': () => Promise.reject(errno('EPERM')),
+      '/h/Downloads': () => Promise.reject(errno('ENOENT')),
+    }
+    const probe = vi.fn((path: string) => answers[path]!())
+    const checks = macOSBlocks(probe)
+    const granted: string[] = []
+    const grant = (root: string) => granted.push(root)
+    expect(checkGuardedRoot(checks, '/h/Documents/app', HOME, grant)).toBe(true)
+    expect(checkGuardedRoot(checks, '/h/Desktop/x', HOME, grant)).toBe(true)
+    expect(checkGuardedRoot(checks, '/h/Downloads/y', HOME, grant)).toBe(true)
+    // Outside every guarded folder, or in one background work may touch: no check.
+    expect(checkGuardedRoot(checks, '/h/work/app', HOME, grant)).toBe(false)
+    setBackgroundAccess(() => true)
+    expect(checkGuardedRoot(checks, '/h/Documents/app', HOME, grant)).toBe(false)
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(3))
+    await Promise.all(['/h/Documents', '/h/Desktop', '/h/Downloads'].map((r) => checks.blocks(r)))
+    expect(granted).toEqual(['/h/Documents'])
+  })
+})
+
+describe('macOSBlocks: which roots a check opened', () => {
+  it('a root the check opened is opened; one macOS refuses, one gone, and one not checked yet are not', async () => {
+    const answers: Record<string, () => Promise<unknown>> = {
+      '/h/Documents': async () => {},
+      '/h/Desktop': () => Promise.reject(errno('EPERM')),
+      '/h/Downloads': () => Promise.reject(errno('ENOENT')),
+    }
+    const checks = macOSBlocks((path) => answers[path]!())
+    expect(checks.opened('/h/Documents')).toBe(false)
+    expect(await checks.blocks('/h/Documents')).toBe(false)
+    expect(await checks.blocks('/h/Desktop')).toBe(true)
+    expect(await checks.blocks('/h/Downloads')).toBe(false)
+    expect(['/h/Documents', '/h/Desktop', '/h/Downloads'].map(checks.opened)).toEqual([true, false, false])
+  })
+})
+
+describe('FolderGrants', () => {
+  let root: string
+  let home: string
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'orbit-grants-'))
+    home = join(root, 'home')
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  it('lets background work touch any folder outside a guarded one, and a guarded one only once granted', () => {
+    const grants = new FolderGrants(openDb(join(root, 'orbit.db')), home)
+    expect(grants.mayTouch('/tmp/app')).toBe(true)
+    expect(grants.mayTouch(join(home, 'work/app'))).toBe(true)
+    expect(grants.mayTouch(join(home, 'Documents/app'))).toBe(false)
+    expect(grants.mayTouch(join(home, 'Documents'))).toBe(false)
+    grants.grant(join(home, 'Documents/app'))
+    expect(grants.mayTouch(join(home, 'Documents/other'))).toBe(true)
+    expect(grants.mayTouch(join(home, 'Documents'))).toBe(true)
+    // Each guarded folder is its own grant.
+    expect(grants.mayTouch(join(home, 'Desktop/notes'))).toBe(false)
+    expect(grants.allGranted()).toBe(false)
+    expect(grants.heldBackRoots()).toEqual([join(home, 'Desktop'), join(home, 'Downloads')])
+  })
+
+  it('records a grant once, tells onGrant once, and records nothing for a folder outside a guarded one', () => {
+    const db = openDb(join(root, 'orbit.db'))
+    const onGrant = vi.fn()
+    const grants = new FolderGrants(db, home, onGrant)
+    grants.grant('/tmp/app')
+    grants.grant(join(home, 'work/app'))
+    expect(getSetting(db, FOLDER_GRANTS_KEY)).toBeNull()
+    expect(onGrant).not.toHaveBeenCalled()
+    grants.grant(join(home, 'Desktop/a'))
+    grants.grant(join(home, 'Desktop/b'))
+    expect(JSON.parse(getSetting(db, FOLDER_GRANTS_KEY)!)).toEqual(['~/Desktop'])
+    expect(onGrant).toHaveBeenCalledTimes(1)
+  })
+
+  it('once every guarded folder is granted, it may touch anything without looking at the path', () => {
+    const grants = new FolderGrants(openDb(join(root, 'orbit.db')), home)
+    for (const name of ['Desktop', 'Documents', 'Downloads']) grants.grant(join(home, name))
+    expect(grants.allGranted()).toBe(true)
+    // A path no home holds would still be looked up; once all is granted it is not even read.
+    const path = { toLowerCase: vi.fn(() => '') } as unknown as string
+    expect(grants.mayTouch(path)).toBe(true)
+    expect(path.toLowerCase).not.toHaveBeenCalled()
+  })
+
+  it('keeps its grants across launches on the same database', () => {
+    const file = join(root, 'orbit.db')
+    const first = new FolderGrants(openDb(file), home)
+    first.grant(join(home, 'Documents/app'))
+    first.grant(join(home, 'Downloads'))
+    const next = new FolderGrants(openDb(file), home)
+    expect(next.mayTouch(join(home, 'Documents/app'))).toBe(true)
+    expect(next.mayTouch(join(home, 'Downloads/x'))).toBe(true)
+    expect(next.mayTouch(join(home, 'Desktop/x'))).toBe(false)
   })
 })

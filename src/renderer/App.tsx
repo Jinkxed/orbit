@@ -364,6 +364,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             key={viewKey(view)}
                             bridge={bridge}
                             sessionRef={view.ref}
+                            opened={orbit.opened}
                             onBack={() => void orbit.select(BOARD)}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
                             // New Child Session starts under the card's top session, so it joins this card's tabs.

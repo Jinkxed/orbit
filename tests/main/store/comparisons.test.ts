@@ -111,7 +111,7 @@ describe('comparisons', () => {
     const writer = newRun(g.id)
     const file = join(root, 'pricing.md')
     writeFileSync(file, 'Basic 10')
-    const [v] = await recordVersions(db, g.id, writer.id, [file])
+    const [v] = await recordVersions(db, g.id, writer.id, [file], 'background')
     const cmp = newRun(g.id)
     const saved = saveComparison(db, { ...row(g.id, cmp, writer.id, 'req-p'), kind: 'review', target: { kind: 'file', versionId: v!.id }, targetSha256: v!.sha256, snapshotPath: '/s/x/pricing.md', answerText: null })
     expect(saved.targetPath).toBe(v!.path)

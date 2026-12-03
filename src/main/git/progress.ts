@@ -1,9 +1,11 @@
 import { stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import { errorMessage } from '../../shared/errors'
+import { mayTouchEverything, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { isMissing } from '../fsErrors'
 import { inBatches } from '../outside/observe'
 import type { GitProbeFolder, StoredGit } from '../store/gitProgress'
+import { alternatesOf, readGitPointerAsync } from './pointer'
 import { type GitReading, landedAfterRemoval, probeGit } from './probe'
 
 /** Folders of sessions and runs active within this long are read. */
@@ -49,7 +51,10 @@ export interface GitProgressDeps {
  * A folder counts as gone when it is not there, and also mid-removal: when it reads in a worktree root above the
  * stored one, or in no repository after a reading at a commit. A folder not there is not read; a gone one that reads in
  * its own worktree root again is stored as read, no longer gone. A read that fails (refused access included) changes
- * nothing, and is logged once for as long as it keeps failing the same way.
+ * nothing, and is logged once for as long as it keeps failing the same way. A folder background work may not touch
+ * (mayTouchInBackground), or whose repository keeps its git data where it may not (a worktree of a checkout in
+ * ~/Documents), is held back: not checked, not read and not pruned, and visited again after its gap, or at once after a
+ * grant (accessGranted).
  */
 export class GitProgressPoller {
   private inFlight: Promise<boolean> | null = null
@@ -58,6 +63,8 @@ export class GitProgressPoller {
   private visitedAt = new Map<string, number>()
   /** Listed folders last found in no repository (their rows already forgotten). */
   private notRepo = new Set<string>()
+  /** Listed folders last held back because background work may not touch them or their git data. */
+  private heldBack = new Set<string>()
   /** The last failure logged for each listed folder, so one that keeps failing the same way logs once. */
   private failed = new Map<string, string>()
   private log: (message: string) => void
@@ -72,6 +79,18 @@ export class GitProgressPoller {
   /** Stops reading: a pass in flight finishes its git commands but stores nothing more. For quit. */
   dispose(): void {
     this.disposed = true
+  }
+
+  /**
+   * A guarded folder was granted: every folder held back is due, whatever its gap, and read by a pass that starts after
+   * any pass under way (that one may have held folders back before the grant, and a refreshNow now would only join it).
+   * Resolves as refreshNow does.
+   */
+  accessGranted(): Promise<boolean> {
+    for (const folder of this.heldBack) this.visitedAt.delete(folder)
+    this.heldBack.clear()
+    const next = () => this.refreshNow()
+    return this.inFlight ? this.inFlight.then(next, next) : next()
   }
 
   /**
@@ -115,15 +134,27 @@ export class GitProgressPoller {
     for (const folder of this.visitedAt.keys()) if (!listed.has(folder)) this.visitedAt.delete(folder)
     for (const folder of this.notRepo) if (!listed.has(folder)) this.notRepo.delete(folder)
     for (const folder of this.failed.keys()) if (!listed.has(folder)) this.failed.delete(folder)
+    for (const folder of this.heldBack) if (!listed.has(folder)) this.heldBack.delete(folder)
+  }
+
+  /** Holds `folder` back until its gap passes or a grant comes (accessGranted); nothing changed. */
+  private holdBack(folder: string): false {
+    this.heldBack.add(folder)
+    return false
   }
 
   /** Reads one folder, or marks it gone; true when its stored row changed. */
   private async visit(folder: string): Promise<boolean> {
     if (this.disposed) return false
+    if (!mayTouchInBackground(folder)) return this.holdBack(folder)
+    this.heldBack.delete(folder)
+    const stored = this.deps.stored(folder)
     let reading: GitReading | null
     try {
       // Only a folder that is not there is gone; one macOS will not let Orbit read is a failed read.
-      if (!(await (this.deps.exists ?? folderExists)(folder))) return this.gone(folder)
+      if (!(await (this.deps.exists ?? folderExists)(folder))) return this.gone(folder, stored)
+      // A folder outside a guarded one can still keep its repository's git data in one, which git would read.
+      if (!(await gitDataMayBeTouched(folder, stored?.commonDir))) return this.holdBack(folder)
       reading = await (this.deps.probe ?? probeGit)(folder)
     } catch (err) {
       const message = `[orbit] reading git progress in ${folder} failed: ${errorMessage(err)}`
@@ -138,7 +169,6 @@ export class GitProgressPoller {
       // `git worktree remove` deletes a folder over seconds, its .git file first: git then reads the repository around
       // it, a reading that is not this folder's. A folder whose worktree root moved up to an outer one counts as gone;
       // any other move (a repository made inside it) is a reading like any other.
-      const stored = this.deps.stored(folder)
       if (stored && isOuter(reading.toplevel, stored.toplevel)) return this.gone(folder, stored)
       return this.deps.write(folder, reading)
     }
@@ -147,17 +177,20 @@ export class GitProgressPoller {
     // A folder read at a commit before and in no repository now is a worktree mid-removal (its .git file went first),
     // so it counts as gone; one never read at a commit has nothing to keep. Remembered only once the store took that,
     // so a store that throws leaves it to be dealt with on the next pass.
-    const stored = this.deps.stored(folder)
     const changed = await (stored?.headSha ? this.gone(folder, stored) : this.deps.forget(folder))
     this.notRepo.add(folder)
     return changed
   }
 
-  /** A folder no longer on disk, or mid-removal: a stored row not yet gone is marked gone, once; nothing else is done. */
-  private async gone(folder: string, stored = this.deps.stored(folder)): Promise<boolean> {
+  /**
+   * A folder no longer on disk, or mid-removal: a stored row not yet gone is marked gone, once; nothing else is done.
+   * One whose merge check would read a common git dir background work may not touch is held back, not gone yet.
+   */
+  private async gone(folder: string, stored: StoredGit | null): Promise<boolean> {
     if (!stored || stored.gone) return false
     let merged = false
     if (stored.state !== 'merged' && stored.headSha && stored.base) {
+      if (!mayTouchInBackground(stored.commonDir)) return this.holdBack(folder)
       try {
         merged = await (this.deps.landed ?? landedAfterRemoval)(stored.commonDir, stored.headSha, stored.base)
       } catch (err) {
@@ -166,6 +199,26 @@ export class GitProgressPoller {
     }
     return !this.disposed && this.deps.markGone(folder, merged)
   }
+}
+
+/**
+ * Whether background work may touch everything git reads for `folder` (the folder itself already may):
+ * - `storedCommonDir`, the common dir its last reading found;
+ * - the git dir and common dir its `.git` names (readGitPointerAsync, afresh and off the main thread on every visit, so
+ *   only the folder, its parents and that `.git` are read, none of them guarded when the folder is not);
+ * - the working tree under the checkout's root, which status walks: a repository rooted above a guarded root not granted
+ *   yet (dotfiles kept at ~) would walk into it (mayTouchTree);
+ * - the object stores the repository borrows (alternatesOf: a `git clone --shared` of a repository in ~/Documents).
+ * Nothing is read when every guarded folder is granted. A `.git` that cannot be read leaves it to git, which fails on it.
+ */
+export async function gitDataMayBeTouched(folder: string, storedCommonDir: string | undefined): Promise<boolean> {
+  if (mayTouchEverything()) return true
+  if (storedCommonDir && !mayTouchInBackground(storedCommonDir)) return false
+  const read = await readGitPointerAsync(folder)
+  if (read.refused || !read.pointer) return true
+  const { root, gitDir, commonDir } = read.pointer
+  if (!mayTouchTree(root) || !mayTouchInBackground(gitDir) || !mayTouchInBackground(commonDir)) return false
+  return (await alternatesOf(commonDir)).every(mayTouchInBackground)
 }
 
 /** Whether `outer` is a folder strictly above `inner`. */

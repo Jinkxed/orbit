@@ -32,6 +32,7 @@ import { claudeSettingsPath } from './hooks/claudeSettings'
 import { applyTicketStates, openTicketIds } from './store/tickets'
 import { TicketRefresher } from './tickets/refresh'
 import { GitProgressPoller } from './git/progress'
+import { checkGuardedRoot, FolderGrants, macOSBlocks } from './folderGrant'
 import { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from './store/gitProgress'
 import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
 import { removeEmptyScratchProjects, userMcpAllowRules } from './housekeeping/claude'
@@ -49,6 +50,7 @@ import { claudeSource } from './outside/sources/claude'
 import { codexSource } from './outside/sources/codex'
 import { geminiSource } from './outside/sources/gemini'
 import { SessionWatcher } from './outside/watcher'
+import { setBackgroundAccess } from './backgroundAccess'
 import { approvalSocketPath, claudeSignalsDir, dbPath, themesDir } from './paths'
 import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
 import { adoptTerminalEnv, ShellRuns } from './shell'
@@ -373,6 +375,21 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast({ kind: 'outside' })
     throttledSessions()
   }
+  // The guarded folders (~/Documents and the like) Orbit holds macOS's grant for: until Chad's own session or thread
+  // view got into one, work Orbit does on its own (git progress, worktree badges, artifact scans and checks, the
+  // composer's recent folders) leaves it alone, so a launch never sets off a privacy prompt.
+  // A new grant reads what was held back at once.
+  const folderGrants = new FolderGrants(db, homedir(), () => {
+    gitProgress?.accessGranted().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
+    broadcastRowData()
+  })
+  setBackgroundAccess(
+    (path) => folderGrants.mayTouch(path),
+    () => folderGrants.allGranted(),
+    () => folderGrants.heldBackRoots(),
+  )
+  // Whether macOS keeps Orbit out of a guarded root: one check per root, shared by the thread view and run starts.
+  const folderChecks = macOSBlocks()
   // After-turn housekeeping reads the backend setting per job: unset means the preferred agent, a backend found missing
   // runs on it too, and a later pick needs no restart.
   const housekeeper = housekeeperFromSettings(db, agents.current)
@@ -398,6 +415,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         usageService.turnEnded(run.provider)
       },
       onThreadChanged: (run) => broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: run.id }) }),
+      // A run Orbit started or resumed found its folder there; a stat can work without macOS's grant, so a guarded folder
+      // not granted yet is Orbit's only once its root's check opens it.
+      onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
     }),
   )
   runSupervisor = supervisor
@@ -471,6 +491,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     approvals: approvals ?? null,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
+    grantFolder: (root) => folderGrants.grant(root),
+    folderChecks,
     // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once.
     onSetting: usageOnSetting(usageService),
     // Check again reads usage again too, for the providers it found (the renderer hears it as a usage change).

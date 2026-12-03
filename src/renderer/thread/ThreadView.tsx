@@ -56,6 +56,11 @@ export interface ThreadViewProps {
   onStarted?(ref: SessionRef, title: string, voice?: VoiceStart): void
   /** The board card this session sits on, marked done (or reopened) from here as from its check; null (no button) when on none. */
   card?: ThreadCard | null
+  /**
+   * Whether Chad opened this view himself (a click, a link), not the view restored at launch: only then does its first
+   * load ask main to check a guarded folder Orbit holds no grant for (sessions.thread's `opened`). Reloads never do.
+   */
+  opened?: boolean
 }
 
 interface ThreadCard {
@@ -71,7 +76,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null }: ThreadViewProps) {
+export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const [data, setData] = useState<SessionThread | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -88,11 +93,15 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const seq = useRef(0)
   // Shell command events seen: a read that started before the latest one keeps the commands that event showed.
   const shellEvents = useRef(0)
+  // Chad opening the view counts once, for its first load only.
+  const openedNow = useRef(opened)
   const load = useCallback(async () => {
     const mine = ++seq.current
     const shellsAt = shellEvents.current
+    const asOpened = openedNow.current
+    openedNow.current = false
     try {
-      const next = await bridge.sessions.thread(sessionRef)
+      const next = await bridge.sessions.thread(sessionRef, asOpened ? { opened: true } : undefined)
       if (mine !== seq.current) return
       setData((prev) => {
         const merged = reconcile(prev, next)

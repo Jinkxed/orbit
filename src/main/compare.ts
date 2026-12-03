@@ -328,7 +328,7 @@ async function startReview(deps: CompareDeps, goalId: string, req: CompareReques
     source = getRun(db, packet.target.runId)!
     label = runDisplayTitle(source)
     // Each file's last version by the answered run; one a later run edited is listed as changed, never copied.
-    recorded = await runLatestVersions(db, goalId, source.id)
+    recorded = await runLatestVersions(db, goalId, source.id, 'user')
   }
   const sent: ReviewPacket = { ...packet, decisions }
   return inFolder(
@@ -420,7 +420,7 @@ export function adopt(deps: CompareDeps, reviewRunId: string, findingIds: string
     let instruction: string
     let head: string[]
     if (c.target.kind === 'file') {
-      const version = (await versionsById(db, goalId, [c.target.versionId])).get(c.target.versionId)
+      const version = (await versionsById(db, goalId, [c.target.versionId], 'user')).get(c.target.versionId)
       if (!version || !c.snapshotPath) throw new Error(FILE_GONE)
       instruction = `Apply review findings to ${basename(version.path)}`
       head = await fileAdoptHead(version.path, c.targetSha256 ?? version.sha256, c.snapshotPath)

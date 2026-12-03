@@ -108,6 +108,8 @@ export interface RunHooks {
    * speed changed. The view reloads on it (record writes reach it through its own file watch).
    */
   onThreadChanged?(run: Run): void
+  /** The run's folder was found there as it started or resumed: Orbit got into it (FolderGrants.grant). */
+  onFolderReached?(run: Run): void
 }
 
 /**
@@ -130,6 +132,7 @@ export function combineHooks(...hooks: RunHooks[]): RunHooks {
     onTurnCompleted: (run, uptoSeq) => each('onTurnCompleted', (h) => h.onTurnCompleted?.(run, uptoSeq), run),
     onCardMoved: (run) => each('onCardMoved', (h) => h.onCardMoved?.(run), run),
     onThreadChanged: (run) => each('onThreadChanged', (h) => h.onThreadChanged?.(run), run),
+    onFolderReached: (run) => each('onFolderReached', (h) => h.onFolderReached?.(run), run),
   }
 }
 
@@ -596,7 +599,7 @@ export class RunSupervisor {
     this.notify('onRunStarted', run)
     let ended: TurnEnd | null = null
     try {
-      assertFolder(run.folder)
+      this.enterFolder(run)
       // The adapter emits run.started while start() is pending, so native_ref is
       // stored before start resolves; the explicit write below covers adapters that do not.
       const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
@@ -661,7 +664,7 @@ export class RunSupervisor {
     this.broadcast(run.goalId)
     let touched = false
     try {
-      assertFolder(run.folder)
+      this.enterFolder(run)
       touched = true
       // A session taken back from another process: a child of Orbit's still holding it never saw what was written
       // there, so it is stopped and the resume reads the session afresh (a takeover waits for its jobs to end).
@@ -781,7 +784,7 @@ export class RunSupervisor {
     this.broadcast(run.goalId)
     let ended: TurnEnd | null = null
     try {
-      assertFolder(run.folder)
+      this.enterFolder(run)
       const { nativeRef: _old, ...cfg } = this.configFor(run)
       const { nativeRef } = await this.adapters[run.provider].start(cfg, message)
       await this.syncLaunch(run.id, cfg)
@@ -1043,6 +1046,12 @@ export class RunSupervisor {
       if (cardMoved) this.notify('onCardMoved', run)
       this.announce(ended)
     })
+  }
+
+  /** assertFolder for a run starting or resuming, then onFolderReached: Orbit got into its folder. */
+  private enterFolder(run: Run): void {
+    assertFolder(run.folder)
+    this.notify('onFolderReached', run)
   }
 
   /** Tells a hook, after the writes committed; a hook that throws is logged and never reaches the run. */

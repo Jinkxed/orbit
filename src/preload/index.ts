@@ -89,6 +89,7 @@ const orbit: OrbitBridge = {
     pin: (cardKey, pinned) => ipcRenderer.invoke('orbit:board:pin', cardKey, pinned),
     movePin: (cardKey, beforeKey) => ipcRenderer.invoke('orbit:board:movePin', cardKey, beforeKey),
     cleanUpWorktree: (row, force) => ipcRenderer.invoke('orbit:board:cleanUpWorktree', row.kind, row.id, force),
+    worktreeOf: (row) => ipcRenderer.invoke('orbit:board:worktreeOf', row.kind, row.id),
   },
   attachments: {
     // No IPC: main serves the scheme, and only for a saved image's file name inside its attachments folder.
@@ -97,7 +98,7 @@ const orbit: OrbitBridge = {
   sessions: {
     list: () => ipcRenderer.invoke('orbit:sessions:list'),
     start: (input) => ipcRenderer.invoke('orbit:sessions:start', input),
-    thread: (ref) => ipcRenderer.invoke('orbit:sessions:thread', ref),
+    thread: (ref, opts) => ipcRenderer.invoke('orbit:sessions:thread', ref, opts),
     childDefaults: (ref) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref),
     watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
     unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),

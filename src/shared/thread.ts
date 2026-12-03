@@ -226,6 +226,8 @@ export interface SessionThread {
   folder: string | null
   /** The git worktree it was started in (its root folder home-relative); absent when none. */
   worktree?: Worktree
+  /** Its folder was not read to tell whether it is in a worktree (OutsideRow's worktreeUnchecked). */
+  worktreeUnchecked?: true
   /** Where the folder's code stands in git; absent until read, and for a folder in no repository. */
   git?: GitProgress
   /** What it is doing, in a few words, and whether that reads as a failure. */

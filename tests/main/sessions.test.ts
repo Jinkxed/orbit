@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acceptMessage } from '../../src/main/attachments'
+import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
 import { fileOutsideSession, looseRunRows } from '../../src/main/outside/file'
 import { writeGitProgress } from '../../src/main/store/gitProgress'
@@ -83,7 +84,7 @@ const liveOver = (l: typeof live): LiveSessions => ({
 })
 const NOW = Date.parse('2026-11-30T12:00:00.000Z')
 /** Folder checks that answer at once with `blocks`, none ever under way. */
-const answering = (blocks: (root: string) => Promise<boolean>): FolderChecks => ({ blocks, pending: () => false, whenSettled: () => {} })
+const answering = (blocks: (root: string) => Promise<boolean>): FolderChecks => ({ blocks, opened: () => false, pending: () => false, whenSettled: () => {} })
 const THREAD: Thread = { items: [{ kind: 'user', id: 'u1', text: 'Placeholder ask', at: null }] }
 /** Where the fake sources keep a session's record: one thread item per line, then its task list (`{ tasks }`) if any. */
 const recordOf = (ref: string): string => join(root, 'records', `${ref}.jsonl`)
@@ -352,6 +353,54 @@ describe('sessionThread', () => {
     expect((await thread(false)).blockedFolders).toEqual(['~/Documents'])
     // The check is of the guarded root, under the sessions' home.
     expect(asked).toEqual([join(root, 'Documents'), join(root, 'Documents')])
+  })
+
+  it("records the grant of a root the thread's folder check opened, and none for one refused or not there", async () => {
+    const dir = join(root, 'work')
+    mkdirSync(dir, { recursive: true })
+    const run = await startSession(deps, { ...valid(), folder: dir })
+    const outputs = ['ls: ~/Documents/a: Operation not permitted', 'ls: ~/Desktop/b: Operation not permitted', 'ls: ~/Downloads/c: Operation not permitted']
+    writeFileSync(recordOf(run.nativeRef!), [...THREAD.items, { outputs }].map((i) => JSON.stringify(i)).join('\n') + '\n')
+    const errno = (code: string) => Object.assign(new Error(code), { code })
+    const answers: Record<string, () => Promise<unknown>> = {
+      [join(root, 'Documents')]: async () => {},
+      [join(root, 'Desktop')]: () => Promise.reject(errno('EPERM')),
+      [join(root, 'Downloads')]: () => Promise.reject(errno('ENOENT')),
+    }
+    deps.folderChecks = macOSBlocks((path) => answers[path]!())
+    const granted: string[] = []
+    deps.grantFolder = (path) => granted.push(path)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).blockedFolders).toEqual(['~/Desktop'])
+    expect(granted).toEqual([join(root, 'Documents')])
+  })
+
+  it('a thread in a guarded folder Orbit holds no grant for reads nothing there, starts its check, and records the grant it gets', async () => {
+    // A linked worktree under ~/Documents: its .git file is what a disk read would find.
+    const dir = join(root, 'Documents', 'proj')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.git'), `gitdir: ${join(root, 'repo', '.git', 'worktrees', 'proj')}\n`)
+    const run = await startSession(deps, { ...valid(), folder: dir })
+    let granted = false
+    setBackgroundAccess((path) => granted || !path.startsWith(join(root, 'Documents')))
+    const asked: string[] = []
+    deps.folderChecks = macOSBlocks(async (path) => void asked.push(path))
+    const grants: string[] = []
+    deps.grantFolder = (path) => {
+      grants.push(path)
+      granted = true
+    }
+    // Restored at launch, or reloaded: read from its path alone, and no check starts (its prompt would come unasked).
+    const restored = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(restored.worktree).toBeUndefined()
+    expect(restored.worktreeUnchecked).toBe(true)
+    expect(asked).toEqual([])
+    // Chad opens it: still read from its path alone (the .git file under ~/Documents was not read), and its check starts.
+    const before = await sessionThread(deps, { type: 'run', id: run.id }, { opened: true })
+    expect(before.worktree).toBeUndefined()
+    expect(asked).toEqual([join(root, 'Documents')])
+    await vi.waitFor(() => expect(grants).toEqual([join(root, 'Documents')]))
+    // Once the grant is in, the view reads the folder and finds the worktree.
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).worktree).toEqual({ name: 'proj', path: '~/Documents/proj' })
   })
 
   it('answers without the notice while a folder check waits on a macOS prompt, then asks the view to read it again', async () => {
@@ -1378,12 +1427,28 @@ describe('recentFolders', () => {
     db.prepare('UPDATE goals SET home_folder = ?, updated_at = 9000 WHERE id = ?').run(dirs[3], goal.id)
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'rel', folder: 'relative', title: null, firstMessage: 'x', lastActivityAt: 6000 })
-    const got = recentFolders(db)
+    const got = recentFolders(db, 'background')
     expect(got).toHaveLength(12)
     expect(got[0]).toBe(dirs[3])
     expect(new Set(got).size).toBe(12)
     expect(got.slice(1, 4)).toEqual([dirs[14], dirs[13], dirs[12]])
     expect(got).not.toContain(join(root, 'deleted'))
+  })
+
+  it('lists a folder background work may not touch without checking it is there', async () => {
+    const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
+    const guarded = join(root, 'guarded')
+    const unchecked = join(guarded, 'not-there')
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'g', folder: unchecked, title: null, firstMessage: 'x', lastActivityAt: 2000 })
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 1000 })
+    const asked: string[] = []
+    setBackgroundAccess((path) => {
+      asked.push(path)
+      return !path.startsWith(guarded)
+    })
+    // Were it checked, the missing folder would be dropped like the one outside it.
+    expect(recentFolders(db, 'background')).toEqual([unchecked])
+    expect(asked).toEqual([unchecked, join(root, 'deleted')])
   })
 })
 

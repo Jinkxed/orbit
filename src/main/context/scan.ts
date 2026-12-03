@@ -2,6 +2,7 @@ import { realpath, readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { MAX_SCANNED_FILES } from '../../shared/types'
 import type { NormalizedEvent, Run } from '../../shared/types'
+import { type Access, mayTouch } from '../backgroundAccess'
 
 /** Folders the home walk never enters: VCS data, dependencies and build output. */
 const SKIP_DIRS = new Set([
@@ -19,9 +20,13 @@ const TOOL_SKIP_DIRS = new Set(['.git', 'node_modules'])
 /** True when any folder segment of `rel` (a path below some root) is .git or node_modules. */
 const skippedBelow = (rel: string): boolean => rel.split(sep).slice(0, -1).some((seg) => TOOL_SKIP_DIRS.has(seg))
 
-/** Absolute and realpath-resolved when the file exists, else its resolved parent plus the name. */
-async function normalize(path: string, cwd: string): Promise<string> {
+/**
+ * Absolute and realpath-resolved when the file exists, else its resolved parent plus the name. Null, untouched, for a
+ * path `access` may not touch (mayTouch).
+ */
+async function normalize(path: string, cwd: string, access: Access): Promise<string | null> {
   const abs = isAbsolute(path) ? resolve(path) : resolve(cwd, path)
+  if (!mayTouch(access, abs)) return null
   const direct = await realpath(abs).catch(() => null)
   if (direct) return direct
   return join(await real(resolve(abs, '..')), abs.slice(abs.lastIndexOf(sep) + 1))
@@ -68,27 +73,31 @@ async function walkChanged(root: string, sinceMs: number): Promise<{ files: stri
  * tool events reported (Claude Write/Edit/MultiEdit/NotebookEdit, Codex fileChange), which cover project folders
  * outside the home.
  * Absolute, realpath-resolved, de-duplicated; tool paths inside .git or node_modules (below the run folder
- * or home) are ignored, wherever those folders sit on disk.
+ * or home) are ignored, wherever those folders sit on disk. Nothing `access` may not touch (for `background`:
+ * mayTouchInBackground, a guarded folder Orbit holds no grant for yet) is walked, resolved or listed, the home and the
+ * run folder included: a file skipped so is not found by a later scan unless it changes again after the grant.
  */
 export async function filesChangedInRun(
   run: Pick<Run, 'folder'> & { sinceMs: number },
   events: NormalizedEvent[],
   homeFolder: string,
+  access: Access,
 ): Promise<{ paths: string[]; truncated: boolean }> {
   const found = new Set<string>()
   let truncated = false
   const since = run.sinceMs
-  const home = homeFolder ? await realpath(homeFolder).catch(() => null) : null
+  const home = homeFolder && mayTouch(access, homeFolder) ? await realpath(homeFolder).catch(() => null) : null
   if (home && Number.isFinite(since)) {
     const walked = await walkChanged(home, since)
     truncated = walked.truncated
     for (const f of walked.files) found.add(f)
   }
-  const folder = await real(run.folder)
+  const folder = mayTouch(access, run.folder) ? await real(run.folder) : run.folder
   for (const e of events) {
     if (e.type !== 'tool.started' || !e.paths) continue
     for (const p of e.paths) {
-      const path = await normalize(p, folder)
+      const path = await normalize(p, folder, access)
+      if (path === null) continue
       const root = [folder, home].find((r) => r && (path === r || path.startsWith(r + sep)))
       if (!skippedBelow(root ? relative(root, path) : path)) found.add(path)
     }

@@ -52,6 +52,7 @@ import type {
   TodoEventKind,
   TodoSuggestion,
   UpdateState,
+  Worktree,
   WorktreeCleanup,
 } from '../../shared/types'
 import { NO_UPDATE, shouldDownload } from '../../shared/updates'
@@ -127,6 +128,8 @@ export interface FixtureSeed {
    * row listed here removes it ('removed', with the name and branch given); of any other row, 'none'.
    */
   worktreeCleanup?: Record<string, WorktreeCleanup>
+  /** The worktree main reads for a row with Chad's access (board.worktreeOf), by row id; absent: the row's own, else none. */
+  worktreeOf?: Record<string, Worktree>
   /** Storage folders that do not exist yet, so opening one fails as main's would. */
   missingStorage?: StorageKind[]
   /** The downloaded update's version; absent: none. */
@@ -1284,6 +1287,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (found.status === 'kept' && !force) return clone(found)
         worktreeCleanup.delete(row.id)
         return { status: 'removed', name: found.name, branch: found.branch }
+      },
+      worktreeOf: async (row) => {
+        const own = [...outside, ...runs.filter((r) => r.goalId === null).map(runRow)].find((r) => r.kind === row.kind && r.id === row.id)
+        return clone(seed.worktreeOf?.[row.id] ?? own?.worktree ?? null)
       },
     },
     sessions: {

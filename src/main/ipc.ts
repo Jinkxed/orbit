@@ -8,7 +8,8 @@ import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
-import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import { homeRelative } from '../shared/outside'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
 import { acceptMessage, sendOrDiscard } from './attachments'
@@ -36,7 +37,7 @@ import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
 import { worktreeOf } from './outside/worktree'
-import { macOSBlocks } from './folderGrant'
+import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { childDefaults, parseSessionRef, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession } from './sessions'
 import { warmTerminalEnv, type ShellRuns } from './shell'
@@ -118,6 +119,13 @@ export interface IpcOptions {
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
   pushRename?: PushRename
   shells?: ShellRuns
+  /**
+   * Records the guarded folder a path is in as granted (FolderGrants.grant), once Chad's own action got into it: a root
+   * the thread view's folder check opened, a folder marking a card done read. Without it, none is.
+   */
+  grantFolder?: (path: string) => void
+  /** The guarded folder checks (macOSBlocks), shared with the run hook that checks a folder a run got into. */
+  folderChecks?: FolderChecks
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage). */
   onSetting?: (key: string) => void
   /** Check again finished its fresh detection, before it is answered (usage is read again for what it found). */
@@ -145,6 +153,8 @@ export function registerIpc(
     approvals = null,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
+    grantFolder = () => {},
+    folderChecks = macOSBlocks(),
     onSetting,
     onAgentsChecked,
   }: IpcOptions,
@@ -419,17 +429,40 @@ export function registerIpc(
   // Marking a card done cleans up the git worktree its session ran in. The folder is looked up here from the row's kind
   // and id, never taken from the renderer. The row's list is told however it ends: a failed remote delete comes after
   // the local removal, and a reload after a kept or refused one costs nothing.
-  handle('orbit:board:cleanUpWorktree', async (_e, kind: unknown, rowId: unknown, force: unknown): Promise<WorktreeCleanup> => {
+  /** The folder a board row's session works in, looked up from its kind and id; rejects an unknown row. */
+  const rowFolder = (kind: unknown, rowId: unknown): string | null => {
     if (kind !== 'outside' && kind !== 'run') throw new Error('Invalid row kind')
-    if (typeof force !== 'boolean') throw new Error('Invalid force')
     const rid = id(rowId, 'session')
     const folder = kind === 'run' ? getRun(db, rid)?.folder : getExternalSession(db, rid)?.folder
     if (folder === undefined) throw new Error('Unknown session')
-    const tree = folder ? worktreeOf(folder) : null
+    return folder || null
+  }
+  /**
+   * The worktree a row's folder is in, read for Chad's own click: even where background work waits for a grant, and a
+   * read that got in records one (a worktree named by its path's layout is not read here).
+   */
+  const rowWorktree = (folder: string) => {
+    const found = worktreeOf(folder, 'user')
+    if (found.reached) grantFolder(folder)
+    return found
+  }
+  handle('orbit:board:worktreeOf', (_e, kind: unknown, rowId: unknown): Worktree | null => {
+    const folder = rowFolder(kind, rowId)
+    const tree = folder ? rowWorktree(folder).tree : null
+    return tree && { ...tree, path: homeRelative(tree.path, homedir()) }
+  })
+  handle('orbit:board:cleanUpWorktree', async (_e, kind: unknown, rowId: unknown, force: unknown): Promise<WorktreeCleanup> => {
+    const folder = rowFolder(kind, rowId)
+    if (typeof force !== 'boolean') throw new Error('Invalid force')
+    // The cleanup's own read records the grant when worktreeOf's did not (a worktree named by its path's layout).
+    if (!folder) return { status: 'none' }
+    const { tree, reached } = rowWorktree(folder)
     if (!tree) return { status: 'none' }
     const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
     try {
-      return await cleanUpWorktree(tree, force)
+      const cleanup = await cleanUpWorktree(tree, force)
+      if (!reached && cleanup.status !== 'none') grantFolder(folder)
+      return cleanup
     } finally {
       broadcast(changed)
     }
@@ -441,7 +474,8 @@ export function registerIpc(
     supervisor,
     sources: outside.sources,
     home: homedir(),
-    folderChecks: macOSBlocks(),
+    folderChecks,
+    grantFolder,
     threadChanged: (key) => broadcast({ kind: 'thread', key }),
     ...(held ? { held } : {}),
     ...(approvals ? { approvals } : {}),
@@ -451,7 +485,10 @@ export function registerIpc(
   held?.bind(sessions)
   handle('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }))
   handle('orbit:sessions:start', (_e, input: unknown) => startSession(sessions, input))
-  handle('orbit:sessions:thread', (_e, ref: unknown) => sessionThread(sessions, parseSessionRef(ref)))
+  // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
+  handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
+    sessionThread(sessions, parseSessionRef(ref), { opened: (opts as { opened?: unknown } | null)?.opened === true }),
+  )
   handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
   handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
   handle('orbit:sessions:unwatch', (_e, ref: unknown) => {
@@ -512,7 +549,7 @@ export function registerIpc(
     broadcast({ kind: 'sessions' })
     broadcast({ kind: 'goals', goalId: goal })
   })
-  handle('orbit:sessions:folders', () => recentFolders(db))
+  handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
   handle('orbit:sessions:chooseFolder', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const props: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] }
@@ -562,7 +599,7 @@ export function registerIpc(
   handle('orbit:foryou:resume', () => {
     forYou()?.resume()
   })
-  handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId))
+  handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
     return search(db, query.trim().slice(0, MAX_QUERY))

@@ -14,7 +14,10 @@ import {
   GitProgressPoller,
   type GitProgressDeps,
   folderExists,
+  gitDataMayBeTouched,
 } from '../../../src/main/git/progress'
+import { guardedFolderOf } from '../../../src/shared/folderAccess'
+import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { type StoredGit, forgetGitProgress, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from '../../../src/main/store/gitProgress'
@@ -44,6 +47,8 @@ function setup(
     missing?: string[]
     rows?: Record<string, StoredGit>
     probe?: (f: string) => Promise<GitReading | null>
+    /** Which paths background work may touch (setBackgroundAccess); default every one. */
+    mayTouch?: (f: string) => boolean
   } = {},
 ) {
   const start = 1_000_000_000
@@ -76,6 +81,7 @@ function setup(
     now: () => clock,
     log: vi.fn(),
   } satisfies GitProgressDeps
+  if (opts.mayTouch) setBackgroundAccess(opts.mayTouch)
   const onChange = vi.fn()
   const poller = new GitProgressPoller(onChange, deps)
   return { poller, deps, onChange, rows, missing, advance: (ms: number) => (clock += ms), now: () => clock }
@@ -104,6 +110,52 @@ describe('GitProgressPoller', () => {
     advance(GIT_PROBE_GAP_MS)
     expect(await poller.refreshNow()).toBe(false)
     expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('never checks nor reads a folder it may not touch, keeps its row, waits out its gap, and reads it right after a grant', async () => {
+    let granted = false
+    const { poller, deps, rows, advance } = setup({
+      folders: ['/home/Documents/app', '/work/app'],
+      rows: { '/home/Documents/app': { ...reading(), gone: false } },
+      mayTouch: (f) => granted || !f.startsWith('/home/Documents'),
+    })
+    await poller.refreshNow()
+    expect(deps.exists.mock.calls.map(([f]) => f)).toEqual(['/work/app'])
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app'])
+    // Still listed: its row is not pruned.
+    expect(deps.prune).toHaveBeenCalledWith(['/home/Documents/app', '/work/app'])
+    expect(rows.has('/home/Documents/app')).toBe(true)
+    // Allowed a moment later with no grant told: it waits out its gap like any folder.
+    granted = true
+    advance(1)
+    await poller.refreshNow()
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app'])
+    // A grant (still well within the gap): read on the next pass.
+    poller.accessGranted()
+    advance(1)
+    await poller.refreshNow()
+    expect(deps.exists.mock.calls.map(([f]) => f)).toEqual(['/work/app', '/home/Documents/app'])
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app', '/home/Documents/app'])
+  })
+
+  it('a grant during a pass that already held a folder back reads it in a pass right after', async () => {
+    let granted = false
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const { poller, deps } = setup({
+      folders: ['/home/Documents/app', '/work/app'],
+      mayTouch: (f) => granted || !f.startsWith('/home/Documents'),
+      probe: async () => (await gate, reading()),
+    })
+    const pass = poller.refreshNow()
+    await vi.waitFor(() => expect(deps.probe).toHaveBeenCalledWith('/work/app'))
+    // The guarded folder was held back already; the grant comes while /work/app's read is still under way.
+    granted = true
+    const after = poller.accessGranted()
+    release()
+    await pass
+    await after
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app', '/home/Documents/app'])
   })
 
   it('a reading that changes nothing calls no onChange', async () => {
@@ -412,6 +464,128 @@ describe('GitProgressPoller', () => {
     expect(deps.write).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
     expect(await poller.refreshNow()).toBe(false)
+  })
+})
+
+/**
+ * A stand-in home whose ~/Documents holds a main checkout, with a linked worktree of it outside (as the Codex app's
+ * ~/.codex/worktrees/<name>/<repo> is), a submodule-style pointer into it, and a plain repository outside.
+ */
+describe('repository data kept in a guarded folder', () => {
+  let root: string
+  let home: string
+  let common: string
+  let worktree: string
+  let granted: boolean
+  const may = (path: string) => granted || guardedFolderOf(path, home) === null
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'orbit-gitdata-'))
+    home = join(root, 'home')
+    common = join(home, 'Documents/app/.git')
+    mkdirSync(join(common, 'worktrees/feat'), { recursive: true })
+    worktree = join(home, '.codex/worktrees/feat/app')
+    mkdirSync(join(worktree, 'src'), { recursive: true })
+    writeFileSync(join(worktree, '.git'), `gitdir: ${common}/worktrees/feat\n`)
+    mkdirSync(join(home, 'code/plain/.git'), { recursive: true })
+    mkdirSync(join(home, 'code/sub'), { recursive: true })
+    writeFileSync(join(home, 'code/sub/.git'), `gitdir: ../../Documents/app/.git/modules/sub\n`)
+    granted = false
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  it('gitDataMayBeTouched follows the .git above a folder to its git dir and common dir, without git', async () => {
+    setBackgroundAccess(may)
+    expect(await gitDataMayBeTouched(join(worktree, 'src'), undefined)).toBe(false)
+    expect(await gitDataMayBeTouched(join(home, 'code/sub'), undefined)).toBe(false)
+    expect(await gitDataMayBeTouched(join(home, 'code/plain'), undefined)).toBe(true)
+    expect(await gitDataMayBeTouched(join(home, 'code'), undefined)).toBe(true)
+    // The common dir a reading stored counts too.
+    expect(await gitDataMayBeTouched(join(home, 'code/plain'), common)).toBe(false)
+    granted = true
+    expect(await gitDataMayBeTouched(join(worktree, 'src'), common)).toBe(true)
+  })
+
+  it('reads the .git afresh: a folder read before its worktree pointer was written is held back once it is', async () => {
+    setBackgroundAccess(may)
+    const making = join(home, '.codex/worktrees/new/app')
+    mkdirSync(making, { recursive: true })
+    expect(await gitDataMayBeTouched(making, undefined)).toBe(true)
+    writeFileSync(join(making, '.git'), `gitdir: ${common}/worktrees/new\n`)
+    expect(await gitDataMayBeTouched(making, undefined)).toBe(false)
+  })
+
+  it('names the common dir as well as the git dir: a git dir outside with its common dir inside is held back', async () => {
+    // The worktree's own git dir is granted, the common dir it sits in is not.
+    const gitDir = join(common, 'worktrees/feat')
+    setBackgroundAccess((p) => p === gitDir || guardedFolderOf(p, home) === null)
+    expect(await gitDataMayBeTouched(worktree, undefined)).toBe(false)
+  })
+
+  it('holds back a folder in a repository rooted above a guarded root not granted (dotfiles at ~): status would walk into it', async () => {
+    // Home itself is a repository, and a project folder in it has none of its own.
+    mkdirSync(join(home, '.git'))
+    mkdirSync(join(home, 'notes'))
+    setBackgroundAccess(may, () => false, () => (granted ? [] : [join(home, 'Documents')]))
+    expect(await gitDataMayBeTouched(join(home, 'notes'), undefined)).toBe(false)
+    // A repository of its own inside home is rooted below every guarded root.
+    expect(await gitDataMayBeTouched(join(home, 'code/plain'), undefined)).toBe(true)
+    granted = true
+    expect(await gitDataMayBeTouched(join(home, 'notes'), undefined)).toBe(true)
+  })
+
+  it('holds back a clone outside that borrows objects from a repository there (git clone --shared)', async () => {
+    const clone = join(home, 'code/shared')
+    mkdirSync(join(clone, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(clone, '.git/objects/info/alternates'), `# borrowed\n${common}/objects\n`)
+    const relative = join(home, 'code/relative')
+    mkdirSync(join(relative, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(relative, '.git/objects/info/alternates'), '../../../../Documents/app/.git/objects\n')
+    const plain = join(home, 'code/borrows-outside')
+    mkdirSync(join(plain, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(plain, '.git/objects/info/alternates'), `${join(home, 'code/plain/.git/objects')}\n`)
+    setBackgroundAccess(may)
+    expect(await gitDataMayBeTouched(clone, undefined)).toBe(false)
+    expect(await gitDataMayBeTouched(relative, undefined)).toBe(false)
+    expect(await gitDataMayBeTouched(plain, undefined)).toBe(true)
+    granted = true
+    expect(await gitDataMayBeTouched(clone, undefined)).toBe(true)
+  })
+
+  it('the poller reads no folder whose git data sits there until it may, then reads it right after a grant', async () => {
+    const { poller, deps, advance } = setup({ folders: [worktree, join(home, 'code/plain')], mayTouch: may })
+    await poller.refreshNow()
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual([join(home, 'code/plain')])
+    granted = true
+    advance(1)
+    poller.accessGranted()
+    await poller.refreshNow()
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual([join(home, 'code/plain'), worktree])
+  })
+
+  it("the poller reads no folder whose stored row's common dir is there", async () => {
+    const folder = join(home, 'code/plain')
+    const { poller, deps } = setup({ folders: [folder], rows: { [folder]: { ...reading({ commonDir: common }), gone: false } }, mayTouch: may })
+    await poller.refreshNow()
+    expect(deps.probe).not.toHaveBeenCalled()
+  })
+
+  it('a removed worktree whose merge check would read a common dir there waits, not gone, until it may', async () => {
+    const folder = join(home, 'code/removed')
+    const { poller, deps, rows, advance } = setup({
+      folders: [folder],
+      missing: [folder],
+      rows: { [folder]: { ...reading({ commonDir: common }), gone: false } },
+      mayTouch: may,
+    })
+    await poller.refreshNow()
+    expect(deps.landed).not.toHaveBeenCalled()
+    expect(rows.get(folder)?.gone).toBe(false)
+    granted = true
+    advance(1)
+    poller.accessGranted()
+    await poller.refreshNow()
+    expect(deps.landed).toHaveBeenCalledWith(common, SHA, 'main')
+    expect(rows.get(folder)).toMatchObject({ gone: true, state: 'merged' })
   })
 })
 

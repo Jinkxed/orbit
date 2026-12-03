@@ -288,12 +288,13 @@ export class HousekeeperJobs implements RunHooks {
     // Only what changed since the previous scan: home files modified since it, and tool paths reported after it.
     const sinceMs = mark.at ?? Date.parse(run.startedAt ?? '')
     const tools = listEventsForRun(this.db, run.id, { afterSeq: mark.seq, uptoSeq, type: 'tool.started' })
-    const { paths, truncated } = await this.filesChanged({ ...run, sinceMs }, tools, home)
+    // After a turn, or the launch's rescan: Orbit's own work, so a guarded folder it holds no grant for is left alone.
+    const { paths, truncated } = await this.filesChanged({ ...run, sinceMs }, tools, home, 'background')
     if (truncated) {
       setFilesTruncated(this.db, run.id)
       this.log(`[orbit] file scan for run ${run.id} stopped at ${MAX_SCANNED_FILES} files in ${home}: its artifact versions may be incomplete`)
     }
-    const recorded = await recordVersions(this.db, goalId, run.id, paths)
+    const recorded = await recordVersions(this.db, goalId, run.id, paths, 'background')
     setArtifactsScanned(this.db, run.id, endedAt, uptoSeq)
     return truncated || recorded.length > 0
   }

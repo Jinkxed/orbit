@@ -61,7 +61,7 @@ export async function buildPacket(db: DatabaseSync, goalId: string, fromRunId: s
     objective,
     decisions,
     openQuestions: questions,
-    files: (await currentVersions(db, goalId)).map(packetFile),
+    files: (await currentVersions(db, goalId, 'user')).map(packetFile),
     fromRunId,
   }
 }
@@ -116,7 +116,7 @@ export async function packetForSend(db: DatabaseSync, goalId: string, shown: Han
   const questions = new Set(shown.questionIds)
   const openQuestions = packet.openQuestions.filter((q) => questions.has(q.id))
 
-  const found = await versionsById(db, goalId, shown.files.map((f) => f.versionId))
+  const found = await versionsById(db, goalId, shown.files.map((f) => f.versionId), 'user')
   const files = shown.files.flatMap((f) => {
     const v = found.get(f.versionId)
     if (kept(shown.removed.versionIds, f.versionId)) {

@@ -120,7 +120,7 @@ describe('HousekeeperJobs', () => {
 
     expect(hk.calls.map((c) => c.task)).toEqual(['title', 'waiting', 'update', 'decision'])
     expect(versionsAtCall).toMatchObject({ update: 1, decision: 1 })
-    expect((await currentVersions(db, goalId)).map((v) => v.path)).toEqual([join(home, 'redline.md')])
+    expect((await currentVersions(db, goalId, 'user')).map((v) => v.path)).toEqual([join(home, 'redline.md')])
     expect(hk.calls[0]!.input).toBe(LONG)
     expect(hk.calls[1]!.input).toContain('<agent_message>\nWe agreed to cap liability at 12 months of fees.\n</agent_message>')
     expect(hk.calls[2]!.input).toContain('We agreed to cap liability at 12 months of fees.')
@@ -226,7 +226,7 @@ describe('HousekeeperJobs', () => {
     expect(getRun(db, run.id)).toMatchObject({ title: 'Redline the vendor MSA liability…', generatedTitle: null, updateLine: null })
     expect(listForGoal(db, goalId)).toEqual([])
     // Artifacts need no model.
-    expect(await currentVersions(db, goalId)).toHaveLength(1)
+    expect(await currentVersions(db, goalId, 'user')).toHaveLength(1)
     expect(listGoals(db).find((g) => g.id === goalId)!.summary).toBe('Redline the vendor MSA liability… ready')
     expect(log).not.toHaveBeenCalled()
   })
@@ -304,7 +304,7 @@ describe('HousekeeperJobs fix round 1', () => {
     await jobs.idle()
     expect(getRun(db, run.id)!.status).toBe('failed')
     expect(calls).toEqual([run.id])
-    expect(await currentVersions(db, goalId)).toHaveLength(1)
+    expect(await currentVersions(db, goalId, 'user')).toHaveLength(1)
     expect(hk.calls.map((c) => c.task)).toEqual(['title'])
   })
 
@@ -870,7 +870,7 @@ describe('HousekeeperJobs final review', () => {
     const run = await sup.startRun(goalId, 'claude', msg('Redline it'))
     finishTurn(run.id)
     await jobs.artifactsSettled(goalId)
-    expect((await currentVersions(db, goalId)).map((v) => v.path)).toEqual([join(home, 'redline.md')])
+    expect((await currentVersions(db, goalId, 'user')).map((v) => v.path)).toEqual([join(home, 'redline.md')])
   })
 
   it("a later turn's scan walks from the previous scan and reads only the tool paths after it", async () => {

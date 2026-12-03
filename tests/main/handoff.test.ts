@@ -49,7 +49,7 @@ afterEach(() => {
 async function sourceRun(): Promise<Run> {
   const run = await sup.startRun(goalId, 'claude', msg('Draft the pricing tiers'), { folder: root })
   writeFileSync(file, 'tiers v1')
-  await recordVersions(db, goalId, run.id, [file])
+  await recordVersions(db, goalId, run.id, [file], 'background')
   addOwn(db, goalId, 'Three tiers, not four')
   addCandidate(db, { goalId, runId: run.id, text: 'Annual discount is 15%', evidence: [] })
   claude.emit(run.id, { type: 'turn.completed' })
@@ -128,7 +128,7 @@ describe('handoff', () => {
     const preview = await buildPacket(db, goalId, source.id)
     expect(preview.files[0]).toMatchObject({ sha256: shown, changedSince: true })
     // Recorded as a newer version before Chad presses Send.
-    await recordVersions(db, goalId, source.id, [file])
+    await recordVersions(db, goalId, source.id, [file], 'background')
 
     await sup.startRun(goalId, 'codex', msg('Finish it'), { handoff: request(preview) })
     const sent = sentText()
@@ -206,7 +206,7 @@ describe('handoff', () => {
     const foreignRun = await sup.startRun(other, 'claude', msg('Elsewhere'), { folder: root })
     const foreignFile = join(root, 'other.md')
     writeFileSync(foreignFile, 'other goal')
-    const [foreign] = await recordVersions(db, other, foreignRun.id, [foreignFile])
+    const [foreign] = await recordVersions(db, other, foreignRun.id, [foreignFile], 'background')
     const preview = await buildPacket(db, goalId, source.id)
     const smuggled = { ...request(preview), files: [{ versionId: foreign!.id, sha256: foreign!.sha256, changedSince: false }] }
     await expect(sup.startRun(goalId, 'codex', msg('Finish it'), { handoff: smuggled })).rejects.toThrow(

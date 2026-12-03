@@ -220,6 +220,11 @@ export interface OutsideRow {
   folder: string | null
   /** The git worktree it was started in (its root folder relative to home like `folder`); absent when none. */
   worktree?: Worktree
+  /**
+   * Its folder was not read to tell whether it is in a worktree (a guarded folder Orbit holds no grant for yet): no
+   * `worktree`, yet maybe in one. Marking the card done asks main (board.worktreeOf) before cleaning up.
+   */
+  worktreeUnchecked?: true
   /** Where the folder's code stands in git (branch and state); absent until read, and for a folder in no repository. */
   git?: GitProgress
   /** ISO time of the session's latest activity. */
@@ -450,6 +455,11 @@ export interface OrbitBridge {
      * force it touches nothing when that would lose work and reports why ('kept'); with force it removes regardless.
      */
     cleanUpWorktree(row: RowRef, force: boolean): Promise<WorktreeCleanup>
+    /**
+     * The git worktree a session card works in, read now with Chad's access (for a row whose worktreeUnchecked says the
+     * lists could not tell), its path relative to home like a row's; null when in none.
+     */
+    worktreeOf(row: RowRef): Promise<Worktree | null>
   }
   attachments: {
     /** Where the renderer loads a saved attached image from (an orbit-attachment: URL); main serves only its own folder. */
@@ -460,8 +470,12 @@ export interface OrbitBridge {
     list(): Promise<OutsideRow[]>
     /** Starts a goal-less run in the given folder; rejects when the folder does not exist. */
     start(input: NewSession): Promise<Run>
-    /** What the thread view shows for one session; rejects when the session is unknown. */
-    thread(ref: SessionRef): Promise<SessionThread>
+    /**
+     * What the thread view shows for one session; rejects when the session is unknown. `opened` when Chad opened the view
+     * himself just now (a click, a link): only that load may check a guarded folder Orbit holds no grant for, a check
+     * that can show a macOS privacy prompt. The view restored at launch and every reload leave it out.
+     */
+    thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */
     childDefaults(ref: SessionRef): Promise<ChildDefaults>
     /** Broadcasts { kind: 'thread', key } while the session's record is written, until unwatch. */

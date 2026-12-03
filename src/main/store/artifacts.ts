@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArtifactVersion } from '../../shared/types'
+import { type Access, mayTouch } from '../backgroundAccess'
 import { isMissing } from '../fsErrors'
 import { iso, stmt, transaction } from './db'
 
@@ -49,10 +50,15 @@ type FileStat = { size: number; mtimeMs: number; ctimeMs: number; ino: number }
 const sameStat = (a: FileStat, b: FileStat): boolean =>
   a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.ino === b.ino
 
-/** The realpath and stat of an existing regular file within the size limit, else null (a large file is logged once). */
-async function versionable(path: string): Promise<{ real: string; stat: FileStat } | null> {
+/**
+ * The realpath and stat of an existing regular file within the size limit, else null (a large file is logged once).
+ * Null, untouched, for a path `access` may not touch (mayTouch), before or after resolving it.
+ */
+async function versionable(path: string, access: Access): Promise<{ real: string; stat: FileStat } | null> {
+  if (!mayTouch(access, path)) return null
   try {
     const real = await realpath(path)
+    if (!mayTouch(access, real)) return null
     const st = await stat(real)
     if (!st.isFile()) return null
     if (st.size > MAX_ARTIFACT_BYTES) {
@@ -88,9 +94,12 @@ const VERSION_COLUMNS = 'v.id, v.artifact_id, a.goal_id, a.path, v.sha256, v.siz
  * Whether the version's file on disk still holds it. A stat matching the one recorded (size, mtime, ctime and inode)
  * is trusted without reading; a different size is a change without reading (a file grown past MAX_ARTIFACT_BYTES
  * included); otherwise the file is rehashed. A missing or non-regular file is gone; anything unreadable counts as
- * changed. Never throws.
+ * changed. For `background` work a file it may not touch (mayTouchInBackground: a guarded folder Orbit holds no grant
+ * for yet) is not looked at and reads as the same: what Orbit last knew of it, never gone or changed on no evidence; a
+ * `user` read (a handoff sent, a comparison) checks the disk. Never throws.
  */
-async function diskState(r: VersionRow): Promise<'same' | 'changed' | 'gone'> {
+async function diskState(r: VersionRow, access: Access): Promise<'same' | 'changed' | 'gone'> {
+  if (!mayTouch(access, r.path)) return 'same'
   let st
   try {
     st = await stat(r.path)
@@ -123,13 +132,13 @@ const toVersion = (r: VersionRow, changedSince: boolean): ArtifactVersion => ({
  * Hashes each existing file (streamed, so the main thread stays free) and records it as the artifact's latest
  * version unless it already is, with the file's stat from before the read. A hash seen before (a revert) is bumped to
  * latest; an unchanged latest version takes the new stat. Missing, unreadable, non-regular and oversized files record
- * nothing. Returns the versions newly recorded or bumped.
+ * nothing, as does a path `access` may not touch (versionable). Returns the versions newly recorded or bumped.
  */
-export async function recordVersions(db: DatabaseSync, goalId: string, runId: string, paths: string[]): Promise<ArtifactVersion[]> {
+export async function recordVersions(db: DatabaseSync, goalId: string, runId: string, paths: string[], access: Access): Promise<ArtifactVersion[]> {
   const out: ArtifactVersion[] = []
   const seen = new Set<string>()
   for (const p of paths) {
-    const file = await versionable(p)
+    const file = await versionable(p, access)
     if (!file || seen.has(file.real)) continue
     seen.add(file.real)
     let hashed: Hashed
@@ -174,9 +183,9 @@ export async function recordVersions(db: DatabaseSync, goalId: string, runId: st
 
 /**
  * The latest version of each of the goal's artifacts whose file still exists, flagged changedSince when the file
- * on disk no longer holds it (see diskState: unchanged files are not reread).
+ * on disk no longer holds it (see diskState, for `access`: unchanged files are not reread).
  */
-export async function currentVersions(db: DatabaseSync, goalId: string): Promise<ArtifactVersion[]> {
+export async function currentVersions(db: DatabaseSync, goalId: string, access: Access): Promise<ArtifactVersion[]> {
   const rows = stmt(
     db,
     `SELECT ${VERSION_COLUMNS}
@@ -185,29 +194,31 @@ export async function currentVersions(db: DatabaseSync, goalId: string): Promise
        AND v.rowid = (SELECT v2.rowid FROM artifact_versions v2 WHERE v2.artifact_id = a.id ORDER BY v2.recorded_at DESC, v2.rowid DESC LIMIT 1)
      ORDER BY a.path`,
   ).all(goalId) as unknown as VersionRow[]
-  const states = await Promise.all(rows.map(diskState))
+  const states = await Promise.all(rows.map((r) => diskState(r, access)))
   return rows.flatMap((r, i) => (states[i] === 'gone' ? [] : [toVersion(r, states[i] === 'changed')]))
 }
 
 /**
  * The goal's versions with these ids (other goals' versions are never returned), flagged changedSince when the file
- * on disk no longer holds the version, or is gone. Ids that are not this goal's are simply absent.
+ * on disk no longer holds the version, or is gone (diskState, for `access`). Ids that are not this goal's are simply
+ * absent.
  */
-export async function versionsById(db: DatabaseSync, goalId: string, ids: string[]): Promise<Map<string, ArtifactVersion>> {
+export async function versionsById(db: DatabaseSync, goalId: string, ids: string[], access: Access): Promise<Map<string, ArtifactVersion>> {
   const select = stmt(db, `SELECT ${VERSION_COLUMNS} FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id WHERE v.id = ? AND a.goal_id = ?`)
   const rows = ids.flatMap((id) => {
     const r = select.get(id, goalId) as unknown as VersionRow | undefined
     return r ? [r] : []
   })
-  const states = await Promise.all(rows.map(diskState))
+  const states = await Promise.all(rows.map((r) => diskState(r, access)))
   return new Map(rows.map((r, i) => [r.id, toVersion(r, states[i] !== 'same')]))
 }
 
 /**
  * The latest version of each of the goal's files that the run recorded, flagged changedSince when it is no longer
- * what the file holds: a later version was recorded (a later run edited it), or the file on disk changed or is gone.
+ * what the file holds: a later version was recorded (a later run edited it), or the file on disk changed or is gone
+ * (diskState, for `access`).
  */
-export async function runLatestVersions(db: DatabaseSync, goalId: string, runId: string): Promise<ArtifactVersion[]> {
+export async function runLatestVersions(db: DatabaseSync, goalId: string, runId: string, access: Access): Promise<ArtifactVersion[]> {
   const rows = stmt(
     db,
     `SELECT ${VERSION_COLUMNS},
@@ -217,7 +228,7 @@ export async function runLatestVersions(db: DatabaseSync, goalId: string, runId:
        AND v.rowid = (SELECT v3.rowid FROM artifact_versions v3 WHERE v3.artifact_id = a.id AND v3.run_id = ? ORDER BY v3.recorded_at DESC, v3.rowid DESC LIMIT 1)
      ORDER BY a.path`,
   ).all(goalId, runId, runId) as unknown as (VersionRow & { latest: number })[]
-  const states = await Promise.all(rows.map((r) => (r.latest ? diskState(r) : 'changed')))
+  const states = await Promise.all(rows.map((r) => (r.latest ? diskState(r, access) : 'changed')))
   return rows.map((r, i) => toVersion(r, states[i] !== 'same'))
 }
 

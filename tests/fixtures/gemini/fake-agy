@@ -1,0 +1,11 @@
+#!/bin/sh
+# A fake `agy` for forgetConversation's tests. It is committed, not written per test: macOS scans every newly written
+# executable on its first run (syspolicyd and XProtect), one at a time for the whole machine, so a script made and run at
+# once can wait seconds behind every other new executable the suite and other processes start.
+# FAKE_AGY_LOG: append the arguments, one call per line. FAKE_AGY_STDERR: print it to stderr and exit 1.
+if [ -n "$FAKE_AGY_LOG" ]; then printf '%s\n' "$*" >> "$FAKE_AGY_LOG"; fi
+if [ -n "$FAKE_AGY_STDERR" ]; then
+  printf '%s\n' "$FAKE_AGY_STDERR" >&2
+  exit 1
+fi
+exit 0

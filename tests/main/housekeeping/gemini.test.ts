@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -392,14 +392,25 @@ describe('PendingConversations and sweepConversations', () => {
 })
 
 describe('forgetConversation', () => {
+  /**
+   * The committed fake agy, told what to do through the environment it inherits. Never a script written by the test: a
+   * new executable's first run waits on macOS's machine-wide scan, seconds under a full suite (see the fixture).
+   */
+  const FAKE_AGY = join(__dirname, '../../fixtures/gemini/fake-agy')
+  const fakeAgy = (env: { FAKE_AGY_LOG?: string; FAKE_AGY_STDERR?: string }) => {
+    delete process.env['FAKE_AGY_LOG']
+    delete process.env['FAKE_AGY_STDERR']
+    Object.assign(process.env, env)
+    return FAKE_AGY
+  }
+  afterEach(() => void fakeAgy({}))
+
   it('cleans the conversation with agy and removes its brain folder', async () => {
     const dir = tempDir('orbit-gemini-forget-')
     const brain = join(dir, 'brain')
     await mkdir(join(brain, CONVERSATION, '.system_generated'), { recursive: true })
-    const fakeAgy = join(dir, 'agy')
     const log = join(dir, 'calls.txt')
-    await writeFile(fakeAgy, `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 })
-    await forgetConversation(fakeAgy, CONVERSATION, brain)
+    await forgetConversation(fakeAgy({ FAKE_AGY_LOG: log }), CONVERSATION, brain)
     expect(readFileSync(log, 'utf8').trim()).toBe(`conversations clean -y ${CONVERSATION}`)
     expect(existsSync(join(brain, CONVERSATION))).toBe(false)
   })
@@ -409,12 +420,9 @@ describe('forgetConversation', () => {
     const brain = join(dir, 'brain')
     await mkdir(join(brain, CONVERSATION), { recursive: true })
     // agy 1.5.22's answer for an unknown id.
-    const unknown = join(dir, 'agy-unknown')
-    await writeFile(unknown, `#!/bin/sh\necho 'Error: conversation "${CONVERSATION}" not found' >&2\nexit 1\n`, { mode: 0o755 })
-    await forgetConversation(unknown, CONVERSATION, brain)
+    await forgetConversation(fakeAgy({ FAKE_AGY_STDERR: `Error: conversation "${CONVERSATION}" not found` }), CONVERSATION, brain)
     expect(existsSync(join(brain, CONVERSATION))).toBe(false)
-    const broken = join(dir, 'agy-broken')
-    await writeFile(broken, `#!/bin/sh\necho 'database is locked' >&2\nexit 1\n`, { mode: 0o755 })
+    const broken = fakeAgy({ FAKE_AGY_STDERR: 'database is locked' })
     await expect(forgetConversation(broken, CONVERSATION, brain)).rejects.toThrow(/Command failed/)
   })
 
@@ -422,14 +430,12 @@ describe('forgetConversation', () => {
     const dir = tempDir('orbit-gemini-forget-')
     const brain = join(dir, 'brain')
     await mkdir(join(brain, CONVERSATION), { recursive: true })
-    for (const [name, stderr] of [
-      ['agy-config', 'Error: config file not found'],
-      ['agy-other-id', 'Error: conversation "11111111-2222-4333-8444-555555555555" not found'],
-      ['agy-unquoted', `Error: conversation ${CONVERSATION} not found`],
-    ] as const) {
-      const bin = join(dir, name)
-      await writeFile(bin, `#!/bin/sh\necho '${stderr}' >&2\nexit 1\n`, { mode: 0o755 })
-      await expect(forgetConversation(bin, CONVERSATION, brain)).rejects.toThrow(/Command failed/)
+    for (const stderr of [
+      'Error: config file not found',
+      'Error: conversation "11111111-2222-4333-8444-555555555555" not found',
+      `Error: conversation ${CONVERSATION} not found`,
+    ]) {
+      await expect(forgetConversation(fakeAgy({ FAKE_AGY_STDERR: stderr }), CONVERSATION, brain)).rejects.toThrow(/Command failed/)
     }
     // Left for the retry: its transcript folder is removed only once agy has let the conversation go.
     expect(existsSync(join(brain, CONVERSATION))).toBe(true)

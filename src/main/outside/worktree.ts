@@ -1,8 +1,8 @@
-import { readFileSync, statSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { homeRelative } from '../../shared/outside'
 import type { Worktree } from '../../shared/types'
-import { isMissing } from '../fsErrors'
+import { type Access, mayTouch } from '../backgroundAccess'
+import { gitPointerOf } from '../git/pointer'
 import { codexHome } from '../providers/codex/lockdown'
 
 /** Claude Code's worktrees: `<repo>/.claude/worktrees/<name>`, read from the path alone. */
@@ -21,43 +21,42 @@ function byConvention(folder: string): Worktree | null {
   return name && repo ? { name, path: `${codex}${name}/${repo}` } : null
 }
 
-/** byGit's answers per folder: whether a folder is a worktree does not change while it exists. */
-const gitCache = new Map<string, Worktree | null>()
-
 /**
- * The linked git worktree a folder is in, or null when it is in none (a main checkout, no repo, or a folder gone that
- * no convention names). A path in a known worktree layout reads as one without touching the disk; any other folder is
- * one when the nearest `.git` above it is a file pointing into a repo's `.git/worktrees`.
+ * The linked git worktree a folder is in (`tree`), or null when it is in none (a main checkout, no repo, or a folder
+ * gone that no convention names). A path in a known worktree layout reads as one without touching the disk; any other
+ * folder is one when the nearest `.git` above it is a file pointing into a repository's `.git/worktrees` (gitPointerOf,
+ * remembered per folder). For `background` work a folder it may not touch (mayTouchInBackground: a guarded folder Orbit
+ * holds no grant for yet) is in none for now, and is read once it may be. `reached` is true when the disk answered for
+ * the folder (now, or remembered from before) with nothing refused, so a `user` caller can record the folder's grant; a
+ * refused read is in no worktree. `unchecked` when the folder was not read because `access` may not touch it: in no
+ * worktree as far as this read knows, not one found to be in none.
  */
-export function worktreeOf(folder: string): Worktree | null {
+export function worktreeOf(folder: string, access: Access): { tree: Worktree | null; reached: boolean; unchecked?: true } {
   const known = byConvention(folder)
-  if (known) return known
-  let found = gitCache.get(folder)
-  if (found === undefined) gitCache.set(folder, (found = byGit(folder)))
-  return found
-}
-
-function byGit(folder: string): Worktree | null {
-  for (let dir = folder; ; dir = dirname(dir)) {
-    const git = join(dir, '.git')
-    try {
-      if (statSync(git).isDirectory()) return null
-      // A submodule's .git is a pointer too, into the parent's .git/modules.
-      return /^gitdir: .*\/worktrees\/[^/]+\s*$/.test(readFileSync(git, 'utf8')) ? { name: basename(dir), path: dir } : null
-    } catch (err) {
-      // An unreadable .git cannot be told apart; a parent's answer would not be this folder's.
-      if (!isMissing(err)) return null
-    }
-    if (dirname(dir) === dir) return null
-  }
+  if (known) return { tree: known, reached: false }
+  if (!mayTouch(access, folder)) return { tree: null, reached: false, unchecked: true }
+  const read = gitPointerOf(folder)
+  if (read.refused) return { tree: null, reached: false }
+  const { pointer } = read
+  return { tree: pointer?.linked ? { name: basename(pointer.root), path: pointer.root } : null, reached: true }
 }
 
 /**
  * Where a board row or thread's session works: its folder shown from ~ (null when its record names none) and the git
- * worktree that folder is in, its path shown from ~ too; no worktree key outside one.
+ * worktree that folder is in (worktreeOf, for `access`), its path shown from ~ too; no worktree key outside one.
+ * `worktreeUnchecked` when the folder could not be read to tell (worktreeOf's `unchecked`): marking its card done asks
+ * main with Chad's own access.
  */
-export function folderFields(folder: string | null, home: string): { folder: string | null; worktree?: Worktree } {
+export function folderFields(
+  folder: string | null,
+  home: string,
+  access: Access,
+): { folder: string | null; worktree?: Worktree; worktreeUnchecked?: true } {
   if (!folder) return { folder: null }
-  const tree = worktreeOf(folder)
-  return { folder: homeRelative(folder, home), ...(tree ? { worktree: { ...tree, path: homeRelative(tree.path, home) } } : {}) }
+  const { tree, unchecked } = worktreeOf(folder, access)
+  return {
+    folder: homeRelative(folder, home),
+    ...(tree ? { worktree: { ...tree, path: homeRelative(tree.path, home) } } : {}),
+    ...(unchecked ? { worktreeUnchecked: true as const } : {}),
+  }
 }

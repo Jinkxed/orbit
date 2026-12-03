@@ -30,7 +30,7 @@ async function setup(content = 'hello') {
   const run = createStepAndRun(db, { goalId: goal.id, instruction: 'go', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root } as Parameters<typeof createStepAndRun>[1])
   const file = join(root, 'doc.md')
   writeFileSync(file, content)
-  const [v] = await recordVersions(db, goal.id, run.id, [file])
+  const [v] = await recordVersions(db, goal.id, run.id, [file], 'background')
   return { db, goal, run, file, version: v! }
 }
 

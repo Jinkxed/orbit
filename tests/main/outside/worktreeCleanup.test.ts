@@ -1,17 +1,22 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+// @vitest-environment node
+import { type ChildProcess, spawn } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanUpWorktree } from '../../../src/main/outside/worktreeCleanup'
+import { commitIn, git } from '../git/repo'
 
-/** git in `cwd`, with an identity and no signing so commits work on any machine. */
-const git = (cwd: string, ...args: string[]): string =>
-  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim()
+/**
+ * Copies a fixture made in `from` to `to`, then points the paths git wrote into it there: the worktree's link to the
+ * repository and back, and origin's URL.
+ */
+function copyFixture(from: string, to: string): void {
+  cpSync(from, to, { recursive: true })
+  for (const file of [join(to, 'wt', '.git'), join(to, 'repo', '.git', 'worktrees', 'wt', 'gitdir'), join(to, 'repo', '.git', 'config')]) {
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(from, to))
+  }
+}
 
 /**
  * Cleans up the worktree at `path`, named by its folder as worktreeOf names one. Nothing runs in it unless `real`:
@@ -21,54 +26,77 @@ const git = (cwd: string, ...args: string[]): string =>
 const clean = (path: string, force: boolean, real = false) =>
   cleanUpWorktree({ name: basename(path), path }, force, real ? undefined : async () => 0)
 
-// Real git per call: a case runs up to ~28 launches in sequence. Their own work is ~16ms each, but on a loaded machine
-// each launch waits 0.1 to 0.7s to start (measured 2026-12-02 at load ~200 on 14 cores: one case went from 3.9s to 13s
-// with load), so 30s timed out under load with nothing hung.
+// Real git per call: a case still runs up to ~20 launches in sequence (its own story, then the cleanup's). Their own
+// work is ~16ms each, but on a loaded machine each launch waits 0.1 to 0.7s to start (measured 2026-12-02 at load ~200
+// on 14 cores), so the cases' own time stays generous.
 describe('cleanUpWorktree', { timeout: 60_000 }, () => {
+  /** The starting repositories, made once for the file (see beforeAll). */
+  let fixtures: string
   let root: string
   let repo: string
   let wt: string
   let remote: string
   const children: ChildProcess[] = []
 
-  const branches = () => git(repo, 'branch', '--format=%(refname:short)').split('\n')
-  const remoteBranches = () =>
-    git(repo, 'ls-remote', '--heads', 'origin')
-      .split('\n')
-      .map((line) => line.split('refs/heads/')[1])
-  const commitIn = (cwd: string, file: string) => {
-    writeFileSync(join(cwd, file), file)
-    git(cwd, 'add', file)
-    git(cwd, 'commit', '-q', '-m', file)
+  const branches = async () => (await git(repo, 'branch', '--format=%(refname:short)')).split('\n')
+  const remoteBranches = async () =>
+    (await git(repo, 'ls-remote', '--heads', 'origin')).split('\n').map((line) => line.split('refs/heads/')[1])
+  /** Starts the case from the fixture with a remote instead: a bare remote holding main, origin/HEAD set as a clone has. */
+  const startWithRemote = () => {
+    rmSync(root, { recursive: true, force: true })
+    copyFixture(join(fixtures, 'remote'), root)
   }
-  /** A bare remote holding main, with origin/HEAD pointing at it as a clone has. */
-  const addRemote = () => {
-    git(root, 'init', '-q', '--bare', '-b', 'main', remote)
-    git(repo, 'remote', 'add', 'origin', remote)
-    git(repo, 'push', '-q', '-u', 'origin', 'main')
-    git(repo, 'remote', 'set-head', 'origin', 'main')
-  }
+
+  // Every case starts from repositories git made once here and the case copies, rather than from its own git runs: on a
+  // loaded machine one launch can wait seconds to start, and making them per case took up to 9 launches before each.
+  // `plain`: repo (main, one commit) with the worktree wt on feat. `remote`: that, plus remote.git holding main.
+  beforeAll(async () => {
+    fixtures = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-cleanup-fixtures-')))
+    const plain = join(fixtures, 'plain')
+    const plainRepo = join(plain, 'repo')
+    mkdirSync(plainRepo, { recursive: true })
+    await git(plainRepo, 'init', '-q', '-b', 'main')
+    await commitIn(plainRepo, 'README')
+    await git(plainRepo, 'worktree', 'add', '-q', '-b', 'feat', join(plain, 'wt'))
+
+    const withRemote = join(fixtures, 'remote')
+    copyFixture(plain, withRemote)
+    const remoteRepo = join(withRemote, 'repo')
+    await git(withRemote, 'init', '-q', '--bare', '-b', 'main', join(withRemote, 'remote.git'))
+    await git(remoteRepo, 'remote', 'add', 'origin', join(withRemote, 'remote.git'))
+    await git(remoteRepo, 'push', '-q', '-u', 'origin', 'main')
+    await git(remoteRepo, 'remote', 'set-head', 'origin', 'main')
+  })
+  afterAll(() => rmSync(fixtures, { recursive: true, force: true }))
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-cleanup-')))
     repo = join(root, 'repo')
     wt = join(root, 'wt')
     remote = join(root, 'remote.git')
-    mkdirSync(repo)
-    git(repo, 'init', '-q', '-b', 'main')
-    commitIn(repo, 'README')
-    git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    copyFixture(join(fixtures, 'plain'), root)
   })
   afterEach(() => {
     for (const child of children.splice(0)) child.kill()
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('starts each case from a copy git reads as its own repository and worktree', async () => {
+    expect(await git(wt, 'rev-parse', '--show-toplevel')).toBe(wt)
+    expect(await git(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(join(repo, '.git'))
+    expect(await git(repo, 'worktree', 'list', '--porcelain')).toContain(`worktree ${wt}\n`)
+    expect(await git(wt, 'status', '--porcelain')).toBe('')
+    startWithRemote()
+    expect(await git(repo, 'remote', 'get-url', 'origin')).toBe(remote)
+    expect(await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe('refs/remotes/origin/main')
+    expect(await remoteBranches()).toEqual(['main'])
+  })
+
   it('removes a clean worktree whose branch tip is on main, with its branch', async () => {
     expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
-    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(wt)
+    expect(await branches()).toEqual(['main'])
+    expect(await git(repo, 'worktree', 'list', '--porcelain')).not.toContain(wt)
   })
 
   it('keeps a worktree with uncommitted files untouched, and removes it when forced', async () => {
@@ -78,69 +106,69 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
       status: 'kept', name: 'wt', branch: 'feat', uncommitted: 2, unsaved: 0, running: 0,
     })
     expect(existsSync(join(wt, 'draft.txt'))).toBe(true)
-    expect(branches()).toEqual(['feat', 'main'])
+    expect(await branches()).toEqual(['feat', 'main'])
 
     expect(await clean(wt, true)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
+    expect(await branches()).toEqual(['main'])
   })
 
   it('keeps a worktree whose branch has a commit held nowhere else, and removes it and the branch when forced', async () => {
-    commitIn(wt, 'work.txt')
+    await commitIn(wt, 'work.txt')
     expect(await clean(wt, false)).toEqual({
       status: 'kept', name: 'wt', branch: 'feat', uncommitted: 0, unsaved: 1, running: 0,
     })
     expect(existsSync(wt)).toBe(true)
-    expect(branches()).toEqual(['feat', 'main'])
+    expect(await branches()).toEqual(['feat', 'main'])
 
     expect(await clean(wt, true)).toMatchObject({ status: 'removed' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
+    expect(await branches()).toEqual(['main'])
   })
 
   it('counts a detached worktree commit as unsaved, and names no branch', async () => {
-    git(wt, 'checkout', '-q', '--detach')
-    commitIn(wt, 'loose.txt')
+    await git(wt, 'checkout', '-q', '--detach')
+    await commitIn(wt, 'loose.txt')
     expect(await clean(wt, false)).toEqual({
       status: 'kept', name: 'wt', branch: null, uncommitted: 0, unsaved: 1, running: 0,
     })
     expect(await clean(wt, true)).toEqual({ status: 'removed', name: 'wt', branch: null })
-    expect(branches()).toEqual(['feat', 'main']) // a detached worktree takes no branch with it
+    expect(await branches()).toEqual(['feat', 'main']) // a detached worktree takes no branch with it
   })
 
   /** feat pushed with one commit and merged into the remote's main; its remote branch is still there. */
-  const mergeFeatOnRemote = () => {
-    commitIn(wt, 'merged.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'feat')
-    git(repo, 'merge', '-q', '--no-ff', 'feat', '-m', 'Merge feat')
-    git(repo, 'push', '-q', 'origin', 'main')
+  const mergeFeatOnRemote = async () => {
+    await commitIn(wt, 'merged.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    await git(repo, 'merge', '-q', '--no-ff', 'feat', '-m', 'Merge feat')
+    await git(repo, 'push', '-q', 'origin', 'main')
   }
 
   /** feat pushed, squash-merged into the remote's main as one commit, its remote branch deleted, as a host does. */
-  const squashMergeFeat = () => {
-    commitIn(wt, 'one.txt')
-    commitIn(wt, 'two.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'feat')
-    git(repo, 'merge', '-q', '--squash', 'feat')
-    git(repo, 'commit', '-q', '-m', 'feat (#1)')
-    git(repo, 'push', '-q', 'origin', 'main')
-    git(remote, 'branch', '-D', 'feat')
-    git(repo, 'fetch', '-q', '--prune')
+  const squashMergeFeat = async () => {
+    await commitIn(wt, 'one.txt')
+    await commitIn(wt, 'two.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    await git(repo, 'merge', '-q', '--squash', 'feat')
+    await git(repo, 'commit', '-q', '-m', 'feat (#1)')
+    await git(repo, 'push', '-q', 'origin', 'main')
+    await git(remote, 'branch', '-D', 'feat')
+    await git(repo, 'fetch', '-q', '--prune')
   }
 
   it('treats a branch whose upstream is gone as merged when its change is squashed into the remote default branch', async () => {
-    addRemote()
-    squashMergeFeat()
+    startWithRemote()
+    await squashMergeFeat()
 
     expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
+    expect(await branches()).toEqual(['main'])
   })
 
   it('asks before losing work added after the squash merge, though the upstream is gone', async () => {
-    addRemote()
-    squashMergeFeat()
-    commitIn(wt, 'after.txt')
+    startWithRemote()
+    await squashMergeFeat()
+    await commitIn(wt, 'after.txt')
 
     // All three branch commits count: the squash on main is a different commit, so none of them is held anywhere else.
     expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 0, unsaved: 3, running: 0 })
@@ -148,100 +176,100 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
   })
 
   it('asks, rather than failing, for a gone-upstream branch that shares no history with the remote default branch', async () => {
-    addRemote()
-    git(wt, 'checkout', '-q', '--orphan', 'orphan')
-    commitIn(wt, 'orphan.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'orphan')
-    git(remote, 'branch', '-D', 'orphan')
-    git(repo, 'fetch', '-q', '--prune')
+    startWithRemote()
+    await git(wt, 'checkout', '-q', '--orphan', 'orphan')
+    await commitIn(wt, 'orphan.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'orphan')
+    await git(remote, 'branch', '-D', 'orphan')
+    await git(repo, 'fetch', '-q', '--prune')
 
     expect(await clean(wt, false)).toMatchObject({ status: 'kept', branch: 'orphan', unsaved: 1 })
     expect(existsSync(wt)).toBe(true)
   })
 
   it('asks, rather than failing, when origin/HEAD names a default branch the remote renamed and a fetch pruned', async () => {
-    addRemote()
-    commitIn(wt, 'renamed.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'feat')
-    git(remote, 'branch', '-D', 'feat')
-    git(remote, 'branch', '-m', 'main', 'trunk')
-    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
-    git(repo, 'fetch', '-q', '--prune')
+    startWithRemote()
+    await commitIn(wt, 'renamed.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    await git(remote, 'branch', '-D', 'feat')
+    await git(remote, 'branch', '-m', 'main', 'trunk')
+    await git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
+    await git(repo, 'fetch', '-q', '--prune')
     // origin/HEAD still names origin/main, which the prune removed.
-    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
-    expect(() => git(repo, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main')).toThrow()
+    await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    await expect(git(repo, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main')).rejects.toThrow()
 
     expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 0, unsaved: 1, running: 0 })
     expect(existsSync(wt)).toBe(true)
   })
 
   it('asks before losing the commits of a branch whose upstream is gone without being merged', async () => {
-    addRemote()
-    commitIn(wt, 'abandoned.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'feat')
-    git(remote, 'branch', '-D', 'feat')
-    git(repo, 'fetch', '-q', '--prune')
+    startWithRemote()
+    await commitIn(wt, 'abandoned.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    await git(remote, 'branch', '-D', 'feat')
+    await git(repo, 'fetch', '-q', '--prune')
 
     expect(await clean(wt, false)).toMatchObject({ status: 'kept', unsaved: 1 })
-    expect(branches()).toEqual(['feat', 'main'])
+    expect(await branches()).toEqual(['feat', 'main'])
   })
 
   it('keeps the remote branch when someone pushed to it since the last fetch', async () => {
-    addRemote()
-    mergeFeatOnRemote()
+    startWithRemote()
+    await mergeFeatOnRemote()
     // Another clone adds a commit to feat on the remote; this clone never fetches it.
     const other = join(root, 'other')
-    git(root, 'clone', '-q', '-b', 'feat', remote, other)
-    commitIn(other, 'theirs.txt')
-    git(other, 'push', '-q', 'origin', 'feat')
+    await git(root, 'clone', '-q', '-b', 'feat', remote, other)
+    await commitIn(other, 'theirs.txt')
+    await git(other, 'push', '-q', 'origin', 'feat')
 
     await expect(clean(wt, false)).rejects.toThrow(/deleting the branch on origin failed/)
-    expect(remoteBranches()).toEqual(['feat', 'main'])
-    expect(git(remote, 'log', '-1', '--format=%s', 'feat')).toBe('theirs.txt')
+    expect(await remoteBranches()).toEqual(['feat', 'main'])
+    expect(await git(remote, 'log', '-1', '--format=%s', 'feat')).toBe('theirs.txt')
   })
 
   it('deletes the remote branch once it is merged into the remote default branch', async () => {
-    addRemote()
-    mergeFeatOnRemote()
-    expect(remoteBranches()).toEqual(['feat', 'main'])
+    startWithRemote()
+    await mergeFeatOnRemote()
+    expect(await remoteBranches()).toEqual(['feat', 'main'])
 
     expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
-    expect(remoteBranches()).toEqual(['main'])
+    expect(await branches()).toEqual(['main'])
+    expect(await remoteBranches()).toEqual(['main'])
   })
 
   it('removes the local worktree of a pushed, unmerged branch but keeps the remote branch (it may have an open PR)', async () => {
-    addRemote()
-    commitIn(wt, 'open-pr.txt')
-    git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    startWithRemote()
+    await commitIn(wt, 'open-pr.txt')
+    await git(wt, 'push', '-q', '-u', 'origin', 'feat')
 
     expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
-    expect(remoteBranches()).toEqual(['feat', 'main'])
+    expect(await branches()).toEqual(['main'])
+    expect(await remoteBranches()).toEqual(['feat', 'main'])
   })
 
   it('never deletes the remote branch a worktree was cut from, though it tracks it', async () => {
-    addRemote()
+    startWithRemote()
     const cut = join(root, 'cut')
-    git(repo, 'worktree', 'add', '-q', '--track', '-b', 'cut', cut, 'origin/main')
-    expect(git(repo, 'rev-parse', '--abbrev-ref', 'cut@{upstream}')).toBe('origin/main')
+    await git(repo, 'worktree', 'add', '-q', '--track', '-b', 'cut', cut, 'origin/main')
+    expect(await git(repo, 'rev-parse', '--abbrev-ref', 'cut@{upstream}')).toBe('origin/main')
 
     expect(await clean(cut, false)).toEqual({ status: 'removed', name: 'cut', branch: 'cut' })
-    expect(remoteBranches()).toEqual(['main'])
+    expect(await remoteBranches()).toEqual(['main'])
   })
 
   it('throws, saying what was removed, when deleting a merged remote branch fails', async () => {
-    addRemote()
-    mergeFeatOnRemote()
-    git(repo, 'remote', 'set-url', 'origin', join(root, 'unreachable.git'))
+    startWithRemote()
+    await mergeFeatOnRemote()
+    await git(repo, 'remote', 'set-url', 'origin', join(root, 'unreachable.git'))
 
     await expect(clean(wt, false)).rejects.toThrow(
       /Removed the worktree wt and its branch feat, but deleting the branch on origin failed: .*unreachable/,
     )
     expect(existsSync(wt)).toBe(false)
-    expect(branches()).toEqual(['main'])
+    expect(await branches()).toEqual(['main'])
   })
 
   it('keeps a worktree a process is running in, and removes it when forced', async () => {
@@ -272,7 +300,7 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     await expect(clean(plain, true)).rejects.toThrow()
     expect(existsSync(join(repo, 'README'))).toBe(true)
     expect(existsSync(wt)).toBe(true)
-    expect(branches()).toEqual(['feat', 'main'])
+    expect(await branches()).toEqual(['feat', 'main'])
   })
 
   it('reports none for a worktree that is already gone', async () => {

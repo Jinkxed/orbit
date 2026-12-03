@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { filesChangedInRun } from '../../../src/main/context/scan'
 import type { NormalizedEvent } from '../../../src/shared/types'
 
@@ -27,7 +28,7 @@ describe('filesChangedInRun', () => {
     touch(join(home, 'sub', 'deep.md'), new Date('2026-11-25T12:30:00Z'))
     touch(join(home, '.git', 'HEAD'), new Date('2026-11-25T12:30:00Z'))
     touch(join(home, 'node_modules', 'p', 'i.js'), new Date('2026-11-25T12:30:00Z'))
-    const { paths: files } = await filesChangedInRun({ sinceMs: Date.parse(start.toISOString()), folder: home }, [], home)
+    const { paths: files } = await filesChangedInRun({ sinceMs: Date.parse(start.toISOString()), folder: home }, [], home, 'background')
     expect(files).toEqual([join(home, 'new.md'), join(home, 'sub', 'deep.md')])
   })
 
@@ -43,7 +44,7 @@ describe('filesChangedInRun', () => {
       { type: 'tool.started', name: 'Read', summary: join(project, 'read-only.ts') },
       { type: 'message', role: 'assistant', text: 'hi', final: true },
     ]
-    const { paths: files } = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: project }, events, home)
+    const { paths: files } = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: project }, events, home, 'background')
     expect(files).toEqual([join(project, 'rel.txt'), join(project, 'src', 'a.ts')])
   })
 
@@ -55,7 +56,7 @@ describe('filesChangedInRun', () => {
     const events: NormalizedEvent[] = [
       { type: 'tool.started', name: 'Write', summary: 'x', paths: [join(project, 'dist', 'report.md'), join(project, 'build', 'out.txt')] },
     ]
-    const { paths } = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: project }, events, home)
+    const { paths } = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: project }, events, home, 'background')
     expect(paths).toEqual([join(project, 'build', 'out.txt'), join(project, 'dist', 'report.md')])
   })
 
@@ -64,7 +65,7 @@ describe('filesChangedInRun', () => {
     const at = new Date('2026-11-25T12:30:00Z')
     for (const d of ['dist', 'build', '.venv', 'venv', '__pycache__', '.next', '.cache', 'target', 'coverage', '.turbo']) touch(join(home, d, 'f.txt'), at)
     touch(join(home, 'keep.md'), at)
-    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, [], home)
+    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, [], home, 'background')
     expect(r).toEqual({ paths: [join(home, 'keep.md')], truncated: false })
   })
 
@@ -72,7 +73,7 @@ describe('filesChangedInRun', () => {
     const home = join(root, 'home')
     const at = new Date('2026-11-25T12:30:00Z')
     for (let i = 0; i < 5005; i++) touch(join(home, `f${i}.txt`), at)
-    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, [], home)
+    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, [], home, 'background')
     expect(r.truncated).toBe(true)
     expect(r.paths.length).toBeLessThanOrEqual(5000)
     // Writes and walks 5005 files: past vitest's 5s default when the machine is busy (seen under parallel suites).
@@ -82,7 +83,7 @@ describe('filesChangedInRun', () => {
     const home = join(root, 'node_modules', '.git', 'home')
     touch(join(home, 'a.md'), new Date('2026-11-25T12:30:00Z'))
     const events: NormalizedEvent[] = [{ type: 'tool.started', name: 'Write', summary: '', paths: [join(home, 'b.md')] }]
-    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, events, home)
+    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: home }, events, home, 'background')
     expect(r.paths).toEqual([join(home, 'a.md'), join(home, 'b.md')])
   })
 
@@ -96,7 +97,36 @@ describe('filesChangedInRun', () => {
     const events: NormalizedEvent[] = [
       { type: 'tool.started', name: 'Write', summary: '', paths: [join(link, 'a.txt'), 'b.txt', join(link, 'node_modules', 'x.js')] },
     ]
-    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: link }, events, home)
+    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: link }, events, home, 'background')
     expect(r.paths).toEqual([join(real, 'a.txt'), join(real, 'b.txt')])
+  })
+})
+
+describe('filesChangedInRun and folders background work may not touch', () => {
+  it('for background work, walks, resolves and lists nothing in one: not the home, not the run folder, not a tool path', async () => {
+    const guarded = join(root, 'guarded')
+    const home = join(guarded, 'home')
+    const open = join(root, 'open')
+    const at = new Date('2026-11-25T12:30:00Z')
+    touch(join(home, 'new.md'), at)
+    // The run folder is a link there to a folder outside: never resolved, so a path relative to it stays there.
+    touch(join(root, 'run-target', 'rel.txt'), at)
+    symlinkSync(join(root, 'run-target'), join(guarded, 'run'))
+    touch(join(guarded, 'elsewhere', 'abs.txt'), at)
+    touch(join(open, 'kept.txt'), at)
+    const asked: string[] = []
+    setBackgroundAccess((path) => {
+      asked.push(path)
+      return !path.startsWith(guarded)
+    })
+    const events: NormalizedEvent[] = [
+      { type: 'tool.started', name: 'Write', summary: 'x', paths: ['rel.txt', join(guarded, 'elsewhere', 'abs.txt'), join(open, 'kept.txt')] },
+    ]
+    const r = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: join(guarded, 'run') }, events, home, 'background')
+    expect(r.paths).toEqual([join(open, 'kept.txt')])
+    expect(asked).toEqual([home, join(guarded, 'run'), join(guarded, 'run', 'rel.txt'), join(guarded, 'elsewhere', 'abs.txt'), join(open, 'kept.txt')])
+    // For user work all of it is read.
+    const user = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: join(guarded, 'run') }, events, home, 'user')
+    expect(user.paths).toEqual([join(guarded, 'elsewhere', 'abs.txt'), join(home, 'new.md'), join(open, 'kept.txt'), join(root, 'run-target', 'rel.txt')])
   })
 })

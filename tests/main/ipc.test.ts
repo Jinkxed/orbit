@@ -575,13 +575,16 @@ describe('board channels', () => {
   const B = 'codex:019a0000-0000-7000-8000-0000000000b2'
   const R = 'run:00000000-0000-4000-8000-0000000000c3'
 
-  async function withBoard(fn: (call: (channel: string, ...args: unknown[]) => Promise<unknown>, sent: unknown[]) => Promise<void>) {
+  async function withBoard(
+    fn: (call: (channel: string, ...args: unknown[]) => Promise<unknown>, sent: unknown[]) => Promise<void>,
+    opts: Partial<IpcOptions> = {},
+  ) {
     const { BrowserWindow } = await import('electron')
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
       const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-      registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS })
+      registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, ...opts })
       await fn((channel, ...args) => Promise.resolve(handlers.get(channel)!({}, ...args)), sent)
     } finally {
       vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
@@ -759,6 +762,87 @@ describe('board channels', () => {
       // Done again: the worktree is already gone.
       expect(await call('orbit:board:cleanUpWorktree', 'outside', inWorktree, false)).toEqual({ status: 'none' })
     })
+  }, 30_000)
+
+  it('marking a card done reads its folder where background work may not, and records the grant it got', async () => {
+    const { mkdirSync } = await import('node:fs')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
+    const { git, tempRepo } = await import('./git/repo')
+    const { root: repoRoot, repo } = await tempRepo('orbit-ipc-done-')
+    const wt = join(repoRoot, 'wt')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    const folder = join(wt, 'src')
+    mkdirSync(folder)
+    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000e1', folder, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const granted: string[] = []
+    // Background work may touch nothing here: the folder stands for a guarded one Orbit holds no grant for yet.
+    setBackgroundAccess(() => false)
+    try {
+      await withBoard(
+        async (call) => {
+          expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+          expect(existsSync(wt)).toBe(false)
+          expect(granted).toEqual([folder])
+        },
+        { grantFolder: (path) => granted.push(path) },
+      )
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it("reads a row's worktree for Chad where background work may not, as a row shows it, and records the grant it got", async () => {
+    const { mkdirSync } = await import('node:fs')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
+    const { git, tempRepo } = await import('./git/repo')
+    const { root: repoRoot, repo } = await tempRepo('orbit-ipc-worktree-of-')
+    const wt = join(repoRoot, 'wt')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    const folder = join(wt, 'src')
+    mkdirSync(folder)
+    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000e3', folder, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const plain = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000e4', folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const granted: string[] = []
+    setBackgroundAccess(() => false)
+    try {
+      await withBoard(
+        async (call) => {
+          expect(await call('orbit:board:worktreeOf', 'outside', id)).toEqual({ name: 'wt', path: wt })
+          expect(await call('orbit:board:worktreeOf', 'outside', plain)).toBeNull()
+          expect(granted).toEqual([folder, repo])
+          await expect(call('orbit:board:worktreeOf', 'goal', id)).rejects.toThrow('Invalid row kind')
+          await expect(call('orbit:board:worktreeOf', 'outside', 'no-such-session')).rejects.toThrow('Unknown session')
+        },
+        { grantFolder: (path) => granted.push(path) },
+      )
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('marking done a worktree named by its layout (.claude/worktrees) records the grant its cleanup got', async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
+    const { git, tempRepo } = await import('./git/repo')
+    const { root: repoRoot, repo } = await tempRepo('orbit-ipc-done-layout-')
+    const wt = join(repo, '.claude/worktrees/feat')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000e2', folder: wt, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const granted: string[] = []
+    setBackgroundAccess(() => false)
+    try {
+      await withBoard(
+        async (call) => {
+          expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'removed', name: 'feat', branch: 'feat' })
+          expect(granted).toEqual([wt])
+        },
+        { grantFolder: (path) => granted.push(path) },
+      )
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true })
+    }
   }, 30_000)
 })
 

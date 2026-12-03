@@ -41,7 +41,7 @@ const answer = (runId: string, text: string) => appendEvent(db, runId, { type: '
 async function writeFile(goal: string, runId: string, name: string, body: string): Promise<string> {
   const path = join(root, name)
   writeFileSync(path, body)
-  await recordVersions(db, goal, runId, [path])
+  await recordVersions(db, goal, runId, [path], 'background')
   return path
 }
 
@@ -179,7 +179,7 @@ describe('review packet', () => {
   it('of a file carries path and hash', async () => {
     const run = newRun(goalId, 'Write tiers.md')
     await writeFile(goalId, run.id, 'tiers.md', 'tiers v1')
-    const version = (await currentVersions(db, goalId))[0]!
+    const version = (await currentVersions(db, goalId, 'user'))[0]!
     const packet = await buildReviewPacket(db, goalId, { kind: 'file', versionId: version.id })
     expect(packet.file).toEqual({ versionId: version.id, path: version.path, sha256: version.sha256 })
     expect(packet.file!.path.endsWith('tiers.md')).toBe(true)
@@ -198,7 +198,7 @@ describe('review packet', () => {
       await writeFile(goalId, run.id, 'prices.md', 'Basic 10')
       vi.setSystemTime(4_000)
       appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Later chatter', final: true })
-      const version = (await currentVersions(db, goalId))[0]!
+      const version = (await currentVersions(db, goalId, 'user'))[0]!
       expect((await buildReviewPacket(db, goalId, { kind: 'file', versionId: version.id })).requirement).toBe('Now write prices.md')
     } finally {
       vi.useRealTimers()
@@ -211,7 +211,7 @@ describe('review packet', () => {
       handoff: { instruction: 'Write tiers.md', context: '<orbit_context>HANDOFF-CONTEXT</orbit_context>', items: 1 },
     })
     await writeFile(goalId, run.id, 'tiers.md', 'tiers')
-    const version = (await currentVersions(db, goalId))[0]!
+    const version = (await currentVersions(db, goalId, 'user'))[0]!
     const packet = await buildReviewPacket(db, goalId, { kind: 'file', versionId: version.id })
     expect(packet.requirement).toBe('Write tiers.md')
     expect(JSON.stringify(packet)).not.toContain('HANDOFF-CONTEXT')
@@ -220,7 +220,7 @@ describe('review packet', () => {
   it('of a file falls back to the instruction when no user message precedes the version', async () => {
     const run = createStepAndRun(db, { goalId, instruction: 'Write tiers.md', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     await writeFile(goalId, run.id, 'tiers.md', 'tiers')
-    const version = (await currentVersions(db, goalId))[0]!
+    const version = (await currentVersions(db, goalId, 'user'))[0]!
     expect((await buildReviewPacket(db, goalId, { kind: 'file', versionId: version.id })).requirement).toBe('Write tiers.md')
   })
 
@@ -228,7 +228,7 @@ describe('review packet', () => {
     const other = createGoal(db, { title: 'Other goal', icon: 'rocket', color: 'blue' }).id
     const otherRun = newRun(other, 'Other')
     await writeFile(other, otherRun.id, 'o.md', 'o')
-    const v = (await currentVersions(db, other))[0]!
+    const v = (await currentVersions(db, other, 'user'))[0]!
     await expect(buildReviewPacket(db, goalId, { kind: 'file', versionId: v.id })).rejects.toThrow()
   })
 })

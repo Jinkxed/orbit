@@ -168,6 +168,44 @@ describe('Done cleans up the worktree a session ran in', () => {
     await waitFor(() => expect(cleanUp).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 'u' }, false))
   })
 
+  it('a card whose folder the lists could not read asks main for its worktree with Chad\'s access, then cleans up', async () => {
+    const { bridge, cleanUp, check } = await setup({
+      row: { worktree: undefined, worktreeUnchecked: true, folder: `${tree.path}/src` },
+      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } },
+    })
+    const read = vi.spyOn(bridge.board, 'worktreeOf')
+    fireEvent.click(check())
+    await doneCard()
+    await waitFor(() => expect(cleanUp).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' }, false))
+    expect(read).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' })
+  })
+
+  it('one read in no worktree cleans up nothing', async () => {
+    const { cleanUp, check } = await setup({ row: { worktree: undefined, worktreeUnchecked: true } })
+    fireEvent.click(check())
+    await doneCard()
+    expect(cleanUp).not.toHaveBeenCalled()
+  })
+
+  it('once read, it leaves the worktree alone while another open card, also unread, works inside it', async () => {
+    const unread = { worktree: undefined, worktreeUnchecked: true as const }
+    const { cleanUp, check } = await setup({
+      seed: {
+        outside: [
+          { ...treeRow, ...unread, folder: tree.path },
+          outsideRow({ id: 'u', firstMessage: 'Other ask', folder: `${tree.path}/docs`, ...unread }),
+        ],
+        worktreeOf: { t: tree, u: tree },
+        worktreeCleanup: { u: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } },
+      },
+    })
+    fireEvent.click(check())
+    await doneCard()
+    expect(cleanUp).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Other ask done' }))
+    await waitFor(() => expect(cleanUp).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 'u' }, false))
+  })
+
   it('a pinned card kept past its age still holds the worktree; unpinned, it has aged off and does not', async () => {
     const old = new Date(Date.now() - 40 * 24 * 3_600_000).toISOString()
     const stale = outsideRow({ id: 'u', firstMessage: 'Old ask', folder: tree.path, worktree: tree, lastActivityAt: old, recordActivityAt: old })

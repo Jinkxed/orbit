@@ -10,6 +10,9 @@ const GUARDED_UNDER_HOME: Readonly<Record<string, string>> = {
   '~/Downloads': 'Downloads',
 }
 
+/** The names Orbit shows for the guarded folders (`~/Documents`). */
+export const GUARDED_FOLDERS: readonly string[] = Object.keys(GUARDED_UNDER_HOME)
+
 /** The name Orbit shows for each guarded folder, by its path under home: what a path found in output is named. */
 const NAME_UNDER_HOME = new Map(Object.entries(GUARDED_UNDER_HOME).map(([name, under]) => [under, name]))
 
@@ -36,6 +39,51 @@ function guardedPaths(home: string): RegExp {
 /** The path a guarded folder's shown name (`~/Documents`) stands for under `home`. */
 export function guardedPath(name: string, home: string): string {
   return `${home}/${GUARDED_UNDER_HOME[name] ?? name}`
+}
+
+/**
+ * The guarded folder `path` is in, by the name Orbit shows for it (`~/Documents`): the folder itself or anything under
+ * it, under `home`. Null for any other path (`~/Documents-old`, home itself, /tmp). Compared as written out plainly
+ * (`.`, `..` and repeated slashes resolved, so `~/x/../Documents` is guarded) and without case, as macOS's default volume
+ * names files, so a path written in another case is still guarded. Links are not followed.
+ */
+export function guardedFolderOf(path: string, home: string): string | null {
+  const lower = plainPath(path).toLowerCase()
+  for (const [name, root] of guardedRoots(home)) {
+    if (lower === root || lower.startsWith(`${root}/`)) return name
+  }
+  return null
+}
+
+/** The guarded folder root `path` is in (`<home>/Documents`); null for a path in none (guardedFolderOf). */
+export function guardedRootOf(path: string, home: string): string | null {
+  const name = guardedFolderOf(path, home)
+  return name === null ? null : guardedPath(name, home)
+}
+
+/**
+ * An absolute path written out plainly: `.` segments and repeated slashes dropped, `..` taking off the segment before it
+ * (never past /). A relative path is left as it is. Text only, so the renderer can use it too: nothing is read.
+ */
+function plainPath(path: string): string {
+  if (!path.startsWith('/')) return path
+  const out: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '..') out.pop()
+    else if (part !== '' && part !== '.') out.push(part)
+  }
+  return `/${out.join('/')}`
+}
+
+/** Each guarded folder's shown name and lowercased path under `home`: built once per home. */
+const rootsByHome = new Map<string, [string, string][]>()
+function guardedRoots(home: string): [string, string][] {
+  let roots = rootsByHome.get(home)
+  if (!roots) {
+    roots = GUARDED_FOLDERS.map((name) => [name, plainPath(guardedPath(name, home)).toLowerCase()])
+    rootsByHome.set(home, roots)
+  }
+  return roots
 }
 
 /**

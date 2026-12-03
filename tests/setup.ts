@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
+import { setBackgroundAccess } from '../src/main/backgroundAccess'
 import { registerLevels } from '../src/renderer/theme/levels'
 
 // The theme levels, registered as main.tsx does at startup.
@@ -28,10 +29,12 @@ if (typeof globalThis.localStorage?.clear !== 'function') {
   Object.defineProperty(globalThis, 'localStorage', { value: memory, configurable: true })
 }
 
-// localStorage holds per-viewer board choices (the host filter); each test starts from none.
+// localStorage holds per-viewer board choices (the host filter); each test starts from none. A test that holds a
+// folder back from background work (setBackgroundAccess) lets every path through again for the next.
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  setBackgroundAccess(() => true, () => true)
 })
 
 // jsdom has no ResizeObserver; design-system menus and sliding highlights observe size.
