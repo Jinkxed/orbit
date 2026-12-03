@@ -17,7 +17,7 @@ export type GoalStatus = 'ready' | 'working' | 'needs_you' | 'ready_to_review' |
  */
 export type NeedsYouReason = 'approval' | 'question' | 'text'
 
-/** Every provider Orbit drives. Housekeeping and For You choose among a narrower set (their own types). */
+/** Every provider Orbit drives. Housekeeping and Tasks choose among a narrower set (their own types). */
 export const PROVIDERS = ['claude', 'codex', 'gemini'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
@@ -63,7 +63,7 @@ export type GoalPatch = Partial<Pick<Goal, 'title' | 'icon' | 'color'>>
 /** goalId names the goal a run change belongs to; without it, anything may have changed. */
 /**
  * 'outside': sessions started outside Orbit were listed or got a goal suggestion. 'todos': a follow-up or suggestion
- * changed. 'foryou': the For You session paused or resumed (foryou.status changed).
+ * changed. 'foryou': the Tasks session paused or resumed (foryou.status changed).
  */
 export type ChangeEvent =
   | { kind: 'goals'; goalId?: string }
@@ -88,11 +88,11 @@ export type ChangeEvent =
   /** The packaged app downloaded an update: `version` installs on the next restart; null when it was dropped (failed). */
   | { kind: 'update'; version: string | null }
 
-/** Who made a follow-up change: Chad, or the For You session. */
+/** Who made a follow-up change: Chad, or the Tasks session. */
 export type TodoActor = 'chad' | 'for_you'
 export type TodoEventKind = 'added' | 'edited' | 'closed' | 'reopened' | 'merged' | 'dismissed'
 
-/** A follow-up Chad will come back to: his own, or one For You took from a session's finished turn. */
+/** A follow-up Chad will come back to: his own, or one Tasks took from a session's finished turn. */
 export interface Todo {
   id: string
   text: string
@@ -107,7 +107,7 @@ export interface Todo {
   createdAt: string
   closedAt: string | null
   closedBy: TodoActor | null
-  /** The newest change to it, for the "by For You" mark and its undo. */
+  /** The newest change to it, for the "by Tasks" mark and its undo. */
   lastEvent: { id: string; by: TodoActor; kind: TodoEventKind } | null
 }
 
@@ -119,7 +119,7 @@ export interface NewTodo {
 
 export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn' | 'goalId'>>
 
-/** One change the For You session asks for; stored as a suggestion until Chad accepts it, or applied at once. */
+/** One change the Tasks session asks for; stored as a suggestion until Chad accepts it, or applied at once. */
 export type ForYouOp =
   | { op: 'add'; text: string; due: string | null; from: string | null; goal: string | null }
   | { op: 'close'; id: string; why: string }
@@ -480,15 +480,15 @@ export interface OrbitBridge {
     remove(id: string): Promise<string>
     /** Opens the session it came from in its app; rejects when it has none. Marks nothing seen. */
     openSource(id: string): Promise<void>
-    /** Applies a pending suggestion as For You's change, or marks it stale when its target is no longer open. */
+    /** Applies a pending suggestion as Tasks' change, or marks it stale when its target is no longer open. */
     acceptSuggestion(id: string): Promise<void>
     /** Drops a pending suggestion; no todo changes. */
     dismissSuggestion(id: string): Promise<void>
   }
   foryou: {
     /**
-     * Sends Chad's words and the open list to the For You session at once; every op in its reply counts as his
-     * request. Resolves to its one-line reply; rejects when For You is off or the exchange fails.
+     * Sends Chad's words and the open list to the Tasks session at once; every op in its reply counts as his
+     * request. Resolves to its one-line reply; rejects when Tasks is off or the exchange fails.
      */
     tell(text: string): Promise<{ reply: string | null }>
     /** Why batching is paused (three failures in a row), or null while it runs. */

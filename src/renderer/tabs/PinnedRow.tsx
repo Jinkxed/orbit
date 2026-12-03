@@ -1,4 +1,4 @@
-import { Text, VisuallyHidden } from '@orbit/design-system'
+import { Text, TooltipButton, VisuallyHidden } from '@orbit/design-system'
 import { Layers } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent, MouseEvent, ReactNode } from 'react'
@@ -7,7 +7,7 @@ import { TicketMark } from '../board/TicketChip'
 import { placementLook } from '../goal/look'
 import { FamilyTabs } from '../thread/FamilyTabs'
 import type { FamilyTabsProps } from '../thread/FamilyTabs'
-import { GoalContent } from './GoalTabs'
+import { GoalContent, goalTip } from './GoalTabs'
 import { moveTo } from './moveTo'
 import type { PinnedTab } from './pinnedTabs'
 import styles from './PinnedRow.module.css'
@@ -105,20 +105,20 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
               const key = p.card.key
               const active = key === selected
               return (
-                <button
+                <TooltipButton
                   key={key}
-                  type="button"
                   role="tab"
                   data-pin={key}
                   aria-selected={active}
                   tabIndex={key === focusKey ? 0 : -1}
                   draggable
                   className={styles.tab}
-                  title={p.title}
+                  // A goal's says its status too: the dot inside the tab shows it only in color.
+                  tooltip={p.card.kind === 'goal' ? goalTip(p.card.goal) : p.title}
                   onClick={() => onOpen(key)}
                 >
                   <PinnedFace tab={p} active={active} />
-                </button>
+                </TooltipButton>
               )
             })}
           </div>

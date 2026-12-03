@@ -7,6 +7,8 @@ import { GoalTabs } from '../../src/renderer/tabs/GoalTabs'
 import { BOARD, FOR_YOU, goalView } from '../../src/renderer/views'
 import type { View } from '../../src/renderer/views'
 import { goal } from './helpers'
+import { openSettingsSection } from './settingsPage'
+import { pollUntil, tooltipOf } from './tooltip'
 
 const three = [
   goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }),
@@ -160,6 +162,28 @@ describe('GoalTabs', () => {
     await waitFor(() => expect(stripTitle()).toHaveTextContent('Check the MSA limitation of liability against our template'))
   })
 
+  it('only a session title cut to fit shows its whole title on hover, and only then leaves the drag region', () => {
+    const { rerender } = render(
+      <GoalTabs goals={three} view={BOARD} layout="top" title="Short title" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+    )
+    const strip = () => document.querySelector('[data-strip-title]')!
+    // jsdom lays nothing out: a title that fits measures 0 wide inside 0.
+    expect(strip()).not.toHaveAttribute('data-clipped')
+    expect(tooltipOf(strip())).toBeNull()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(900)
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
+    try {
+      rerender(
+        <GoalTabs goals={three} view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+      )
+      expect(strip()).toHaveAttribute('data-clipped')
+      expect(tooltipOf(strip())).toBe('A much longer session title that is cut to fit')
+    } finally {
+      scroll.mockRestore()
+      client.mockRestore()
+    }
+  })
+
   it('the left rail shows no session title', () => {
     render(
       <GoalTabs goals={three} view={BOARD} layout="left" title="Vale: review gate" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
@@ -195,10 +219,10 @@ describe('GoalTabs', () => {
     )
     const strip = within(screen.getByRole('tablist', { name: 'Goals' }))
     // Accessible names and tooltips say what each tab is; a goal's status and the due count still show.
-    expect(strip.getByRole('tab', { name: 'Home' })).toHaveAttribute('title', 'Home')
-    expect(strip.getByRole('tab', { name: 'Tasks 2' })).toHaveAttribute('title', 'Tasks')
-    expect(strip.getByRole('tab', { name: 'RFP response Needs you' })).toHaveAttribute('title', 'RFP response · Needs you')
-    expect(strip.getByRole('tab', { name: 'Pricing model' })).toHaveAttribute('title', 'Pricing model')
+    expect(tooltipOf(strip.getByRole('tab', { name: 'Home' }))).toBe('Home')
+    expect(tooltipOf(strip.getByRole('tab', { name: 'Tasks 2' }))).toBe('Tasks')
+    expect(tooltipOf(strip.getByRole('tab', { name: 'RFP response Needs you' }))).toBe('RFP response · Needs you')
+    expect(tooltipOf(strip.getByRole('tab', { name: 'Pricing model' }))).toBe('Pricing model')
     // Each tab shows an icon, and every name and status is only in screen-reader text (VisuallyHidden).
     for (const tab of strip.getAllByRole('tab')) expect(tab.querySelector('svg')).not.toBeNull()
     for (const words of ['Home', 'Tasks', 'RFP response', 'Pricing model', 'Needs you']) {
@@ -209,7 +233,7 @@ describe('GoalTabs', () => {
   it('text labels (the default) name every tab with no tooltip', () => {
     render(<GoalTabs goals={three} view={BOARD} layout="top" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />)
     const home = screen.getByRole('tab', { name: 'Home' })
-    expect(home).not.toHaveAttribute('title')
+    expect(tooltipOf(home)).toBeNull()
     expect(home.querySelector('svg')).toBeNull()
     expect(tabNames().slice(0, 2)).toEqual(['Home', 'Tasks'])
   })
@@ -217,31 +241,34 @@ describe('GoalTabs', () => {
   it('the Tab labels setting switches to icons, persists, and survives a restart', async () => {
     const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Home' })).not.toHaveAttribute('title'))
+    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('radio', { name: 'Icons' }))
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('title', 'Home'))
+    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBe('Home'))
     await waitFor(async () => expect(await bridge.settings.get('ui.navLabels')).toBe('icons'))
 
     first.unmount()
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('title', 'Pricing model'))
+    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: /Pricing model/ }))).toBe('Pricing model'))
     expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('a Tab labels pick that cannot be saved goes back to text and says why', async () => {
+  it.each([
+    ['Layout', 'ui.layout', 'Left', 'Top', 'top'],
+    ['Tab labels', 'ui.navLabels', 'Icons', 'Text', null],
+  ])('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, pick, kept, stored) => {
     const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
     const set = bridge.settings.set.bind(bridge.settings)
-    vi.spyOn(bridge.settings, 'set').mockImplementation((key, value) => (key === 'ui.navLabels' ? Promise.reject(new Error('disk full')) : set(key, value)))
+    vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === key ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
-    await screen.findByRole('tab', { name: 'Home' })
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    const panel = within(screen.getByRole('tabpanel'))
-    fireEvent.click(panel.getByRole('radio', { name: 'Icons' }))
+    const panel = within(await openSettingsSection('General'))
+    fireEvent.click(panel.getByRole('radio', { name: pick }))
     expect(await panel.findByText('Not saved: disk full')).toBeInTheDocument()
-    expect(panel.getByRole('radio', { name: 'Text' })).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('tab', { name: 'Home' })).not.toHaveAttribute('title')
-    expect(await bridge.settings.get('ui.navLabels')).toBeNull()
+    expect(panel.getByRole('radio', { name: kept })).toHaveAttribute('aria-checked', 'true')
+    // The shell is as it was: the top strip, with text labels.
+    expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'horizontal')
+    expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()
+    expect(await bridge.settings.get(key)).toBe(stored)
   })
 
   it('closing a tab removes it from the strip but card stays on board', async () => {

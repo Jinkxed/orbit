@@ -332,7 +332,7 @@ describe('outside session channels', () => {
   })
 })
 
-describe('For You channels', () => {
+describe('Tasks channels', () => {
   const setup = (runner?: { tell: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
     registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {} }, forYou: () => runner as never })
@@ -360,7 +360,7 @@ describe('For You channels', () => {
 
   it('before the runner starts, tell says so, nothing is paused and resume does nothing', async () => {
     const call = setup()
-    await expect(call('orbit:foryou:tell', 'hello')).rejects.toThrow('For You is not running')
+    await expect(call('orbit:foryou:tell', 'hello')).rejects.toThrow('Tasks is not running')
     await expect(call('orbit:foryou:status')).resolves.toEqual({ paused: null })
     await expect(call('orbit:foryou:resume')).resolves.toBeUndefined()
   })

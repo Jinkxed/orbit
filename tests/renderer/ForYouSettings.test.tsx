@@ -12,7 +12,7 @@ const ALL: DetectedAgents = everyAgent('installed')
 
 const section = (settings: OrbitBridge['settings']) => <ForYouSettings settings={settings} />
 
-const group = () => within(screen.getByRole('group', { name: 'For You' }))
+const group = () => within(screen.getByRole('group', { name: 'Tasks' }))
 const options = () => screen.getAllByRole('option').map((o) => o.textContent)
 const pick = (name: string, label: string) => {
   fireEvent.click(group().getByRole('button', { name: new RegExp(`^${name}:`) }))

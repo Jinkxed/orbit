@@ -753,7 +753,7 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * Archives the thread so it leaves the Codex app's list (a retired For You session). A thread with no rollout left
+   * Archives the thread so it leaves the Codex app's list (a retired Tasks session). A thread with no rollout left
    * (archiving moves it, so one already archived, or one removed) is out of that list already, so that counts as done.
    */
   async archive(nativeRef: string): Promise<void> {

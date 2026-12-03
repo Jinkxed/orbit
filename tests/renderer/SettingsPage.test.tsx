@@ -10,7 +10,7 @@ const goals = [goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }), goal({
 
 /** The Settings button in the tab strip controls. */
 const gear = () => screen.getByRole('button', { name: 'Settings' })
-/** The goal strip; it has a For You tab of its own, so strip tabs are found here and section tabs in `sections`. */
+/** The goal strip; it has a Tasks tab of its own, so strip tabs are found here and section tabs in `sections`. */
 const strip = () => within(screen.getByRole('tablist', { name: 'Goals' }))
 const onPage = () => screen.queryByRole('heading', { name: 'Settings' }) !== null
 
@@ -60,7 +60,7 @@ describe('Settings page', () => {
     expect(within(panel).getByRole('button', { name: 'Housekeeping: Haiku' })).toBeInTheDocument()
   })
 
-  it('the Settings button is pressed on the page and not on the board, For You or a goal', async () => {
+  it('the Settings button is pressed on the page and not on the board, Tasks or a goal', async () => {
     await start()
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
     await openSettings()
@@ -78,7 +78,7 @@ describe('Settings page', () => {
     const marks: Record<(typeof SECTIONS)[number], (panel: HTMLElement) => HTMLElement | null> = {
       General: (p) => within(p).queryByRole('button', { name: /^Housekeeping:/ }),
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
-      'For You': (p) => within(p).queryByRole('group', { name: 'For You' }),
+      'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
@@ -99,9 +99,9 @@ describe('Settings page', () => {
     // Each row's select shows once its stored choice is read.
     expect(await within(approvals).findByRole('button', { name: /^Claude approvals in Orbit:/ })).toBeInTheDocument()
     expect(await within(approvals).findByRole('button', { name: /^Codex approvals in Orbit:/ })).toBeInTheDocument()
-    // For You keeps its three selects.
-    fireEvent.click(section('For You'))
-    const forYou = within(screen.getByRole('tabpanel')).getByRole('group', { name: 'For You' })
+    // Tasks keeps its three selects.
+    fireEvent.click(section('Tasks'))
+    const forYou = within(screen.getByRole('tabpanel')).getByRole('group', { name: 'Tasks' })
     expect(within(forYou).getAllByRole('button').map((b) => b.getAttribute('aria-label')?.split(':')[0])).toEqual(['Mode', 'Provider', 'Model'])
     // It renders every section in turn (about 4 s alone), so a loaded machine needs more than the default 5 s.
   }, 15_000)

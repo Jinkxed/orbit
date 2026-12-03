@@ -178,7 +178,7 @@ describe('validateOps', () => {
     expect(dropped.map((d) => d.op)).toEqual(ops.slice(20))
   })
 
-  it("drops For You's own edit of a manual todo, but keeps it when Chad asked", () => {
+  it("drops Tasks' own edit of a manual todo, but keeps it when Chad asked", () => {
     const mine = manual('Call the vendor')
     const op: ForYouOp = { op: 'edit', id: mine, due: '2026-12-02' }
     expect(opsOf(validateOps(db, [op], { fromChad: false, mode: 'edits' }).valid)).toEqual([])

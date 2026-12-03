@@ -16,7 +16,7 @@ const FOLLOW_UP =
   "add only things Chad would come back to later (deferred work, separate PRs, checks only he can do, people to follow up with), never the agent's own step list, and never a question the session is waiting on him for right now (that is Needs you on the board)."
 
 /**
- * The For You session's system prompt, the same for both providers: what it keeps, what a follow-up is, which todos
+ * The Tasks session's system prompt, the same for both providers: what it keeps, what a follow-up is, which todos
  * are Chad's, and the one JSON reply Orbit accepts. Orbit checks every op (validateOps), so the rules here say what
  * will be refused rather than trusting the session to follow them.
  */
@@ -76,7 +76,7 @@ export function batchMessage(openList: Todo[], inputs: TodoInputRow[]): string {
   })
 }
 
-/** A Tell For You message: Chad's words and the open list, as JSON; never mixed with turn endings. */
+/** A Tell Tasks message: Chad's words and the open list, as JSON; never mixed with turn endings. */
 export function tellMessage(openList: Todo[], text: string): string {
   return JSON.stringify({ fromChad: text, open: openEntries(openList) })
 }

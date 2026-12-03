@@ -16,6 +16,8 @@ import type { Layout, NavLabels, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
 
 export const LAYOUT_KEY = 'ui.layout'
+/** The stored layout; anything but 'left' is the top strip. */
+const readLayout = async (settings: OrbitBridge['settings']): Promise<Layout> => ((await settings.get(LAYOUT_KEY)) === 'left' ? 'left' : 'top')
 export const NAV_LABELS_KEY = 'ui.navLabels'
 /** The stored tab labels; anything but 'icons' is text. */
 const readNavLabels = async (settings: OrbitBridge['settings']): Promise<NavLabels> => ((await settings.get(NAV_LABELS_KEY)) === 'icons' ? 'icons' : 'text')
@@ -81,7 +83,7 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
 export function useOrbit(bridge: OrbitBridge) {
   const [ready, setReady] = useState(false)
   const [goals, setGoals] = useState<Goal[]>([])
-  const [layout, setLayoutState] = useState<Layout>('top')
+  const layout = useSettingsChoice<Layout>(bridge.settings, 'top', readLayout)
   const navLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readNavLabels)
   /** The stored view key ('board', 'for-you' or a goal id); see views.ts. */
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
@@ -105,7 +107,7 @@ export function useOrbit(bridge: OrbitBridge) {
    */
   const [keptWorktrees, setKeptWorktrees] = useState<{ row: OutsideRow; cleanup: KeptWorktree }[]>([])
 
-  // The selection only counts while its goal exists and its tab is open; otherwise the board shows. For You and a
+  // The selection only counts while its goal exists and its tab is open; otherwise the board shows. Tasks and a
   // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
   // through `view`.
   const stored = viewFromKey(selectedSetting)
@@ -193,9 +195,8 @@ export function useOrbit(bridge: OrbitBridge) {
 
   useEffect(() => {
     let live = true
-    void Promise.all([bridge.settings.get(LAYOUT_KEY), bridge.settings.get(SELECTED_KEY)]).then(async ([l, s]) => {
+    void bridge.settings.get(SELECTED_KEY).then(async (s) => {
       if (!live) return
-      setLayoutState(l === 'left' ? 'left' : 'top')
       const key = viewKey(viewFromKey(s))
       setSelectedSetting(key)
       selectedRef.current = key
@@ -216,14 +217,14 @@ export function useOrbit(bridge: OrbitBridge) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadSessions()
-    // Follow-ups: loaded now and again whenever main (or For You) changes one.
+    // Follow-ups: loaded now and again whenever main (or Tasks) changes one.
     const loadTodos = () =>
       bridge.todos.list().then(
         (next) => live && setFollowUps((old) => ({ todos: keep(old.todos, next.todos), suggestions: keep(old.suggestions, next.suggestions) })),
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadTodos()
-    // Whether the For You session is paused: loaded now and again whenever it pauses or resumes.
+    // Whether the Tasks session is paused: loaded now and again whenever it pauses or resumes.
     const loadForYou = () =>
       bridge.foryou.status().then(
         (status) => live && setForYouPaused(status.paused),
@@ -260,8 +261,8 @@ export function useOrbit(bridge: OrbitBridge) {
   }, [bridge, refresh])
 
   /**
-   * Shows a view: the board, For You, or a goal (opening its tab if it was closed). Persists the choice. An intent
-   * rides along once (For You focuses quick add); a navigation without one clears any not yet consumed.
+   * Shows a view: the board, Tasks, or a goal (opening its tab if it was closed). Persists the choice. An intent
+   * rides along once (Tasks focuses quick add); a navigation without one clears any not yet consumed.
    */
   const select = useCallback(
     async (next: View, withIntent: ViewIntent | null = null) => {
@@ -281,13 +282,6 @@ export function useOrbit(bridge: OrbitBridge) {
     [bridge, goals, refresh],
   )
 
-  const setLayout = useCallback(
-    (next: Layout) => {
-      setLayoutState(next)
-      void bridge.settings.set(LAYOUT_KEY, next)
-    },
-    [bridge],
-  )
 
   /**
    * Runs an action; its error stays on screen until the next action starts. Main broadcasts every change an
@@ -333,19 +327,22 @@ export function useOrbit(bridge: OrbitBridge) {
   const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
 
   return {
-    ready,
+    // Ready once the stored layout and tab labels are applied too, so the shell never shows its defaults first.
+    ready: ready && layout.ready && navLabels.ready,
     error: actionError ?? refreshError,
     goals,
     outside,
     sessionRows,
     todos: followUps.todos,
     suggestions: followUps.suggestions,
-    layout,
+    /** Top strip or left rail; a pick shows at once, and a failed save puts the stored choice back with `layoutError`. */
+    layout: layout.value,
+    layoutError: layout.error,
     /** The tabs' labels; a pick shows at once, and a failed save puts the stored choice back with `navLabelsError`. */
     navLabels: navLabels.value,
     navLabelsError: navLabels.error,
     selected,
-    /** What the content area shows: the board, For You, or the selected goal (only while its tab is open). */
+    /** What the content area shows: the board, Tasks, or the selected goal (only while its tab is open). */
     view,
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
     intent: intent && intent.key === viewKey(view) ? intent.intent : null,
@@ -360,7 +357,7 @@ export function useOrbit(bridge: OrbitBridge) {
       return act(() => select({ kind: 'goal', id: hit.goalId }))
     },
     clearFocus,
-    setLayout,
+    setLayout: (next: Layout) => layout.write(next, [[LAYOUT_KEY, next]]),
     setNavLabels: (next: NavLabels) => navLabels.write(next, [[NAV_LABELS_KEY, next]]),
     close: (id: string) =>
       act(async () => {
@@ -474,9 +471,9 @@ export function useOrbit(bridge: OrbitBridge) {
     openTodoSource: (id: string) => bridge.todos.openSource(id),
     acceptSuggestion: (id: string) => bridge.todos.acceptSuggestion(id),
     dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
-    /** Why the For You session is paused, or null while it runs. */
+    /** Why the Tasks session is paused, or null while it runs. */
     forYouPaused,
-    /** Tell For You and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
+    /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string) => bridge.foryou.tell(text),
     resumeForYou: () => bridge.foryou.resume(),
     markDone: (id: string) => act(() => bridge.goals.markDone(id)),

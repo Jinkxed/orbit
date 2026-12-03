@@ -2,10 +2,10 @@ import { agentFor, type DetectedAgents } from './agents'
 import { findModel, GEMINI_FASTEST } from './models'
 import { isProvider, PROVIDERS, type Provider } from './types'
 
-/** The setting that holds the For You mode. Unset or unknown reads as the default. */
+/** The setting that holds the Tasks mode. Unset or unknown reads as the default. */
 export const FOR_YOU_MODE_KEY = 'foryou.mode'
 /**
- * When For You was first on (epoch ms): set the first time a turn ending is considered with the mode not off, never
+ * When Tasks was first on (epoch ms): set the first time a turn ending is considered with the mode not off, never
  * reset. A session seen for the first time has its turns that ended since then queued; older ones are only marked.
  */
 export const FOR_YOU_ENABLED_AT_KEY = 'foryou.enabled_at'
@@ -19,17 +19,17 @@ export const isForYouMode = (value: unknown): value is ForYouMode => FOR_YOU_MOD
 /** The stored mode as a mode: the default when unset or not a mode. */
 export const forYouMode = (stored: string | null): ForYouMode => (isForYouMode(stored) ? stored : DEFAULT_FOR_YOU_MODE)
 
-/** The setting that holds the For You session's provider; unset reads as the first-run default. */
+/** The setting that holds the Tasks session's provider; unset reads as the first-run default. */
 export const FOR_YOU_PROVIDER_KEY = 'foryou.provider'
-/** The setting that holds the For You session's model; unset, or another provider's model, reads as the provider's default. */
+/** The setting that holds the Tasks session's model; unset, or another provider's model, reads as the provider's default. */
 export const FOR_YOU_MODEL_KEY = 'foryou.model'
 
-/** The providers For You runs on: every one Orbit drives. */
+/** The providers Tasks runs on: every one Orbit drives. */
 export const FOR_YOU_PROVIDERS = PROVIDERS
 export type ForYouProvider = (typeof FOR_YOU_PROVIDERS)[number]
 
 /**
- * Each provider's default For You model and the lowest effort it accepts: `low` for Claude (through --effort), none
+ * Each provider's default Tasks model and the lowest effort it accepts: `low` for Claude (through --effort), none
  * passed for Codex, whose Terra default is its lowest, and `low` for Gemini (agy's lowest thought_level; Hydrogen is
  * the only model agy offers, checked live with agy 1.5.22).
  */
@@ -39,11 +39,11 @@ export const FOR_YOU_DEFAULTS: Record<ForYouProvider, { model: string; effort?: 
   gemini: GEMINI_FASTEST,
 }
 
-/** Whether a stored value names a provider For You can run on. */
+/** Whether a stored value names a provider Tasks can run on. */
 export const isForYouProvider = isProvider
 
 export interface ForYouChoice {
-  /** The provider For You runs on, and its model. */
+  /** The provider Tasks runs on, and its model. */
   provider: ForYouProvider
   model: string
   /** What Settings shows: the stored provider (the preferred agent when unset) and its model, kept while stale. */
@@ -53,7 +53,7 @@ export interface ForYouChoice {
 }
 
 /**
- * What the For You settings mean, for main and the Settings page alike: the provider as stored when it is one, else
+ * What the Tasks settings mean, for main and the Settings page alike: the provider as stored when it is one, else
  * the preferred agent, and one found missing runs on the preferred agent (agentFor). Each provider's model is the
  * stored one when it is among that provider's catalog models, else the provider's default.
  */

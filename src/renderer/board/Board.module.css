@@ -300,7 +300,7 @@
   width: auto;
 }
 
-/* A done check's tooltip wrapper takes the check's size wherever it sits (a card's actions, a For You row). */
+/* A done check's tooltip wrapper takes the check's size wherever it sits (a card's actions, a Tasks row). */
 .checkWrap.checkWrap {
   flex: none;
   width: auto;

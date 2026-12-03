@@ -51,7 +51,7 @@ export const sessionTarget = (s: Pick<QueueTarget, 'id' | 'provider' | 'nativeRe
   goalId: null,
 })
 
-/** When For You was first on, set now if it never was; the first sighting queues turns that ended since then. */
+/** When Tasks was first on, set now if it never was; the first sighting queues turns that ended since then. */
 function enabledAt(db: DatabaseSync): number {
   const stored = Number(getSetting(db, FOR_YOU_ENABLED_AT_KEY))
   if (Number.isFinite(stored) && stored > 0) return stored
@@ -94,13 +94,13 @@ const NO_MARK: Mark = { key: null, endedAt: null }
 
 /**
  * Queues the history's completed turns that came after the target's mark (followups_through) as todo_inputs for the
- * For You session, and moves the mark to the newest. On the first sighting, the turns that ended at or after the
- * moment For You was first enabled (foryou.enabled_at) are queued and older ones are only marked: no backfill, and
+ * Tasks session, and moves the mark to the newest. On the first sighting, the turns that ended at or after the
+ * moment Tasks was first enabled (foryou.enabled_at) are queued and older ones are only marked: no backfill, and
  * no lost first turn of a session that started since. Interrupted, failed and in-progress turns are skipped, and
  * so is a completed turn with no recorded end (its key would change once the end is recorded). The app's summary
  * and wrap-up describe the session's latest turn, so they ride on the newest queued turn only, and only when it is
- * the record's last. While For You is off nothing is queued but the mark still advances, so turning it back on never
- * backfills; the For You session's own record is never queued or marked. Unique on (native_ref, turn_key), so a
+ * the record's last. While Tasks is off nothing is queued but the mark still advances, so turning it back on never
+ * backfills; the Tasks session's own record is never queued or marked. Unique on (native_ref, turn_key), so a
  * re-read queues nothing twice. Returns how many were queued.
  */
 export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history: ProviderHistory, appState?: AppState): number {
@@ -113,7 +113,7 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
     let fresh: Ending[]
     let newest: Ending | undefined
     if (mark === undefined) {
-      // A first sighting queues what ended since For You was enabled (nothing while off) and marks the rest.
+      // A first sighting queues what ended since Tasks was enabled (nothing while off) and marks the rest.
       const endings = endingsAfter(history, NO_MARK)
       newest = endings.at(-1)
       fresh = since === null ? [] : endings.filter((e) => Date.parse(e.turn.endedAt) >= since)
@@ -127,7 +127,7 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
       if (!newest) return 0
     }
     const moved: Mark = { key: newest!.key, endedAt: newest!.turn.endedAt }
-    // While off, the mark still moves: turning For You back on never backfills what finished meanwhile.
+    // While off, the mark still moves: turning Tasks back on never backfills what finished meanwhile.
     if (off) {
       setMark(db, target, moved)
       return 0
@@ -164,8 +164,8 @@ export interface ForYouHookDeps {
 /**
  * The supervisor hooks that queue Orbit's own runs' turn endings. A new run starts a fresh session, so it is marked
  * seen with no turn yet and its first completed turn is queued; each completed turn then reads the run's record
- * through its adapter and queues what is new. Runs without a native ref are skipped. While For You is off the record
- * is not read: the run's mark moves to now, so turning For You back on never backfills. Only queues work: a read that
+ * through its adapter and queues what is new. Runs without a native ref are skipped. While Tasks is off the record
+ * is not read: the run's mark moves to now, so turning Tasks back on never backfills. Only queues work: a read that
  * fails is logged.
  */
 export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks {
@@ -183,7 +183,7 @@ export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks
         .then((history) => {
           if (history) queueTurnEndings(db, target, history)
         })
-        .catch((err: unknown) => deps.log(`[orbit] queuing run ${run.id}'s turn for For You failed: ${errorMessage(err)}`))
+        .catch((err: unknown) => deps.log(`[orbit] queuing run ${run.id}'s turn for Tasks failed: ${errorMessage(err)}`))
     },
   }
 }

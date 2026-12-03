@@ -96,7 +96,7 @@ export function mcpServerCache(): (request: RequestFn, configPath: string) => Pr
 
 /**
  * The thread settings of a run with no tools: read-only sandbox, approvals never asked, every DISABLED_FEATURES flag
- * off, and the user's own MCP servers off. Housekeeping adds ephemeral: true; the For You session keeps its thread.
+ * off, and the user's own MCP servers off. Housekeeping adds ephemeral: true; the Tasks session keeps its thread.
  */
 export function codexLockdown(userServers: string[]): Pick<ThreadStartParams, 'sandbox' | 'approvalPolicy' | 'config'> {
   return { sandbox: 'read-only', approvalPolicy: 'never', config: threadConfig(userServers) }

@@ -50,7 +50,7 @@ import type { Agents } from './agents'
 
 export const CHANGE_CHANNEL = 'orbit:change'
 const MAX_QUERY = 200
-/** The longest Tell For You message main sends on. */
+/** The longest Tell Tasks message main sends on. */
 const MAX_TELL = 4_000
 
 export function broadcast(event: ChangeEvent): void {
@@ -62,7 +62,7 @@ export function broadcastRun(goalId: string | null): void {
   broadcast(goalId === null ? { kind: 'sessions' } : { kind: 'goals', goalId })
 }
 
-/** Tells every window the follow-ups changed; called after any change to a todo or suggestion, Chad's or For You's. */
+/** Tells every window the follow-ups changed; called after any change to a todo or suggestion, Chad's or Tasks'. */
 export function notifyTodos(): void {
   broadcast({ kind: 'todos' })
 }
@@ -494,7 +494,7 @@ export function registerIpc(
     const result = win ? await dialog.showOpenDialog(win, props) : await dialog.showOpenDialog(props)
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
-  // Follow-ups: every change here is Chad's (For You's own changes come from its session in main). A change tells the
+  // Follow-ups: every change here is Chad's (Tasks' own changes come from its session in main). A change tells the
   // tab to refresh; one that changed nothing (a no-op edit, closing a closed todo) tells nothing.
   const todoMutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) =>
     handle(channel, (_e, ...args) => {
@@ -514,7 +514,7 @@ export function registerIpc(
   todoMutate('orbit:todos:reopen', (todoId: unknown) => reopenTodo(db, id(todoId, 'todo'), 'chad'))
   todoMutate('orbit:todos:undo', (eventId: unknown) => undoEvent(db, id(eventId, 'event')))
   todoMutate('orbit:todos:remove', (todoId: unknown) => deleteTodo(db, id(todoId, 'todo')))
-  // Accepting applies For You's proposed change (or marks it stale when it no longer applies); dismissing drops it.
+  // Accepting applies Tasks' proposed change (or marks it stale when it no longer applies); dismissing drops it.
   todoMutate('orbit:todos:suggestions:accept', (suggestionId: unknown) => acceptSuggestion(db, id(suggestionId, 'suggestion')))
   todoMutate('orbit:todos:suggestions:dismiss', (suggestionId: unknown) => dismissSuggestion(db, id(suggestionId, 'suggestion')))
   // Like orbit:outside:open, the link is built in main from the stored ids; unlike it, nothing is marked seen.
@@ -524,13 +524,13 @@ export function registerIpc(
     if (!url) throw new Error('This session has no app to open it in.')
     await shell.openExternal(url)
   })
-  // The For You session: Chad's message goes out as its own batch; the runner tells the list and the status itself.
+  // The Tasks session: Chad's message goes out as its own batch; the runner tells the list and the status itself.
   // Before the runner starts (or with the watcher off) there is nothing to tell, and nothing is paused.
   handle('orbit:foryou:tell', (_e, text: unknown) => {
     if (typeof text !== 'string' || !text.trim()) throw new Error('Invalid message')
-    if (text.length > MAX_TELL) throw new Error(`A message to For You is at most ${MAX_TELL} characters`)
+    if (text.length > MAX_TELL) throw new Error(`A message to Tasks is at most ${MAX_TELL} characters`)
     const runner = forYou()
-    if (!runner) throw new Error('For You is not running')
+    if (!runner) throw new Error('Tasks is not running')
     return runner.tell(text.trim())
   })
   handle('orbit:foryou:status', () => forYou()?.status() ?? { paused: null })

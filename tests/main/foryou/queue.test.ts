@@ -33,7 +33,7 @@ beforeEach(() => {
   mkdirSync(folder)
   db = openDb(dbPath())
   goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
-  // For You was enabled a minute after BASE: turn(i) for i < 60 ended before it, turn(60) and later since.
+  // Tasks was enabled a minute after BASE: turn(i) for i < 60 ended before it, turn(60) and later since.
   setSetting(db, FOR_YOU_ENABLED_AT_KEY, String(ENABLED_AT))
 })
 afterEach(() => {
@@ -118,7 +118,7 @@ describe('turnKey', () => {
 })
 
 describe('queueTurnEndings', () => {
-  it('a session first seen with only turns from before For You was enabled queues nothing and is marked', () => {
+  it('a session first seen with only turns from before Tasks was enabled queues nothing and is marked', () => {
     const target = trackedTarget()
     expect(queueTurnEndings(db, target, record([turn(1), turn(2), turn(3, { status: 'in_progress', assistantFinal: null, endedAt: null })]))).toBe(0)
     expect(inputs()).toEqual([])
@@ -128,7 +128,7 @@ describe('queueTurnEndings', () => {
     expect(inputs().map((r) => r.turn_key)).toEqual([keyOf(turn(3))])
   })
 
-  it('a new session first seen with a turn completed since For You was enabled queues it', () => {
+  it('a new session first seen with a turn completed since Tasks was enabled queues it', () => {
     const target = trackedTarget()
     expect(queueTurnEndings(db, target, record([turn(1), turn(60), turn(61)]), appState())).toBe(2)
     expect(inputs().map((r) => r.final_text)).toEqual(['Placeholder answer 60', 'Placeholder answer 61'])
@@ -137,7 +137,7 @@ describe('queueTurnEndings', () => {
     expect(queueTurnEndings(db, target, record([turn(1), turn(60), turn(61)]))).toBe(0)
   })
 
-  it('enabled_at is set the first time a turn ending is considered with For You on, never while off, and never reset', () => {
+  it('enabled_at is set the first time a turn ending is considered with Tasks on, never while off, and never reset', () => {
     db.prepare('DELETE FROM settings WHERE key = ?').run(FOR_YOU_ENABLED_AT_KEY)
     setSetting(db, FOR_YOU_MODE_KEY, 'off')
     const target = trackedTarget()
@@ -153,7 +153,7 @@ describe('queueTurnEndings', () => {
     expect(Number(getSetting(db, FOR_YOU_ENABLED_AT_KEY))).toBe(set)
   })
 
-  it('a first sighting while For You is off queues nothing, even for turns since it was enabled, and is marked', () => {
+  it('a first sighting while Tasks is off queues nothing, even for turns since it was enabled, and is marked', () => {
     setSetting(db, FOR_YOU_MODE_KEY, 'off')
     const target = trackedTarget()
     expect(queueTurnEndings(db, target, record([turn(60), turn(61)]))).toBe(0)
@@ -193,7 +193,7 @@ describe('queueTurnEndings', () => {
     expect(inputs().map((r) => r.final_text)).toEqual(['Placeholder answer 4'])
   })
 
-  it("the For You session's own turns are never queued", () => {
+  it("the Tasks session's own turns are never queued", () => {
     const nativeRef = nextRef()
     db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'haiku', nativeRef, BASE)
     const target = trackedTarget(nativeRef)
@@ -247,7 +247,7 @@ describe('queueTurnEndings', () => {
     expect(inputs()).toHaveLength(2)
   })
 
-  it('while For You is off nothing is queued but the mark advances, so turning it back on never backfills', () => {
+  it('while Tasks is off nothing is queued but the mark advances, so turning it back on never backfills', () => {
     const target = trackedTarget()
     queueTurnEndings(db, target, record([turn(1)]))
     setSetting(db, FOR_YOU_MODE_KEY, 'off')
@@ -308,7 +308,7 @@ describe('observation', () => {
     expect(await observeTrackedSessions(db, d)).toBe(true)
     const row = db.prepare('SELECT last_turn, record_activity_at FROM external_sessions WHERE id = ?').get(target.id) as { last_turn: string; record_activity_at: number }
     expect(row).toEqual({ last_turn: 'in_progress', record_activity_at: write })
-    expect(d.log).toHaveBeenCalledWith(target.id, expect.stringContaining('For You failed'))
+    expect(d.log).toHaveBeenCalledWith(target.id, expect.stringContaining('Tasks failed'))
   })
 
   it('a tracked session with no title is queued under its first message', async () => {
@@ -389,7 +389,7 @@ describe('Orbit runs', () => {
     expect(inputs()[0]).toMatchObject({ native_ref: nativeRef, goal_id: goalId, session_title: 'Placeholder run', final_text: 'Placeholder answer 1' })
   })
 
-  it('while For You is off a run\'s record is not read, and turning it back on queues only turns after', async () => {
+  it('while Tasks is off a run\'s record is not read, and turning it back on queues only turns after', async () => {
     const nativeRef = nextRef()
     const h = { current: record([turn(61)]) }
     const readHistory = vi.fn(async () => h.current)

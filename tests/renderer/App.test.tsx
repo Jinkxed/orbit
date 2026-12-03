@@ -68,7 +68,7 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('New todo focuses quick add; leaving For You and coming back does not', async () => {
+  it('New todo focuses quick add; leaving Tasks and coming back does not', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
     await screen.findByRole('region', { name: 'Needs you' })
     fireEvent.click(screen.getByRole('button', { name: 'New' }))
@@ -84,7 +84,7 @@ describe('App', () => {
     expect(again).not.toHaveFocus()
   })
 
-  it('opening For You and typing at once starts a todo with that character', async () => {
+  it('opening Tasks and typing at once starts a todo with that character', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
     await screen.findByRole('region', { name: 'Needs you' })
     const tab = screen.getByRole('tab', { name: /Tasks/ })
@@ -101,29 +101,29 @@ describe('App', () => {
     expect(input).toHaveValue('f')
   })
 
-  it('the For You tab tells the session, and shows a pause from main until Retry resumes it', async () => {
+  it('the Tasks tab tells the session, and shows a pause from main until Retry resumes it', async () => {
     const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
-    const box = await screen.findByRole('textbox', { name: 'Tell For You' })
+    const box = await screen.findByRole('textbox', { name: 'Tell Tasks' })
     fireEvent.change(box, { target: { value: 'what is due today?' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByText(/^Noted/)).toBeInTheDocument()
 
     act(() => bridge.setForYouPaused('model overloaded'))
-    expect(await screen.findByText('For You is paused: model overloaded.')).toBeInTheDocument()
+    expect(await screen.findByText('Tasks is paused: model overloaded.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByRole('textbox', { name: 'Tell For You' })
+    await screen.findByRole('textbox', { name: 'Tell Tasks' })
     expect(await bridge.foryou.status()).toEqual({ paused: null })
     await act(async () => undefined)
-    expect(screen.queryByText(/For You is paused/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Tasks is paused/)).not.toBeInTheDocument()
   })
 
-  it('the settings page holds the For You group in its own section', async () => {
+  it('the settings page holds the Tasks group in its own section', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
-    const panel = await openSettingsSection('For You')
-    const group = within(panel).getByRole('group', { name: 'For You' })
+    const panel = await openSettingsSection('Tasks')
+    const group = within(panel).getByRole('group', { name: 'Tasks' })
     expect(within(group).getAllByRole('button').map((b) => b.getAttribute('aria-label')?.split(':')[0])).toEqual(['Mode', 'Provider', 'Model'])
   })
 

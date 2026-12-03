@@ -1201,7 +1201,7 @@ describe('GeminiAdapter', () => {
       expect(t.agents[1]!.responsesTo('1')).toHaveLength(1)
     })
 
-    it('the tool-less child dying fails its idle runs too, so For You resumes the session in a fresh child', async () => {
+    it('the tool-less child dying fails its idle runs too, so Tasks resumes the session in a fresh child', async () => {
       const t = setup(asksOnly(), {}, resumeReports(), { toollessHome: home() })
       await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
       await t.waitFor(() => t.types().includes('turn.completed'))

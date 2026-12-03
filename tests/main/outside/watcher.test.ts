@@ -161,7 +161,7 @@ describe('SessionWatcher exclusions', () => {
     expect(changes).toHaveLength(1)
   })
 
-  it('a For You session ref is excluded from the board', async () => {
+  it('a Tasks session ref is excluded from the board', async () => {
     const forYou = claude()
     db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run(
       'claude',

@@ -20,7 +20,7 @@ export interface QuickAddProps {
 }
 
 /**
- * The line at the top of For You: the text, an optional due day and an optional goal; Enter saves it as Chad's own
+ * The line at the top of Tasks: the text, an optional due day and an optional goal; Enter saves it as Chad's own
  * follow-up with no model call. The page moves typing here through inputRef.
  */
 export function QuickAdd({ goals, focusQuickAdd, onFocused, onCreate, inputRef }: QuickAddProps) {

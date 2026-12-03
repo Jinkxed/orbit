@@ -22,12 +22,12 @@ export interface RunConfig {
    * resume the fork.
    */
   forkFrom?: string
-  /** 'none' runs with no tools at all (the For You session); absent means the provider's normal tools. */
+  /** 'none' runs with no tools at all (the Tasks session); absent means the provider's normal tools. */
   tools?: 'none'
   /** The run's name, for the notification a turn posts when it needs Chad while Orbit is closed. */
   title?: string
   /**
-   * The run ends with Orbit (a For You run): its process is never kept past a quit, and a quit never waits on its turn.
+   * The run ends with Orbit (a Tasks run): its process is never kept past a quit, and a quit never waits on its turn.
    * Absent: the run's turn outlives Orbit where its adapter can keep it.
    */
   endsWithOrbit?: true

@@ -5,7 +5,7 @@ import { useAction } from '../state/useAction'
 import styles from './ForYou.module.css'
 
 /**
- * The line at the bottom of For You that talks to the For You session: Enter sends the text, and the session's
+ * The line at the bottom of Tasks that talks to the Tasks session: Enter sends the text, and the session's
  * one-line reply (or "Sent." when it has none) shows above the box until the next message, which clears it at once. A failed message stays in the
  * box with its error, so it can be sent again.
  */
@@ -34,7 +34,7 @@ export function TellBox({ onTell }: { onTell(text: string): Promise<{ reply: str
         </Text>
       ) : busy ? (
         <Text variant="body-sm" tone="tertiary">
-          For You is reading it
+          Tasks is reading it
         </Text>
       ) : (
         reply && (
@@ -46,8 +46,8 @@ export function TellBox({ onTell }: { onTell(text: string): Promise<{ reply: str
       <Input
         size="sm"
         icon={<Sparkles />}
-        aria-label="Tell For You"
-        placeholder="Tell For You..."
+        aria-label="Tell Tasks"
+        placeholder="Tell Tasks..."
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -61,13 +61,13 @@ export function TellBox({ onTell }: { onTell(text: string): Promise<{ reply: str
   )
 }
 
-/** The one line a paused For You session shows: why it stopped, and Retry, which resumes batching. */
+/** The one line a paused Tasks session shows: why it stopped, and Retry, which resumes batching. */
 export function PausedLine({ reason, onResume }: { reason: string; onResume(): Promise<unknown> }) {
   const { run, error } = useAction()
   return (
     <div className={styles.paused}>
       <Text variant="body-sm" tone="secondary">
-        For You is paused: {reason.replace(/\.+$/, '')}.
+        Tasks is paused: {reason.replace(/\.+$/, '')}.
       </Text>
       <Button hierarchy="ghost" size="xs" onClick={() => void run(onResume)}>
         Retry

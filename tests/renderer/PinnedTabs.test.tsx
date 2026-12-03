@@ -11,6 +11,7 @@ import { keptOnBoard, sessionCardKey } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { goal, outsideRow } from './helpers'
+import { pollUntil, tooltipOf } from './tooltip'
 
 const NOW = Date.now()
 const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
@@ -24,6 +25,8 @@ const goals = [
 ]
 /** The Pricing model goal's tab: its status dot reads out Needs you after its title. */
 const PRICING = /^Pricing model ?Needs you$/
+/** The pinned goal tab's tooltip: its title, then the status its dot shows in color. */
+const PRICING_TIP = 'Pricing model · Needs you'
 
 const outside = [
   // A pinned session with nobody waiting.
@@ -61,7 +64,7 @@ const seed = (pinned: string[], settings: Record<string, string> = {}) => ({
   settings: { 'ui.layout': 'top', 'ui.selected': 'board', ...settings },
 })
 
-/** The top navigation: Board, For You and the goal tabs. */
+/** The top navigation: Home, Tasks and the goal tabs. */
 const goalStrip = () => screen.getByRole('tablist', { name: 'Goals' })
 /** The pinned tabs in the row under it. */
 const pinRow = () => screen.getByRole('tablist', { name: 'Pinned' })
@@ -73,11 +76,11 @@ const queryFamilyRow = () => screen.queryByRole('tablist', { name: 'Sessions on 
 const tabsIn = (list: HTMLElement) => within(list).getAllByRole('tab')
 const namesIn = (list: HTMLElement) => tabsIn(list).map((t) => t.textContent)
 /** Pinned and session tabs carry their title, free of the status read out after it. */
-const titlesIn = (list: HTMLElement) => tabsIn(list).map((t) => t.getAttribute('title'))
+const titlesIn = (list: HTMLElement) => tabsIn(list).map(tooltipOf)
 const selectedIn = (list: HTMLElement) => tabsIn(list).filter((t) => t.getAttribute('aria-selected') === 'true')
 /** A tab by its title: a session tab's accessible name can lead with what its status icon reads out. */
 const tabTitled = (list: HTMLElement, title: string) => {
-  const tab = tabsIn(list).find((t) => t.getAttribute('title') === title)
+  const tab = tabsIn(list).find((t) => tooltipOf(t) === title)
   if (!tab) throw new Error(`No tab titled ${title}`)
   return tab
 }
@@ -114,14 +117,14 @@ const expectRowAboveMain = (list: HTMLElement) => {
 
 describe('The pinned row in the app', () => {
   it.each(['top', 'left'] as const)(
-    'the top navigation keeps only Board, For You and the goal tabs; pinned cards are the row tabs, in pin order (%s)',
+    'the top navigation keeps only Home, Tasks and the goal tabs; pinned cards are the row tabs, in pin order (%s)',
     async (layout) => {
       const bridge = createFixtureBridge(seed(['group:quiet', 'claude:s1', 'goal:g2'], { 'ui.layout': layout }))
       render(<App bridge={bridge} />)
       // The layout setting arrives after the first render, which shows the strip.
       await waitFor(() => expect(goalStrip()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical'))
       await findPinTab('Quiet work')
-      expect(titlesIn(pinRow())).toEqual(['Quiet work', 'Vendor review', 'Pricing model'])
+      expect(titlesIn(pinRow())).toEqual(['Quiet work', 'Vendor review', PRICING_TIP])
       expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:quiet', 'claude:s1', 'goal:g2'])
       // A pinned goal's own tab stays in its place among the goal tabs.
       expectGoalStripUntouched()
@@ -144,7 +147,10 @@ describe('The pinned row in the app', () => {
     const pricing = pinTab(PRICING)
     expect(pricing.textContent).toBe('Pricing modelNeeds you')
     expect(pricing.querySelector('.lucide-rocket')).not.toBeNull()
-    expect(pricing.querySelector('[data-status="needs_you"]')).toHaveAttribute('title', 'Needs you')
+    // The tab's own tooltip says the status; the dot inside it has none, so two never show at once.
+    expect(tooltipOf(pricing)).toBe(PRICING_TIP)
+    fireEvent.mouseEnter(pricing.querySelector('[data-status="needs_you"]')!)
+    expect(screen.getAllByRole('tooltip').map((t) => t.textContent)).toEqual([PRICING_TIP])
   })
 
   it('a pinned key with nothing on the board to show has no tab', async () => {
@@ -159,7 +165,7 @@ describe('The pinned row in the app', () => {
     expectGoalStripUntouched()
   })
 
-  it('the row shows in every view while something is pinned: the board, a goal, For You and a thread', async () => {
+  it('the row shows in every view while something is pinned: the board, a goal, Tasks and a thread', async () => {
     const bridge = createFixtureBridge(seed(['claude:s1']))
     render(<App bridge={bridge} />)
     await findPinTab('Vendor review')
@@ -198,7 +204,7 @@ describe('The pinned row in the app', () => {
     // Its card opens the side session waiting on Chad.
     fireEvent.click(await screen.findByRole('button', { name: 'Open Changelog wording' }))
     await shownView(bridge, 'session:outside:s2c')
-    await waitFor(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
+    await pollUntil(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
     expectRowAboveMain(familyRow())
     expect(queryPinRow()).not.toBeInTheDocument()
   })
@@ -212,7 +218,7 @@ describe('The pinned row in the app', () => {
     expect(selectedIn(pinRow())).toHaveLength(1)
     // With no side sessions there are no session tabs, and the pinned tab is not left out.
     expect(queryFamilyRow()).not.toBeInTheDocument()
-    expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
+    expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
     // A thread is the board's child: Board stays lit in the top navigation.
     expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Home'])
   })
@@ -224,11 +230,11 @@ describe('The pinned row in the app', () => {
       // Its side session waits on Chad, so the pinned session opens there.
       fireEvent.click(await findPinTab(/^Release notes ?, Needs you$/))
       await shownView(bridge, 'session:outside:s2c')
-      await waitFor(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
-      expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
+      await pollUntil(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
+      expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
       expect(within(pinRow()).queryByRole('tab', { name: /Release notes/ })).not.toBeInTheDocument()
       expect(selectedIn(pinRow())).toEqual([])
-      expect(selectedIn(familyRow()).map((t) => t.getAttribute('title'))).toEqual(['Changelog wording'])
+      expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Changelog wording'])
       // One row: the pinned tabs first, then the sessions, above the thread.
       expect(pinRow().parentElement).toBe(familyRow().parentElement)
       expect(pinRow().compareDocumentPosition(familyRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -238,13 +244,13 @@ describe('The pinned row in the app', () => {
       // Picking a session tab opens that session, as before.
       fireEvent.click(tabTitled(familyRow(), 'Release notes'))
       await shownView(bridge, 'session:outside:s2')
-      await waitFor(() => expect(selectedIn(familyRow()).map((t) => t.getAttribute('title'))).toEqual(['Release notes']))
-      expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
+      await pollUntil(() => expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Release notes']))
+      expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
 
       // Back on the board, the pinned session takes its place in the row again.
       fireEvent.click(goalTab('Home'))
       await shownView(bridge, 'board')
-      await waitFor(() => expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Release notes', 'Pricing model']))
+      await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Release notes', PRICING_TIP]))
       expect(queryFamilyRow()).not.toBeInTheDocument()
     })
 
@@ -253,7 +259,7 @@ describe('The pinned row in the app', () => {
       render(<App bridge={bridge} />)
       fireEvent.click(await findPinTab(/Release notes/))
       await shownView(bridge, 'session:outside:s2c')
-      await waitFor(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
+      await pollUntil(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
       expect(queryPinRow()).not.toBeInTheDocument()
       expectRowAboveMain(familyRow())
     })
@@ -264,15 +270,15 @@ describe('The pinned row in the app', () => {
       // o9's side session o11 waits on Chad, so the group opens it.
       fireEvent.click(await findPinTab(/^Orbit UI ?, Needs you$/))
       await shownView(bridge, 'session:outside:o11')
-      await waitFor(() => expect(titlesIn(familyRow())).toEqual(['Orbit: child sessions', 'Orbit: collapsible Previous work', 'Orbit: approval signal', 'Orbit: todo due dates']))
+      await pollUntil(() => expect(titlesIn(familyRow())).toEqual(['Orbit: child sessions', 'Orbit: collapsible Previous work', 'Orbit: approval signal', 'Orbit: todo due dates']))
       expect(titlesIn(pinRow())).toEqual(['Pull the public pricing pages into a table', 'Orbit UI'])
       expect(selectedIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:group-orbit'])
-      expect(selectedIn(familyRow()).map((t) => t.getAttribute('title'))).toEqual(['Orbit: approval signal'])
+      expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Orbit: approval signal'])
       expect(pinRow().compareDocumentPosition(familyRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // Moving to another member keeps the group selected.
       fireEvent.click(tabTitled(familyRow(), 'Orbit: child sessions'))
       await shownView(bridge, 'session:outside:o9')
-      await waitFor(() => expect(selectedIn(familyRow()).map((t) => t.getAttribute('title'))).toEqual(['Orbit: child sessions']))
+      await pollUntil(() => expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Orbit: child sessions']))
       expect(selectedIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:group-orbit'])
     })
   })
@@ -386,7 +392,7 @@ describe('The pinned row in the app', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
     })
     expect(pin).toHaveBeenCalledWith('claude:s1', false)
-    await waitFor(() => expect(titlesIn(pinRow())).toEqual(['Pricing model']))
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP]))
     expect((await bridge.board.layout()).pinned).toEqual(['goal:g2'])
   })
 
@@ -397,12 +403,12 @@ describe('The pinned row in the app', () => {
     const from = await findPinTab(PRICING)
     await act(async () => drag(from, pinTab('Vendor review')))
     expect(movePin).toHaveBeenCalledWith('goal:g2', 'claude:s1')
-    await waitFor(() => expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Vendor review', 'Quiet work']))
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Vendor review', 'Quiet work']))
     expect((await bridge.board.layout()).pinned).toEqual(['goal:g2', 'claude:s1', 'claude:gone', 'group:quiet'])
     // Dragged right onto the last tab, it goes after it: to the end.
     await act(async () => drag(pinTab('Vendor review'), pinTab('Quiet work')))
     expect(movePin).toHaveBeenLastCalledWith('claude:s1', null)
-    await waitFor(() => expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Quiet work', 'Vendor review']))
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Quiet work', 'Vendor review']))
     // A goal tab dropped on a pinned tab moves no pin.
     movePin.mockClear()
     await act(async () => drag(goalTab(/Board deck/), pinTab('Quiet work')))
@@ -573,9 +579,9 @@ describe('PinnedRow', () => {
     it('shows the pinned tabs, a divider, then the card sessions; a pinned session that is the card is left out', () => {
       const p = props()
       render(<PinnedRow {...p} pins={withSide} card={cardOf('a')} />)
-      expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Xray'])
+      expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Xray'])
       expect(titlesIn(familyRow())).toEqual(['Alpha', 'Alpha side'])
-      expect(selectedIn(familyRow()).map((t) => t.getAttribute('title'))).toEqual(['Alpha'])
+      expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Alpha'])
       // One row: the pinned tabs first, then the divider and the sessions.
       expect(pinRow().parentElement).toBe(familyRow().parentElement)
       expect(pinRow().nextElementSibling).toHaveAttribute('aria-hidden')
@@ -589,7 +595,7 @@ describe('PinnedRow', () => {
 
     it('a pinned group stays while the card is one of its members', () => {
       render(<PinnedRow {...props()} pins={withSide} selected="group:x" card={cardOf('x1')} />)
-      expect(titlesIn(pinRow())).toEqual(['Alpha', 'Pricing model', 'Xray'])
+      expect(titlesIn(pinRow())).toEqual(['Alpha', PRICING_TIP, 'Xray'])
       expect(selectedIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:x'])
       expect(titlesIn(familyRow())).toEqual(['Xray one'])
     })

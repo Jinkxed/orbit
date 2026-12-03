@@ -24,7 +24,7 @@ export function comparisonsRoot(): string {
   return join(orbitHome(), 'comparisons')
 }
 
-/** Where the For You session runs: one folder for every session, never a goal's folder. */
+/** Where the Tasks session runs: one folder for every session, never a goal's folder. */
 export function forYouHome(): string {
   return join(orbitHome(), 'for-you')
 }

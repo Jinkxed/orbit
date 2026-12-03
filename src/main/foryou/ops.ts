@@ -10,7 +10,7 @@ import { closeTodo, createTodo, mergeTodos, openTodos, updateTodo } from '../sto
 
 /** The most ops one reply may carry; the rest are dropped. */
 export const MAX_OPS = 20
-/** A follow-up's text, as For You writes it, is 1 to this many characters. */
+/** A follow-up's text, as Tasks writes it, is 1 to this many characters. */
 export const MAX_TEXT = 200
 
 
@@ -106,8 +106,8 @@ const touched = (op: ForYouOp): string[] => (op.op === 'add' ? [] : op.op === 'm
  * considered; the rest are dropped. Every id must name an open todo, judged as the batch goes, so an op on a todo an
  * earlier op in the same batch closes or merges away is dropped. An add's text is 1 to MAX_TEXT characters and must
  * not match an open item (or an earlier add), case and spacing folded; its `from` must be a queued turn ending and
- * its `goal` a goal. When Chad asked (`fromChad`, the Tell For You path) every valid op applies, in either mode.
- * Otherwise Suggests only stores every op as a suggestion; and since manual todos are Chad's, For You's edit of one is
+ * its `goal` a goal. When Chad asked (`fromChad`, the Tell Tasks path) every valid op applies, in either mode.
+ * Otherwise Suggests only stores every op as a suggestion; and since manual todos are Chad's, Tasks' edit of one is
  * dropped and its close or merge of one is stored as a proposal in either mode.
  */
 export function validateOps(
@@ -229,8 +229,8 @@ function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string,
 
 /**
  * Applies a validated batch in one transaction as validateOps decided: an op to suggest is stored pending in
- * todo_suggestions and changes nothing, the rest apply. When Chad asked (`fromChad`, the Tell For You path) an add is
- * Chad's (origin manual, created by For You). Applied changes are by For You and carry `batchId`; an add's turn
+ * todo_suggestions and changes nothing, the rest apply. When Chad asked (`fromChad`, the Tell Tasks path) an add is
+ * Chad's (origin manual, created by Tasks). Applied changes are by Tasks and carry `batchId`; an add's turn
  * ending comes from `inputs`, else is read from the table. Returns how many changes were made and how many
  * suggestions stored. An op that fails rolls the whole batch back and throws, so the batch fails and its items stay
  * queued.
@@ -283,8 +283,8 @@ function stillApplies(db: DatabaseSync, op: ForYouOp): boolean {
 }
 
 /**
- * Chad accepts a pending suggestion: its op applies as For You's change under the suggestion's batch (so the row keeps
- * its "by For You" undo), or, when it no longer applies (a target is no longer open, or an add now matches an open
+ * Chad accepts a pending suggestion: its op applies as Tasks' change under the suggestion's batch (so the row keeps
+ * its "by Tasks" undo), or, when it no longer applies (a target is no longer open, or an add now matches an open
  * item), the suggestion is marked stale and nothing else changes. Returns whether anything changed: a suggestion that
  * is no longer pending is left alone.
  */

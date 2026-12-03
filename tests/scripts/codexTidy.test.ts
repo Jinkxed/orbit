@@ -39,7 +39,7 @@ describe('isCheckThread', () => {
     // No folder: never a check thread, wherever the tidy runs.
     ['orbit', '', false],
     ['orbit', '/tmp', true],
-    // Chad's real work: Orbit's own runs in real folders, For You's folder, and anything the Codex app started.
+    // Chad's real work: Orbit's own runs in real folders, Tasks' folder, and anything the Codex app started.
     ['orbit', '/Users/chadupton/Documents/github/orbit', false],
     ['orbit', '/Users/chadupton/Library/Application Support/Orbit/Data/for-you', false],
     ['Codex Desktop', '/private/tmp/scratch', false],

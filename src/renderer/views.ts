@@ -7,7 +7,7 @@ export type Layout = 'top' | 'left'
 /** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
 export type NavLabels = 'text' | 'icons'
 
-/** What the content area shows: the board, For You, one goal, or one board session's thread. */
+/** What the content area shows: the board, Tasks, one goal, or one board session's thread. */
 export type View = { kind: 'board' } | { kind: 'for-you' } | { kind: 'goal'; id: string } | { kind: 'session'; ref: SessionRef }
 
 export const BOARD: View = { kind: 'board' }
@@ -23,7 +23,7 @@ export interface VoiceStart {
 }
 
 /**
- * Something to do on arriving at a view, once: For You's "focus quick add" after New todo, or a session started by
+ * Something to do on arriving at a view, once: Tasks' "focus quick add" after New todo, or a session started by
  * voice, whose voice carries on in its thread.
  */
 export interface ViewIntent {

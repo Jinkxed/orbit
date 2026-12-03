@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { FamilyTabs, familyPanelProps } from '../../src/renderer/thread/FamilyTabs'
 import type { Placement, SessionFamily } from '../../src/shared/outside'
 import type { OutsideRow } from '../../src/shared/types'
+import { tooltipOf } from './tooltip'
 
 const row = (id: string, title: string): OutsideRow => ({
   id,
@@ -40,7 +41,7 @@ function family(children: [OutsideRow, Placement][]): SessionFamily {
 }
 
 const tabNames = () => screen.getAllByRole('tab').map((t) => t.textContent)
-const tabTitles = () => screen.getAllByRole('tab').map((t) => t.getAttribute('title'))
+const tabTitles = () => screen.getAllByRole('tab').map(tooltipOf)
 
 describe('FamilyTabs', () => {
   it('shows the card first, then its side sessions, the open one selected, each with its status', () => {

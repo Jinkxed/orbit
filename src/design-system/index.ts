@@ -20,8 +20,8 @@ export type { FieldProps } from './Field'
 export { Input, Search, Select, Textarea } from './fields'
 export type { InputProps, InputSize, SearchProps, SearchSize, SelectProps, SelectSize, SelectState, TextareaProps } from './fields'
 
-export { HoverTooltip } from './HoverTooltip'
-export type { HoverTooltipProps } from './HoverTooltip'
+export { HoverTooltip, TooltipButton, useHoverTooltip } from './HoverTooltip'
+export type { HoverTooltipOptions, HoverTooltipProps, TooltipButtonProps } from './HoverTooltip'
 
 export { Icon } from './Icon'
 export type { IconProps, IconSize } from './Icon'

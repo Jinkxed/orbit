@@ -1,6 +1,6 @@
 /**
  * Archives the Codex threads Orbit's own checks leave in Chad's real Codex app: unarchived threads Orbit's tooling
- * started in a system temp folder. Real work never runs in a temp folder (goal folders, the For You folder and outside
+ * started in a system temp folder. Real work never runs in a temp folder (goal folders, the Tasks folder and outside
  * sessions all live elsewhere), so this never touches a session Chad would look for. Archived threads stay restorable
  * from the Codex app's archived list.
  */

@@ -136,7 +136,7 @@ function record(db: DatabaseSync, todoId: string, kind: TodoEventKind, by: TodoA
  * Also the suggestions still pending. A source session opens in its app when its provider's source in `sources` can
  * build a link.
  */
-/** The open (not deleted) todos' ids, texts and origins: what For You's ops are checked against. */
+/** The open (not deleted) todos' ids, texts and origins: what Tasks' ops are checked against. */
 export function openTodos(db: DatabaseSync): Pick<Todo, 'id' | 'text' | 'origin'>[] {
   return stmt(db, `SELECT id, text, origin FROM todos WHERE state = 'open' AND deleted_at IS NULL`).all() as Pick<Todo, 'id' | 'text' | 'origin'>[]
 }
@@ -173,7 +173,7 @@ export interface CreateTodoInput extends NewTodo {
   by: TodoActor
   origin: Todo['origin']
   source?: { provider: Provider; nativeRef: string } | null
-  /** The key of the turn it was taken from (the dedupe handle for For You). */
+  /** The key of the turn it was taken from (the dedupe handle for Tasks). */
   sourceTurn?: string | null
   batchId?: string | null
 }

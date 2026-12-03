@@ -54,7 +54,7 @@ describe('forYouChoice', () => {
   })
 })
 
-describe('For You providers', () => {
+describe('Tasks providers', () => {
   it('include Gemini, on its catalog model at agy\'s lowest thinking level', () => {
     expect(FOR_YOU_PROVIDERS).toContain('gemini')
     expect(isForYouProvider('gemini')).toBe(true)

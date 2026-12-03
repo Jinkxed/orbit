@@ -423,6 +423,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   {errorLine}
                   <SettingsPage
                     layout={layout}
+                    layoutError={orbit.layoutError}
                     onLayout={orbit.setLayout}
                     navLabels={orbit.navLabels}
                     navLabelsError={orbit.navLabelsError}

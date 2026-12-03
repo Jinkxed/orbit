@@ -13,7 +13,7 @@ saved where those tools keep their sessions.
   come back a week later and see where you left off.
 - **One composer for all three agents.** Continue a session, hand the work to a different agent with the goal's
   context, ask another agent for a second opinion, or have one review another's work.
-- **For You.** A follow-up list Orbit keeps from what your sessions finish with, so deferred work does not get lost.
+- **Tasks.** A follow-up list Orbit keeps from what your sessions finish with, so deferred work does not get lost.
 - **Dictation.** Talk instead of typing; speech is transcribed on your Mac.
 
 ## Requirements
@@ -84,9 +84,9 @@ What Orbit adds to the Codex sidebar, and what it doesn't:
 
 - **Sessions you start in Orbit** appear there like any other Codex thread. That is intended: they are your sessions.
 - **Housekeeping** (titles, summaries, decisions) runs on ephemeral threads, which Codex never lists.
-- **For You**, when it runs on Codex, keeps one thread at a time in the `~/Library/Application Support/Orbit/Data/for-you` folder, replaced
+- **Tasks**, when it runs on Codex, keeps one thread at a time in the `~/Library/Application Support/Orbit/Data/for-you` folder, replaced
   each day (and when its provider or model changes). A replaced thread is archived; an archive that fails is retried
-  the first time For You runs after the next launch.
+  the first time Tasks runs after the next launch.
 - **Orbit's own checks** (the live tests and acceptance runs) archive the threads they create. `pnpm codex:tidy`
   archives any left behind in temp folders. Archived threads stay in the Codex app's archived list and can be restored
   from there.

@@ -207,7 +207,7 @@
   min-width: 0;
 }
 
-/* The row's facts at its right: due day, source, goal, and For You's mark. */
+/* The row's facts at its right: due day, source, goal, and Tasks' mark. */
 .meta {
   display: flex;
   align-items: center;
@@ -360,7 +360,7 @@
   gap: var(--gap-lg);
 }
 
-/* A paused For You session: one quiet line with Retry, under the title. */
+/* A paused Tasks session: one quiet line with Retry, under the title. */
 .paused {
   display: flex;
   flex-wrap: wrap;
@@ -368,7 +368,7 @@
   gap: var(--gap-lg);
 }
 
-/* Tell For You at the foot of the list; the reply line sits just above the box. */
+/* Tell Tasks at the foot of the list; the reply line sits just above the box. */
 .tell {
   display: flex;
   flex-direction: column;

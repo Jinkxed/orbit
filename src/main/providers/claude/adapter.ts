@@ -58,7 +58,7 @@ export interface ClaudeAdapterOptions {
   env?: NodeJS.ProcessEnv
   /**
    * Default: each child under its own run keeper (spawnKept), so it outlives Orbit; a run that ends with Orbit
-   * (cfg.endsWithOrbit, For You's) as a plain child. Tests supply their own.
+   * (cfg.endsWithOrbit, Tasks') as a plain child. Tests supply their own.
    */
   spawn?: (bin: string, args: string[], cwd: string) => ChildLike
   /** How a run keeper is started. Default: Orbit's own binary on the built keeper; tests run it from its source. */

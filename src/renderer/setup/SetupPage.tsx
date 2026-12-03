@@ -62,7 +62,7 @@ function Choose({ installed, stale }: { installed: Provider[]; stale: Provider |
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Which agent should Orbit use by default? New sessions, housekeeping and For You start on it. You can change each
+        Which agent should Orbit use by default? New sessions, housekeeping and Tasks start on it. You can change each
         of them later in Settings.
       </Text>
       {stale && (

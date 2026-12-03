@@ -1,8 +1,8 @@
-import { Text, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
+import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
 import { House, ListTodo, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { Goal, GoalPatch, GoalStatus, NewGoal } from '../../shared/types'
 import { GoalDialog } from '../goal/GoalDialog'
@@ -16,14 +16,14 @@ import { TabMenu } from './TabMenu'
 
 export interface GoalTabsProps {
   goals: Goal[]
-  /** What is showing: the board, For You or a goal; null lights no tab (Settings covers the view). */
+  /** What is showing: the board, Tasks or a goal; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
   /** Names on the tabs, or only their icons; the name is still each tab's accessible name and tooltip. */
   labels?: NavLabels
-  /** Picks a view; "New Todo" picks For You with the intent to focus its quick add. */
+  /** Picks a view; "New Todo" picks Tasks with the intent to focus its quick add. */
   onSelect(view: View, intent?: ViewIntent): void
-  /** Open todos due today or earlier; shown on the For You tab only when above zero. */
+  /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
   /** Every goal id in its new tab order. */
   onReorder(orderedIds: string[]): void
@@ -44,7 +44,7 @@ export interface GoalTabsProps {
   titleTickets?: LinearTicket[]
 }
 
-/** The two tabs before the goals: the board, and For You's todos. */
+/** The two tabs before the goals: the board, and Tasks' todos. */
 const HOME = { name: 'Home', Icon: House }
 const TASKS = { name: 'Tasks', Icon: ListTodo }
 
@@ -53,8 +53,8 @@ function shortStatus(status: GoalStatus): string | null {
   return status === 'ready' ? null : STATUS_LABEL[status]
 }
 
-/** An icon-only goal tab's tooltip: its title, and the status its dot shows in color. */
-const goalTip = (goal: Goal) => [goal.title, shortStatus(goal.status)].filter(Boolean).join(' · ')
+/** A goal tab's tooltip where its dot does not have one: its title, and the status the dot shows in color. */
+export const goalTip = (goal: Goal) => [goal.title, shortStatus(goal.status)].filter(Boolean).join(' · ')
 
 /** The goal tabs as a top strip or a left rail. Same order, selection and menu in both. */
 export function GoalTabs({
@@ -148,10 +148,7 @@ export function GoalTabs({
             handlers={handlers}
           />
           {title ? (
-            <Text variant="body-emphasis-sm" as="p" className={styles.stripTitle} title={title} data-strip-title>
-              <TicketMark tickets={titleTickets} className={styles.stripMark} />
-              {title}
-            </Text>
+            <StripTitle title={title} tickets={titleTickets} />
           ) : (
             <div className={styles.spacer} />
           )}
@@ -175,8 +172,8 @@ export function GoalTabs({
             value={current}
             onValueChange={(v) => onSelect(viewFromKey(v))}
             items={[
-              { value: viewKey(BOARD), label: <FixedLabel tab={HOME} iconOnly={iconOnly} />, title: tip(HOME.name) },
-              { value: viewKey(FOR_YOU), label: <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} />, title: tip(TASKS.name) },
+              { value: viewKey(BOARD), label: <FixedLabel tab={HOME} iconOnly={iconOnly} />, tooltip: tip(HOME.name) },
+              { value: viewKey(FOR_YOU), label: <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} />, tooltip: tip(TASKS.name) },
               ...open.map((g) => ({
                 value: g.id,
                 label: (
@@ -192,7 +189,7 @@ export function GoalTabs({
                     )}
                   </span>
                 ),
-                title: tip(goalTip(g)),
+                tooltip: tip(goalTip(g)),
                 summary: iconOnly ? undefined : (shortStatus(g.status) ?? undefined),
               })),
             ]}
@@ -283,12 +280,12 @@ function TopTabs({
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(next)}"]`)?.focus())
   }
 
-  const tab = (value: string, name: string, content: ReactNode, draggable: boolean) => (
-    <button
+  /** A tab, with `tooltip` (its name, a goal's with its status) as its tooltip when only its icon shows. */
+  const tab = (value: string, tooltip: string, content: ReactNode, draggable: boolean) => (
+    <TooltipButton
       key={value}
-      type="button"
       role="tab"
-      title={iconOnly ? name : undefined}
+      tooltip={iconOnly ? tooltip : undefined}
       data-value={value}
       aria-selected={value === current}
       tabIndex={value === stop ? 0 : -1}
@@ -297,25 +294,79 @@ function TopTabs({
       onClick={() => onSelect(value)}
     >
       {content}
-    </button>
+    </TooltipButton>
   )
 
   return (
     <div ref={listRef} role="tablist" aria-label="Goals" aria-orientation="horizontal" className={styles.tabs} onKeyDown={onKeyDown} {...handlers}>
       {tab(viewKey(BOARD), HOME.name, <FixedLabel tab={HOME} iconOnly={iconOnly} emphasis />, false)}
       {tab(viewKey(FOR_YOU), TASKS.name, <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} emphasis />, false)}
-      {goals.map((g) => tab(g.id, goalTip(g), <GoalContent goal={g} iconOnly={iconOnly} />, true))}
+      {goals.map((g) => tab(g.id, goalTip(g), <GoalContent goal={g} iconOnly={iconOnly} dotTooltip={!iconOnly} />, true))}
     </div>
+  )
+}
+
+/**
+ * The open session's title in the strip, cut to fit. Only a title that is cut has a tooltip, the whole title: the strip
+ * drags the window, so a cut title alone stops dragging (pointer events reach it), and one that fits keeps dragging and
+ * repeats nothing.
+ */
+function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[] }) {
+  const [clipped, setClipped] = useState(false)
+  // Hover only: the title is not a control and takes no focus; its words are the text itself.
+  const { trigger, tooltip } = useHoverTooltip<HTMLParagraphElement>(clipped ? title : undefined, { focus: false })
+  const { ref } = trigger
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => setClipped(el.scrollWidth > el.clientWidth)
+    measure()
+    // The strip's width moves with the window and the tabs beside the title.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(el)
+    return () => observer?.disconnect()
+  }, [ref, title])
+  return (
+    <Text {...trigger} variant="body-emphasis-sm" as="p" className={styles.stripTitle} data-clipped={clipped || undefined} data-strip-title>
+      <TicketMark tickets={tickets} className={styles.stripMark} />
+      {title}
+      {tooltip}
+    </Text>
+  )
+}
+
+/**
+ * A goal's status as a dot in its color, its label read out and, with `hover`, shown on hover. Off where the tab around
+ * it already says the status in its own tooltip, so the two never show at once.
+ */
+function StatusDot({ status, hover }: { status: GoalStatus; hover: boolean }) {
+  const label = STATUS_LABEL[status]
+  const { trigger, tooltip: tip } = useHoverTooltip<HTMLSpanElement>(hover ? label : undefined, { focus: false })
+  return (
+    <span {...trigger} className={styles.dot} data-status={status}>
+      <VisuallyHidden>{label}</VisuallyHidden>
+      {tip}
+    </span>
   )
 }
 
 /**
  * A goal tab's face in a strip: its glyph, title and a status dot when its status is worth a glance. The top strip sets
  * every title in emphasis; the pinned row only the selected tab's (`emphasis`). Icon only, the title is kept for the
- * tab's accessible name but not shown.
+ * tab's accessible name but not shown. `dotTooltip`: the dot says its status on hover, for a tab with no tooltip of its
+ * own (the strip's, with titles showing).
  */
-export function GoalContent({ goal, emphasis = true, iconOnly = false }: { goal: Goal; emphasis?: boolean; iconOnly?: boolean }) {
-  const status = shortStatus(goal.status)
+export function GoalContent({
+  goal,
+  emphasis = true,
+  iconOnly = false,
+  dotTooltip = false,
+}: {
+  goal: Goal
+  emphasis?: boolean
+  iconOnly?: boolean
+  dotTooltip?: boolean
+}) {
   return (
     <>
       <GoalGlyph icon={goal.icon} color={goal.color} />
@@ -326,11 +377,7 @@ export function GoalContent({ goal, emphasis = true, iconOnly = false }: { goal:
           {goal.title}
         </Text>
       )}
-      {status && (
-        <span className={styles.dot} data-status={goal.status} title={status}>
-          <VisuallyHidden>{status}</VisuallyHidden>
-        </span>
-      )}
+      {shortStatus(goal.status) && <StatusDot status={goal.status} hover={dotTooltip} />}
     </>
   )
 }

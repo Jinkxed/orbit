@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
 import type { ChangeEvent } from '../../src/shared/types'
+import { pollUntil, tooltipOf } from './tooltip'
 
 /** The board composer, the session cards and the thread view together, on the fixture bridge. */
 describe('Board sessions on the fixture bridge', () => {
@@ -90,7 +91,7 @@ describe('Board sessions on the fixture bridge', () => {
       fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
       fireEvent.keyDown(box, { key: 'Enter' })
       const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-      await waitFor(() => expect(within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
+      await pollUntil(() => expect(within(tabs).getAllByRole('tab').map(tooltipOf)).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
       expect(within(tabs).getByRole('tab', { name: /Docs site dark mode toggle/ })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('heading', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
       expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
@@ -119,7 +120,7 @@ describe('Board sessions on the fixture bridge', () => {
     const thread = await screen.findByRole('list', { name: 'Thread' })
     expect(within(thread).getByText('Add a dark mode toggle to the docs site header that remembers the choice.')).toBeInTheDocument()
     const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-    expect(within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
+    expect(within(tabs).getAllByRole('tab').map(tooltipOf)).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
     expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
     const top = (await bridge.sessions.list()).concat(await bridge.outside.list()).find((r) => (r.title ?? r.firstMessage) === 'Docs site dark mode toggle')!
     const child = (await bridge.sessions.list()).find((r) => r.firstMessage === 'Add a contrast check for the toggle')!
@@ -163,7 +164,7 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
     const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-    const titles = () => within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))
+    const titles = () => within(tabs).getAllByRole('tab').map(tooltipOf)
     expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
     expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
     // New Child Session stays offered for the card while the child is pending.
@@ -171,7 +172,7 @@ describe('Board sessions on the fixture bridge', () => {
     lag = false
     act(() => listeners.forEach((cb) => cb({ kind: 'sessions' })))
     await waitFor(async () => expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Add a contrast check for the toggle')).toBe(true))
-    await waitFor(() => expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
+    await pollUntil(() => expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
     expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
   })
 

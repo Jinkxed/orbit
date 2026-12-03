@@ -1098,12 +1098,12 @@ describe('claude adapter default spawn', () => {
     await adapter.stop(run.runId)
   }, 30_000)
 
-  it('runs a run that ends with Orbit (For You) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {
+  it('runs a run that ends with Orbit (Tasks) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {
     const bin = FAKE_BIN
     const adapter = new ClaudeAdapter({ binPath: bin, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
     const events: NormalizedEvent[] = []
     adapter.onEvent((_runId, e) => events.push(e))
-    // For You's run ids are not plain ids, which no keeper folder could take.
+    // Tasks' run ids are not plain ids, which no keeper folder could take.
     const run: RunConfig = { ...newRun(), runId: `for-you:${randomUUID()}`, endsWithOrbit: true }
     const { nativeRef } = await adapter.start(run, msg('hi'))
     await waitFor(() => expect(events.map((e) => e.type).filter((t) => t !== 'heartbeat')).toEqual(['run.started', 'turn.started', 'message', 'turn.completed']), 20_000)

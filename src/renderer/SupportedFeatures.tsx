@@ -48,7 +48,7 @@ export const SUPPORTED: Feature[] = [
   { name: '! shell commands', support: all },
   { name: 'Rename synced with the provider', support: { claude: 'Claude desktop, while running', codex: 'Yes', gemini: 'Orbit only' } },
   { name: 'Housekeeping (titles, update lines, decisions)', support: { claude: 'Yes', codex: 'Yes; connector lookups run on Claude', gemini: 'Yes; connector lookups run on Claude' } },
-  { name: 'For You', support: all },
+  { name: 'Tasks', support: all },
   { name: 'Recovery after a restart', support: all },
   { name: 'Worktree cleanup when marked done', support: all },
   { name: 'Voice', support: { claude: 'Turn by turn', codex: 'Live in Orbit sessions, else turn by turn', gemini: 'Turn by turn, not yet tried' } },

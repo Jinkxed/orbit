@@ -40,7 +40,7 @@ describe('the fixture bridge todos', () => {
     await bridge.todos.undo(done.lastEvent!.id)
     expect((await bridge.todos.list()).todos.find((t) => t.id === manual.id)).toMatchObject({ state: 'open', closedAt: null, lastEvent: { kind: 'reopened' } })
 
-    // Undoing For You's add removes the todo; removing is soft and the todo leaves the list.
+    // Undoing Tasks' add removes the todo; removing is soft and the todo leaves the list.
     const session = (await bridge.todos.list()).todos.find((t) => t.origin === 'session')!
     await bridge.todos.openSource(session.id)
     await expect(bridge.todos.openSource(manual.id)).rejects.toThrow('This session has no app to open it in.')
@@ -174,11 +174,11 @@ describe('useOrbit follow-ups and outside sessions', () => {
 })
 
 describe('the fixture bridge suggestions', () => {
-  it('accepting applies the op as For You, a gone target goes stale, and dismissing changes only the suggestion', async () => {
+  it('accepting applies the op as Tasks, a gone target goes stale, and dismissing changes only the suggestion', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const seen: ChangeEvent[] = []
     bridge.onChange((e) => seen.push(e))
-    // The sample proposes closing t2; accepting closes it, by For You, and the suggestion leaves the list.
+    // The sample proposes closing t2; accepting closes it, by Tasks, and the suggestion leaves the list.
     await bridge.todos.acceptSuggestion('ts1')
     let listed = await bridge.todos.list()
     expect(listed.suggestions).toEqual([])

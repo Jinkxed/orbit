@@ -176,7 +176,7 @@ export interface SupervisorOptions {
 }
 
 /**
- * At quit, once For You stopped its own runs: each adapter lets go of its runs its own way (Claude's busy children go
+ * At quit, once Tasks stopped its own runs: each adapter lets go of its runs its own way (Claude's busy children go
  * on under their keepers, Codex's turns in Orbit's app-server under the watcher), all at once, each by its own deadline
  * (`quitMs` from now). Codex waits first for `first` (the launch's stop of the Codex watcher a quit left), at most
  * OLD_WATCHER_STOP_MS, so its letting go never meets a watcher still stopping; Claude's keepers have nothing to do with

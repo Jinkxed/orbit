@@ -147,7 +147,7 @@ let runsSettled = false
 let endingWithOrbit: Provider[] = []
 
 /**
- * Holds Cmd+Q while background tasks that end with Orbit run: For You batches, shell commands and the turns of providers
+ * Holds Cmd+Q while background tasks that end with Orbit run: Tasks batches, shell commands and the turns of providers
  * whose runs end with Orbit (see ./quitGuard), then while the quit is prepared (prepareQuit).
  */
 const quitGuard = new QuitGuard({
@@ -337,7 +337,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   housekeepers = housekeeper
   const housekeeperJobs = new HousekeeperJobs(db, housekeeper, broadcastGoal)
   jobs = housekeeperJobs
-  // Each completed turn of Orbit's own runs is queued for the For You session, read from the run's record through
+  // Each completed turn of Orbit's own runs is queued for the Tasks session, read from the run's record through
   // the supervisor (bounded like a restart check); reads happen only after the supervisor exists.
   const forYou = forYouRunHooks(db, {
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
@@ -526,8 +526,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       // moment; the minute interval and focus scans stay as the backstop. Watching is read only.
       watcher.watchFolders()
       app.on('browser-window-focus', () => void watcher?.scan())
-      // The For You session reads the turn endings the watcher and runs queue, in batches while a window is open, and
-      // edits the follow-ups. It starts no CLI until the first batch is due, and none while For You is off.
+      // The Tasks session reads the turn endings the watcher and runs queue, in batches while a window is open, and
+      // edits the follow-ups. It starts no CLI until the first batch is due, and none while Tasks is off.
       forYouRunner = new ForYouRunner(db, {
         adapters: { claude: claudeAdapter, codex: codexAdapter, gemini: geminiAdapter },
         agents: agents.current,
@@ -630,7 +630,7 @@ app.on('before-quit', (event) => {
 })
 
 /**
- * The first step of a quit going ahead (QuitGuard.prepare), before teardown: the quit time recorded, For You's runs
+ * The first step of a quit going ahead (QuitGuard.prepare), before teardown: the quit time recorded, Tasks' runs
  * stopped, then each adapter's runs let go, bounded. A system shutdown does not wait for the letting go.
  */
 async function prepareQuit(): Promise<void> {
@@ -646,7 +646,7 @@ async function prepareQuit(): Promise<void> {
   deepLinks.close()
   // Nothing new starts while the runs are let go: a start, send or continue now says Orbit is quitting.
   runSupervisor?.closeForQuit()
-  // For You stops its own runs (bounded) before the adapters let go of theirs: its batches end with Orbit.
+  // Tasks stops its own runs (bounded) before the adapters let go of theirs: its batches end with Orbit.
   await forYouRunner?.dispose()
   // Live voice does not outlive Orbit: codex.dispose sends its stop to the app-server, which may run on, before closing
   // the connection, and the renderer's peer connection closes with the window.

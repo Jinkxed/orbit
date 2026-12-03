@@ -1,4 +1,5 @@
 import { forwardRef, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { TooltipButton } from './HoverTooltip'
 import { chooseByKey, cx, useRefs, type Named } from './internal'
 import { useSlidingHighlight } from './slide'
 import { Text } from './Text'
@@ -9,8 +10,8 @@ export interface VerticalTabsItem {
   label: ReactNode
   /** A line under the label about what the tab holds; a string reads quiet and is cut to one line. */
   summary?: ReactNode
-  /** The tab's tooltip, for a label that does not say its name (an icon). */
-  title?: string
+  /** The tab's tooltip (on hover and focus), for a label that does not say its name (an icon). Its words should be in the label too, for screen readers. */
+  tooltip?: string
   /** The panel the tab shows, for `aria-controls`. */
   panelId?: string
   disabled?: boolean
@@ -49,38 +50,40 @@ export const VerticalTabs = forwardRef<HTMLDivElement, VerticalTabsProps>(functi
   return (
     <div ref={refs} {...props} className={cx(styles.tabs, className)} role="tablist" aria-orientation="vertical" onKeyDown={keys}>
       <span ref={highlight} className={styles.highlight} aria-hidden />
-      {items.map((item) => {
-        const chosen = item.value === value
-        return (
-          <button
-            key={item.value}
-            type="button"
-            role="tab"
-            className={styles.tab}
-            title={item.title}
-            data-value={item.value}
-            aria-selected={chosen}
-            aria-controls={item.panelId}
-            disabled={item.disabled}
-            tabIndex={item.value === tabStop ? 0 : -1}
-            onClick={() => {
-              // Like the arrow keys and ToggleGroup: choosing the chosen tab changes nothing.
-              if (!chosen) onValueChange?.(item.value)
-            }}
-          >
-            <Text variant={chosen ? 'body-emphasis-sm' : 'body-sm'} tone="inherit">
-              {item.label}
-            </Text>
-            {typeof item.summary === 'string' ? (
-              <Text variant="body-xs" tone="tertiary" className={styles.line}>
-                {item.summary}
-              </Text>
-            ) : (
-              item.summary != null && <span className={styles.summary}>{item.summary}</span>
-            )}
-          </button>
-        )
-      })}
+      {items.map((item) => (
+        <Tab key={item.value} item={item} chosen={item.value === value} tabStop={item.value === tabStop} onValueChange={onValueChange} />
+      ))}
     </div>
   )
 })
+
+/** One row: its own tooltip trigger, so it stays a direct child of the tablist, where the highlight finds it. */
+function Tab({ item, chosen, tabStop, onValueChange }: { item: VerticalTabsItem; chosen: boolean; tabStop: boolean; onValueChange?: (value: string) => void }) {
+  return (
+    <TooltipButton
+      tooltip={item.tooltip}
+      role="tab"
+      className={styles.tab}
+      data-value={item.value}
+      aria-selected={chosen}
+      aria-controls={item.panelId}
+      disabled={item.disabled}
+      tabIndex={tabStop ? 0 : -1}
+      onClick={() => {
+        // Like the arrow keys and ToggleGroup: choosing the chosen tab changes nothing.
+        if (!chosen) onValueChange?.(item.value)
+      }}
+    >
+      <Text variant={chosen ? 'body-emphasis-sm' : 'body-sm'} tone="inherit">
+        {item.label}
+      </Text>
+      {typeof item.summary === 'string' ? (
+        <Text variant="body-xs" tone="tertiary" className={styles.line}>
+          {item.summary}
+        </Text>
+      ) : (
+        item.summary != null && <span className={styles.summary}>{item.summary}</span>
+      )}
+    </TooltipButton>
+  )
+}

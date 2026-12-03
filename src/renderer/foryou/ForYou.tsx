@@ -35,18 +35,18 @@ export interface ForYouProps {
   onDismissTodo(id: string): Promise<unknown>
   /** Deletes a follow-up (soft); resolves to the event id that undo reverses. */
   onDeleteTodo(id: string): Promise<string>
-  /** Why the For You session's batching is paused, or null while it runs. */
+  /** Why the Tasks session's batching is paused, or null while it runs. */
   paused: string | null
-  /** Sends a message to the For You session; resolves to its one-line reply. */
+  /** Sends a message to the Tasks session; resolves to its one-line reply. */
   onTell(text: string): Promise<{ reply: string | null }>
   /** Retry on a paused session. */
   onResume(): Promise<unknown>
 }
 
 /**
- * The For You tab: a paused session's one line, quick add, then Due (due today or overdue, oldest first), Open (newest
- * first), Suggested (only while For You has proposals waiting) and Done this week (collapsed; reopen from there), and
- * Tell For You at the bottom. Which section a follow-up sits in follows the local day, which turns at midnight
+ * The Tasks tab: a paused session's one line, quick add, then Due (due today or overdue, oldest first), Open (newest
+ * first), Suggested (only while Tasks has proposals waiting) and Done this week (collapsed; reopen from there), and
+ * Tell Tasks at the bottom. Which section a follow-up sits in follows the local day, which turns at midnight
  * without a new list. After a delete, one line at the top of the list names it with Undo for DELETED_MS.
  */
 export function ForYou({

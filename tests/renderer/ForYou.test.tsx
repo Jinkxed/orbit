@@ -278,17 +278,17 @@ describe('ForYou', () => {
     expect(within(screen.getByRole('listitem', { name: 'Ship it' })).getByLabelText('Goal: Vale development')).toBeInTheDocument()
   })
 
-  it('a For You change shows "by For You" and undo calls onUndo(eventId)', () => {
+  it('a Tasks change shows "by Tasks" and undo calls onUndo(eventId)', () => {
     const byForYou = todo({ id: 'f', text: 'Separate PR for the retry logic', createdBy: 'for_you', lastEvent: { id: 'ev-7', by: 'for_you', kind: 'added' } })
     const mine = todo({ id: 'c', text: 'Mine', lastEvent: { id: 'ev-8', by: 'chad', kind: 'added' } })
     const p = props({ todos: [byForYou, mine] })
     render(<ForYou {...p} />)
     const row = within(screen.getByRole('listitem', { name: 'Separate PR for the retry logic' }))
-    expect(row.getByText('by For You')).toBeInTheDocument()
+    expect(row.getByText('by Tasks')).toBeInTheDocument()
     fireEvent.click(row.getByRole('button', { name: 'Undo' }))
     expect(p.onUndo).toHaveBeenCalledWith('ev-7')
     const own = within(screen.getByRole('listitem', { name: 'Mine' }))
-    expect(own.queryByText('by For You')).not.toBeInTheDocument()
+    expect(own.queryByText('by Tasks')).not.toBeInTheDocument()
     expect(own.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
   })
 
@@ -352,7 +352,7 @@ describe('ForYou', () => {
   })
 
   it('Undo and Dismiss are quiet ghost buttons with no fill; Accept stays secondary', () => {
-    const byForYou = todo({ id: 'f', text: 'From For You', lastEvent: { id: 'ev-1', by: 'for_you', kind: 'added' } })
+    const byForYou = todo({ id: 'f', text: 'From Tasks', lastEvent: { id: 'ev-1', by: 'for_you', kind: 'added' } })
     render(<ForYou {...props({ todos: [byForYou], suggestions: [pending] })} />)
     expect(screen.getByRole('button', { name: 'Undo' })).toHaveAttribute('data-hierarchy', 'ghost')
     expect(section('Suggested').getByRole('button', { name: 'Dismiss' })).toHaveAttribute('data-hierarchy', 'ghost')
@@ -390,11 +390,11 @@ describe('ForYou', () => {
   })
 
   it('the Suggested text is not the check wrapper: only the check row marks its first child', () => {
-    const byForYou = todo({ id: 'f', text: 'From For You' })
+    const byForYou = todo({ id: 'f', text: 'From Tasks' })
     render(<ForYou {...props({ todos: [byForYou], suggestions: [pending] })} />)
     const suggestionText = section('Suggested').getByText(/Close "/)
     expect(suggestionText.className).not.toMatch(/checkWrap/)
-    const check = screen.getByRole('button', { name: 'Close From For You' })
+    const check = screen.getByRole('button', { name: 'Close From Tasks' })
     expect(check.closest('[class*="checkWrap"]')).not.toBeNull()
   })
 
@@ -518,14 +518,14 @@ describe('ForYou', () => {
     expect(screen.queryByText(/Deleted "/)).not.toBeInTheDocument()
   })
 
-  it('Tell For You sends, shows the reply above the box, and clears on the next message', async () => {
+  it('Tell Tasks sends, shows the reply above the box, and clears on the next message', async () => {
     let second!: (v: { reply: string | null }) => void
     const onTell = vi
       .fn<ForYouProps['onTell']>()
       .mockResolvedValueOnce({ reply: 'Added a follow-up for the Elvex call.' })
       .mockImplementationOnce(() => new Promise((r) => (second = r)))
     render(<ForYou {...props({ todos: [openOne, doneOne], onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell For You' })
+    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
     // The box sits at the bottom of the tab, after every section.
     const sections = screen.getAllByRole('region')
     expect(sections.at(-1)!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -546,26 +546,26 @@ describe('ForYou', () => {
     expect(screen.getByText('Removed it.')).toBeInTheDocument()
   })
 
-  it('Tell For You acknowledges a message the session answered with no reply line', async () => {
+  it('Tell Tasks acknowledges a message the session answered with no reply line', async () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockResolvedValueOnce({ reply: null })
     render(<ForYou {...props({ onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell For You' })
+    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
     fireEvent.change(box, { target: { value: 'move the Elvex call to Friday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('status')).toHaveTextContent('Sent.')
     expect(box).toHaveValue('')
   })
 
-  it('Tell For You ignores an empty line and shows a failure in place of the reply', async () => {
-    const onTell = vi.fn<ForYouProps['onTell']>().mockRejectedValueOnce(new Error('For You is off'))
+  it('Tell Tasks ignores an empty line and shows a failure in place of the reply', async () => {
+    const onTell = vi.fn<ForYouProps['onTell']>().mockRejectedValueOnce(new Error('Tasks is off'))
     render(<ForYou {...props({ onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell For You' })
+    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
     fireEvent.change(box, { target: { value: '   ' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(onTell).not.toHaveBeenCalled()
     fireEvent.change(box, { target: { value: 'close the Elvex one' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(await screen.findByRole('alert')).toHaveTextContent('For You is off')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tasks is off')
     // A failed message stays in the box, so it can be sent again.
     expect(box).toHaveValue('close the Elvex one')
   })
@@ -573,11 +573,11 @@ describe('ForYou', () => {
   it('a paused runner shows its reason and Retry calls resume', () => {
     const p = props({ todos: [openOne], paused: 'the reply was not one JSON object' })
     const { rerender } = render(<ForYou {...p} />)
-    expect(screen.getByText('For You is paused: the reply was not one JSON object.')).toBeInTheDocument()
+    expect(screen.getByText('Tasks is paused: the reply was not one JSON object.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(p.onResume).toHaveBeenCalledTimes(1)
     rerender(<ForYou {...p} paused={null} />)
-    expect(screen.queryByText(/For You is paused/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Tasks is paused/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   })
 })

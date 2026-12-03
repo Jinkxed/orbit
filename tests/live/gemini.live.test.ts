@@ -30,7 +30,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (l
     for (const dir of folders) rmSync(dir, { recursive: true, force: true })
   })
 
-  /** One For You-shaped turn (tool-less, For You's Gemini model and effort) in a fresh temp folder. */
+  /** One Tasks-shaped turn (tool-less, Tasks' Gemini model and effort) in a fresh temp folder. */
   async function turn(runId: string, folder: string, text: string): Promise<{ types: string[]; answer: string; failed: string[] }> {
     const events: NormalizedEvent[] = []
     adapter.onEvent((id, e) => {

@@ -66,7 +66,7 @@ export type FixtureBridge = OrbitBridge & {
   readonly fixture: true
   /** A new outside session appears, as a watcher scan would list it. */
   addOutside(row: OutsideRow): void
-  /** The For You session pauses (with its reason) or resumes, as main's runner would after three failures or Retry. */
+  /** The Tasks session pauses (with its reason) or resumes, as main's runner would after three failures or Retry. */
   setForYouPaused(reason: string | null): void
   /** The packaged app downloads an update, or drops one that failed (null), as main's updater would tell it. */
   setUpdate(version: string | null): void
@@ -88,7 +88,7 @@ export interface FixtureSeed {
   /** Follow-ups, as todos.list returns them; each one's lastEvent becomes an event undo can reverse. */
   todos?: Todo[]
   suggestions?: TodoSuggestion[]
-  /** Why the For You session is paused; absent or null while it runs. */
+  /** Why the Tasks session is paused; absent or null while it runs. */
   forYouPaused?: string | null
   /** Outside sessions' threads, by outside id; a session without one reads as unreadable. */
   threads?: Record<string, Thread>
@@ -256,7 +256,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     return (op.op === 'merge' ? [op.keep, ...op.drop] : [op.id]).every(isOpenTodo)
   }
 
-  /** Applies an accepted op as For You's change, like main's applyOp; the caller tells the list once. The fixture has no turn endings, so an add has no source. */
+  /** Applies an accepted op as Tasks' change, like main's applyOp; the caller tells the list once. The fixture has no turn endings, so an add has no source. */
   const applySuggested = (op: ForYouOp) => {
     const by: TodoActor = 'for_you'
     switch (op.op) {
@@ -652,9 +652,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       emit({ kind: 'foryou' })
     },
     foryou: {
-      // A canned reply (after a moment when simulating, like a short model turn); refused like main while For You is off.
+      // A canned reply (after a moment when simulating, like a short model turn); refused like main while Tasks is off.
       tell: async (text) => {
-        if (settings.get(FOR_YOU_MODE_KEY) === 'off') throw new Error('For You is off')
+        if (settings.get(FOR_YOU_MODE_KEY) === 'off') throw new Error('Tasks is off')
         if (!text.trim()) throw new Error('Invalid message')
         if (opts.simulate) await new Promise((r) => setTimeout(r, 600))
         return { reply: `Noted: "${text.trim()}". Nothing on the list needed to change.` }
@@ -1358,7 +1358,7 @@ const linearTicket = (id: string, title: string, statusType: TicketStateType, st
 
 /**
  * The agent states the fixture preview can open on (`?agents=<name>`): setup asking between Claude and Codex, setup
- * with nothing installed, and a machine whose ChatGPT app was removed after housekeeping and For You were set to it.
+ * with nothing installed, and a machine whose ChatGPT app was removed after housekeeping and Tasks were set to it.
  */
 const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<string, string> }> = {
   choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing' }, settings: {} },

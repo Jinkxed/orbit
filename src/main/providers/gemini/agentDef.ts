@@ -39,13 +39,13 @@ export function writeAgent(home: string, name: string, markdown: string): void {
 }
 
 /**
- * The agent a tool-less session (For You's) runs as, in its own `agy acp` child. With `tools: []` only agy's own
+ * The agent a tool-less session (Tasks') runs as, in its own `agy acp` child. With `tools: []` only agy's own
  * background-task lister (`manage_task`, which reaches nothing) is left; an agent agy cannot find falls back to the
  * default one silently, which is why the adapter fails a turn that calls a tool.
  */
 export const TOOLLESS_AGENT = 'orbit-toolless'
 
-/** The definition behind every tool-less agent (For You's, housekeeping's): no tools, answers from what it is sent. */
+/** The definition behind every tool-less agent (Tasks', housekeeping's): no tools, answers from what it is sent. */
 export const toollessAgentMarkdown = (name: string): string =>
   agentMarkdown({
     name,

@@ -145,7 +145,7 @@ interface SourceRead {
 }
 
 /**
- * Every Orbit run's provider session id, and the For You session's: loaded once per listing, so excluding Orbit's own
+ * Every Orbit run's provider session id, and the Tasks session's: loaded once per listing, so excluding Orbit's own
  * sessions is a lookup.
  */
 export function orbitNativeRefs(db: DatabaseSync): Set<string> {

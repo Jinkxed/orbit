@@ -28,7 +28,7 @@ const NAV_LABELS = [
 const SECTIONS = [
   { value: 'general', label: 'General' },
   { value: 'approvals', label: 'Approvals' },
-  { value: 'for-you', label: 'For You' },
+  { value: 'for-you', label: 'Tasks' },
   { value: 'appearance', label: 'Appearance' },
   { value: 'voice', label: 'Voice' },
   { value: 'export', label: 'Export' },
@@ -40,13 +40,14 @@ type Section = (typeof SECTIONS)[number]['value']
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
  * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
- * whether new sessions open, and the housekeeping backend; Approvals the Claude and Codex approval hooks; then For You,
+ * whether new sessions open, and the housekeeping backend; Approvals the Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
  * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
  * takes, returns to where Settings was opened from.
  */
 export function SettingsPage({
   layout,
+  layoutError,
   onLayout,
   navLabels,
   navLabelsError,
@@ -58,6 +59,8 @@ export function SettingsPage({
   onBack,
 }: {
   layout: Layout
+  /** Why the last Layout pick was not saved, until the next pick. */
+  layoutError?: string | null
   onLayout(layout: Layout): void
   navLabels: NavLabels
   /** Why the last Tab labels pick was not saved, until the next pick. */
@@ -102,6 +105,7 @@ export function SettingsPage({
                 onValueChange={(v) => onLayout(v as Layout)}
               />
             </div>
+            {layoutError && <SettingsError error={layoutError} />}
             <div className={styles.row}>
               <Text variant="body-sm" tone="secondary">
                 Tab labels

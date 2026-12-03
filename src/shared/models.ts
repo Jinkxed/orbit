@@ -74,7 +74,7 @@ export const DEFAULT_MODEL: Record<Provider, { model: string; effort?: string }>
   gemini: { model: 'gemini-4-hydrogen', effort: 'high' },
 }
 
-/** The fastest Gemini setup `agy models` lists (2026-12-02), Hydrogen at agy's lowest thought_level: housekeeping's and For You's. */
+/** The fastest Gemini setup `agy models` lists (2026-12-02), Hydrogen at agy's lowest thought_level: housekeeping's and Tasks'. */
 export const GEMINI_FASTEST: { model: string; effort: string } = { model: 'gemini-4-hydrogen', effort: 'low' }
 
 /** Top of the picker; everything else in the catalog sits under "More". */

@@ -35,7 +35,7 @@ export interface TodoRowProps {
 /**
  * One follow-up on one line: a check that closes it (or reopens it from Done this week), its text (click to edit in
  * place: Enter or leaving the field saves, Escape cancels), then its due day (click to set, change or clear it), where it
- * came from when a session left it, its goal, a quiet "by For You" with Undo when For You made the latest change, and
+ * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, and
  * a More menu (Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a right-click.
  */
 export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo, onOpenSource, onDismiss, onDelete }: TodoRowProps) {
@@ -106,7 +106,7 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
           {todo.lastEvent?.by === 'for_you' && (
             <span className={styles.byForYou}>
               <Text variant="body-xs" tone="tertiary" as="span">
-                by For You
+                by Tasks
               </Text>
               <Button hierarchy="ghost" size="xs" onClick={() => void run(() => onUndo(todo.lastEvent!.id))}>
                 Undo

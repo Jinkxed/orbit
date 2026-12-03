@@ -26,8 +26,8 @@ describe('Supported features', () => {
     expect(gemini.get('Sessions from other apps on the board')).toBe('No')
     expect(gemini.get('Child sessions (fresh or fork)')).toBe('Fresh, or a fork into Claude or ChatGPT')
     expect(gemini.get('Housekeeping (titles, update lines, decisions)')).toBe('Yes; connector lookups run on Claude')
-    expect(gemini.get('For You')).toBe('Yes')
-    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/For You|housekeeping/)
+    expect(gemini.get('Tasks')).toBe('Yes')
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })
 
   // Pinned on purpose: Chad confirmed computer use works on both providers, and the table must keep saying so.

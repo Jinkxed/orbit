@@ -1,9 +1,9 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 
-export const SETTINGS_SECTIONS = ['General', 'Approvals', 'For You', 'Appearance', 'Voice', 'Export', 'Supported features'] as const
+export const SETTINGS_SECTIONS = ['General', 'Approvals', 'Tasks', 'Appearance', 'Voice', 'Export', 'Supported features'] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
-/** A section's tab, found within the section nav: the goal strip has a For You tab too. */
+/** A section's tab, found within the section nav: the goal strip has a Tasks tab too. */
 export const sectionTab = (name: SettingsSection) =>
   within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: new RegExp(`^${name}`) })
 

@@ -27,17 +27,17 @@ export const REPLY_TIMEOUT_MS = 60_000
 export const FAILURES_TO_PAUSE = 3
 /** How often the queue is checked. */
 const POLL_MS = 10_000
-/** The longest a quit waits for For You's runs to stop before the adapters let go of theirs. */
+/** The longest a quit waits for Tasks' runs to stop before the adapters let go of theirs. */
 export const FOR_YOU_STOP_MS = 2000
 /** How many of the list's latest changes a fresh session is seeded with. */
 const RECENT_EVENTS = 20
 /** Every run id the runner makes starts with this, so other runs' events are ignored at once. */
 const RUN_PREFIX = 'for-you:'
 const newRunId = () => `${RUN_PREFIX}${randomUUID()}`
-/** A run of the For You session's, not one of Chad's. */
+/** A run of the Tasks session's, not one of Chad's. */
 export const isForYouRun = (runId: string): boolean => runId.startsWith(RUN_PREFIX)
 
-/** The For You session as recorded (for_you_session); the newest unretired row is the current one. */
+/** The Tasks session as recorded (for_you_session); the newest unretired row is the current one. */
 interface SessionRow {
   provider: ForYouProvider
   model: string
@@ -46,7 +46,7 @@ interface SessionRow {
 }
 
 /**
- * A run Orbit started or resumed on a For You session, under its own synthetic run id:
+ * A run Orbit started or resumed on a Tasks session, under its own synthetic run id:
  * - starting: its start or resume has not come back yet;
  * - live: it holds the session, and batches are sent to it (at most one run is live);
  * - abandoned: a batch gave up on it, so it is stopped (again when a late start or resume comes back) and never used;
@@ -103,9 +103,9 @@ export interface ForYouRunnerDeps {
 }
 
 /**
- * Drives the For You session: a persistent, tool-less agent session on the chosen provider that reads batches of
+ * Drives the Tasks session: a persistent, tool-less agent session on the chosen provider that reads batches of
  * Chad's finished turns and replies with list edits, which Orbit validates and applies (spec section 7). It uses only
- * the ProviderAdapter interface, so it has no provider branches; one batch is in flight at a time, and a Tell For You
+ * the ProviderAdapter interface, so it has no provider branches; one batch is in flight at a time, and a Tell Tasks
  * message is a batch of its own on the same line.
  */
 export class ForYouRunner {
@@ -148,16 +148,16 @@ export class ForYouRunner {
   /**
    * Sends Chad's words and the open list at once, as a batch of their own (after any batch in flight). Every op in
    * the reply counts as Chad's request, so it applies in either mode, manual todos included. Resolves to the reply
-   * line; throws when For You is off or the batch fails.
+   * line; throws when Tasks is off or the batch fails.
    */
   tell(text: string): Promise<{ reply: string | null }> {
     return this.serial(async () => {
       // In the first seconds after launch, waits for detection rather than failing; settings are read after it.
       if (!this.deps.agents()) await this.deps.detected?.()
       const settings = this.settings()
-      if (this.disposed) throw new Error('For You has stopped')
-      if (settings.mode === 'off') throw new Error('For You is off')
-      if (this.awaitingSetup()) throw new Error('For You waits for setup to pick an agent')
+      if (this.disposed) throw new Error('Tasks has stopped')
+      if (settings.mode === 'off') throw new Error('Tasks is off')
+      if (this.awaitingSetup()) throw new Error('Tasks waits for setup to pick an agent')
       const raw = await this.exchange(settings, tellMessage(this.openList(), text))
       return { reply: this.apply(raw, { mode: settings.mode, fromChad: true }) }
     })
@@ -197,7 +197,7 @@ export class ForYouRunner {
   }
 
   /**
-   * Stops checking and listening, and stops every run it holds (quit): For You's runs end with Orbit, and the adapters
+   * Stops checking and listening, and stops every run it holds (quit): Tasks' runs end with Orbit, and the adapters
    * may keep their other runs going, so they are stopped here, before the adapters let go of theirs. A turn still
    * waiting fails, and no session is retired. Resolves once every stop finished, or after `timeoutMs`, so a quit is
    * never held for long; never rejects. A start or resume still on its way is stopped again when it comes back.
@@ -208,18 +208,18 @@ export class ForYouRunner {
     this.timer = null
     for (const off of this.unsubscribe) off()
     this.unsubscribe = []
-    for (const c of [...this.collectors.values()]) c.done(new Error('For You has stopped'))
+    for (const c of [...this.collectors.values()]) c.done(new Error('Tasks has stopped'))
     // Forgotten at once, so the failed turns' settle() finds nothing to retire.
     const stops = [...this.runs].map(([runId, run]) => this.stopAtQuit(run.provider, runId))
     this.runs.clear()
-    await withDeadline(Promise.all(stops), timeoutMs, `stopping For You's runs took over ${timeoutMs} ms`).catch((err: unknown) =>
+    await withDeadline(Promise.all(stops), timeoutMs, `stopping Tasks' runs took over ${timeoutMs} ms`).catch((err: unknown) =>
       this.log(`[orbit] ${errorMessage(err)}`),
     )
   }
 
   /** Stops a run as Orbit quits; resolves once it stopped or failed to (a failure is logged). */
   private stopAtQuit(provider: ForYouProvider, runId: string): Promise<void> {
-    return this.deps.adapters[provider].stop(runId).catch((err: unknown) => this.log(`[orbit] For You could not stop run ${runId}: ${errorMessage(err)}`))
+    return this.deps.adapters[provider].stop(runId).catch((err: unknown) => this.log(`[orbit] Tasks could not stop run ${runId}: ${errorMessage(err)}`))
   }
 
   /** The settings a batch goes out under, read now against the latest detection. */
@@ -229,7 +229,7 @@ export class ForYouRunner {
 
   /**
    * Waits for the first detection (before it, a stored provider since uninstalled still reads as current), and while
-   * setup asks with no For You provider stored (sending would pin one Chad never chose).
+   * setup asks with no Tasks provider stored (sending would pin one Chad never chose).
    */
   private awaitingSetup(): boolean {
     const detected = this.deps.agents()
@@ -249,8 +249,8 @@ export class ForYouRunner {
   }
 
   /**
-   * The batch to send now, or null: a window is open, batching runs, the chain is idle, For You is on, and the queue
-   * is due. The mode is read first, so an idle poll with For You off reads nothing else.
+   * The batch to send now, or null: a window is open, batching runs, the chain is idle, Tasks is on, and the queue
+   * is due. The mode is read first, so an idle poll with Tasks off reads nothing else.
    */
   private due(): Batch | null {
     if (this.disposed || this.paused !== null || this.last !== null) return null
@@ -269,7 +269,7 @@ export class ForYouRunner {
         if (!(await this.serial(() => this.queuedBatch(next)))) return
       }
     } catch (err) {
-      this.log(`[orbit] For You check failed: ${errorMessage(err)}`)
+      this.log(`[orbit] Tasks check failed: ${errorMessage(err)}`)
     }
   }
 
@@ -301,7 +301,7 @@ export class ForYouRunner {
     } catch (err) {
       this.failures++
       const reason = errorMessage(err)
-      this.log(`[orbit] For You batch failed (${this.failures} in a row): ${reason}`)
+      this.log(`[orbit] Tasks batch failed (${this.failures} in a row): ${reason}`)
       if (this.failures >= FAILURES_TO_PAUSE) {
         this.paused = reason
         this.deps.onStatus?.()
@@ -319,7 +319,7 @@ export class ForYouRunner {
     const parsed = parseReply(raw)
     if (!parsed) throw new Error('the reply was not one JSON object')
     const { valid, dropped } = validateOps(this.db, parsed.ops, ctx)
-    if (dropped.length > 0) this.log(`[orbit] For You dropped ${dropped.length} of ${parsed.ops.length} ops: ${dropped.map((d) => d.why).join('; ')}`)
+    if (dropped.length > 0) this.log(`[orbit] Tasks dropped ${dropped.length} of ${parsed.ops.length} ops: ${dropped.map((d) => d.why).join('; ')}`)
     const { applied, suggested } = transaction(this.db, () => {
       const result = applyBatch(this.db, valid, { fromChad: ctx.fromChad, batchId: randomUUID(), inputs: ctx.inputs })
       for (const id of ctx.inputs?.keys() ?? []) consumeInput(this.db, id, this.now())
@@ -357,7 +357,7 @@ export class ForYouRunner {
   }
 
   private stopped(): void {
-    if (this.disposed) throw new Error('For You has stopped')
+    if (this.disposed) throw new Error('Tasks has stopped')
   }
 
   /** The run that holds the session now, if any. */
@@ -401,7 +401,7 @@ export class ForYouRunner {
       try {
         await withDeadline(up, REPLY_TIMEOUT_MS, `resuming took longer than ${REPLY_TIMEOUT_MS / 1000} s`)
       } catch (err) {
-        this.log(`[orbit] For You session ${row.native_ref} could not be resumed, starting a fresh one: ${errorMessage(err)}`)
+        this.log(`[orbit] Tasks session ${row.native_ref} could not be resumed, starting a fresh one: ${errorMessage(err)}`)
         this.abandon(run)
         await this.settle(runId)
       }
@@ -491,7 +491,7 @@ export class ForYouRunner {
     try {
       await withDeadline(adapter.stop(runId), REPLY_TIMEOUT_MS, `stopping took longer than ${REPLY_TIMEOUT_MS / 1000} s`)
     } catch (err) {
-      this.log(`[orbit] For You could not stop run ${runId}: ${errorMessage(err)}`)
+      this.log(`[orbit] Tasks could not stop run ${runId}: ${errorMessage(err)}`)
     }
     if (retiring) await this.archive(run.provider, run.nativeRef!)
   }
@@ -507,7 +507,7 @@ export class ForYouRunner {
       await withDeadline(adapter.archive(nativeRef), REPLY_TIMEOUT_MS, `archiving took longer than ${REPLY_TIMEOUT_MS / 1000} s`)
       if (!this.disposed) stmt(this.db, 'UPDATE for_you_session SET archived_at = ? WHERE native_ref = ?').run(this.now(), nativeRef)
     } catch (err) {
-      this.log(`[orbit] For You could not archive retired session ${nativeRef}: ${errorMessage(err)}`)
+      this.log(`[orbit] Tasks could not archive retired session ${nativeRef}: ${errorMessage(err)}`)
     }
   }
 
@@ -535,7 +535,7 @@ export class ForYouRunner {
     if (Number(inserted.changes) > 0) this.pinIfSettled(run.provider)
   }
 
-  /** Pins For You's provider (when none is stored) only once the preferred agent is settled, not provisional. */
+  /** Pins Tasks' provider (when none is stored) only once the preferred agent is settled, not provisional. */
   private pinIfSettled(provider: ForYouProvider): void {
     if (readSetupState(this.db, this.deps.agents()).kind === 'ready') pinForYouProvider(this.db, provider)
   }

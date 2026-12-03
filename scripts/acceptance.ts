@@ -5,13 +5,13 @@
  * Claude Haiku and Codex Terra) and plan 4's steps 12 to 14 (recovery after a crash or quit, delivery uncertain,
  * search) and plan 5's steps 15 and 16 (sessions started outside Orbit: listed, filed on a click, dismissed,
  * archived, continued once quiet) and the detached runs plan's step 17 (Claude and Codex turns survive a quit or a
- * crash and are reattached at launch) with real Claude and Codex runs, and the For You plan's `for-you` step (one batch
- * of fixture turn endings through the For You runner on Claude Haiku and on Codex Terra, no app launched).
+ * crash and are reattached at launch) with real Claude and Codex runs, and the Tasks plan's `for-you` step (one batch
+ * of fixture turn endings through the Tasks runner on Claude Haiku and on Codex Terra, no app launched).
  * Screenshots land in docs/superpowers/plans/acceptance-shots/; results land in <ORBIT_HOME>/acceptance.json.
  *
  *   pnpm acceptance                 every step, fresh ORBIT_HOME
  *   pnpm acceptance 4 5             only these steps (set ORBIT_ACCEPT_HOME to reuse an earlier home)
- *   pnpm acceptance for-you         the For You session on both providers
+ *   pnpm acceptance for-you         the Tasks session on both providers
  *
  * It never touches Orbit's real data root, archives every Codex thread it creates, and only ever kills
  * processes that the app under test spawned.
@@ -31,7 +31,7 @@ import { resolveClaudeBin } from '../src/main/providers/claude/binary.ts'
 import { codexBinPath } from '../src/main/providers/codex/binary.ts'
 import { resolveGeminiBin } from '../src/main/providers/gemini/binary.ts'
 import { JsonRpcClient } from '../src/main/providers/jsonrpc.ts'
-// The For You step's main-process modules are imported inside it (forYouModules), so steps 1 to 16 load as before.
+// The Tasks step's main-process modules are imported inside it (forYouModules), so steps 1 to 16 load as before.
 import type { ClaudeAdapter } from '../src/main/providers/claude/adapter.ts'
 import type { CodexAdapter } from '../src/main/providers/codex/adapter.ts'
 import type { GeminiAdapter } from '../src/main/providers/gemini/adapter.ts'
@@ -2296,7 +2296,7 @@ async function archiveThreads(): Promise<void> {
   }
 }
 
-// ---------- For You plan: the For You session, live on both providers ----------
+// ---------- Tasks plan: the Tasks session, live on both providers ----------
 
 /** A turn ending that clearly leaves a follow-up for Chad (a separate PR). */
 const FY_FOLLOW_UP =
@@ -2315,7 +2315,7 @@ function jsonTap(stream: Readable, into: Record<string, unknown>[]): void {
   })
 }
 
-/** What the For You step saw on the wire: Claude's argv and stdout, Codex's requests (stdin) and replies (stdout). */
+/** What the Tasks step saw on the wire: Claude's argv and stdout, Codex's requests (stdin) and replies (stdout). */
 interface ForYouWire {
   claudeArgs: string[][]
   claudeOut: Record<string, unknown>[]
@@ -2326,7 +2326,7 @@ interface ForYouWire {
   geminiReceived: Record<string, unknown>[]
 }
 
-/** The main-process modules the For You step drives, loaded when it runs. */
+/** The main-process modules the Tasks step drives, loaded when it runs. */
 async function forYouModules() {
   const [foryou, ops, runner, claude, codex, gemini, agentDef, geminiHousekeeping, lockdown, db, settings] = await Promise.all([
     import('../src/shared/foryou.ts'),
@@ -2513,7 +2513,7 @@ async function forYouBatch(mod: ForYouModules, provider: ForYouProvider, model: 
           if (!req) await adapters.codex.archive(threadId)
           const listed = await adapters.codex.call<{ data: { id: string }[] }>('thread/list', { archived: true, includedThreadIds: [threadId] })
           const isArchived = listed.data.some((t) => t.id === threadId)
-          archived(`[accept] archived codex thread ${threadId} (For You session; archive response ${JSON.stringify(res ?? 'sent by the step')}; thread/list archived:true lists it: ${isArchived})`)
+          archived(`[accept] archived codex thread ${threadId} (Tasks session; archive response ${JSON.stringify(res ?? 'sent by the step')}; thread/list archived:true lists it: ${isArchived})`)
           ev.push(`[codex] thread ${threadId}: thread/archive ${res && !('error' in res) ? 'answered ok' : JSON.stringify(res ?? null)}; listed as archived: ${isArchived}`)
           allArchived &&= isArchived
         }
@@ -2542,8 +2542,8 @@ async function forYouBatch(mod: ForYouModules, provider: ForYouProvider, model: 
 }
 
 /**
- * For You plan Task 12: one batch of two fixture turn endings on Claude Haiku, one on Codex Terra and one on Gemini
- * Hydrogen, through the For You runner and the real adapters, in a temp ORBIT_HOME deleted afterwards. Checks the reply
+ * Tasks plan Task 12: one batch of two fixture turn endings on Claude Haiku, one on Codex Terra and one on Gemini
+ * Hydrogen, through the Tasks runner and the real adapters, in a temp ORBIT_HOME deleted afterwards. Checks the reply
  * parses and validates, an add cites the turn ending that leaves a follow-up, the session started with no tools (and
  * on Gemini called none), and the Codex thread is archived; the Gemini conversations are deleted from agy's store.
  */

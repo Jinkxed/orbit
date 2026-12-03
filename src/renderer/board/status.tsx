@@ -69,7 +69,7 @@ export const ACCENT_ICON = styles.accent
 /**
  * A done toggle: by default a card's check that moves it to Previous work, lit green while it is done; clicking again
  * moves it back. The tooltip says what a click will do; the button names itself for keyboard and screen-reader users.
- * For You's row check passes its own icon, words and look.
+ * Tasks' row check passes its own icon, words and look.
  */
 export function DoneCheck({
   title,
@@ -134,8 +134,8 @@ export function PinButton({ title, pinned, disabled, onToggle }: { title: string
 }
 
 /**
- * The head of a board column or a For You section: an icon, the name and a count over a hairline, and an optional
- * action at its right (Previous work's collapse). With onToggle it is a disclosure button (For You's Done this week)
+ * The head of a board column or a Tasks section: an icon, the name and a count over a hairline, and an optional
+ * action at its right (Previous work's collapse). With onToggle it is a disclosure button (Tasks' Done this week)
  * whose name is a span, since a button holds no heading, and any action is left out.
  */
 export function ColumnHead({

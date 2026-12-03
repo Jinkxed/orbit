@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS runs (
   last_event_at INTEGER,
   ended_at INTEGER,
   output_seen_at INTEGER,
-  -- For You's mark: JSON {key, endedAt} of the newest completed turn queued (or seen); key null when none had
+  -- Tasks' mark: JSON {key, endedAt} of the newest completed turn queued (or seen); key null when none had
   -- completed yet. Null until the run is first seen. Only completed turns after it are queued (todo_inputs).
   followups_through TEXT,
   done_at INTEGER,
@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   seen_at INTEGER,
   -- When Chad marked it done (epoch ms): finished with it, so it sits in Previous work until it is active again.
   marked_done_at INTEGER,
-  -- For You's mark, as on runs.followups_through.
+  -- Tasks' mark, as on runs.followups_through.
   followups_through TEXT,
   -- The native ref of the session (same provider) that started it as a side session; null when none is known.
   parent_ref TEXT,
@@ -311,7 +311,7 @@ CREATE TABLE IF NOT EXISTS session_titles (
   PRIMARY KEY (provider, native_ref)
 );
 
--- Follow-ups (the For You tab). Dates are YYYY-MM-DD, times epoch ms. A todo is soft deleted, never removed.
+-- Follow-ups (the Tasks tab). Dates are YYYY-MM-DD, times epoch ms. A todo is soft deleted, never removed.
 CREATE TABLE IF NOT EXISTS todos (
   id TEXT PRIMARY KEY,
   text TEXT NOT NULL,
@@ -352,7 +352,7 @@ CREATE TRIGGER IF NOT EXISTS todo_events_no_delete BEFORE DELETE ON todo_events 
   SELECT RAISE(ABORT, 'todo_events is append-only');
 END;
 
--- Changes the For You session proposed instead of making (Suggests only mode, and a close of a manual todo).
+-- Changes the Tasks session proposed instead of making (Suggests only mode, and a close of a manual todo).
 CREATE TABLE IF NOT EXISTS todo_suggestions (
   id TEXT PRIMARY KEY,
   op TEXT NOT NULL,
@@ -363,7 +363,7 @@ CREATE TABLE IF NOT EXISTS todo_suggestions (
 );
 CREATE INDEX IF NOT EXISTS idx_todo_suggestions_state ON todo_suggestions(state, created_at);
 
--- Turn endings queued for the For You session: one per completed turn of tracked work (outside sessions, filed runs,
+-- Turn endings queued for the Tasks session: one per completed turn of tracked work (outside sessions, filed runs,
 -- Orbit's runs), keyed by the turn key (16 hex characters of SHA-256 over endedAt and the final answer). final_text
 -- is the answer's last 4,000 characters; app_summary (JSON) and wrap_up come from the app's state for the newest
 -- turn only. consumed_at is set once a batch carrying the item has been applied.

@@ -204,7 +204,7 @@ export function offered(options: ConfigOption[] | undefined, id: string): string
  * request allow-once itself when every file it names is inside the run's folder and none is a protected config or hook
  * location (`autoAllowsEdit`), as Codex's auto lets workspace writes through; commands and anything else still ask.
  * agy's own accept-edits mode is never set: it would let whatever edits agy judges safe through without asking, past
- * those checks. A tool-less session (cfg.tools 'none', For You's) runs in a second child as Orbit's tool-less agent
+ * those checks. A tool-less session (cfg.tools 'none', Tasks') runs in a second child as Orbit's tool-less agent
  * (agentDef.ts): no MCP servers, every permission request denied whatever the profile, and a turn that calls a tool
  * anyway, or a session offering a command beyond that agent's, is stopped and its run failed.
  */
@@ -608,7 +608,7 @@ export class GeminiAdapter implements ProviderAdapter {
   /**
    * A child died: its runs mid-turn or waiting on a request fail with the stderr tail. An idle run's session is
    * dropped silently (its next continue resumes the session in a fresh child), except in the tool-less child: its runs
-   * are For You's, whose runner holds one live between batches and learns it is gone only from run.failed, so the next
+   * are Tasks', whose runner holds one live between batches and learns it is gone only from run.failed, so the next
    * batch resumes the session instead of failing on it. The other child's runs go on.
    */
   private onChildGone(conn: Connection, reason: string): void {

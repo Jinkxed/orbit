@@ -1,4 +1,4 @@
-import { Text, VisuallyHidden } from '@orbit/design-system'
+import { Text, TooltipButton, VisuallyHidden } from '@orbit/design-system'
 import { useRef } from 'react'
 import { rowTitle } from '../../shared/outside'
 import type { Placement, SessionFamily } from '../../shared/outside'
@@ -64,16 +64,15 @@ export function FamilyTabs({ family, activeId, onSelect, pending = null }: Famil
         // Its status read out after its title (CardIcon reads out new output itself).
         const { spoken } = placementLook(placement)
         return (
-          <button
+          <TooltipButton
             key={row.id}
             id={tabId(row.id)}
-            type="button"
             role="tab"
             aria-controls={PANEL_ID}
             aria-selected={active}
             tabIndex={row.id === focusId ? 0 : -1}
             className={styles.tab}
-            title={title}
+            tooltip={title}
             onClick={() => !active && member && onSelect(row as OutsideRow)}
           >
             <CardIcon column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
@@ -83,7 +82,7 @@ export function FamilyTabs({ family, activeId, onSelect, pending = null }: Famil
               {title}
             </Text>
             {spoken && <VisuallyHidden>{`, ${spoken}`}</VisuallyHidden>}
-          </button>
+          </TooltipButton>
         )
       })}
     </div>

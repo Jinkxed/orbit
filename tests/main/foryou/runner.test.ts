@@ -967,7 +967,7 @@ describe('ForYouRunner before setup has an agent', () => {
     expect(queued()).toEqual([])
   })
 
-  // Undecidable for setup, so no page: For You runs on what preferredAgent gives, as the other defaults do.
+  // Undecidable for setup, so no page: Tasks runs on what preferredAgent gives, as the other defaults do.
   for (const [label, d, on] of [
     ['an installed one', { claude: 'installed', codex: 'unknown', gemini: 'missing' }, 'claude'],
     ['the unknown one, provisionally, when none is installed', { claude: 'missing', codex: 'unknown', gemini: 'missing' }, 'codex'],
@@ -990,7 +990,7 @@ describe('ForYouRunner before setup has an agent', () => {
     expect(gemini.starts).toHaveLength(1)
   })
 
-  it('a For You provider Chad stored runs whatever setup says, once detection has finished', async () => {
+  it('a Tasks provider Chad stored runs whatever setup says, once detection has finished', async () => {
     detected = null
     setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
     queue(10)
@@ -1020,13 +1020,13 @@ describe('ForYouRunner before setup has an agent', () => {
     expect(codex.starts).toHaveLength(0)
     detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
     await tick(15_000)
-    // The For You session on Claude carries on; nothing was retired for a Codex start.
+    // The Tasks session on Claude carries on; nothing was retired for a Codex start.
     expect(retired()).toEqual([])
     expect(codex.starts).toHaveLength(0)
     expect(queued()).toEqual([])
   })
 
-  it("on a provisional agent (a lookup still unresolved) pins no provider, so the choice setup makes later moves For You", async () => {
+  it("on a provisional agent (a lookup still unresolved) pins no provider, so the choice setup makes later moves Tasks", async () => {
     detected = { claude: 'installed', codex: 'unknown', gemini: 'missing' }
     queue(10)
     start()
@@ -1087,7 +1087,7 @@ describe('ForYouRunner before setup has an agent', () => {
 describe('readForYouSettings', () => {
   it('the first-run provider follows the preferred agent, then stays on the one it first ran on', async () => {
     expect(readForYouSettings(db)).toEqual({ mode: 'edits', provider: 'claude', model: 'claude-haiku-5-5' })
-    // Housekeeping no longer decides For You's provider.
+    // Housekeeping no longer decides Tasks' provider.
     setSetting(db, HOUSEKEEPING_KEY, 'codex')
     expect(readForYouSettings(db).provider).toBe('claude')
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')
@@ -1114,7 +1114,7 @@ describe('readForYouSettings', () => {
     expect(readForYouSettings(db)).toMatchObject({ mode: 'edits', provider: 'claude' })
   })
 
-  it("a stored 'gemini' provider runs For You on Gemini", async () => {
+  it("a stored 'gemini' provider runs Tasks on Gemini", async () => {
     expect(isForYouProvider('gemini')).toBe(true)
     setSetting(db, FOR_YOU_PROVIDER_KEY, 'gemini')
     expect(readForYouSettings(db)).toEqual({ mode: 'edits', provider: 'gemini', model: FOR_YOU_DEFAULTS.gemini.model })
@@ -1122,7 +1122,7 @@ describe('readForYouSettings', () => {
     start()
     await tick(15_000)
     expect(gemini.starts).toHaveLength(1)
-    // Tool-less, on For You's Gemini model at its lowest effort.
+    // Tool-less, on Tasks' Gemini model at its lowest effort.
     expect(gemini.starts[0]!.cfg).toMatchObject({ tools: 'none', model: 'gemini-4-hydrogen', effort: 'low', permissionProfile: 'auto' })
     expect(claude.starts).toHaveLength(0)
     expect(sessions().map((s) => s.provider)).toEqual(['gemini'])

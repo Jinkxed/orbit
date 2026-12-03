@@ -60,7 +60,7 @@ export const inputExists = (db: DatabaseSync, id: string): boolean => stmt(db, '
 
 /**
  * A session's or run's follow-up mark (followups_through): the newest completed turn queued (or seen at the first
- * sighting), key null when none had completed yet. A mark with a time and no key was set while For You was off
+ * sighting), key null when none had completed yet. A mark with a time and no key was set while Tasks was off
  * without reading the record: what ended after that time is new.
  */
 export interface Mark {

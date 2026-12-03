@@ -12,7 +12,7 @@ export const CLOSED_LIST_MS = (CLOSED_VISIBLE_DAYS + 1) * 24 * 60 * 60 * 1000
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
-/** Text folded for the duplicate check (For You may not add what is already open): lower case, runs of spacing as one space, trimmed. */
+/** Text folded for the duplicate check (Tasks may not add what is already open): lower case, runs of spacing as one space, trimmed. */
 export const foldText = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ').trim()
 
 /** A todo's text, trimmed; empty text is refused. */
@@ -35,7 +35,7 @@ export function closedThisWeek(closedAt: string, today: string): boolean {
 }
 
 /**
- * The For You sections on `today`: due (open and due today or overdue, oldest due first, then oldest added), open (the
+ * The Tasks sections on `today`: due (open and due today or overdue, oldest due first, then oldest added), open (the
  * rest of the open ones, newest first) and done (closed this week, newest closed first). The one rule for what shows.
  */
 export function sectionTodos(todos: Todo[], today: string): { due: Todo[]; open: Todo[]; done: Todo[] } {

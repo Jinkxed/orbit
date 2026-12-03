@@ -54,7 +54,7 @@ export interface QuitGuardDeps {
 type QuitPhase = 'open' | 'lettingGo' | 'done'
 
 /**
- * Holds a quit while background tasks that end with Orbit run (For You batches, shell commands, the turns of providers
+ * Holds a quit while background tasks that end with Orbit run (Tasks batches, shell commands, the turns of providers
  * whose runs end with Orbit), so Chad chooses to quit anyway, quit by itself once the last one ends, or hide and keep
  * them running. A quit that goes ahead is held once more while it is prepared (deps.prepare), then quit again for the
  * teardown. A system shutdown is never held: its quit is prepared at once and goes straight to the teardown.

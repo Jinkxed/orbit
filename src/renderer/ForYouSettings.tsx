@@ -28,7 +28,7 @@ const MODES: { value: ForYouMode; label: string }[] = [
 
 const modelsOf = (provider: ForYouProvider) => MODEL_CATALOG.filter((m) => m.provider === provider).map((m) => ({ value: m.id, label: m.label }))
 
-/** The For You settings as stored, each null when unset. */
+/** The Tasks settings as stored, each null when unset. */
 interface Stored {
   mode: string | null
   provider: string | null
@@ -43,7 +43,7 @@ const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> =>
 }
 
 /**
- * The For You section of Settings: the mode, and the provider and model the For You session runs on, shown as main
+ * The Tasks section of Settings: the mode, and the provider and model the Tasks session runs on, shown as main
  * reads them (forYouChoice). A pick is written at once, and a failed write shows the choice as it still is, with why.
  * Switching provider resets the model to that provider's default. It offers the providers that can run (any not found
  * missing); a stored one whose agent is missing stays shown and says what runs instead.
@@ -65,7 +65,7 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
   }
 
   return (
-    <div role="group" aria-label="For You" className={styles.group}>
+    <div role="group" aria-label="Tasks" className={styles.group}>
       <div className={styles.row}>
         <Text variant="body-sm" tone="secondary">
           Mode

@@ -218,21 +218,21 @@ export async function inBatches<T>(items: readonly T[], stopped: () => boolean, 
 export const RELEASE_SLACK_MS = 5_000
 
 /**
- * Queues a fresh history's turn endings for For You with the scan's app state for it. A failure is logged and never
+ * Queues a fresh history's turn endings for Tasks with the scan's app state for it. A failure is logged and never
  * stops the board's observation pass.
  */
 function queueFor(db: DatabaseSync, deps: ObserveDeps, id: string, target: QueueTarget, history: ProviderHistory): void {
   try {
     queueTurnEndings(db, target, history, deps.appStates?.get(target.provider)?.get(target.nativeRef))
   } catch (err) {
-    deps.log(id, `[orbit] queuing turn endings of ${target.kind} ${id} for For You failed: ${errorMessage(err)}`)
+    deps.log(id, `[orbit] queuing turn endings of ${target.kind} ${id} for Tasks failed: ${errorMessage(err)}`)
   }
 }
 
 /**
  * The read-and-apply loop the run passes share: each run's record is read (a few at a time) and applied, unless its
  * fingerprint (its listed activity) has not changed since the last observation. A run that is Orbit's to observe after
- * the apply has its completed turns queued for For You. Never starts or drives a CLI. Resolves to the goals whose runs
+ * the apply has its completed turns queued for Tasks. Never starts or drives a CLI. Resolves to the goals whose runs
  * changed (null: a goal-less run changed).
  */
 async function observeRuns(
@@ -263,7 +263,7 @@ async function observeRuns(
     deps.readOnce?.delete(id)
     const applied = apply(run, history)
     if (applied === true || (typeof applied === 'object' && applied.changed)) changed.add(run.goalId)
-    // A fresh history of a run Orbit observes: its completed turns since For You's mark are queued for the For You
+    // A fresh history of a run Orbit observes: its completed turns since Tasks' mark are queued for the Tasks
     // session (a session Orbit drives queues its own turns as they end).
     const target = runTarget(run)
     if (history && target && observedRecord(db, id)) queueFor(db, deps, id, target, history)
@@ -388,7 +388,7 @@ export type OwnOutcome = 'elsewhere' | 'same' | { changed: boolean; pending: boo
 /**
  * Reads the record of each live tracked session (new, marked done included; at most OBSERVE_PER_SCAN, a few at a
  * time) and stores its last turn status and newest write, so the board can place it: working, ready to review or
- * ready; its new completed turns are queued for For You. A record whose listed activity has not moved since it was
+ * ready; its new completed turns are queued for Tasks. A record whose listed activity has not moved since it was
  * last read is not read again; an unreadable one keeps what was known. The background jobs still running after its
  * turn ended are stored too, so the board can show it working in background. Read only. True when any session's state changed. Mirrors observeFiledRuns' bounded, signature-skipping loop.
  */
@@ -420,7 +420,7 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     deps.read?.add(s.id)
     if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText) changed = true
     setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, sig })
-    // A fresh history: its completed turns since For You's mark are queued (sessions marked done included).
+    // A fresh history: its completed turns since Tasks' mark are queued (sessions marked done included).
     queueFor(db, deps, s.id, sessionTarget(s), history)
   })
   return changed

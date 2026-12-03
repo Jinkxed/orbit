@@ -345,7 +345,7 @@ await step('settings', async (ev) => {
   const { app, page } = await launch(mic)
   try {
     await page.getByRole('button', { name: 'Settings' }).click()
-    // The goal strip has a For You tab too, so the section tab is found within the section nav.
+    // The goal strip has a Tasks tab too, so the section tab is found within the section nav.
     await page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab', { name: /^Voice/ }).click()
     const group = page.getByRole('tabpanel').getByRole('group', { name: 'Voice' })
     await group.waitFor()
