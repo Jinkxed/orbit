@@ -34,7 +34,7 @@ export interface ComparisonsProps {
 }
 
 const runLabel = (run: Run | undefined): string =>
-  run ? `${PROVIDER_LABEL[run.provider]} · ${agentLabel(run.model, run.fast)}` : 'Unknown run'
+  run ? `${PROVIDER_LABEL[run.provider]} · ${agentLabel(run.model, run.fast, run.effort)}` : 'Unknown run'
 const runTitle = (run: Run | undefined): string => (run ? runDisplayTitle(run) : 'a run')
 
 /**

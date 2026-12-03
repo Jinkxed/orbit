@@ -199,6 +199,7 @@ describe('SessionComposer for a new session under a card', () => {
     provider: 'codex',
     model: 'gpt-6.2-astra',
     fast: false,
+    effort: null,
     folder: '/Users/me/work/parent-app',
     forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null },
     live: false,
@@ -214,7 +215,13 @@ describe('SessionComposer for a new session under a card', () => {
   it('a child of a fast session starts fast on its model', async () => {
     const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', fast: true }), onCancel: vi.fn() } })
     render(<SessionComposer mode={mode} />)
-    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Fast' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · High · Fast' })).toBeInTheDocument()
+  })
+
+  it('a child starts at its top session’s effort', async () => {
+    const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max' }), onCancel: vi.fn() } })
+    render(<SessionComposer mode={mode} />)
+    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Max' })).toBeInTheDocument()
   })
 
   it('starts on the top session’s model and folder, fresh, and sends with the parent', async () => {
@@ -286,7 +293,7 @@ describe('SessionComposer for a new session under a card', () => {
     await screen.findByRole('button', { name: 'Folder: parent-app' })
     fireEvent.click(forkChoice())
     expect(forkChoice()).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5 · High' }))
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
     expect(freshChoice()).toHaveAttribute('aria-checked', 'true')
     expect(forkChoice()).toBeDisabled()

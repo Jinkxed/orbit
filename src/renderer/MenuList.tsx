@@ -9,6 +9,8 @@ export interface MenuItem {
   /** What the item does, shown on hover. */
   tooltip?: string
   disabled?: boolean
+  /** Set on every item of a menu that picks one value: the current one is checked (menuitemradio), and active first. */
+  selected?: boolean
   onSelect(): void
 }
 
@@ -38,7 +40,8 @@ export function MenuList({
   const id = useId()
   const listRef = useRef<HTMLDivElement>(null)
   const enabled = items.map((item, i) => (item.disabled ? -1 : i)).filter((i) => i >= 0)
-  const [active, setActive] = useState(enabled[0] ?? 0)
+  const current = items.findIndex((item) => item.selected && !item.disabled)
+  const [active, setActive] = useState(current >= 0 ? current : (enabled[0] ?? 0))
 
   useEffect(() => listRef.current?.focus(), [])
 
@@ -75,7 +78,9 @@ export function MenuList({
             <MenuOption
               key={item.label}
               id={`${id}-${i}`}
-              role="menuitem"
+              role={item.selected === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={item.selected}
+              selected={item.selected}
               aria-disabled={item.disabled || undefined}
               label={item.label}
               active={i === active}

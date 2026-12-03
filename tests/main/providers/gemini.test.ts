@@ -449,10 +449,67 @@ describe('GeminiAdapter', () => {
     })
   })
 
-  it('maps Orbit max effort to xhigh', async () => {
+  it("setEffort sets the live session's thought_level before the next prompt", async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.setEffort('run-1', 'xhigh')
+    // The same level again sends nothing more.
+    await adapter.setEffort('run-1', 'xhigh')
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default'], ['thought_level', 'xhigh']])
+    expect((agent().sent('session/set_config_option').at(-1)!['params'] as Json)['sessionId']).toBe(SESSION)
+    const order = agent().received.map((m) => m['method']).filter(Boolean)
+    expect(order.lastIndexOf('session/prompt')).toBeGreaterThan(order.lastIndexOf('session/set_config_option'))
+  })
+
+  it('setEffort waits for a message being sent, so that message keeps its level and the next one takes the new', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
+    const path = join(dir, 'a.png')
+    writeFileSync(path, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
     const { adapter, agent } = setup(WRITE_AND_RUN)
-    await adapter.start(cfg({ effort: 'max', permissionProfile: 'full' }), msg('hi'))
-    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'xhigh'], ['mode', 'default']])
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    // Its image loads before it goes out, so the change is asked while it is being prepared.
+    const sent = adapter.send('run-1', { text: 'look', images: [{ path, mediaType: 'image/png' }] })
+    const changed = adapter.setEffort('run-1', 'low')
+    await Promise.all([sent, changed])
+    const order = agent().received.map((m) => m['method']).filter(Boolean)
+    expect(order.lastIndexOf('session/set_config_option')).toBeGreaterThan(order.lastIndexOf('session/prompt'))
+    expect(configCalls(agent()).at(-1)).toEqual(['thought_level', 'low'])
+  })
+
+  it('going back to the level a session is at, while a change away from it is still out, is not skipped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
+    const path = join(dir, 'a.png')
+    writeFileSync(path, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    // A message being prepared holds both changes, so the second is asked while the session is still at high.
+    const sent = adapter.send('run-1', { text: 'look', images: [{ path, mediaType: 'image/png' }] })
+    const away = adapter.setEffort('run-1', 'low')
+    const back = adapter.setEffort('run-1', 'high')
+    await Promise.all([sent, away, back])
+    expect(configCalls(agent()).slice(-2)).toEqual([['thought_level', 'low'], ['thought_level', 'high']])
+  })
+
+  it('an effort agy refuses mid-session rejects with its reason, and the session keeps its level; with no session it is a no-op', async () => {
+    const { adapter, agent, agents } = setup(WRITE_AND_RUN)
+    await adapter.setEffort('run-1', 'low')
+    expect(agents).toHaveLength(0) // no agy started for a run with no session
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await expect(adapter.setEffort('run-1', 'ultra')).rejects.toThrow('Gemini effort ultra is not available on this account. It offers: low, medium, high, xhigh')
+    agent().handlers.set('session/set_config_option', () => new Reject('busy', -32603))
+    await expect(adapter.setEffort('run-1', 'low')).rejects.toThrow('Gemini effort low was refused: busy')
+    // Still high: asking for high again sends nothing.
+    const before = agent().sent('session/set_config_option').length
+    await adapter.setEffort('run-1', 'high')
+    expect(agent().sent('session/set_config_option')).toHaveLength(before)
   })
 
   it('an unknown model fails the start naming the models the account offers, before the run starts', async () => {

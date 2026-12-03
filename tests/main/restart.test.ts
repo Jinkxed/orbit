@@ -639,6 +639,22 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     expect(checkedAt(run.id)).toBeNull()
   })
 
+  it('an effort picked while a run is being taken back reaches its session once it is back', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const told: [string, string][] = []
+    const { sup } = relaunch(
+      async (cfg) => {
+        // Picked mid-reattach: no session to tell yet, so only stored.
+        db.prepare("UPDATE runs SET effort = 'max' WHERE id = ?").run(cfg.runId)
+        return 'attached'
+      },
+      (c) => (c.setEffort = (runId, effort) => void told.push([runId, effort])),
+    )
+    await sup.reconcileAfterRestart()
+    expect(told).toEqual([[run.id, 'max']])
+    expect(getRun(db, run.id)?.effort).toBe('max')
+  })
+
   it('a replayed run ends idle with its final message unlabeled', async () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
     const { claude, sup, hooks } = relaunch(async (cfg) => {

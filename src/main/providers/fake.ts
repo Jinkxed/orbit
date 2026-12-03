@@ -25,6 +25,8 @@ export class FakeAdapter implements ProviderAdapter {
   answerError?: Error
   /** When set, the supervisor tells it speed changes (ProviderAdapter.setFast). */
   setFast?: (runId: string, fast: boolean) => void
+  /** When set, the supervisor tells it effort changes (ProviderAdapter.setEffort). */
+  setEffort?: (runId: string, effort: string) => void | Promise<void>
   /**
    * Recorded history by nativeRef for readHistory(); a missing ref reads as no record (null). Precision defaults to
    * 'ms'.

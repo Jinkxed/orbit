@@ -190,7 +190,7 @@ describe('Generated labels', () => {
   it('generated title shows its tag in the run header and card', () => {
     const r = run({ id: 'r1', goalId: 'g1', provider: 'claude', generatedTitle: 'liability cap pushback', updateLine: 'drafted the redline summary' })
     const log = render(<RunLog imageUrl={imageUrl} runs={[r]} events={[]} />)
-    const head = screen.getByRole('group', { name: 'Run Claude · Opus 5.5' })
+    const head = screen.getByRole('group', { name: 'Run Claude · Opus 5.5 · High' })
     // Each generated line sits beside its own label.
     for (const text of ['liability cap pushback', 'drafted the redline summary']) {
       const line = within(head).getByText(text).parentElement!
@@ -207,7 +207,7 @@ describe('Generated labels', () => {
 
   it('without a generated title the run header shows the plain title, untagged', () => {
     render(<RunLog imageUrl={imageUrl} runs={[run({ id: 'r1', goalId: 'g1', provider: 'claude', title: 'draft the Q4 summary for legal' })]} events={[]} />)
-    const head = screen.getByRole('group', { name: 'Run Claude · Opus 5.5' })
+    const head = screen.getByRole('group', { name: 'Run Claude · Opus 5.5 · High' })
     expect(within(head).getByText('draft the Q4 summary for legal')).toBeInTheDocument()
     expect(within(head).queryByText('Generated')).not.toBeInTheDocument()
   })

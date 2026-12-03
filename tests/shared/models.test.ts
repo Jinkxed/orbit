@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_MODEL, defaultCompareChoice } from '../../src/shared/models'
+import { agentLabel, assertEffort, DEFAULT_MODEL, defaultCompareChoice, defaultEffort, effortChangeable, effortLabel, effortsFor } from '../../src/shared/models'
 import { everyAgent } from '../../src/shared/agents'
 
 const at = (provider: 'claude' | 'codex' | 'gemini') => ({
   provider,
   model: DEFAULT_MODEL[provider].model,
-  effort: DEFAULT_MODEL[provider].effort ?? null,
+  effort: defaultEffort(DEFAULT_MODEL[provider].model),
   fast: false,
 })
 
@@ -39,5 +39,50 @@ describe('defaultCompareChoice', () => {
     expect(defaultCompareChoice('gemini', { claude: 'missing', codex: 'unknown', gemini: 'unknown' })).toEqual(at('codex'))
     // Everything missing: the source's own provider rather than the rule's.
     expect(defaultCompareChoice('gemini', everyAgent('missing'))).toEqual(at('gemini'))
+  })
+})
+
+describe('efforts', () => {
+  it('lists each provider\'s CLI levels for its models, none outside the catalog', () => {
+    expect(effortsFor('claude-opus-5-5')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(effortsFor('claude-haiku-5-5')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(effortsFor('gpt-6.2-astra')).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    expect(effortsFor('gemini-4-hydrogen')).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(effortsFor('some-other-model')).toEqual([])
+  })
+
+  it('defaults to its provider\'s effort; none for Codex, whose own default (config.toml, else the model\'s) then applies', () => {
+    expect(defaultEffort('claude-opus-5-5')).toBe('high')
+    expect(defaultEffort('gpt-6.2-sol')).toBeNull()
+    expect(defaultEffort('gpt-6.2-astra')).toBeNull()
+    expect(defaultEffort('gpt-6.1-terra')).toBeNull()
+    expect(defaultEffort('gemini-4-hydrogen')).toBe('high')
+    expect(defaultEffort('some-other-model')).toBeNull()
+  })
+
+  it('names the levels, and passes an unknown one through', () => {
+    expect(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effortLabel)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra'])
+    expect(effortLabel('turbo')).toBe('turbo')
+  })
+
+  it('labels an agent with its effort and speed, leaving out a null effort', () => {
+    expect(agentLabel('claude-opus-5-5', true, 'xhigh')).toBe('Opus 5.5 · Extra high · Fast')
+    expect(agentLabel('gpt-6.2-sol', false, 'medium')).toBe('GPT-6.2 Sol · Medium')
+    expect(agentLabel('claude-opus-5-5', true)).toBe('Opus 5.5 · Fast')
+    expect(agentLabel('claude-opus-5-5', false, null)).toBe('Opus 5.5')
+  })
+
+  it('refuses an effort a catalog model does not take; a model outside the catalog keeps the one it was stored with', () => {
+    expect(() => assertEffort('gemini-4-hydrogen', 'max')).toThrow('Unknown effort max for gemini-4-hydrogen')
+    expect(() => assertEffort('claude-opus-5-5', 'ultra')).toThrow('Unknown effort ultra for claude-opus-5-5')
+    expect(() => assertEffort('gpt-6.2-sol', 'ultra')).not.toThrow()
+    expect(() => assertEffort('claude-opus-5-5', null)).not.toThrow()
+    expect(() => assertEffort('gpt-6.1-sol', 'high')).not.toThrow()
+  })
+
+  it('changes mid-session only on an Orbit run on a catalog model', () => {
+    expect(effortChangeable({ origin: 'orbit', model: 'gemini-4-hydrogen' })).toBe(true)
+    expect(effortChangeable({ origin: 'external', model: 'claude-opus-5-5' })).toBe(false)
+    expect(effortChangeable({ origin: 'orbit', model: 'unknown' })).toBe(false)
   })
 })

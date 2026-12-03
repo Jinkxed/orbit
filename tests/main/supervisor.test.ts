@@ -96,7 +96,7 @@ describe('RunSupervisor', () => {
     expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
   })
 
-  it('a notice or a speed change tells the run\'s thread view (onThreadChanged), whatever goal the run is in', async () => {
+  it('a notice, a speed change or an effort change tells the run\'s thread view (onThreadChanged), whatever goal the run is in', async () => {
     const changed: string[] = []
     const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onThreadChanged: (run) => void changed.push(run.id) })
     const run = await s.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
@@ -104,6 +104,9 @@ describe('RunSupervisor', () => {
     s.setFast(run.id, true)
     s.setFast(run.id, true) // no change: nothing to tell
     expect(changed).toEqual([run.id, run.id])
+    await s.setEffort(run.id, 'max')
+    await s.setEffort(run.id, 'max') // no change: nothing to tell
+    expect(changed).toEqual([run.id, run.id, run.id])
   })
 
   it('setFast stores the speed, tells the adapter, and later resumes name it either way; refused where it cannot apply', async () => {
@@ -139,6 +142,149 @@ describe('RunSupervisor', () => {
     expect(getRun(db, run.id)?.fast).toBe(true)
     // Once from setFast (dropped by a real adapter with no session), once more after the start made the session.
     expect(calls).toEqual([[run.id, true], [run.id, true]])
+  })
+
+  it('setEffort tells the adapter, stores the effort, and later resumes name it; refused where it cannot apply', async () => {
+    const calls: [string, string][] = []
+    claude.setEffort = (runId, effort) => void calls.push([runId, effort])
+    const run = await sup.startRun(goalId, 'claude', msg('Think'), { model: 'claude-opus-5-5' })
+    expect(run.effort).toBe('high')
+    broadcasts.length = 0
+    await sup.setEffort(run.id, 'max')
+    expect(getRun(db, run.id)?.effort).toBe('max')
+    expect(broadcasts).toEqual([goalId])
+    await sup.setEffort(run.id, 'max') // no change: nothing to tell
+    await sup.setEffort(run.id, 'low')
+    expect(calls).toEqual([[run.id, 'max'], [run.id, 'low']])
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ effort: 'low' })
+
+    // Codex takes ultra; Claude does not.
+    await expect(sup.setEffort(run.id, 'ultra')).rejects.toThrow('Unknown effort ultra for claude-opus-5-5')
+    expect(getRun(db, run.id)?.effort).toBe('low')
+    const outside = createStepAndRun(db, {
+      goalId, instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp', origin: 'external',
+    })
+    await expect(sup.setEffort(outside.id, 'high')).rejects.toThrow('Effort is not available on claude-opus-5-5')
+    const unlisted = createStepAndRun(db, {
+      goalId, instruction: 'Old model', action: null, provider: 'claude', model: 'claude-opus-4-1', effort: 'high',
+      permissionProfile: 'auto', folder: '/tmp',
+    })
+    await expect(sup.setEffort(unlisted.id, 'low')).rejects.toThrow('Effort is not available on claude-opus-4-1')
+    expect(getRun(db, outside.id)?.effort).toBeNull()
+    expect(getRun(db, unlisted.id)?.effort).toBe('high')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('an effort the CLI refuses mid-session is not kept: the run goes back to its effort before', async () => {
+    const seen: (string | null | undefined)[] = []
+    codex.setEffort = async () => {
+      // Stored before the adapter hears it, so a session starting meanwhile reads it.
+      seen.push(getRun(db, run.id)?.effort)
+      throw new Error('refused')
+    }
+    const run = await sup.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'medium' })
+    await expect(sup.setEffort(run.id, 'xhigh')).rejects.toThrow('refused')
+    expect(seen).toEqual(['xhigh'])
+    expect(getRun(db, run.id)?.effort).toBe('medium')
+  })
+
+  it('effort changes run one at a time: each refusal goes back to the effort in force when it began, and the views hear it', async () => {
+    const changed: string[] = []
+    const views: string[] = []
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => void views.push(String(g)), {
+      onThreadChanged: (run) => void changed.push(run.id),
+    })
+    const refusals: ((err: Error) => void)[] = []
+    codex.setEffort = () => new Promise<void>((_, reject) => void refusals.push(reject))
+    const run = await s.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'high' })
+    changed.length = 0
+    views.length = 0
+    // Two picks, both refused: the second starts only once the first is settled.
+    const low = s.setEffort(run.id, 'low')
+    const xhigh = s.setEffort(run.id, 'xhigh')
+    await vi.waitFor(() => expect(refusals).toHaveLength(1))
+    expect(getRun(db, run.id)?.effort).toBe('low')
+    refusals[0]!(new Error('refused low'))
+    await expect(low).rejects.toThrow('refused low')
+    await vi.waitFor(() => expect(refusals).toHaveLength(2))
+    expect(getRun(db, run.id)?.effort).toBe('xhigh')
+    refusals[1]!(new Error('refused xhigh'))
+    await expect(xhigh).rejects.toThrow('refused xhigh')
+    // Back to what the CLI runs, never to low, which it refused.
+    expect(getRun(db, run.id)?.effort).toBe('high')
+    // Stored, then put back, for each: the thread view and the goal hear all four.
+    expect(changed).toEqual([run.id, run.id, run.id, run.id])
+    expect(views).toHaveLength(4)
+
+    codex.setEffort = async () => {}
+    await s.setEffort(run.id, 'medium')
+    expect(getRun(db, run.id)?.effort).toBe('medium')
+  })
+
+  it('a send waits for the effort picks made before it, and is not failed by one refused', async () => {
+    const pending: (() => void)[] = []
+    const told: string[] = []
+    codex.setEffort = (_runId, effort) =>
+      new Promise<void>((resolve, reject) => {
+        told.push(effort)
+        pending.push(effort === 'low' ? () => reject(new Error('refused')) : resolve)
+      })
+    const run = await sup.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'high' })
+    const low = sup.setEffort(run.id, 'low').catch(() => {})
+    const max = sup.setEffort(run.id, 'max')
+    const sent = sup.continueRun(run.id, msg('Next'))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(codex.callsOf('send')).toEqual([])
+    pending.shift()!()
+    await vi.waitFor(() => expect(told).toEqual(['low', 'max']))
+    expect(codex.callsOf('send')).toEqual([])
+    pending.shift()!()
+    await Promise.all([low, max, sent])
+    expect(codex.callsOf('send')).toHaveLength(1)
+    expect(getRun(db, run.id)?.effort).toBe('max')
+  })
+
+  it("a new run starts at its provider's default effort (none for Codex, whose own applies), and refuses one its model does not take before any row", async () => {
+    expect((await sup.startRun(goalId, 'codex', msg('Sol'), { model: 'gpt-6.2-sol' })).effort).toBeNull()
+    expect((await sup.startRun(goalId, 'claude', msg('Opus'), { model: 'claude-opus-5-5' })).effort).toBe('high')
+    expect(codex.callsOf('start').map((c) => c.cfg.effort)).toEqual([undefined])
+    expect((await sup.startRun(goalId, 'codex', msg('Chosen'), { model: 'gpt-6.2-sol', effort: 'ultra' })).effort).toBe('ultra')
+    expect((await sup.startRun(goalId, 'claude', msg('Own default'), { model: 'claude-opus-5-5', effort: null })).effort).toBeNull()
+    const before = listForGoal(db, goalId).length
+    await expect(sup.startRun(goalId, 'claude', msg('Too much'), { model: 'claude-opus-5-5', effort: 'ultra' })).rejects.toThrow(
+      'Unknown effort ultra for claude-opus-5-5',
+    )
+    expect(listForGoal(db, goalId)).toHaveLength(before)
+  })
+
+  it('an effort changed while the session is being started reaches it once the start returns', async () => {
+    const calls: [string, string][] = []
+    claude.setEffort = (runId, effort) => void calls.push([runId, effort])
+    claude.beforeStartResolves = (cfg) => void sup.setEffort(cfg.runId, 'xhigh')
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ effort: 'high' })
+    expect(getRun(db, run.id)?.effort).toBe('xhigh')
+    // Once from setEffort (dropped by a real adapter with no session), once more after the start made the session.
+    expect(calls).toEqual([[run.id, 'xhigh'], [run.id, 'xhigh']])
+  })
+
+  it('an effort a started session refuses on the post-start sync goes back to the one the session runs at', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let started = false
+    claude.setEffort = async () => {
+      if (started) throw new Error('refused')
+    }
+    claude.beforeStartResolves = (cfg) => {
+      void sup.setEffort(cfg.runId, 'xhigh')
+      started = true
+    }
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    expect(getRun(db, run.id)?.effort).toBe('high')
+    expect(getRun(db, run.id)?.status).not.toBe('failed')
+    expect(warn.mock.calls.some(([m]) => String(m).includes('stays at effort high: refused'))).toBe(true)
   })
 
   it('a new run is heard from when it is created, so it can go stale before any event', () => {

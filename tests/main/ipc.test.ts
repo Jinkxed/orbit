@@ -943,6 +943,28 @@ describe('image attachment channels', () => {
     await expect(call('orbit:runs:setFast', 'missing', true)).rejects.toThrow('Unknown run missing')
   })
 
+  it("runs:setEffort changes an Orbit run's effort and refuses a bad run or value; runs:start refuses an effort its model does not take", async () => {
+    const { call, claude } = setup()
+    const goalId = createGoal(db, { title: 'Effort', icon: 'rocket', color: 'blue' }).id
+    const run = (await call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', effort: 'high', fast: false })) as { id: string }
+    await call('orbit:runs:setEffort', run.id, 'xhigh')
+    expect(getRun(db, run.id)?.effort).toBe('xhigh')
+    await expect(call('orbit:runs:setEffort', run.id, 3)).rejects.toThrow('Invalid effort')
+    await expect(call('orbit:runs:setEffort', run.id, '')).rejects.toThrow('Invalid effort')
+    await expect(call('orbit:runs:setEffort', run.id, 'ultra')).rejects.toThrow('Unknown effort ultra for claude-opus-5-5')
+    await expect(call('orbit:runs:setEffort', '', 'low')).rejects.toThrow('Invalid run')
+    await expect(call('orbit:runs:setEffort', 'missing', 'low')).rejects.toThrow('Unknown run missing')
+    expect(getRun(db, run.id)?.effort).toBe('xhigh')
+
+    const starts = claude.callsOf('start').length
+    await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', effort: 'ultra', fast: false })).rejects.toThrow(
+      'Unknown effort ultra for claude-opus-5-5',
+    )
+    await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', effort: 5, fast: false })).rejects.toThrow('Invalid effort')
+    expect(claude.callsOf('start')).toHaveLength(starts)
+    expect(savedFiles()).toEqual([])
+  })
+
   it('runs:start and runs:continue check the images, save them, and pass them on; an image-only message is allowed', async () => {
     const { call, claude } = setup()
     const goalId = createGoal(db, { title: 'Images', icon: 'rocket', color: 'blue' }).id

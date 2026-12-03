@@ -12,6 +12,28 @@ export interface ModelInfo {
   fastSince?: string
 }
 
+/**
+ * The efforts each provider's CLI takes, lowest first, as they listed them on 2026-12-03: `claude --help` (--effort),
+ * Codex's model/list (supportedReasoningEfforts, the same on every model in the catalog), agy's thought_level options.
+ */
+export const PROVIDER_EFFORTS: Record<Provider, readonly string[]> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  gemini: ['low', 'medium', 'high', 'xhigh'],
+}
+
+const EFFORT_LABEL: Record<string, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+
+/** An effort's name in pickers and run headers ("Extra high"); one Orbit does not know shows as is. */
+export const effortLabel = (effort: string): string => EFFORT_LABEL[effort] ?? effort
+
 export const MODEL_CATALOG: ModelInfo[] = [
   { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true },
   { id: 'claude-sonnet-5-5', provider: 'claude', label: 'Sonnet 5.5' },
@@ -28,8 +50,40 @@ export const findModel = (id: string | undefined): ModelInfo | undefined => MODE
 /** The model's picker label, or its id when it is not in the catalog. */
 export const modelLabel = (id: string): string => findModel(id)?.label ?? id
 
-/** The model's label with its speed, as pickers and run headers show it: "Opus 5.5 · Fast". */
-export const agentLabel = (model: string, fast: boolean): string => (fast ? `${modelLabel(model)} · Fast` : modelLabel(model))
+/**
+ * The model's label with its effort and speed, as pickers and run headers show them: "Opus 5.5 · High · Fast". A null
+ * effort (the model's own default, or a session another app started) is left out.
+ */
+export const agentLabel = (model: string, fast: boolean, effort: string | null = null): string =>
+  [modelLabel(model), effort && effortLabel(effort), fast && 'Fast'].filter(Boolean).join(' · ')
+
+/** The efforts the model takes, lowest first; none for a model outside the catalog. */
+export const effortsFor = (id: string): readonly string[] => {
+  const model = findModel(id)
+  return model ? PROVIDER_EFFORTS[model.provider] : []
+}
+
+/**
+ * The effort a new run on the model starts at: its provider's (DEFAULT_MODEL). Null for Codex, which then runs at its own
+ * default (config.toml's model_reasoning_effort, else the model's), and outside the catalog.
+ */
+export function defaultEffort(id: string): string | null {
+  const model = findModel(id)
+  return model ? (DEFAULT_MODEL[model.provider].effort ?? null) : null
+}
+
+/**
+ * A catalog model's effort is null (the CLI's own default) or one the model takes (effortsFor): anything else would
+ * reach the CLI as a value it refuses, or show an effort it never ran. A model outside the catalog (a run on one since
+ * dropped from it, adopted or reviewed again) keeps the effort it was stored with: Orbit has no list to check it against.
+ */
+export function assertEffort(model: string, effort: string | null | undefined): void {
+  const levels = effortsFor(model)
+  if (effort != null && levels.length > 0 && !levels.includes(effort)) throw new Error(`Unknown effort ${effort} for ${model}`)
+}
+
+/** Whether a run's effort can change mid-session: an Orbit run on a catalog model (as speedChangeable). */
+export const effortChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && effortsFor(run.model).length > 0
 
 /** Whether the model offers fast mode; false for a model outside the catalog. */
 export const supportsFast = (id: string): boolean => findModel(id)?.fast === true
@@ -41,11 +95,11 @@ export const supportsFast = (id: string): boolean => findModel(id)?.fast === tru
 export const speedChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && supportsFast(run.model)
 
 /**
- * What a Claude run hears, once, when a speed change cannot relaunch its child yet: it applies after the turn and
- * background jobs end. Shared so the fixture says what main says.
+ * What a Claude run hears, once, when a speed or effort change cannot relaunch its child yet: it applies after the turn
+ * and background jobs end. Shared so the fixture says what main says.
  */
 export const SPEED_WAITS =
-  'Claude Code keeps its current speed until this turn and any background jobs end; the speed you picked applies to the message after that.'
+  'Claude Code keeps its current speed and effort until this turn and any background jobs end; what you picked applies to the message after that.'
 
 /** Whether dotted version a is at least b ("2.1.321" against "2.1.319"), part by part. */
 export function versionAtLeast(a: string, b: string): boolean {
@@ -95,8 +149,8 @@ export const PICKER_MORE: string[] = [
  */
 export function defaultCompareChoice(source: Provider, detected?: DetectedAgents | null): AgentChoice {
   const provider = compareProvider(source, detected)
-  const d = DEFAULT_MODEL[provider]
-  return { provider, model: d.model, effort: d.effort ?? null, fast: false }
+  const { model } = DEFAULT_MODEL[provider]
+  return { provider, model, effort: defaultEffort(model), fast: false }
 }
 
 function compareProvider(source: Provider, detected?: DetectedAgents | null): Provider {

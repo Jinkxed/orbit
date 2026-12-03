@@ -1,6 +1,6 @@
 import { Table, Text } from '@orbit/design-system'
 import { memo } from 'react'
-import { DEFAULT_MODEL, MODEL_CATALOG } from '../shared/models'
+import { effortLabel, MODEL_CATALOG, PROVIDER_EFFORTS } from '../shared/models'
 import { PROVIDERS, type Provider } from '../shared/types'
 import { PROVIDER_NAME } from './providerNames'
 import styles from './Settings.module.css'
@@ -27,6 +27,12 @@ function fastModels(provider: Provider): string {
   return fast.map((m) => (m.fastSince ? `${m.label} (Claude Code ${m.fastSince}+)` : m.label)).join(', ') || 'No'
 }
 
+/** The provider's efforts as a range, lowest to highest: "Low to Max". */
+function effortRange(provider: Provider): string {
+  const efforts = PROVIDER_EFFORTS[provider]
+  return `${effortLabel(efforts[0]!)} to ${effortLabel(efforts.at(-1)!)}`
+}
+
 /**
  * What Orbit does today, per provider. A static reference kept by hand: update it in the same change that adds or
  * drops a capability.
@@ -34,6 +40,7 @@ function fastModels(provider: Provider): string {
 export const SUPPORTED: Feature[] = [
   { name: 'Start and resume sessions', support: all },
   { name: 'Choose the model', support: { ...both, gemini: 'What the account offers (Hydrogen on the starter quota)' } },
+  { name: 'Effort', support: { claude: effortRange('claude'), codex: effortRange('codex'), gemini: effortRange('gemini') } },
   { name: 'Fast mode (in the model menu)', support: { claude: fastModels('claude'), codex: fastModels('codex'), gemini: fastModels('gemini') } },
   { name: 'Image attachments', support: { claude: pathOnly, codex: 'Yes', gemini: 'Yes' } },
   { name: 'PDF attachments', support: { claude: pathOnly, codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
@@ -60,7 +67,6 @@ export const NOT_SUPPORTED: string[] = [
   'Windows and Linux: Orbit is macOS only',
   'Embedded terminals',
   'ChatGPT cloud tasks, mobile, or sync across machines',
-  `An effort picker: Claude runs at ${DEFAULT_MODEL.claude.effort} effort, ChatGPT at the model default, Gemini at ${DEFAULT_MODEL.gemini.effort}`,
   'Attachments other than images and PDFs',
   'Slash commands and @ mentions in the composer',
   'Creating worktrees or branches (Orbit only cleans them up)',

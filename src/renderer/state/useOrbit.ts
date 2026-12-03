@@ -499,8 +499,9 @@ export function useOrbit(bridge: OrbitBridge) {
     snapshotText: bridge.comparisons.snapshotText,
     revealSnapshot: (comparisonId: string) => act(() => bridge.comparisons.revealSnapshot(comparisonId)),
     stop: (runId: string) => act(() => bridge.runs.interrupt(runId)),
-    // Rejects with why, which the Fast toggle shows beside itself.
+    // Both reject with why, which the run's effort menu and Fast toggle show beside themselves.
     setFast: (runId: string, fast: boolean) => bridge.runs.setFast(runId, fast),
+    setEffort: (runId: string, effort: string) => bridge.runs.setEffort(runId, effort),
     /** Resolves or rejects to the run log, which locks its buttons and shows its own error. */
     resolveDelivery: bridge.runs.resolveDelivery,
     /** Decision actions resolve or reject to the caller, which shows its own error beside the decision. */

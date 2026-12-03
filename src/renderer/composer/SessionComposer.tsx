@@ -22,7 +22,7 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
-import { SpeedToggle, type RunSpeed } from './SpeedToggle'
+import { RunSettings, type RunAgent } from './RunSettings'
 import { choiceForModel, newSessionChoice, PROVIDER_LABEL } from './send'
 import styles from './SessionComposer.module.css'
 import { useAttachments } from './useAttachments'
@@ -79,10 +79,11 @@ export type ComposerMode =
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
       /**
-       * The run's speed, which can change mid-session (an Orbit run on a model that offers fast mode): a Fast toggle
-       * then shows beside the model's words (SpeedToggle). Absent: the model's words alone.
+       * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, effortChangeable):
+       * its effort menu and, on a model that offers fast mode, a Fast toggle then show beside the model's words
+       * (RunSettings). Absent: the model's words alone.
        */
-      speed?: RunSpeed
+      agent?: RunAgent
     }
 
 export interface SessionComposerProps {
@@ -414,8 +415,8 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
   const model = mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
   return (
     <>
-      {mode.speed && mode.model ? (
-        <SpeedToggle model={mode.model} speed={mode.speed} />
+      {mode.agent ? (
+        <RunSettings agent={mode.agent} />
       ) : (
         <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact}>
           {model}
@@ -449,7 +450,8 @@ function useStartPicks(mode: StartComposerMode) {
   // board) until a model is picked here; a pick then stays.
   const [picked, setPicked] = useState<AgentChoice | null>(null)
   const choice =
-    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast) : newSessionChoice(preferred, child?.fast))
+    picked ??
+    (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : newSessionChoice(preferred, child?.fast))
   // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
   // board's remembered folder.
   const [childFolder, setChildFolder] = useState(child?.folder ?? null)

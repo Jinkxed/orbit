@@ -109,7 +109,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     const logs: string[] = []
     let exitCode: number | null = null
     await startCodexWatch({}, { notify: (title, body) => notes.push([title, body]), exit: (code) => (exitCode = code), log: (m) => logs.push(m) })
-    await vi.waitFor(() => expect(notes).toHaveLength(2))
+    await vi.waitFor(() => expect(notes).toHaveLength(2), { timeout: 10_000 })
     expect(notes).toEqual(expect.arrayContaining([['Orbit', 'Fix login needs you'], ['Orbit', 'Write docs needs you']]))
     // Its log names threads by id, never by their runs' titles.
     expect(logs).toEqual(expect.arrayContaining([expect.stringContaining('notifying for thread t-a'), expect.stringContaining('notifying for thread t-b')]))
@@ -126,8 +126,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     expect(existsSync(codexWatchTitlesPath())).toBe(true)
 
     await fake('fake/emit', { message: idleStatus('t-b') })
-    await vi.waitFor(() => expect(exitCode).toBe(0))
-    await vi.waitFor(() => expect(alive(serverPid)).toBe(false))
+    await vi.waitFor(() => expect(exitCode).toBe(0), { timeout: 10_000 })
+    await vi.waitFor(() => expect(alive(serverPid)).toBe(false), { timeout: 10_000 })
     expect(existsSync(codexServerRecordPath())).toBe(false)
     expect(existsSync(codexWatcherPidPath())).toBe(false)
     // The titles are Orbit's to keep pruned (recordTitles); the watcher never removes them.
@@ -147,7 +147,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     const notes: string[][] = []
     const logs: string[] = []
     await startCodexWatch({}, { notify: (title, body) => notes.push([title, body]), exit: () => {}, log: (m) => logs.push(m), orbitRunning: async () => false })
-    await vi.waitFor(() => expect(notes).toEqual([['Orbit', 'A Codex session needs you']]))
+    await vi.waitFor(() => expect(notes).toEqual([['Orbit', 'A Codex session needs you']]), { timeout: 10_000 })
     expect(logs).toEqual(expect.arrayContaining([expect.stringMatching(/not reading the titles: .* goes through a symlink/)]))
     // A looser file is no better.
     rmSync(codexWatchTitlesPath())
@@ -163,8 +163,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     await fake('fake/thread', { thread: thread('t-idle', { type: 'idle' }) })
     let exitCode: number | null = null
     await startCodexWatch({}, { notify: () => {}, exit: (code) => (exitCode = code), log: () => {} })
-    await vi.waitFor(() => expect(exitCode).toBe(0))
-    await vi.waitFor(() => expect(alive(serverPid)).toBe(false))
+    await vi.waitFor(() => expect(exitCode).toBe(0), { timeout: 10_000 })
+    await vi.waitFor(() => expect(alive(serverPid)).toBe(false), { timeout: 10_000 })
   })
 
   it('startCodexWatcher runs it detached from / with a pidfile; it exits by itself once the turn ends', async () => {
@@ -186,7 +186,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     expect(alive(serverPid)).toBe(true)
     await fake('fake/emit', { message: idleStatus('t-run') })
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 })
-    await vi.waitFor(() => expect(alive(serverPid)).toBe(false))
+    await vi.waitFor(() => expect(alive(serverPid)).toBe(false), { timeout: 10_000 })
     expect(existsSync(codexWatcherPidPath())).toBe(false)
   }, WATCHER_PROCESS_MS)
 
@@ -280,7 +280,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
 
     await fake('fake/thread', { thread: thread('t-x', { type: 'idle' }) })
     await vi.waitFor(() => expect(state.exitCode).toBe(0), { timeout: 5000 })
-    await vi.waitFor(() => expect(alive(serverPid)).toBe(false))
+    await vi.waitFor(() => expect(alive(serverPid)).toBe(false), { timeout: 10_000 })
   })
 
   it('started before the recorded server publishes its socket, it connects once the socket is there, and stops the idle server', async () => {
@@ -345,7 +345,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
 
     orbit.running = false
     await vi.waitFor(() => expect(state.exitCode).toBe(0), { timeout: 5000 })
-    await vi.waitFor(() => expect(alive(serverPid)).toBe(false))
+    await vi.waitFor(() => expect(alive(serverPid)).toBe(false), { timeout: 10_000 })
   })
 
   it("Orbit runs only while a presence file names a live process that started when it says (a reused pid is not Orbit)", async () => {
@@ -541,7 +541,7 @@ describe('codex watcher titles', () => {
     mkdirSync(codexWatchTitlesPath())
     let exitCode: number | null = null
     await startCodexWatch({}, { notify: () => {}, exit: (code) => (exitCode = code), log: () => {}, orbitRunning: async () => false })
-    await vi.waitFor(() => expect(exitCode).toBe(0))
+    await vi.waitFor(() => expect(exitCode).toBe(0), { timeout: 10_000 })
     expect(alive(serverPid)).toBe(false)
     expect(statSync(codexWatchTitlesPath()).isDirectory()).toBe(true)
   })

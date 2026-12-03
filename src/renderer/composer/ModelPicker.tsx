@@ -1,7 +1,7 @@
 import { Dropdown, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, useDropdown } from '@orbit/design-system'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { agentLabel, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
+import { agentLabel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
 import type { AgentChoice } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useClaudeVersion } from './claudeVersion'
@@ -9,14 +9,18 @@ import { choiceForModel } from './send'
 import styles from './Composer.module.css'
 
 const MORE = '__more__'
+const EFFORT = '__effort__'
 const FAST = '__fast__'
+/** An effort level's row: its effort after this prefix, so it never collides with a model id. */
+const LEVEL = `${EFFORT}:`
 
 /**
  * Picks the agent: a model, in PICKER_ORDER, with the rest of the catalog under More (the model decides the provider
- * and effort, see choiceForModel). Under the models, a model that offers fast mode gets a Fast row that turns it on or
- * off and leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu
- * opens, so an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot
- * be picked. A session already running (its model fixed) shows SpeedToggle instead.
+ * and its default effort, see choiceForModel). Under the models, an Effort row opens to the model's levels (effortsFor);
+ * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
+ * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
+ * an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot be picked.
+ * A session already running (its model fixed) shows RunSettings instead.
  */
 export function ModelPicker({
   choice,
@@ -30,13 +34,16 @@ export function ModelPicker({
   /** Said after the model's name, such as "(session model unknown)". */
   note?: string
 }) {
-  const { model: value, fast } = choice
-  const shown = note ? `${agentLabel(value, fast)} ${note}` : agentLabel(value, fast)
+  const { model: value, effort, fast } = choice
+  const shown = note ? `${agentLabel(value, fast, effort)} ${note}` : agentLabel(value, fast, effort)
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
   const rest = PICKER_MORE
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
-  const fastRows = supportsFast(value) ? [FAST] : []
-  const rows = [...PICKER_ORDER, MORE, ...(moreOpen ? rest : []), ...fastRows]
+  const [effortOpen, setEffortOpen] = useState(false)
+  const levels = effortsFor(value)
+  const effortRows = levels.length > 0 ? [EFFORT, ...(effortOpen ? levels.map((l) => LEVEL + l) : [])] : []
+  const settingRows = [...effortRows, ...(supportsFast(value) ? [FAST] : [])]
+  const rows = [...PICKER_ORDER, MORE, ...(moreOpen ? rest : []), ...settingRows]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -64,7 +71,7 @@ export function ModelPicker({
     if (!open) return
     setActive(Math.max(0, rows.indexOf(value)))
     listRef.current?.focus()
-    // Only on opening; rows change while open when More expands.
+    // Only on opening; rows change while open when More or Effort expands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -74,13 +81,23 @@ export function ModelPicker({
       setMoreOpen((o) => !o)
       return
     }
+    if (row === EFFORT) {
+      setEffortOpen((o) => !o)
+      return
+    }
+    if (row.startsWith(LEVEL)) {
+      onChange({ ...choice, effort: row.slice(LEVEL.length) })
+      return
+    }
     if (row === FAST) {
       if (!fastBlocked) onChange({ ...choice, fast: !fast })
       return
     }
-    onChange(choiceForModel(row, fast))
+    onChange(choiceForModel(row, fast, choice))
     close()
   }
+  /** The row that opens with ArrowRight and closes with ArrowLeft, with its setter. */
+  const opener = (row: string | undefined) => (row === MORE ? setMoreOpen : row === EFFORT ? setEffortOpen : null)
 
   const onKeyDown = (e: KeyboardEvent) => {
     onMenuKeyDown(e) // Escape closes, and goes no further
@@ -95,11 +112,11 @@ export function ModelPicker({
       setActive((a) => Math.max(0, a - 1))
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      pick(rows[active]!)
-    } else if (e.key === 'ArrowRight' && rows[active] === MORE) {
-      setMoreOpen(true)
-    } else if (e.key === 'ArrowLeft' && rows[active] === MORE) {
-      setMoreOpen(false)
+      // A row the pointer closed (its chevron) can leave the active index past the end.
+      const row = rows[active]
+      if (row) pick(row)
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      opener(rows[active])?.(e.key === 'ArrowRight')
     }
   }
 
@@ -135,6 +152,30 @@ export function ModelPicker({
                   blocked={fastBlocked && claudeVersion ? { needs: fastBlocked, has: claudeVersion } : null}
                   id={`${listId}-${i}`}
                   on={fast}
+                  active={i === active}
+                  onPointerEnter={() => setActive(i)}
+                  onClick={() => pick(row)}
+                />
+              ) : row === EFFORT ? (
+                <MenuOption
+                  key={row}
+                  id={`${listId}-${i}`}
+                  label="Effort"
+                  className={styles.settingOption}
+                  count={effort ? effortLabel(effort) : 'Default'}
+                  active={i === active}
+                  expanded={effortOpen}
+                  onExpandedChange={setEffortOpen}
+                  onPointerEnter={() => setActive(i)}
+                  onClick={() => pick(row)}
+                />
+              ) : row.startsWith(LEVEL) ? (
+                <MenuOption
+                  key={row}
+                  id={`${listId}-${i}`}
+                  label={effortLabel(row.slice(LEVEL.length))}
+                  level={1}
+                  selected={row.slice(LEVEL.length) === effort}
                   active={i === active}
                   onPointerEnter={() => setActive(i)}
                   onClick={() => pick(row)}
@@ -195,7 +236,7 @@ function FastRow({
       aria-checked={on && !blocked}
       aria-disabled={blocked ? true : undefined}
       aria-description={hint || undefined}
-      className={blocked ? `${styles.fastOption} ${styles.fastUnavailable}` : styles.fastOption}
+      className={blocked ? styles.fastUnavailable : undefined}
       label="Fast"
       description={blocked ? `Needs Claude Code ${blocked.needs}+` : 'Faster replies, higher cost'}
       count={blocked ? undefined : on ? 'On' : 'Off'}

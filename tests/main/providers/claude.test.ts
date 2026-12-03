@@ -907,12 +907,12 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   })
 
   it('a turn that starts within the grace after the last one (a queued message) keeps the child until it ends', async () => {
-    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 300 })
+    const { adapter, spawned, types, waitFor } = setup('two-turns', { queueMidTurn: true }, {}, { staleGraceMs: 300 })
     await adapter.start(cfg({ model: 'claude-opus-5-5' }), msg('first'))
     adapter.setFast('run-1', true)
-    await waitFor(() => types().includes('turn.completed'))
-    // As the CLI does with a message queued in the last turn: the next turn begins right after the result.
+    // Queued in the last turn: written while it runs, so the CLI begins the next turn right after the result.
     await adapter.send('run-1', msg('queued'))
+    await waitFor(() => types().includes('turn.completed'))
     expect(spawned).toHaveLength(1)
     await waitFor(() => types().filter((t) => t === 'turn.started').length === 2)
     expect(spawned[0]!.child.killed).toBe(false)
@@ -928,6 +928,103 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     adapter.setFast('run-1', true)
     adapter.setFast('run-1', false)
     await new Promise((r) => setTimeout(r, 20))
+    expect(spawned[0]!.child.killed).toBe(false)
+    await adapter.send('run-1', msg('second'))
+    expect(spawned).toHaveLength(1)
+  })
+
+  it('setEffort stops an idle child, and the next send resumes the session with the new --effort', async () => {
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    const effortOf = (args: string[]) => args[args.indexOf('--effort') + 1]
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    expect(effortOf(spawned[0]!.args)).toBe('high')
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+    await waitFor(() => spawned[0]!.child.killed)
+    await adapter.send('run-1', msg('second'))
+    expect(spawned).toHaveLength(2)
+    expect(effortOf(spawned[1]!.args)).toBe('max')
+    expect(spawned[1]!.args).toContain('--resume')
+  })
+
+  it('a message sent right after an effort change on an idle child goes to a new child at it, within the grace', async () => {
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 60_000 })
+    const effortOf = (args: string[]) => args[args.indexOf('--effort') + 1]
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+    await adapter.send('run-1', msg('second'))
+    expect(spawned[0]!.child.killed).toBe(true)
+    expect(spawned).toHaveLength(2)
+    expect(effortOf(spawned[1]!.args)).toBe('max')
+  })
+
+  it('a message sent after an effort change, while one queued in the last turn has yet to begin, stays with the old child', async () => {
+    // Held right after the first result: the queued message's turn has not begun (no init yet).
+    const { adapter, spawned, types, waitFor } = setup(
+      'two-turns',
+      { queueMidTurn: true, holdAfter: (m) => m['type'] === 'result' },
+      {},
+      { staleGraceMs: 60_000 },
+    )
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await adapter.send('run-1', msg('queued in the turn'))
+    adapter.setEffort('run-1', 'max')
+    await waitFor(() => types().includes('turn.completed'))
+    await adapter.send('run-1', msg('third'))
+    // Stopping now would lose the queued message: the child stays for the grace, as before.
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.child.killed).toBe(false)
+  })
+
+  it('a message sent after an effort change when the job record cannot be read stays with the old child', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, {
+      staleGraceMs: 60_000,
+      pendingJobs: async () => {
+        throw new Error('record locked')
+      },
+    })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+    await adapter.send('run-1', msg('second'))
+    // A job it could not see may be running: never stopped on a send, the idle path decides later.
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.child.killed).toBe(false)
+    warn.mockRestore()
+  })
+
+  it('a message sent after an effort change while a background job runs stays with the old child and says it waits', async () => {
+    const jobs: BackgroundJob[] = [{ id: 'j1', command: 'npm run watch', status: 'running' } as unknown as BackgroundJob]
+    const { adapter, spawned, events, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 60_000, pendingJobs: async () => jobs })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+    await adapter.send('run-1', msg('second'))
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.child.killed).toBe(false)
+    expect(events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)).toEqual([{ type: 'speed.standard', message: SPEED_WAITS, temporary: true }])
+  })
+
+  it('an effort changed mid-turn says it waits, keeps the child for the turn, and stops it as the turn ends', async () => {
+    const { adapter, spawned, events, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    adapter.setEffort('run-1', 'low') // the first turn is still running
+    expect(spawned[0]!.child.killed).toBe(false)
+    expect(events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)).toEqual([{ type: 'speed.standard', message: SPEED_WAITS, temporary: true }])
+    await waitFor(() => types().includes('turn.completed'))
+    await waitFor(() => spawned[0]!.child.killed)
+  })
+
+  it('an effort changed and changed back leaves the child running; with no session it is a no-op', async () => {
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    adapter.setEffort('nope', 'max')
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+    adapter.setEffort('run-1', 'high')
+    await new Promise((r) => setTimeout(r, 50))
     expect(spawned[0]!.child.killed).toBe(false)
     await adapter.send('run-1', msg('second'))
     expect(spawned).toHaveLength(1)

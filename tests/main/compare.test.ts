@@ -445,6 +445,7 @@ describe('defaults and parsing', () => {
     expect(() => parseCompareRequest(noFast)).toThrow()
     expect(() => parseCompareRequest({ ...req, fast: 'yes' })).toThrow()
     expect(parseCompareRequest({ ...req, fast: true }).fast).toBe(true)
+    expect(() => parseCompareRequest({ ...req, effort: 'turbo' })).toThrow(`Unknown effort turbo for ${req.model}`)
     for (const bad of [
       null,
       { ...req, requestId: '' },

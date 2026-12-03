@@ -34,7 +34,7 @@ const runLabel = (run: Run): string =>
       ? `Started in ${placeOf(run.outside)}`
       : isObserved(run)
         ? `Continued in ${placeOf(run.outside)}`
-        : agentLabel(run.model, run.fast)
+        : agentLabel(run.model, run.fast, run.effort)
   }`
 
 /** One stored event. Memoized: a refresh appends events without touching the ones already shown. */

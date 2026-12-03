@@ -58,9 +58,6 @@ const AUTH_REQUIRED_RE = /authentication required/i
 /** agy's sign-in refusal. */
 export const notSignedIn = (err: unknown): boolean => err instanceof JsonRpcError && AUTH_REQUIRED_RE.test(err.message)
 
-/** Orbit's effort names as agy's thought_level values; one not listed passes through as is. */
-const THOUGHT_LEVEL: Record<string, string> = { max: 'xhigh' }
-
 /** One ACP select option as agy lists it in session/new, session/resume and set_config_option results. */
 export interface ConfigOption {
   id: string
@@ -113,6 +110,8 @@ interface Session {
   sessionId: string
   conn: Connection
   cfg: RunConfig
+  /** The config options agy listed when the session was opened or resumed: what setEffort may set. */
+  options: ConfigOption[] | undefined
   turn: Turn | null
   /** The message being prepared or sent; the next one waits on it, so messages reach agy in the order sent. */
   sending: Promise<void>
@@ -257,7 +256,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const conn = await this.connect(kindOf(cfg))
     const res = (await this.call(conn, 'session/new', { cwd: cfg.folder, mcpServers: [] })) as { sessionId: string; configOptions?: ConfigOption[] }
     await this.prepare(conn, res.sessionId, res.configOptions, cfg)
-    const session = this.addSession(conn, cfg, res.sessionId)
+    const session = this.addSession(conn, cfg, res.sessionId, res.configOptions)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
     await this.prompt(session, firstMessage, mark)
     return { nativeRef: res.sessionId }
@@ -297,10 +296,11 @@ export class GeminiAdapter implements ProviderAdapter {
     const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, cwd: cfg.folder, mcpServers: [] })) as {
       configOptions?: ConfigOption[] | null
     }
+    const options = res.configOptions ?? undefined
     // A resumed session comes back in agy's defaults (mode, thinking level), so it is configured again.
-    await this.prepare(conn, cfg.nativeRef, res.configOptions ?? undefined, cfg)
+    await this.prepare(conn, cfg.nativeRef, options, cfg)
     // A session that went live meanwhile (a start on the run) is never replaced.
-    if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef)
+    if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef, options)
   }
 
   /**
@@ -393,29 +393,63 @@ export class GeminiAdapter implements ProviderAdapter {
    * never a silent fallback.
    */
   private async configure(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig): Promise<void> {
-    const set = async (configId: string, value: string, what: string) => {
-      const values = offered(options, configId)
-      if (values && !values.includes(value)) {
-        throw new Error(`Gemini ${what} ${value} is not available on this account. It offers: ${values.join(', ')}`)
-      }
-      try {
-        await this.call(conn, 'session/set_config_option', { sessionId, configId, value })
-      } catch (err) {
-        if (err instanceof JsonRpcError) throw new Error(`Gemini ${what} ${value} was refused: ${err.message}`)
-        throw err
-      }
-    }
+    const set = (configId: string, value: string, what: string) => this.setOption(conn, sessionId, options, configId, value, what)
     await set('model', cfg.model, 'model')
-    if (cfg.effort) await set('thought_level', THOUGHT_LEVEL[cfg.effort] ?? cfg.effort, 'effort')
+    if (cfg.effort) await set('thought_level', cfg.effort, 'effort')
     await set('mode', 'default', 'mode')
+  }
+
+  /** Sets one of the session's config options, refusing a value agy did not offer and saying what a refusal was. */
+  private async setOption(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, configId: string, value: string, what: string): Promise<void> {
+    const values = offered(options, configId)
+    if (values && !values.includes(value)) {
+      throw new Error(`Gemini ${what} ${value} is not available on this account. It offers: ${values.join(', ')}`)
+    }
+    try {
+      await this.call(conn, 'session/set_config_option', { sessionId, configId, value })
+    } catch (err) {
+      if (err instanceof JsonRpcError) throw new Error(`Gemini ${what} ${value} was refused: ${err.message}`)
+      throw err
+    }
+  }
+
+  /**
+   * Chad changed the run's effort: the live session's thought_level is set now, in order with the messages sent to it
+   * (after one being prepared, before the next), so the next prompt runs at it. A turn already running is not
+   * cancelled; whether its remaining steps take the new level is agy's call. A level agy does not offer, or refuses,
+   * rejects and the session keeps its level. With no live session, a no-op: the next start or resume configures the
+   * run's effort. Compared with the session's level only in its turn, once every change before it has landed, so going
+   * back to a level while a change away from it is still out is not skipped.
+   */
+  async setEffort(runId: string, effort: string): Promise<void> {
+    const session = this.sessions.get(runId)
+    if (!session) return
+    await this.inOrder(session, async () => {
+      if (this.sessions.get(runId) !== session || session.cfg.effort === effort) return
+      await this.setOption(session.conn, session.sessionId, session.options, 'thought_level', effort, 'effort')
+      session.cfg = { ...session.cfg, effort }
+    })
+  }
+
+  /** Runs `fn` after whatever was sent to the session before it, and holds what comes after until it ends. */
+  private async inOrder(session: Session, fn: () => Promise<void>): Promise<void> {
+    const before = session.sending
+    let release!: () => void
+    session.sending = new Promise((r) => (release = r))
+    try {
+      await before
+      await fn()
+    } finally {
+      release()
+    }
   }
 
   private get forcePrompts(): boolean {
     return this.env['ORBIT_FORCE_PROMPTS'] === '1'
   }
 
-  private addSession(conn: Connection, cfg: RunConfig, sessionId: string): Session {
-    const session: Session = { runId: cfg.runId, sessionId, conn, cfg, turn: null, sending: Promise.resolve(), draining: null }
+  private addSession(conn: Connection, cfg: RunConfig, sessionId: string, options: ConfigOption[] | undefined): Session {
+    const session: Session = { runId: cfg.runId, sessionId, conn, cfg, options, turn: null, sending: Promise.resolve(), draining: null }
     this.hub.forget(cfg.runId)
     this.sessions.set(cfg.runId, session)
     this.sessionToRun.set(sessionId, cfg.runId)
@@ -427,12 +461,8 @@ export class GeminiAdapter implements ProviderAdapter {
    * the turn ends, so it is never timed or awaited here: its result ends the turn (onPromptEnd), or fails the run
    * (onPromptError). `mark` is the run's send generation when the message was sent: a Stop since then drops it.
    */
-  private async prompt(session: Session, message: UserMessage, mark: number): Promise<void> {
-    const before = session.sending
-    let release!: () => void
-    session.sending = new Promise((r) => (release = r))
-    try {
-      await before
+  private prompt(session: Session, message: UserMessage, mark: number): Promise<void> {
+    return this.inOrder(session, async () => {
       const prompt = await promptBlocks(message)
       const drained = session.draining ? await settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
       // Stopped while it waited: dropped, whatever else held it up.
@@ -464,9 +494,7 @@ export class GeminiAdapter implements ProviderAdapter {
         () => this.onPromptEnd(session, current),
         (err: unknown) => this.onPromptError(session, current, err),
       )
-    } finally {
-      release()
-    }
+    })
   }
 
   /** One of the turn's prompts resolved or failed; true while others are still out. */

@@ -67,7 +67,7 @@ describe('Comparisons', () => {
     })
     const left = screen.getByRole('group', { name: 'Original' })
     const right = screen.getByRole('group', { name: 'Second opinion' })
-    expect(within(left).getByText('Claude · Opus 5.5')).toBeInTheDocument()
+    expect(within(left).getByText('Claude · Opus 5.5 · High')).toBeInTheDocument()
     expect(within(left).getByText('Three tiers at 49')).toBeInTheDocument()
     expect(within(right).getByText('Codex · GPT-6.2 Sol')).toBeInTheDocument()
     expect(within(right).getByText('Two tiers at 59')).toBeInTheDocument()

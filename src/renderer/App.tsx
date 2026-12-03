@@ -327,6 +327,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onRevealSnapshot={(id) => void orbit.revealSnapshot(id)}
                       onStop={(runId) => void orbit.stop(runId)}
                       onSetFast={orbit.setFast}
+                      onSetEffort={orbit.setEffort}
                       onResolveDelivery={orbit.resolveDelivery}
                       imageUrl={bridge.attachments.url}
                       onMarkSeen={(runId) => void orbit.markSeen(runId)}

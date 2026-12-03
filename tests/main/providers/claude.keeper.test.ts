@@ -93,9 +93,10 @@ function newRun(): RunConfig {
 
 /** The session id a child was started with: its own, or the one it resumes. */
 const sessionOf = (args: string[]): string => args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1]!
-/** The typed launch spawnKept would have given the keeper for these args: the speed they say, the rest a stand-in. */
+/** The typed launch spawnKept would have given the keeper for these args: the speed and effort they say, the rest a stand-in. */
 const childOf = (args: string[]): KeptClaudeChild => ({
   model: args[args.indexOf('--model') + 1]!,
+  ...(args.includes('--effort') ? { effort: args[args.indexOf('--effort') + 1]! } : {}),
   fast: (JSON.parse(args[args.indexOf('--settings') + 1]!) as { fastMode: boolean }).fastMode,
   permissionProfile: 'auto',
   resume: args.includes('--resume'),
@@ -464,6 +465,30 @@ describe('claude adapter through a keeper', () => {
     await waitFor(() => expect(r.spawned).toHaveLength(2))
     expect(r.spawned[0]!.args).toContain(JSON.stringify({ fastMode: false }))
     expect(r.spawned[1]!.args).toContain(JSON.stringify({ fastMode: true }))
+  }, 20_000)
+
+  it('a reattached child keeps the effort it launched at: an effort change pending at the quit relaunches it once its turn ends', async () => {
+    const r = rig()
+    const run = { ...newRun(), effort: 'high' }
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    // The effort changed mid-turn: the child runs on at high until its turn ends, and Orbit quits first.
+    a.setEffort(run.runId, 'low')
+    await a.dispose()
+
+    // The run's config now asks for low; its kept child launched at high.
+    const b = r.make({ staleGraceMs: 50 })
+    expect(await b.reattach({ ...run, effort: 'low', nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const childPid = readMeta(run.runId).childPid!
+    await waitFor(() => expect(alive(childPid)).toBe(false))
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(r.spawned).toHaveLength(2))
+    const effortOf = (args: string[]) => args[args.indexOf('--effort') + 1]
+    expect(effortOf(r.spawned[0]!.args)).toBe('high')
+    expect(effortOf(r.spawned[1]!.args)).toBe('low')
   }, 20_000)
 
   it('reattach is none for a run with no keeper', async () => {

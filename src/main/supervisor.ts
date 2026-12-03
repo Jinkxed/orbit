@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { attachmentsTitle, withImages, type UserMessage } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
-import { DEFAULT_MODEL, speedChangeable, supportsFast } from '../shared/models'
+import { assertEffort, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast } from '../shared/models'
 import { isActive, isTerminal } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
@@ -38,6 +38,7 @@ import {
   reopenPending,
   runsToReconcile,
   setNativeRef,
+  setRunEffort,
   setRunFast,
   setRunModel,
   restoreRun,
@@ -430,6 +431,8 @@ export class RunSupervisor {
         () => abort.abort(new Error(message)),
       )
       if (result === 'replayed' && isActive(this.requireRun(run.id).status) && !adapter.hold?.(run.id).live) return { back: false }
+      // A speed or effort picked while the session was being taken back reaches it, as after a start or resume.
+      if (result !== 'none') await this.syncLaunch(run.id, cfg)
       return { back: result !== 'none' }
     } catch (err) {
       console.warn(`[orbit] could not reattach run ${run.id}: ${errorMessage(err)}`)
@@ -550,6 +553,7 @@ export class RunSupervisor {
     const defaults = DEFAULT_MODEL[provider]
     const model = opts.model ?? defaults.model
     if (opts.fast && !supportsFast(model)) throw new Error(`Fast mode is not available on ${model}`)
+    assertEffort(model, opts.effort)
     // Everything a handoff can reject is checked before any row is written.
     const handoff = opts.handoff && goalId !== null ? await this.prepareHandoff(goalId, opts.handoff) : null
     const context = handoff ? renderContext(handoff.packet, handoff.removed) : null
@@ -564,7 +568,7 @@ export class RunSupervisor {
         ...(opts.runId ? { runId: opts.runId } : {}),
         provider,
         model,
-        effort: opts.effort === undefined ? (defaults.effort ?? null) : opts.effort,
+        effort: opts.effort === undefined ? defaultEffort(model) : opts.effort,
         fast: opts.fast === true,
         permissionProfile: opts.permissionProfile ?? 'auto',
         // A provider switch keeps working where the goal last worked.
@@ -596,7 +600,7 @@ export class RunSupervisor {
       // stored before start resolves; the explicit write below covers adapters that do not.
       const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
       const { nativeRef } = await this.adapters[provider].start(cfg, { text: firstMessage, images: message.images })
-      this.syncSpeed(run.id, cfg)
+      await this.syncLaunch(run.id, cfg)
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
@@ -616,6 +620,8 @@ export class RunSupervisor {
    */
   async continueRun(runId: string, message: UserMessage): Promise<void> {
     this.assertOpen()
+    // Effort picks made before this send reach the session first (settled either way: a refused pick fails no send).
+    await this.effortChanges.get(runId)
     let run = this.requireRun(runId)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
     if (takenOver) run = takenOver.run
@@ -656,7 +662,7 @@ export class RunSupervisor {
       if (run.nativeRef) {
         const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
         await adapter.resume(cfg)
-        this.syncSpeed(run.id, cfg)
+        await this.syncLaunch(run.id, cfg)
       }
       await adapter.send(runId, message)
     } catch (err) {
@@ -769,7 +775,7 @@ export class RunSupervisor {
       assertFolder(run.folder)
       const { nativeRef: _old, ...cfg } = this.configFor(run)
       const { nativeRef } = await this.adapters[run.provider].start(cfg, message)
-      this.syncSpeed(run.id, cfg)
+      await this.syncLaunch(run.id, cfg)
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
@@ -796,7 +802,7 @@ export class RunSupervisor {
       if (err instanceof ProcessAwayError) this.markAway(runId, err.message)
       throw err
     }
-    this.syncSpeed(run.id, cfg)
+    await this.syncLaunch(run.id, cfg)
   }
 
   private assertResumable(run: Run): void {
@@ -873,12 +879,80 @@ export class RunSupervisor {
   }
 
   /**
-   * A speed Chad changed while the run's session was being started or resumed (setFast found no session to tell)
-   * reaches it now: the session was made from the config read before.
+   * Sets the effort of a run's next messages mid-session: stored, then told to the adapter (Codex sends it with every
+   * turn from the next, Claude relaunches its process once that is safe, Gemini sets the live session's thought_level).
+   * Stored first, as setFast, so a session being started or resumed meanwhile reads it (syncLaunch). A CLI that refuses
+   * it rejects, and the run goes back to its effort before. Refused on a model outside the catalog, an outside session's
+   * run (its effort is its own app's), and an effort the model does not take.
    */
-  private syncSpeed(runId: string, cfg: RunConfig): void {
+  setEffort(runId: string, effort: string): Promise<void> {
+    return this.inEffortOrder(runId, () => this.changeEffort(runId, effort))
+  }
+
+  /**
+   * One effort change at a time per run (a pick, or the post-start sync), in the order asked, so a refused one goes
+   * back to the effort in force when it began, never to another still on its way. A send waits for those asked before
+   * it (continueRun), so it runs at the last pick.
+   */
+  private inEffortOrder(runId: string, change: () => Promise<void>): Promise<void> {
+    // At once when none is under way, so a pick is stored before anything else runs (a start or resume reads it).
+    const before = this.effortChanges.get(runId)
+    const done = before ? before.then(change) : change()
+    const settled = done.catch(() => {})
+    this.effortChanges.set(runId, settled)
+    void settled.then(() => {
+      if (this.effortChanges.get(runId) === settled) this.effortChanges.delete(runId)
+    })
+    return done
+  }
+
+  /** Each run's effort changes under way (inEffortOrder), settled either way. */
+  private readonly effortChanges = new Map<string, Promise<void>>()
+
+  private async changeEffort(runId: string, effort: string): Promise<void> {
+    const run = this.requireRun(runId)
+    if (!effortChangeable(run)) throw new Error(`Effort is not available on ${run.model}`)
+    assertEffort(run.model, effort)
+    if (run.effort === effort) return
+    this.storeEffort(run, effort)
+    try {
+      await this.adapters[run.provider].setEffort?.(runId, effort)
+    } catch (err) {
+      // Unless another change came in meanwhile, which is now the run's.
+      if (getRun(this.db, runId)?.effort === effort) this.storeEffort(run, run.effort)
+      throw err
+    }
+  }
+
+  /** Stores a run's effort and tells its goal and its thread view. */
+  private storeEffort(run: Run, effort: string | null): void {
+    setRunEffort(this.db, run.id, effort)
+    this.broadcast(run.goalId)
+    this.notify('onThreadChanged', run)
+  }
+
+  /**
+   * A speed or effort Chad changed while the run's session was being started or resumed (setFast and setEffort found
+   * no session to tell) reaches it now: the session was made from the config read before. An effort the CLI refuses
+   * here does not fail the run, whose turn already runs: the run goes back to the effort its session has, so the
+   * picker shows what the CLI runs, and the refusal is logged.
+   */
+  private async syncLaunch(runId: string, cfg: RunConfig): Promise<void> {
     const run = getRun(this.db, runId)
-    if (run && run.origin === 'orbit' && run.fast !== cfg.fast) this.adapters[run.provider].setFast?.(runId, run.fast)
+    if (!run || run.origin !== 'orbit') return
+    const adapter = this.adapters[run.provider]
+    if (run.fast !== cfg.fast) adapter.setFast?.(runId, run.fast)
+    // In order with picks: read in its turn, since one may have landed since.
+    await this.inEffortOrder(runId, async () => {
+      const wanted = getRun(this.db, runId)?.effort
+      if (!wanted || wanted === cfg.effort) return
+      try {
+        await adapter.setEffort?.(runId, wanted)
+      } catch (err) {
+        console.warn(`[orbit] run ${runId} stays at effort ${cfg.effort ?? 'default'}: ${errorMessage(err)}`)
+        this.storeEffort(run, cfg.effort ?? null)
+      }
+    })
   }
 
   /** The installed CLI's version for the provider; null when its adapter does not track one or it does not read. */

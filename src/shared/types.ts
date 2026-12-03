@@ -291,6 +291,8 @@ export interface OrbitBridge {
     interrupt(runId: string): Promise<void>
     /** Turns fast mode on or off for the run's next messages (an Orbit run on a model that offers it). */
     setFast(runId: string, fast: boolean): Promise<void>
+    /** Sets the effort of the run's next messages (an Orbit run on a catalog model; one of effortsFor(model)). */
+    setEffort(runId: string, effort: string): Promise<void>
     /**
      * Chad's choice on the run's open uncertain delivery: 'resend' sends it again once, 'dismiss' only records it.
      * { ok: false } when nothing is open (already resolved).

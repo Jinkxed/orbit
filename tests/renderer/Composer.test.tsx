@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { Composer } from '../../src/renderer/composer/Composer'
+import type { RunAgent } from '../../src/renderer/composer/RunSettings'
 import { GoalView } from '../../src/renderer/goal/GoalView'
 import { sendMessage } from '../../src/renderer/composer/send'
 import type { OrbitBridge, Run } from '../../src/shared/types'
@@ -15,6 +16,7 @@ function fakeRuns(overrides: Partial<OrbitBridge['runs']> = {}): OrbitBridge['ru
     continue: vi.fn().mockResolvedValue(undefined),
     interrupt: vi.fn().mockResolvedValue(undefined),
     setFast: vi.fn().mockResolvedValue(undefined),
+    setEffort: vi.fn().mockResolvedValue(undefined),
     resolveDelivery: vi.fn().mockResolvedValue({ ok: true }),
     listForGoal: vi.fn().mockResolvedValue([]),
     events: vi.fn().mockResolvedValue([]),
@@ -61,15 +63,15 @@ describe('Composer', () => {
     fireEvent.click(fast())
     // The menu stays open for the toggle; the trigger says the speed.
     expect(fast()).toHaveAttribute('aria-checked', 'true')
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
-    // A Codex model offers fast mode too: it carries over.
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
+    // A Codex model offers fast mode too: it carries over (the effort does not, across providers).
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra · Fast')
     // Haiku has no fast mode: the row is gone and the choice drops it.
     fireEvent.click(picker())
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     fireEvent.click(screen.getByRole('option', { name: 'Haiku 5.5' }))
-    expect(picker()).toHaveAccessibleName('Model: Haiku 5.5')
+    expect(picker()).toHaveAccessibleName('Model: Haiku 5.5 · High')
     fireEvent.click(picker())
     expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
     // Back on Opus, Fast is off until turned on again, here from the keyboard; on, it goes with the start.
@@ -90,26 +92,102 @@ describe('Composer', () => {
 
   it('continuing a fast run shows its speed on the locked picker', () => {
     renderComposer(fakeRuns(), run({ id: 'r9', goalId: 'g1', provider: 'claude', fast: true }))
-    expect(screen.getByRole('button', { name: 'Model: Opus 5.5 · Fast' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5 · High · Fast' })).toBeDisabled()
   })
 
-  it('continuing a run whose speed can change shows its model as words and a Fast toggle, which changes the run', async () => {
-    const onChange = vi.fn().mockResolvedValue(undefined)
+  const continuing = (agent: Partial<RunAgent> & Pick<RunAgent, 'effort'>, provider: 'claude' | 'codex' = 'claude') =>
     render(
       <Composer
-        lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude' })}
+        lastRun={run({ id: 'r9', goalId: 'g1', provider })}
         busy={false}
         onSend={vi.fn()}
         onPreviewHandoff={vi.fn()}
-        speed={{ fast: false, onChange }}
+        agent={{
+          model: provider === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol',
+          fast: false,
+          onFast: vi.fn().mockResolvedValue(undefined),
+          onEffort: vi.fn().mockResolvedValue(undefined),
+          ...agent,
+        }}
       />,
     )
+  const effortMenu = () => screen.getByRole('button', { name: /^Effort:/ })
+
+  it('continuing a run shows its model as words, an effort menu of its levels and a Fast toggle, each changing the run', async () => {
+    const onFast = vi.fn().mockResolvedValue(undefined)
+    const onEffort = vi.fn().mockResolvedValue(undefined)
+    continuing({ effort: 'high', onFast, onEffort })
     expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
+    fireEvent.click(effortMenu())
+    expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Max' }))
+    await waitFor(() => expect(onEffort).toHaveBeenCalledWith('max'))
+    // On its own, a level pick closes the menu.
+    expect(screen.queryByRole('menu', { name: 'Effort' })).toBeNull()
     const fast = screen.getByRole('button', { name: 'Fast mode' })
     expect(fast).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(fast)
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(onFast).toHaveBeenCalledWith(true))
+    expect(onEffort).toHaveBeenCalledTimes(1)
+  })
+
+  it('a level picked while another is still on its way is sent too, in the order picked, even back to the one shown', async () => {
+    let settle!: () => void
+    const onEffort = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>((r) => (settle = r)))
+      .mockResolvedValue(undefined)
+    continuing({ effort: 'high', onEffort })
+    for (const level of ['Low', 'Max', 'High']) {
+      fireEvent.click(effortMenu())
+      fireEvent.click(screen.getByRole('menuitemradio', { name: level }))
+    }
+    expect(onEffort.mock.calls).toEqual([['low'], ['max'], ['high']])
+    settle()
+  })
+
+  it("an earlier pick's refusal is not left beside a later change that applied", async () => {
+    let refuse!: (err: Error) => void
+    const onEffort = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => (refuse = reject)))
+    const onFast = vi.fn().mockResolvedValue(undefined)
+    continuing({ effort: 'high', onEffort, onFast })
+    fireEvent.click(effortMenu())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fast mode' }))
+    await waitFor(() => expect(onFast).toHaveBeenCalledWith(true))
+    refuse(new Error('Low refused'))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('a run at its CLI default effort says so, selects no level, and Fast changes only the speed', async () => {
+    const onFast = vi.fn().mockResolvedValue(undefined)
+    const onEffort = vi.fn().mockResolvedValue(undefined)
+    continuing({ effort: null, onFast, onEffort }, 'codex')
+    expect(effortMenu()).toHaveAccessibleName('Effort: Default effort')
+    fireEvent.click(effortMenu())
+    expect(screen.getAllByRole('menuitemradio')).toHaveLength(6)
+    expect(screen.getAllByRole('menuitemradio').filter((o) => o.getAttribute('aria-checked') === 'true')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Fast mode' }))
+    await waitFor(() => expect(onFast).toHaveBeenCalledWith(true))
+    expect(onEffort).not.toHaveBeenCalled()
+  })
+
+  it('New run starts at the effort picked for it', async () => {
+    const runs = fakeRuns()
+    renderComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'claude' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }))
+    fireEvent.click(screen.getByRole('button', { name: /Model: Opus 5.5/ }))
+    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
+    type('Think hard about the pricing draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Start with Claude' }))
+    await waitFor(() =>
+      expect(runs.start).toHaveBeenCalledWith('g1', 'claude', 'Think hard about the pricing draft', { model: 'claude-opus-5-5', effort: 'max', fast: false }),
+    )
   })
 
   it('the Fast toggle is greyed, saying which Claude Code it needs, on a model this Mac is too old for', async () => {
@@ -120,7 +198,7 @@ describe('Composer', () => {
           busy={false}
           onSend={vi.fn()}
           onPreviewHandoff={vi.fn()}
-          speed={{ fast: false, onChange: vi.fn() }}
+          agent={{ model: 'claude-fable-5-2', fast: false, effort: 'high', onFast: vi.fn(), onEffort: vi.fn() }}
         />
       </ClaudeVersionProvider>,
     )
@@ -138,7 +216,7 @@ describe('Composer', () => {
           busy={false}
           onSend={vi.fn()}
           onPreviewHandoff={vi.fn()}
-          speed={{ fast: true, onChange }}
+          agent={{ model: 'claude-fable-5-2', fast: true, effort: 'high', onFast: onChange, onEffort: vi.fn() }}
         />
       </ClaudeVersionProvider>,
     )
@@ -156,7 +234,8 @@ describe('Composer', () => {
     renderComposer(runs, last)
     fireEvent.click(screen.getByRole('button', { name: 'New run' }))
     fireEvent.click(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ }))
-    // Another model on the same provider; a provider switch is a handoff (HandoffPreview.test.tsx).
+    // Another model on the same provider; a provider switch is a handoff (HandoffPreview.test.tsx). The last run ran
+    // at Codex's own default effort, and so does Astra: Orbit names none.
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
     type('Review the pricing draft')
     fireEvent.click(screen.getByRole('button', { name: 'Start with Codex' }))
@@ -214,19 +293,19 @@ describe('Composer', () => {
     const picker = () => screen.getByRole('button', { name: /^Model: / })
     fireEvent.click(picker())
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
     // Fast on Opus carries nowhere it cannot run: Fable on this install drops it, even when picked before the
     // version read lands.
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Fable 5.2'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High'))
     fireEvent.click(picker())
     const fast = await screen.findByRole('option', { name: /^Fast.*Needs Claude Code 2\.1\.321\+$/ })
     expect(fast).toHaveAttribute('aria-disabled', 'true')
     expect(fast).toHaveAttribute('aria-description', 'This Mac has Claude Code 2.1.319. Update it to use fast mode here.')
     fireEvent.click(fast)
     expect(fast).toHaveAttribute('aria-checked', 'false')
-    expect(picker()).toHaveAccessibleName('Model: Fable 5.2')
+    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High')
   })
 
   it('Fast is offered on Fable 5.2 once Claude Code is new enough', async () => {
@@ -241,15 +320,16 @@ describe('Composer', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
     await waitFor(() => expect(screen.getByRole('option', { name: /^Fast/ })).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
-    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Fable 5.2 · Fast')
+    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Fable 5.2 · High · Fast')
   })
 
-  it('model picker lists the picker order first, the rest under More, and Fast last for a model that offers it', () => {
+  it('model picker lists the picker order first, the rest under More, then Effort, and Fast last for a model that offers it', () => {
     renderComposer(fakeRuns(), null)
     fireEvent.click(screen.getByRole('button', { name: /Model: Opus 5.5/ }))
+    const effort = 'EffortHigh'
     const fast = 'FastFaster replies, higher costOff'
     const top = screen.getAllByRole('option').map((o) => o.textContent)
-    expect(top).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More', fast])
+    expect(top).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More', effort, fast])
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
       'Opus 5.5',
@@ -261,6 +341,7 @@ describe('Composer', () => {
       'Haiku 5.5',
       'GPT-6.1 Terra',
       'Gemini 4 Hydrogen',
+      effort,
       fast,
     ])
   })
@@ -310,9 +391,11 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeDisabled()
   })
 
-  it('a new last run in the goal resets the composer to continue it', () => {
+  it('a new last run in the goal resets the composer to continue it, and a level picked there changes that run', async () => {
     const r1 = run({ id: 'r1', goalId: 'g1', provider: 'claude' })
     const r2 = run({ id: 'r2', goalId: 'g1', provider: 'codex' })
+    const onSetEffort = vi.fn().mockResolvedValue(undefined)
+    const onSetFast = vi.fn().mockResolvedValue(undefined)
     const view = (runs: Run[]) => (
       <GoalView
         imageUrl={imageUrl}
@@ -337,7 +420,8 @@ describe('Composer', () => {
         onSnapshotText={vi.fn()}
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
-        onSetFast={vi.fn()}
+        onSetFast={onSetFast}
+        onSetEffort={onSetEffort}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -348,10 +432,15 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeInTheDocument()
     rerender(view([r1, r2]))
     expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()
-    // Continuing r2: its model is fixed (words, no picker), only its speed can change.
+    // Continuing r2: its model is fixed (words, no picker), its effort and speed are not. It ran at Codex's own default
+    // effort, which no level stands for.
     expect(screen.getByText('GPT-6.2 Sol')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     expect(screen.getByRole('button', { name: 'Fast mode' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Effort: Default effort' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ultra' }))
+    await waitFor(() => expect(onSetEffort).toHaveBeenCalledWith('r2', 'ultra'))
+    expect(onSetFast).not.toHaveBeenCalled()
   })
 
   it('Escape or Tab closes the model picker; Escape hands focus back to the button', () => {
@@ -392,6 +481,7 @@ describe('Composer', () => {
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
         onSetFast={vi.fn()}
+        onSetEffort={vi.fn()}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -439,6 +529,8 @@ describe('Composer on an outside session', () => {
       provider: 'claude',
       origin: 'external',
       model: 'unknown',
+      // As main records one: an outside session's effort is its own app's.
+      effort: null,
       stepAction: 'external',
       outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: new Date(Date.now() - 5 * 60_000).toISOString(), sessionStartedAt: null, jobs: [], ...over },
       ...runOver,
@@ -480,7 +572,7 @@ describe('Composer on an outside session', () => {
   it('continue on an idle outside session goes to that run', async () => {
     const runs = fakeRuns()
     renderComposer(runs, outside({}))
-    // The session's own model is unknown; Orbit would continue it on the provider's default.
+    // The session's own model is unknown; Orbit would continue it on the provider's default, naming no effort.
     expect(screen.getByRole('button', { name: 'Model: Opus 5.5 (session model unknown)' })).toBeDisabled()
     expect(screen.queryByText(/Unknown/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Still working|Active in the last/)).not.toBeInTheDocument()
@@ -536,6 +628,7 @@ describe('GoalView with an outside session', () => {
         onRevealSnapshot={vi.fn()}
         onStop={onStop}
         onSetFast={vi.fn()}
+        onSetEffort={vi.fn()}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}

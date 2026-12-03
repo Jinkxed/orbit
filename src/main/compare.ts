@@ -3,7 +3,7 @@ import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseFindings, renderOpinion, renderReview, safeFileName, type AnswerFile } from '../shared/compareText'
-import { findModel } from '../shared/models'
+import { assertEffort, findModel } from '../shared/models'
 import { runDisplayTitle } from '../shared/runs'
 import { COMPARISON_ACTIONS, isProvider } from '../shared/types'
 import type { AgentChoice, ArtifactVersion, CompareRequest, CompareTarget, ComparisonKind, OpinionPacket, ReviewPacket, Run } from '../shared/types'
@@ -76,6 +76,7 @@ export function parseCompareRequest(v: unknown): CompareRequest {
     distinctIds(shown.decisions.map((d) => d.id)) &&
     distinctIds(shown.files.map((f) => f.versionId))
   if (!ok) throw new Error(INVALID)
+  assertEffort(model.id, r.effort ?? null)
   return {
     requestId: r.requestId!,
     kind: r.kind!,

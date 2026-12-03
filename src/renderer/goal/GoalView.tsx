@@ -14,7 +14,7 @@ import type {
 import { ComparePreview } from '../compare/ComparePreview'
 import { Composer } from '../composer/Composer'
 import type { SendAction } from '../composer/send'
-import { runSpeed } from '../composer/SpeedToggle'
+import { runAgent } from '../composer/RunSettings'
 import type { CompareLoad } from './comparing'
 import { Comparisons } from './Comparisons'
 import type { ComparisonsProps } from './Comparisons'
@@ -63,6 +63,8 @@ export interface GoalViewProps {
   onStop(runId: string): void
   /** Turns fast mode on or off for a run mid-session (an Orbit run on a model with fast mode). */
   onSetFast(runId: string, fast: boolean): Promise<void>
+  /** Sets a run's effort mid-session (an Orbit run on a catalog model). */
+  onSetEffort(runId: string, effort: string): Promise<void>
   onResolveDelivery?: RunLogProps['onResolveDelivery']
   /** Where an image Chad sent loads from, for the run log. */
   imageUrl: RunLogProps['imageUrl']
@@ -119,6 +121,7 @@ export function GoalView({
   onRevealSnapshot,
   onStop,
   onSetFast,
+  onSetEffort,
   onResolveDelivery,
   imageUrl,
   onMarkSeen,
@@ -278,7 +281,7 @@ export function GoalView({
             onSend={onSend}
             onPreviewHandoff={onPreviewHandoff}
             onStop={lastRun && !observedIds.has(lastRun.id) ? () => onStop(lastRun.id) : undefined}
-            speed={runSpeed(lastRun, (fast) => onSetFast(lastRun!.id, fast))}
+            agent={runAgent(lastRun, onSetFast, onSetEffort)}
           />
         </div>
       </div>

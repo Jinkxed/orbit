@@ -187,6 +187,13 @@ export interface ProviderAdapter {
    */
   setFast?(runId: string, fast: boolean): void
   /**
+   * Chad changed the run's effort mid-session (one of effortsFor(model)): the session's next messages run at it as soon
+   * as the CLI can (Codex: every turn from the next; Claude: a relaunch, as for speed; Gemini: the live session's
+   * thought_level, set at once). Rejects when the CLI refuses it, and the run keeps its effort. A no-op when no session
+   * is live: the next launch reads the run's effort. Absent: effort is fixed for the session.
+   */
+  setEffort?(runId: string, effort: string): void | Promise<void>
+  /**
    * Retires a session the provider lists in its own app, so it leaves that list (Codex: thread/archive). Absent when
    * the provider has no such list to tidy (Claude), and a retired session is then left as is.
    */

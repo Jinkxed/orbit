@@ -272,6 +272,11 @@ export function setRunFast(db: DatabaseSync, runId: string, fast: boolean): void
   stmt(db, 'UPDATE runs SET fast = ? WHERE id = ?').run(fast ? 1 : 0, runId)
 }
 
+/** The effort the run's next messages run at (Chad changed it mid-session); null: the model's own default. */
+export function setRunEffort(db: DatabaseSync, runId: string, effort: string | null): void {
+  stmt(db, 'UPDATE runs SET effort = ? WHERE id = ?').run(effort, runId)
+}
+
 /** Housekeeping writes: a generated title, a generated update line, or a truncated file scan. */
 export function setGeneratedTitle(db: DatabaseSync, runId: string, title: string): void {
   stmt(db, 'UPDATE runs SET generated_title = ? WHERE id = ?').run(title, runId)

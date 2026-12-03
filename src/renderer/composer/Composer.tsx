@@ -7,13 +7,13 @@ import type { AgentChoice, HandoffPacket, HandoffRequest, Run } from '../../shar
 import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { HandoffPreview } from './HandoffPreview'
 import { ModelPicker } from './ModelPicker'
-import { PROVIDER_LABEL, initialChoice } from './send'
+import { PROVIDER_LABEL, continueChoice, initialChoice } from './send'
 import type { SendAction } from './send'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
-import { SpeedToggle, type RunSpeed } from './SpeedToggle'
+import { RunSettings, type RunAgent } from './RunSettings'
 
 export interface ComposerProps {
   /** The run "Continue" goes to: the goal's most recent run. */
@@ -26,8 +26,8 @@ export interface ComposerProps {
   onStop?(): void
   /** What a handoff from this run would carry; fetched when Chad sends a new run on the other provider. */
   onPreviewHandoff(fromRunId: string): Promise<HandoffPacket>
-  /** The last run's speed, which can change while continuing it; absent: the locked picker shows its model only. */
-  speed?: RunSpeed
+  /** The last run's effort and speed, which can change while continuing it; absent: the locked picker shows its model only. */
+  agent?: RunAgent
 }
 
 /**
@@ -42,7 +42,7 @@ export interface ComposerProps {
  *
  * Files (images and PDFs) attach by paste, drop or the paperclip and go with the message; a message may be files alone.
  */
-export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, speed }: ComposerProps) {
+export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agent }: ComposerProps) {
   const [text, setText] = useState('')
   const [newRun, setNewRun] = useState(lastRun === null)
   // With no run yet, a new run starts on the preferred agent, following it until a model is picked here.
@@ -55,7 +55,7 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, spee
   const attachments = useAttachments()
 
   const starting = newRun || lastRun === null
-  const shown = starting ? choice : initialChoice(lastRun, preferred)
+  const shown = starting || !lastRun ? choice : continueChoice(lastRun)
   const working = lastRun !== null && isActive(lastRun.status)
   // An outside session Orbit only observes: continue waits until it is idle where it runs. (GoalView gives no Stop
   // for it: Orbit holds no process for it.)
@@ -122,9 +122,9 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, spee
       <HStack gap="gap-lg" align="center" justify="between">
         <HStack gap="gap-lg" align="center">
           <AttachButton attachments={attachments} disabled={sending} />
-          {!starting && lastRun && speed ? (
-            // Continuing the run: its model is fixed, its speed is not.
-            <SpeedToggle model={lastRun.model} speed={speed} disabled={sending} />
+          {!starting && lastRun && agent ? (
+            // Continuing the run: its model is fixed, its effort and speed are not.
+            <RunSettings agent={agent} disabled={sending} />
           ) : (
             <ModelPicker
               choice={shown}

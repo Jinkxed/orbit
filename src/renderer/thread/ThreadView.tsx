@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { runSpeed } from '../composer/SpeedToggle'
+import { runAgent } from '../composer/RunSettings'
 import { outsideLine } from '../../shared/outside'
 import type { ShellRun } from '../../shared/shell'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
@@ -195,7 +195,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     },
     [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  const speed = runSpeed(data?.run, (fast) => bridge.runs.setFast(data!.run!.id, fast))
+  const agent = runAgent(data?.run, bridge.runs.setFast, bridge.runs.setEffort)
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const composerProps: SessionComposerProps | null = !data
@@ -233,8 +233,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               if (sessionKey(next) !== key) moveTo(next)
             },
             onShell: runShell,
-            // An Orbit run on a model with fast mode can change speed mid-session; it applies from the next turn.
-            ...(speed ? { speed } : {}),
+            // An Orbit run on a catalog model can change effort (and speed, on a model with fast mode) mid-session; a
+            // change applies from the next turn.
+            ...(agent ? { agent } : {}),
             warmShell: () => void bridge.sessions.warmShell().catch(() => {}),
             session: sessionRef,
             answer,

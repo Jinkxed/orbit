@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
-import { findModel } from '../shared/models'
+import { assertEffort, findModel } from '../shared/models'
 import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, WorktreeCleanup } from '../shared/types'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
@@ -172,6 +172,8 @@ export function registerIpc(
     const model = findModel(opts?.model)
     if (!model || model.provider !== provider) throw new Error(`Unknown ${provider} model ${String(opts?.model)}`)
     if (typeof opts.fast !== 'boolean') throw new Error('Invalid fast mode')
+    if (opts.effort != null && typeof opts.effort !== 'string') throw new Error('Invalid effort')
+    assertEffort(model.id, opts.effort)
     const handoff = opts.handoff === undefined ? undefined : parseHandoffRequest(opts.handoff)
     const message = await acceptMessage(instruction, opts.images)
     return sendOrDiscard(message, () => supervisor.startRun(goalId, provider, message, { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }))
@@ -189,6 +191,11 @@ export function registerIpc(
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
     if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
     supervisor.setFast(runId, fast)
+  })
+  handle('orbit:runs:setEffort', (_e, runId: unknown, effort: unknown) => {
+    if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
+    if (typeof effort !== 'string' || !effort) throw new Error('Invalid effort')
+    return supervisor.setEffort(runId, effort)
   })
   // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
   handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown) => {

@@ -94,6 +94,13 @@ describe('parseNewSession with a parent', () => {
     expect(parseNewSession(input({ parent: { ref: { type: 'outside', id: 'o1' }, fork: false } })).parent).toEqual({ ref: { type: 'outside', id: 'o1' }, fork: false })
   })
 
+  it('refuses an effort the model does not take, and keeps one it does or none', () => {
+    expect(() => parseNewSession(input({ effort: 'turbo' }))).toThrow(/^Unknown effort turbo for /)
+    expect(() => parseNewSession(input({ effort: 3 }))).toThrow('Invalid effort')
+    expect(parseNewSession(input({ effort: 'low' })).effort).toBe('low')
+    expect(parseNewSession(input({ effort: null })).effort).toBeNull()
+  })
+
   it('refuses a malformed parent', () => {
     for (const bad of [{ ref: { type: 'goal', id: 'g' }, fork: false }, { ref: { type: 'run', id: 'r' }, fork: 'yes' }, 'run:r1']) {
       expect(() => parseNewSession(input({ parent: bad }))).toThrow()
@@ -281,6 +288,7 @@ describe('childDefaults', () => {
       provider: 'claude',
       model: 'claude-sonnet-5-5',
       fast: false,
+      effort: null,
       folder,
       forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE },
       live: false,
@@ -294,6 +302,13 @@ describe('childDefaults', () => {
     expect((await childDefaults(deps, { type: 'run', id: run.id })).fast).toBe(true)
     const outside = outsideSession('codex', '019a0000-0000-7000-8000-0000000000f5')
     expect((await childDefaults(deps, { type: 'outside', id: outside })).fast).toBe(false)
+  })
+
+  it('a run hands its effort to a child; an outside session names none', async () => {
+    const run = await startSession(deps, input({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max', text: 'Placeholder max ask' }))
+    expect((await childDefaults(deps, { type: 'run', id: run.id })).effort).toBe('max')
+    const outside = outsideSession('codex', '019a0000-0000-7000-8000-0000000000f6')
+    expect((await childDefaults(deps, { type: 'outside', id: outside })).effort).toBeNull()
   })
 
   it('a working Claude run says when Fork comes back, says it is live, and still forks into Codex', async () => {

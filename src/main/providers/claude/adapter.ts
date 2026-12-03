@@ -76,7 +76,7 @@ export interface ClaudeAdapterOptions {
   requestsBackMs?: number
   /** How long an idle child (no turn, no open request, no background job) lives without activity before it is stopped. */
   idleTimeoutMs?: number
-  /** The quiet a child at a stale speed gets before it is stopped. Default: STALE_GRACE_MS. */
+  /** The quiet a child at a stale speed or effort gets before it is stopped. Default: STALE_GRACE_MS. */
   staleGraceMs?: number
   /**
    * The background jobs (shells, agents) the session's record shows still running, by liveBackgroundJobs' rule; an
@@ -150,9 +150,21 @@ export const FAST_DECLINED =
 /** What a fast run on a model this Claude Code is too old for hears: it runs at standard speed until the CLI updates. */
 export const fastNeedsCli = (needs: string, has: string): string =>
   `Claude Code is running this session at standard speed: fast mode on this model needs Claude Code ${needs} or later, and this Mac has ${has}.`
-/** The child runs at another speed than its session asks (setFast since it launched): it is stopped once that is safe. */
-const speedStale = (session: Session, proc: Proc): boolean => proc.fast !== (session.cfg.fast === true)
-/** The quiet a child at a stale speed gets after a turn before it is stopped: a message queued in that turn starts within it. */
+/** The launch settings a child runs at for its whole life: fastMode and --effort (null: none passed). */
+interface Launch {
+  fast: boolean
+  effort: string | null
+}
+const launchOf = (cfg: RunConfig): Launch => ({ fast: cfg.fast === true, effort: cfg.effort ?? null })
+/**
+ * The child runs at another speed or effort than its session asks (setFast or setEffort since it launched): it is
+ * stopped once that is safe.
+ */
+const launchStale = (session: Session, proc: Proc): boolean => {
+  const asked = launchOf(session.cfg)
+  return proc.fast !== asked.fast || proc.effort !== asked.effort
+}
+/** The quiet a child at a stale launch gets after a turn before it is stopped: a message queued in that turn starts within it. */
 export const STALE_GRACE_MS = 3_000
 /** How long a relaunch waits for the old child to exit before resuming the session anyway. */
 const RELAUNCH_EXIT_MS = 3_000
@@ -195,8 +207,17 @@ interface Proc {
    * until it has ('delivered'), so a crash before that settles as delivery uncertain, never as a turn that died.
    */
   busyUndelivered: boolean
-  /** The fastMode it launched with: a child at another speed than its session asks is stopped once safe (speedStale). */
+  /** The fastMode it launched with: a child at another speed than its session asks is stopped once safe (launchStale). */
   fast: boolean
+  /** The --effort it launched with (null: none), judged as `fast` is. */
+  effort: string | null
+  /**
+   * Messages written to this child less the turns it has begun: above 0, one may still be queued in the CLI (written
+   * mid-turn, its turn not begun even after the result), so the child is not stopped early for a stale launch
+   * (dropStaleIdle). A message the CLI folds into a running turn begins none and keeps this above 0: the child then
+   * waits out STALE_GRACE_MS as before.
+   */
+  unstarted: number
 }
 
 /** A kept run's turn state, as of the last line handled of its keeper `gen`. */
@@ -359,9 +380,34 @@ export class ClaudeAdapter implements ProviderAdapter {
     // Read before writing: an image that cannot be read refuses the send.
     const line = await this.wireMessage(message)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
+    await this.dropStaleIdle(session)
     if (!session.proc) await this.respawn(session)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
     this.write(session, line)
+  }
+
+  /**
+   * A message sent to a child at another speed or effort than its session asks, while nothing holds that child (no
+   * turn, open request, message queued in its last turn, or background job), goes to a new child at the new one: the
+   * child is stopped now rather than after STALE_GRACE_MS, which is only for a message queued in its last turn. With a
+   * job still running, the message goes to the old child and the wait is said (SPEED_WAITS).
+   */
+  private async dropStaleIdle(session: Session): Promise<void> {
+    const proc = session.proc
+    const held = () => session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0
+    if (!proc || !launchStale(session, proc) || held()) return
+    const jobs = await this.readJobs(session)
+    // Something moved while the record was read: that path owns the child now.
+    if (session.proc !== proc || !launchStale(session, proc) || held()) return
+    // Unreadable: the child stays, and the idle path stops it once its quiet wait is over, as before.
+    if (jobs === null) return
+    if (jobs.length > 0) {
+      session.jobsPending = true
+      this.speedNotice(session, SPEED_WAITS)
+      return
+    }
+    if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
+    this.stopProc(session)
   }
 
   /**
@@ -446,9 +492,9 @@ export class ClaudeAdapter implements ProviderAdapter {
    * rejects when that keeper cannot be reached or refuses.
    */
   private async attachLive(cfg: RunConfig & { nativeRef: string }, gen: string, requestsBy: number, signal?: AbortSignal): Promise<ReattachResult> {
-    // The speed its child launched at, which a change Chad made before the quit may differ from (read first: once
-    // attached, the child is wired before the next macrotask).
-    const fast = await this.keptFast(cfg, gen)
+    // The speed and effort its child launched at, which a change Chad made before the quit may differ from (read
+    // first: once attached, the child is wired before the next macrotask).
+    const launch = await this.keptLaunch(cfg, gen)
     const child = await attachKept(cfg.runId, gen)
     if (signal?.aborted) {
       void child.detach()
@@ -469,9 +515,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const kept = { ...this.storedState(cfg.runId, gen), busy: child.hello?.busy ?? false }
     const open = child.hello?.open ?? []
     const restored = this.untilRequestsBack(child, open, requestsBy, signal)
-    const proc = this.wire(session, child, 'claude', kept, open, fast)
-    // At another speed than the run asks: stopped once that is safe, as after setFast.
-    if (speedStale(session, proc)) {
+    const proc = this.wire(session, child, 'claude', kept, open, launch)
+    // At another speed or effort than the run asks: stopped once that is safe, as after setFast and setEffort.
+    if (launchStale(session, proc)) {
       this.clearIdle(session)
       this.armIdle(session, 0)
     }
@@ -487,14 +533,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return 'attached'
   }
 
-  /** The fastMode keeper `gen`'s child launched with; the run's own when its config cannot say. */
-  private async keptFast(cfg: RunConfig, gen: string): Promise<boolean> {
+  /** The fastMode and effort keeper `gen`'s child launched with; the run's own when its config cannot say. */
+  private async keptLaunch(cfg: RunConfig, gen: string): Promise<Launch> {
     const child = await readKeptChild(cfg.runId, gen).catch((err: unknown) => {
       console.warn(`[orbit] could not read the config of claude run ${cfg.runId}'s keeper: ${errorMessage(err)}`)
       return null
     })
-    if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's speed; taking the run's`)
-    return child?.fast ?? cfg.fast === true
+    if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's speed and effort; taking the run's`)
+    return child ? { fast: child.fast, effort: child.effort ?? null } : launchOf(cfg)
   }
 
   /**
@@ -649,9 +695,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /**
-   * A new child for a session whose child is gone (stopped for idle or for a speed change, or exited): it waits for
-   * the old child to exit (so two never write the transcript at once), gates its speed like a launch (fastNeeds), and
-   * resumes the session. Concurrent callers share the one spawn: whoever finds a child after the awaits uses it.
+   * A new child for a session whose child is gone (stopped for idle or for a speed or effort change, or exited): it
+   * waits for the old child to exit (so two never write the transcript at once), gates its speed like a launch
+   * (fastNeeds), and resumes the session. Concurrent callers share the one spawn: whoever finds a child after the
+   * awaits uses it.
    */
   private async respawn(session: Session): Promise<void> {
     await this.exiting.get(session.cfg.runId)
@@ -729,17 +776,29 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /**
    * Chad changed the run's speed. fastMode is a launch setting in `-p`, so a child at the other speed is stopped as soon
-   * as stopping it ends nothing (the idle path's rules: no turn, no open request, no background job, see speedStale),
+   * as stopping it ends nothing (the idle path's rules: no turn, no open request, no background job, see launchStale),
    * and the next send resumes the session in a new child at the new speed. Until then a send goes to the old child,
    * which the run log says once. With no session, a no-op: the next launch reads the run's speed.
    */
   setFast(runId: string, fast: boolean): void {
     const session = this.sessions.get(runId)
     if (!session || session.cfg.fast === fast) return
-    session.cfg = { ...session.cfg, fast }
+    this.relaunchAt(session, { ...session.cfg, fast })
+  }
+
+  /** Chad changed the run's effort. --effort is a launch argument, so it takes a new child exactly as a speed does (setFast). */
+  setEffort(runId: string, effort: string): void {
+    const session = this.sessions.get(runId)
+    if (!session || session.cfg.effort === effort) return
+    this.relaunchAt(session, { ...session.cfg, effort })
+  }
+
+  /** The session asks for `cfg` from now: a child launched otherwise is stopped once that is safe (setFast, setEffort). */
+  private relaunchAt(session: Session, cfg: Session['cfg']): void {
+    session.cfg = cfg
     const proc = session.proc
-    if (!proc || !speedStale(session, proc)) {
-      // Back to the speed the child runs at: a wait said for the change is over.
+    if (!proc || !launchStale(session, proc)) {
+      // Back to what the child runs at: a wait said for the change is over.
       if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
       return
     }
@@ -783,12 +842,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /** An idle kept child at quit: let go while its record shows background jobs running (stopping it ends them). */
   private async disposeIdle(runId: string, session: Session, proc: Proc, child: KeptChild, by: number): Promise<void> {
-    let jobs: BackgroundJob[] = []
-    try {
-      jobs = await this.pendingJobs(session.cfg.nativeRef)
-    } catch (err) {
-      console.warn(`[orbit] reading background jobs of run ${runId} failed; stopping its idle claude: ${errorMessage(err)}`)
-    }
+    const jobs = (await this.readJobs(session)) ?? []
     if (this.sessions.get(runId) !== session || session.proc !== proc) return
     if (jobs.length > 0 || this.mustOutlive(session, proc)) return this.detach(runId, session, proc, child, by)
     this.close(runId)
@@ -873,9 +927,9 @@ export class ClaudeAdapter implements ProviderAdapter {
       // A record that showed jobs running is read again each check; otherwise the clock runs from the later of the
       // last activity and the last job seen running. A released child skips only that quiet wait.
       const quiet = Date.now() - Math.max(session.lastActivity, session.jobsSeenAt)
-      // A child at a stale speed waits only STALE_GRACE_MS of quiet: enough for a message queued in its last turn to
-      // start the next one (which makes it busy) before it is stopped.
-      const wait = speedStale(session, proc) ? this.staleGraceMs : idleMs
+      // A child at a stale speed or effort waits only STALE_GRACE_MS of quiet: enough for a message queued in its last
+      // turn to start the next one (which makes it busy) before it is stopped.
+      const wait = launchStale(session, proc) ? this.staleGraceMs : idleMs
       if (!session.releasing && !session.jobsPending && quiet < wait) return this.armIdle(session, wait - quiet)
       // A released child's open requests will never be answered in Orbit (the session runs elsewhere): declined, so
       // its turn can end and the child stop.
@@ -888,6 +942,20 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /**
+   * The session's background jobs still running, from its record; null, logged, when it cannot be read. The idle paths
+   * read that as none and stop the child (a record that stays unreadable must not keep a process alive for good); a
+   * send never stops a child on it (dropStaleIdle).
+   */
+  private async readJobs(session: Session): Promise<BackgroundJob[] | null> {
+    try {
+      return await this.pendingJobs(session.cfg.nativeRef)
+    } catch (err) {
+      console.warn(`[orbit] reading background jobs of run ${session.cfg.runId} failed: ${errorMessage(err)}`)
+      return null
+    }
+  }
+
+  /**
    * A quiet child is stopped only once its record shows no background job still running (stopping it would end them):
    * while one runs it is checked again every JOBS_CHECK_MS (at most the idle timeout), and the idle clock starts once
    * the last one ended or went stale (liveBackgroundJobs). A record that cannot be read is logged and the child is
@@ -895,26 +963,21 @@ export class ClaudeAdapter implements ProviderAdapter {
    * a process alive for good.
    */
   private async stopUnlessJobs(session: Session, proc: Proc, idleMs: number): Promise<void> {
-    let jobs: BackgroundJob[] = []
-    try {
-      jobs = await this.pendingJobs(session.cfg.nativeRef)
-    } catch (err) {
-      console.warn(`[orbit] reading background jobs of run ${session.cfg.runId} failed; stopping its idle claude: ${errorMessage(err)}`)
-    }
+    const jobs = (await this.readJobs(session)) ?? []
     // Something moved while the record was read (a send, a turn, a stop): that path owns the child now.
     if (session.proc !== proc || this.sessions.get(session.cfg.runId) !== session || session.idleTimer) return
     if (session.busy || proc.requests.size > 0) return this.armIdle(session, this.recheckMs(session, idleMs))
     const now = Date.now()
     session.jobsPending = jobs.length > 0
     if (session.jobsPending) {
-      if (speedStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      if (launchStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
       session.jobsSeenAt = now
       return this.armIdle(session, Math.min(this.recheckMs(session, idleMs), this.opts.jobsCheckMs ?? JOBS_CHECK_MS))
     }
     const quiet = now - Math.max(session.lastActivity, session.jobsSeenAt)
-    const wait = speedStale(session, proc) ? this.staleGraceMs : idleMs
+    const wait = launchStale(session, proc) ? this.staleGraceMs : idleMs
     if (!session.releasing && quiet < wait) return this.armIdle(session, wait - quiet)
-    // A wait for a speed change ends here: a later one is said again.
+    // A wait for a speed or effort change ends here: a later one is said again.
     if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
     this.stopProc(session)
   }
@@ -997,10 +1060,11 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /**
    * Makes the child the session's process: with a new turn state, or with the one stored for its keeper (reattach,
-   * replay; `reopen` the requests its child still waits on), at the speed it launched at (`fast`). A kept child's lines
-   * are read numbered (onKeptLine) so each is handled once and acked; its stdout carries the same lines and is drained.
+   * replay; `reopen` the requests its child still waits on), at the speed and effort it launched at (`launch`). A kept
+   * child's lines are read numbered (onKeptLine) so each is handled once and acked; its stdout carries the same lines
+   * and is drained.
    */
-  private wire(session: Session, child: ChildLike, name: string, kept?: KeptState, reopen: readonly string[] = [], fast = session.cfg.fast === true): Proc {
+  private wire(session: Session, child: ChildLike, name: string, kept?: KeptState, reopen: readonly string[] = [], launch = launchOf(session.cfg)): Proc {
     const proc: Proc = {
       child,
       gone: false,
@@ -1015,7 +1079,8 @@ export class ClaudeAdapter implements ProviderAdapter {
       detached: false,
       reopen: new Set(reopen),
       busyUndelivered: false,
-      fast,
+      unstarted: 0,
+      ...launch,
     }
     const turn = kept ? { busy: kept.busy, dropping: kept.dropping, heldText: kept.heldText, speedNotice: kept.speedNotice } : { busy: false, dropping: false, heldText: null }
     Object.assign(session, { proc, ...turn, authFailed: false, jobsSeenAt: 0, jobsPending: false, releasing: false })
@@ -1146,6 +1211,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   private write(session: Session, msg: unknown): void {
     const proc = session.proc!
     const wasBusy = session.busy
+    proc.unstarted++
     session.busy = true
     this.touchIdle(session)
     writeMessage(proc.child.stdin, msg)
@@ -1206,6 +1272,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         // Each turn starts with system/init, whether Orbit's message began it or the CLI dequeued one.
         if (m['subtype'] === 'init') {
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
+          proc.unstarted = Math.max(0, proc.unstarted - 1)
           this.emit(runId, { type: 'turn.started' })
           // Judged against the speed the child launched at (proc.fast), not one Chad picked since (setFast).
           if (proc.fast) this.fastState(session, proc, m['fast_mode_state'])
@@ -1292,9 +1359,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     Object.assign(session, { busy: false, dropping: false, heldText: null, authFailed: false })
     // A turn billed at fast speed ends a temporary fallback: the next one is said again.
     if ((r as { usage?: { speed?: unknown } }).usage?.speed === 'fast') session.speedNotice = null
-    // A child at a stale speed is stopped soon after its turn ends (STALE_GRACE_MS, once no job runs), not at the next
-    // idle check.
-    if (speedStale(session, proc)) {
+    // A child at a stale speed or effort is stopped soon after its turn ends (STALE_GRACE_MS, once no job runs), not at
+    // the next idle check.
+    if (launchStale(session, proc)) {
       this.clearIdle(session)
       this.armIdle(session, this.staleGraceMs)
     }

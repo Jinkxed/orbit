@@ -1,7 +1,7 @@
 import { withImages } from '../../shared/attachments'
 import type { VoiceStart } from '../views'
 import type { Attachment } from '../../shared/attachments'
-import { DEFAULT_MODEL, findModel, supportsFast } from '../../shared/models'
+import { DEFAULT_MODEL, defaultEffort, effortsFor, findModel, supportsFast } from '../../shared/models'
 import { UNKNOWN_MODEL } from '../../shared/outside'
 import type { AgentChoice, Goal, HandoffRequest, OrbitBridge, Provider, Run } from '../../shared/types'
 
@@ -12,28 +12,39 @@ export type SendAction =
 
 export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
 
-/** A new session's starting choice: the preferred agent on its default model, at standard speed unless `fast`. */
+/** A new session's starting choice: the preferred agent on its default model and effort, at standard speed unless `fast`. */
 export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice => choiceForModel(DEFAULT_MODEL[preferred].model, fast)
 
 /**
- * The last run's provider, model and speed, else a new session's choice (newSessionChoice). An outside session's model
- * is unknown: its provider's default stands in, the model Orbit continues it on.
+ * The last run's provider, model, effort and speed, else a new session's choice (newSessionChoice). An outside
+ * session's model is unknown: its provider's default stands in, the model Orbit continues it on.
  */
 export function initialChoice(lastRun: Run | null, preferred: Provider): AgentChoice {
   if (lastRun?.model === UNKNOWN_MODEL) return choiceForModel(DEFAULT_MODEL[lastRun.provider].model)
-  if (lastRun) return { provider: lastRun.provider, model: lastRun.model, effort: lastRun.effort, fast: lastRun.fast }
+  if (lastRun) return continueChoice(lastRun)
   return newSessionChoice(preferred)
 }
 
 /**
- * Picking a model picks its provider and that provider's default effort. Fast mode carries over to a model that offers
- * it and drops on one that does not.
+ * What continuing the run runs on: its own model, effort and speed. An outside session's model is unknown: its
+ * provider's default stands in (the model Orbit continues it on), at the session's own effort, which Orbit names none
+ * of.
  */
-export function choiceForModel(modelId: string, fast = false): AgentChoice {
+export function continueChoice(run: Run): AgentChoice {
+  const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
+  return { provider: run.provider, model, effort: run.effort, fast: run.fast }
+}
+
+/**
+ * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
+ * picked from (`from`) carries over within the same provider when the model takes it. Fast mode carries over to a model
+ * that offers it and drops on one that does not.
+ */
+export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
   const model = findModel(modelId)
   if (!model) throw new Error(`Unknown model ${modelId}`)
-  const defaults = DEFAULT_MODEL[model.provider]
-  return { provider: model.provider, model: model.id, effort: defaults.effort ?? null, fast: fast && supportsFast(model.id) }
+  const carried = from?.provider === model.provider && from.effort !== null && effortsFor(model.id).includes(from.effort)
+  return { provider: model.provider, model: model.id, effort: carried ? from.effort : defaultEffort(model.id), fast: fast && supportsFast(model.id) }
 }
 
 /**

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Composer } from '../../src/renderer/composer/Composer'
@@ -8,6 +9,7 @@ import { everyAgent } from '../../src/shared/agents'
 import { choiceForModel, initialChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
 import { DEFAULT_MODEL } from '../../src/shared/models'
+import type { AgentChoice } from '../../src/shared/types'
 import { run } from './helpers'
 import { holdDetection, renderWithAgents } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
@@ -48,7 +50,7 @@ describe('new sessions start on the preferred agent', () => {
   it("without a preferred agent and no detection, it starts on Claude's", async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: {}, agents: undefined })} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5')
+    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
   })
 
   it("a goal with no runs starts on the preferred agent's default model; the last run still wins", () => {
@@ -80,9 +82,9 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     const release = holdDetection(bridge)
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
+    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High')
     release()
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High'))
     expect(await bridge.settings.get('agent.preferred')).toBe('claude')
   })
 
@@ -90,9 +92,9 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     const seed = sampleSeed()
     render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'claude' }, agents: everyAgent('installed') })} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High')
     await setDefaultAgent('Gemini')
-    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
+    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High')
   })
 
   it('a model picked in the board composer stays when the Default agent changes', async () => {
@@ -119,10 +121,10 @@ describe('an untouched composer follows the preferred agent; a picked model stay
 
   it('a goal composer with no runs follows the preferred agent until a model is picked', async () => {
     const { unmount } = renderWithAgents(everyAgent('installed'), () => <GoalComposer />, { 'agent.preferred': 'claude' })
-    expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5')
+    expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'kept draft' } })
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High'))
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('kept draft')
     unmount()
 
@@ -132,5 +134,123 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
     await screen.findByText('Preferred: gemini')
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
+  })
+})
+
+describe('effort', () => {
+  /** The picker holding its own choice, as the composers do, reporting each change to `onChange`. */
+  function Held({ initial, onChange }: { initial: AgentChoice; onChange(next: AgentChoice): void }) {
+    const [choice, setChoice] = useState(initial)
+    return (
+      <ModelPicker
+        choice={choice}
+        onChange={(next) => {
+          onChange(next)
+          setChoice(next)
+        }}
+      />
+    )
+  }
+  const picker = () => screen.getByRole('button', { name: /^Model: / })
+  const effortRow = () => screen.getByRole('option', { name: /^Effort/ })
+  const LEVEL_LABELS = ['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra']
+  /** The open menu's level rows, by label. */
+  const levels = () =>
+    screen
+      .getAllByRole('option')
+      .map((o) => o.textContent ?? '')
+      .filter((text) => LEVEL_LABELS.includes(text))
+
+  it("a model picks its provider's default effort (none for Codex); a carried one stays only within its provider, on a model that takes it", () => {
+    expect(choiceForModel('claude-opus-5-5')).toEqual({ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false })
+    expect(choiceForModel('gpt-6.2-sol').effort).toBeNull()
+    expect(choiceForModel('gpt-6.2-astra').effort).toBeNull()
+    expect(choiceForModel('gemini-4-hydrogen').effort).toBe('high')
+    // Within a provider the effort carries; across providers the new model's default stands.
+    expect(choiceForModel('claude-fable-5-2', false, { provider: 'claude', effort: 'max' }).effort).toBe('max')
+    expect(choiceForModel('gpt-6.2-astra', false, { provider: 'codex', effort: 'ultra' }).effort).toBe('ultra')
+    expect(choiceForModel('gpt-6.2-sol', false, { provider: 'claude', effort: 'max' }).effort).toBeNull()
+    expect(choiceForModel('gemini-4-hydrogen', false, { provider: 'codex', effort: 'low' }).effort).toBe('high')
+    // One the model does not take, or none (the CLI's default), gives way to the model's default.
+    expect(choiceForModel('claude-opus-5-5', false, { provider: 'claude', effort: 'ultra' }).effort).toBe('high')
+    expect(choiceForModel('gemini-4-hydrogen', false, { provider: 'gemini', effort: null }).effort).toBe('high')
+  })
+
+  it('shows an Effort row with the current level, collapsed, between the models and Fast; the trigger says the level', () => {
+    render(<ModelPicker choice={{ ...choiceForModel('claude-opus-5-5'), effort: 'xhigh' }} onChange={() => {}} />)
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Extra high')
+    fireEvent.click(picker())
+    expect(effortRow()).toHaveAttribute('aria-expanded', 'false')
+    const names = screen.getAllByRole('option').map((o) => o.textContent)
+    expect(names.slice(-2)).toEqual(['EffortExtra high', 'FastFaster replies, higher costOff'])
+    expect(levels()).toEqual([])
+  })
+
+  it("expanding lists the model's levels per provider, the current one selected", () => {
+    const cases: [string, string, string[]][] = [
+      ['claude-opus-5-5', 'High', ['Low', 'Medium', 'High', 'Extra high', 'Max']],
+      ['gpt-6.2-sol', 'Medium', ['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra']],
+      ['gemini-4-hydrogen', 'High', ['Low', 'Medium', 'High', 'Extra high']],
+    ]
+    for (const [model, current, expected] of cases) {
+      const effort = current.toLowerCase()
+      const view = render(<ModelPicker choice={{ ...choiceForModel(model), effort }} onChange={() => {}} />)
+      fireEvent.click(picker())
+      fireEvent.click(effortRow())
+      expect(effortRow()).toHaveAttribute('aria-expanded', 'true')
+      expect(levels()).toEqual(expected)
+      expect(screen.getByRole('option', { name: current })).toHaveAttribute('aria-selected', 'true')
+      view.unmount()
+    }
+  })
+
+  it('picking a level changes only the effort and leaves the menu open', () => {
+    const onChange = vi.fn()
+    render(<Held initial={choiceForModel('claude-opus-5-5', true)} onChange={onChange} />)
+    fireEvent.click(picker())
+    fireEvent.click(effortRow())
+    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
+    expect(onChange).toHaveBeenCalledWith({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max', fast: true })
+    expect(screen.getByRole('listbox', { name: 'Model' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Max' })).toHaveAttribute('aria-selected', 'true')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Max · Fast')
+  })
+
+  it('from the keyboard, ArrowRight opens Effort, ArrowLeft closes it, and Enter picks a level', () => {
+    const onChange = vi.fn()
+    render(<Held initial={choiceForModel('claude-opus-5-5')} onChange={onChange} />)
+    fireEvent.click(picker())
+    const list = screen.getByRole('listbox', { name: 'Model' })
+    // Opus, Sol, Astra, More, then Effort.
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
+    expect(list).toHaveAttribute('aria-activedescendant', effortRow().id)
+    fireEvent.keyDown(list, { key: 'ArrowRight' })
+    expect(levels()).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
+    fireEvent.keyDown(list, { key: 'ArrowLeft' })
+    expect(levels()).toEqual([])
+    fireEvent.keyDown(list, { key: 'ArrowRight' })
+    // Down through Low, Medium and High to Extra high.
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
+    fireEvent.keyDown(list, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'xhigh' }))
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Extra high')
+    // Fast is still the last row, below the open levels.
+    for (let i = 0; i < 12; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
+    fireEvent.keyDown(list, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'xhigh', fast: true }))
+  })
+
+  it("a model switch carries the effort within its provider and resets it to the new model's default across providers", () => {
+    const onChange = vi.fn()
+    render(<Held initial={{ ...choiceForModel('claude-opus-5-5'), effort: 'max' }} onChange={onChange} />)
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Sonnet 5.5' }))
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'claude', model: 'claude-sonnet-5-5', effort: 'max', fast: false })
+    expect(picker()).toHaveAccessibleName('Model: Sonnet 5.5 · Max')
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'codex', model: 'gpt-6.2-sol', effort: null, fast: false })
+    expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Sol')
   })
 })

@@ -37,8 +37,8 @@
   width: 220px;
 }
 
-/* The Fast row sits apart from the models it qualifies. */
-.fastOption {
+/* The Effort row sits apart from the models it qualifies. */
+.settingOption {
   border-top: var(--border-width-thin) solid var(--border-primary);
 }
 

@@ -141,7 +141,7 @@ describe('App', () => {
     expect(
       screen.getByText('For this session: Edit(//Users/me/Library/Application Support/Orbit/Data/projects/vendor/notes/redline-summary.md)'),
     ).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Claude · Opus 5.5' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Claude · Opus 5.5 · High' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Codex · GPT-6.2 Sol' })).toBeInTheDocument()
     // The newest run is last, so Continue goes to Codex.
     expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()

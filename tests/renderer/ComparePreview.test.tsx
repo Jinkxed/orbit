@@ -94,7 +94,7 @@ describe('ComparePreview', () => {
     expect(within(dialog).getByText('Three tiers, not four')).toBeInTheDocument()
     expect(within(dialog).getByText('/orbit/projects/g1/costs.csv')).toBeInTheDocument()
     // The answered run was Codex, so the opinion defaults to Claude on its default model.
-    expect(within(dialog).getByRole('button', { name: 'Model: Opus 5.5' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Model: Opus 5.5 · High' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Get second opinion' })).toBeInTheDocument()
   })
 

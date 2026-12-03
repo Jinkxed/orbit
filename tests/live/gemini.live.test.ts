@@ -70,4 +70,22 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (l
     expect(failed).toEqual([])
     expect(answer.trim()).toBe('42')
   })
+
+  it('changes effort on the live session: agy takes the new thought_level and the next turn runs', async () => {
+    const folder = temp('orbit-live-gemini-')
+    const runId = 'live-effort-change'
+    const first = await turn(runId, folder, 'What is 2 plus 3? Reply with just the number.')
+    expect(first.failed).toEqual([])
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((id, e) => {
+      if (id === runId) events.push(e)
+    })
+    await adapter.setEffort(runId, 'high')
+    await adapter.send(runId, msg('What is 4 plus 5? Reply with just the number.'))
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 110_000, interval: 250 })
+    const failed = events.flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))
+    const answer = events.flatMap((e) => (e.type === 'message' ? [e.text] : [])).join('')
+    expect(failed).toEqual([])
+    expect(answer.trim()).toBe('9')
+  })
 })

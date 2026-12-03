@@ -318,7 +318,7 @@ describe('RunLog speed', () => {
     const fellBack = run({ id: 'r2', goalId: 'g1', provider: 'codex', fast: false })
     const why = 'Codex is running this session at standard speed: it did not accept the Fast tier for this model and account.'
     render(<RunLog imageUrl={imageUrl} runs={[fast, fellBack]} events={[ev('r2', 1, { type: 'speed.standard', message: why })]} />)
-    expect(screen.getByText('Claude · Opus 5.5 · Fast')).toBeInTheDocument()
+    expect(screen.getByText('Claude · Opus 5.5 · High · Fast')).toBeInTheDocument()
     expect(screen.getByText('Codex · GPT-6.2 Sol')).toBeInTheDocument()
     expect(screen.getByText(why)).toBeInTheDocument()
   })

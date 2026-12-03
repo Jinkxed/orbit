@@ -45,11 +45,15 @@ describe('Supported features', () => {
     expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
   })
 
-  it('lists what Orbit does not support under its own heading, with the effort Claude runs at', () => {
+  it("effort lists each provider's range, lowest to highest", () => {
+    expect(rows()).toContainEqual(['Effort', 'Low to Max', 'Low to Ultra', 'Low to Extra high'])
+  })
+
+  it('lists what Orbit does not support under its own heading, and no longer an effort picker', () => {
     render(<SupportedFeatures />)
     expect(screen.getByRole('heading', { name: 'Not supported' })).toBeInTheDocument()
     const items = within(screen.getByRole('list', { name: 'Not supported' })).getAllByRole('listitem')
     expect(items.map((li) => li.textContent)).toEqual(NOT_SUPPORTED)
-    expect(items.map((li) => li.textContent)).toContain('An effort picker: Claude runs at high effort, ChatGPT at the model default, Gemini at high')
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/effort/i)
   })
 })

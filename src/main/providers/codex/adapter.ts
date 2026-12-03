@@ -46,6 +46,7 @@ import type { RealtimeVoicesList } from './protocol/RealtimeVoicesList'
 import type { ThreadRealtimeListVoicesResponse } from './protocol/v2/ThreadRealtimeListVoicesResponse'
 import type { ThreadRealtimeStartParams } from './protocol/v2/ThreadRealtimeStartParams'
 import type { ThreadRealtimeStopParams } from './protocol/v2/ThreadRealtimeStopParams'
+import type { ThreadSettingsUpdateParams } from './protocol/v2/ThreadSettingsUpdateParams'
 import type { ThreadForkParams } from './protocol/v2/ThreadForkParams'
 import type { ThreadForkResponse } from './protocol/v2/ThreadForkResponse'
 import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
@@ -171,6 +172,7 @@ const TIMED_METHODS = new Set([
   'thread/realtime/start',
   'thread/realtime/stop',
   'thread/name/set',
+  'thread/settings/update',
 ])
 const CALL_TIMEOUT_MS = 30_000
 /** How thread/archive refuses a thread whose rollout is gone: already archived (archiving moves it), or removed. */
@@ -216,6 +218,12 @@ interface Session {
   nextTier: string | null
   /** The tier Orbit asked this thread for; null when it named none (a thread another app started keeps its own). */
   tier: string | null
+  /**
+   * The reasoning effort every turn/start of the thread names: the run's, changed mid-session by setEffort. turn/start
+   * takes it for that turn and the ones after, so a turn started after a resume or a reattach runs at the run's effort
+   * whatever the thread was left at. Null: none named (a thread another app started keeps its own).
+   */
+  effort: string | null
 }
 
 type AgentMessageItem = Extract<ThreadItem, { type: 'agentMessage' }>
@@ -486,7 +494,7 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
-    await this.startTurn(session, userInput(firstMessage), cfg.effort)
+    await this.startTurn(session, userInput(firstMessage))
     return { nativeRef: session.threadId }
   }
 
@@ -515,6 +523,43 @@ export class CodexAdapter implements ProviderAdapter {
   setFast(runId: string, fast: boolean): void {
     const session = this.sessions.get(runId)
     if (session) session.nextTier = codexTier(fast)
+  }
+
+  /**
+   * The run's turns from the next one run at this effort: Orbit's turn/start names it, and the live thread is told
+   * (thread/settings/update) so a turn it starts itself, one a voice session delegates, runs at it too. A refusal
+   * rejects and the session keeps its effort. With no live thread, a no-op: the next resume reads the run's.
+   */
+  async setEffort(runId: string, effort: string): Promise<void> {
+    const session = this.sessions.get(runId)
+    if (!session || session.effort === effort) return
+    const before = session.effort
+    session.effort = effort
+    try {
+      await this.updateEffort(session.threadId, effort)
+    } catch (err) {
+      if (session.effort === effort) session.effort = before
+      throw err
+    }
+  }
+
+  /**
+   * thread/resume takes no effort: a thread taken back at another than the run's is brought to it, so a turn it starts
+   * itself (a voice delegation, before any turn/start of Orbit's) runs at it too. Best effort, logged: Orbit's own
+   * turn/start names the run's effort anyway, and a resume must not fail over it.
+   */
+  private async alignEffort(cfg: RunConfig & { nativeRef: string }, thread: string | null): Promise<void> {
+    if (!cfg.effort || thread === cfg.effort) return
+    try {
+      await this.updateEffort(cfg.nativeRef, cfg.effort)
+    } catch (err) {
+      console.warn(`[orbit] could not set the effort of codex thread ${cfg.nativeRef} to ${cfg.effort}: ${errorMessage(err)}`)
+    }
+  }
+
+  /** Sets the live thread's effort for its turns from the next, however they start (thread/settings/update). */
+  private async updateEffort(threadId: string, effort: string): Promise<void> {
+    await this.call('thread/settings/update', { threadId, effort } satisfies ThreadSettingsUpdateParams)
   }
 
   /** A run that asked for fast mode on a thread Codex does not run on the priority tier hears it runs at standard speed. */
@@ -553,6 +598,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.abandoned.delete(cfg.nativeRef)
     const res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
     this.checkTier(cfg, res.serviceTier)
+    await this.alignEffort(cfg, res.reasoningEffort)
     // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
     if (!this.sessions.has(cfg.runId)) this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
   }
@@ -614,6 +660,7 @@ export class CodexAdapter implements ProviderAdapter {
       if (this.abandoned.has(cfg.nativeRef)) this.unsubscribe(cfg.nativeRef)
       return 'none'
     }
+    await this.alignEffort(cfg, res.reasoningEffort)
     const result = this.replay(session, res.thread.turns, stored, sent)
     if (result === 'none') {
       // Reconciled instead: the thread is let go as at the deadline, what it sent meanwhile dropped.
@@ -901,6 +948,7 @@ export class CodexAdapter implements ProviderAdapter {
       heldAnswer: null,
       nextTier: null,
       tier,
+      effort: cfg.effort ?? null,
     }
     this.hub.forget(runId)
     this.sessions.set(runId, session)
@@ -919,8 +967,8 @@ export class CodexAdapter implements ProviderAdapter {
     return true
   }
 
-  private async startTurn(session: Session, input: UserInput[], effort?: string): Promise<void> {
-    const tier = session.nextTier
+  private async startTurn(session: Session, input: UserInput[]): Promise<void> {
+    const { nextTier: tier, effort } = session
     const params: TurnStartParams = { threadId: session.threadId, input, ...(effort ? { effort } : {}), ...(tier ? { serviceTier: tier } : {}) }
     // Asked from now: Codex may warn that it drops the tier before turn/start answers (the warning handler reads it).
     const before = session.tier

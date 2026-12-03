@@ -5,7 +5,7 @@
 import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, isPdf, pdfNames, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { DEFAULT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
+import { DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
@@ -350,6 +350,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     run(runId).lastEventAt = at
   }
 
+  /**
+   * A mid-session speed or effort change, as main makes it: no change, nothing to do or say; a Claude run mid-turn waits
+   * for the turn to relaunch, and its thread says so.
+   */
+  const relaunchSetting = (runId: string, change: Partial<Pick<Run, 'fast' | 'effort'>>) => {
+    const r = run(runId)
+    if (Object.entries(change).every(([k, v]) => r[k as keyof typeof change] === v)) return
+    Object.assign(r, change)
+    if (r.provider === 'claude' && r.status === 'running') append(runId, { type: 'speed.standard', message: SPEED_WAITS, temporary: true })
+    runChanged(r)
+  }
+
   const simulateReply = (runId: string) => {
     if (!opts.simulate) return
     setTimeout(() => {
@@ -503,6 +515,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       provider,
       model: r && findModel(r.model)?.provider === provider ? r.model : DEFAULT_MODEL[provider].model,
       fast: r?.fast ?? false,
+      effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
       forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini') },
       live: working,
@@ -947,21 +960,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         simulateReply(r.id)
         return clone(r)
       },
-      setFast: async (runId, fast) => {
-        const r = run(runId)
-        // As main: no change, nothing to do or say.
-        if (r.fast === fast) return
-        r.fast = fast
-        // As a Claude run mid-turn does in main: the change waits for the turn, and its thread says so.
-        if (r.provider === 'claude' && r.status === 'running') {
-          append(runId, {
-            type: 'speed.standard',
-            message: SPEED_WAITS,
-            temporary: true,
-          })
-        }
-        runChanged(r)
-      },
+      setFast: async (runId, fast) => relaunchSetting(runId, { fast }),
+      setEffort: async (runId, effort) => relaunchSetting(runId, { effort }),
       continue: async (runId, text, images) => {
         const r = run(runId)
         append(runId, userMessage(text, saveAttachments(images)))
@@ -1269,7 +1269,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const base = {
           provider: o.provider,
           model: DEFAULT_MODEL[o.provider].model,
-          effort: DEFAULT_MODEL[o.provider].effort ?? null,
+          effort: defaultEffort(DEFAULT_MODEL[o.provider].model),
           fast: false,
           folder: absolute(o.folder ?? '~'),
           permissionProfile: 'auto' as const,
@@ -1405,7 +1405,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     goalId,
     provider,
     model: DEFAULT_MODEL[provider].model,
-    effort: DEFAULT_MODEL[provider].effort ?? null,
+    effort: defaultEffort(DEFAULT_MODEL[provider].model),
     fast: false,
     permissionProfile: 'auto',
     folder: `~/Library/Application Support/Orbit/Data/projects/${goalId}`,

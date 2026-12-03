@@ -439,6 +439,86 @@ describe('CodexAdapter', () => {
     expect(resumes[1]).not.toHaveProperty('serviceTier')
   })
 
+  it("every turn/start names the run's effort, and setEffort changes it from the next turn; a run with none names none", async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ effort: 'medium' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    let n = 1
+    server().handlers.set('turn/start', () => ({ turn: { id: `turn-${++n}`, items: [], status: 'inProgress', error: null } }))
+    const efforts = () => server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])
+    await adapter.send('run-1', msg('second'))
+    expect(efforts()).toEqual(['medium', 'medium'])
+    await adapter.interrupt('run-1').catch(() => {})
+    server().handlers.set('thread/settings/update', () => ({}))
+    await adapter.setEffort('run-1', 'xhigh')
+    // The live thread hears it too, so a turn it starts itself (a voice delegation) runs at it.
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: fixtureThreadId('simple'), effort: 'xhigh' }])
+    await adapter.send('run-1', msg('third'))
+    expect(efforts()).toEqual(['medium', 'medium', 'xhigh'])
+    // No live session: a no-op, the next resume reads the run's.
+    await adapter.setEffort('nope', 'low')
+
+    const none = setup('simple')
+    await none.adapter.start(cfg(), msg('first'))
+    expect(none.server().sent('turn/start')[0]!['params']).not.toHaveProperty('effort')
+  })
+
+  it('an effort the thread refuses rejects, and the session keeps its own', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ effort: 'medium' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    server().handlers.set('thread/settings/update', () => new Reject('unsupported effort', -32602))
+    await expect(adapter.setEffort('run-1', 'ultra')).rejects.toThrow('unsupported effort')
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', items: [], status: 'inProgress', error: null } }))
+    await adapter.send('run-1', msg('second'))
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])).toEqual(['medium', 'medium'])
+  })
+
+  it("a resumed thread left at another effort is brought to the run's before any turn, for one it starts itself", async () => {
+    const { adapter, server } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'low' }))
+      s.handlers.set('thread/settings/update', () => ({}))
+    })
+    await adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f2' })
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f2', effort: 'high' }])
+
+    const same = setup('simple', {}, (s) => s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'high' })))
+    await same.adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f3' })
+    expect(same.server().sent('thread/settings/update')).toEqual([])
+  })
+
+  it('a thread that refuses the effort on resume is still resumed, and says why in the log', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { adapter, server } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'low' }))
+      s.handlers.set('thread/settings/update', () => new Reject('unknown method', -32601))
+      s.handlers.set('turn/start', () => ({ turn: { id: 'turn-2', items: [], status: 'inProgress', error: null } }))
+    })
+    await adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f4' })
+    expect(warn.mock.calls.some(([m]) => String(m).includes('could not set the effort of codex thread'))).toBe(true)
+    warn.mockRestore()
+    // Orbit's own turns still name it.
+    await adapter.send('run-1', msg('after resume'))
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])).toEqual(['high'])
+  })
+
+  it('a thread taken back at launch at another effort is brought to the run\'s', async () => {
+    const { adapter, server } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [] }, reasoningEffort: 'low' }))
+      s.handlers.set('thread/settings/update', () => ({}))
+    }, { storedItemIds: () => [], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) })
+    await adapter.reattach({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f5' })
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f5', effort: 'high' }])
+  })
+
+  it("the first turn after a resume names the run's effort", async () => {
+    const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('thread/settings/update', () => ({})))
+    await adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f1' })
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', items: [], status: 'inProgress', error: null } }))
+    await adapter.send('run-1', msg('after resume'))
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])).toEqual(['high'])
+  })
+
   it('a tier change survives a turn/start that fails', async () => {
     const { adapter, server, types, waitFor } = setup('simple')
     await adapter.start(cfg(), msg('first'))

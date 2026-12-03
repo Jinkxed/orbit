@@ -44,13 +44,19 @@ export class FakeClaude extends EventEmitter implements ChildLike {
   ackInterrupts = true
   private cursor = 0
   private queue: Json[] = []
+  /** User messages written mid-turn that start a turn each once it ends (queueMidTurn). */
+  private queuedUsers = 0
   private waitingFor: string | undefined = undefined
   private held = false
   private pumping = false
 
   constructor(
     private fixture: Json[],
-    private opts: { holdAfter?: (m: Json) => boolean } = {},
+    private opts: {
+      holdAfter?: (m: Json) => boolean
+      /** As the real CLI: a user message written mid-turn starts the next recorded turn once this one ends. */
+      queueMidTurn?: boolean
+    } = {},
   ) {
     super()
     createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
@@ -134,7 +140,16 @@ export class FakeClaude extends EventEmitter implements ChildLike {
       void this.pump()
       return
     }
-    if (m['type'] === 'user' && !this.turnActive && this.cursor < this.fixture.length) {
+    if (m['type'] === 'user' && this.turnActive && this.opts.queueMidTurn) {
+      this.queuedUsers++
+      return
+    }
+    if (m['type'] === 'user' && !this.turnActive) this.nextTurn()
+  }
+
+  /** Queues the next recorded turn, if any is left. */
+  private nextTurn(): void {
+    if (this.cursor < this.fixture.length) {
       const result = this.fixture.findIndex((l, i) => i >= this.cursor && isResult(l))
       let end = this.fixture.findIndex((l, i) => i > result && isInit(l))
       if (result === -1 || end === -1) end = this.fixture.length
@@ -160,6 +175,10 @@ export class FakeClaude extends EventEmitter implements ChildLike {
       }
     } finally {
       this.pumping = false
+    }
+    if (this.queuedUsers > 0 && !this.turnActive) {
+      this.queuedUsers--
+      this.nextTurn()
     }
   }
 }

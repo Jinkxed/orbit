@@ -73,7 +73,7 @@ function fakeBridge(first: SessionThread) {
       answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
       full: vi.fn(async (): Promise<string | null> => null),
     },
-    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}) },
+    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) },
     outside: { open: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
     openPrivacySettings: vi.fn(async () => {}),
@@ -132,6 +132,34 @@ describe('ThreadView', () => {
     expect(fast).toHaveAttribute('aria-description', 'Fast mode: faster replies at a higher cost, from the next turn')
     fireEvent.click(fast)
     await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', true))
+    expect(fake.runs.setEffort).not.toHaveBeenCalled()
+  })
+
+  it("an Orbit run's effort changes from its effort menu beside the model, by pointer or keyboard", async () => {
+    const { fake } = show(thread())
+    const menu = await screen.findByRole('button', { name: 'Effort: High' })
+    fireEvent.click(menu)
+    expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Max' }))
+    await waitFor(() => expect(fake.runs.setEffort).toHaveBeenCalledWith('r1', 'max'))
+    expect(screen.queryByRole('menu', { name: 'Effort' })).toBeNull()
+    expect(fake.runs.setFast).not.toHaveBeenCalled()
+
+    // From the keyboard: the menu opens on the current level; ArrowUp then Enter picks the one above it.
+    fireEvent.click(menu)
+    const list = screen.getByRole('menu', { name: 'Effort' })
+    fireEvent.keyDown(list, { key: 'ArrowUp' })
+    fireEvent.keyDown(list, { key: 'Enter' })
+    await waitFor(() => expect(fake.runs.setEffort).toHaveBeenLastCalledWith('r1', 'medium'))
+  })
+
+  it('an effort change that fails says why beside the menu', async () => {
+    const { fake } = show(thread())
+    fake.runs.setEffort.mockRejectedValueOnce(new Error('Effort ultra is not one claude-opus-5-5 takes'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Effort: High' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Effort ultra is not one claude-opus-5-5 takes')
   })
 
   it("a run's speed notice shows in the thread as Orbit's quiet line, not the agent's words", async () => {
@@ -168,14 +196,16 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', false))
   })
 
-  it('a model without fast mode, or a session started outside Orbit, shows the model as words', async () => {
+  it('a model without fast mode offers only its effort menu; a session started outside Orbit shows the model as words', async () => {
     const haiku = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', model: 'claude-haiku-5-5' }) }))
-    expect(await screen.findByText('Haiku 5.5')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Effort: High' })).toBeInTheDocument()
+    expect(screen.getByText('Haiku 5.5')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Fast mode' })).toBeNull()
     haiku.view.unmount()
     show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', origin: 'external' }) }))
     expect(await screen.findByText('Opus 5.5')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Effort:/ })).toBeNull()
   })
 
   it('a session started in a worktree shows the branch mark first in the host corner; one outside a worktree has none', async () => {

@@ -61,4 +61,35 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () =>
     console.log('thread/list ids for temp folder:', list.data.map((t) => t.id).join(', '))
     expect(list.data.map((t) => t.id)).toContain(nativeRef)
   })
+
+  it('runs at the effort it was given, and at a changed effort from the next turn', async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-codex-')))
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((runId, e) => {
+      if (runId === 'live-effort') events.push(e)
+    })
+    const done = (n: number) =>
+      vi.waitFor(() => expect(events.filter((e) => e.type === 'turn.completed' || e.type === 'run.failed').length).toBe(n), { timeout: 110_000, interval: 250 })
+
+    const { nativeRef } = await adapter.start(
+      { runId: 'live-effort', folder, model: 'gpt-6.1-terra', effort: 'low', permissionProfile: 'auto' },
+      { text: 'Reply with exactly: ORBIT-LOW', images: [] },
+    )
+    threads.push(nativeRef)
+    // What the thread itself runs at, not what the reply says.
+    const effort = async () => (await adapter.call<{ thread: { reasoningEffort: string | null } }>('thread/read', { threadId: nativeRef })).thread.reasoningEffort
+    await done(1)
+    expect(await effort()).toBe('low')
+    await adapter.setEffort('live-effort', 'medium')
+    expect(await effort()).toBe('medium')
+    await adapter.send('live-effort', { text: 'Reply with exactly: ORBIT-MEDIUM', images: [] })
+    await done(2)
+    expect(await effort()).toBe('medium')
+
+    const types = events.map((e) => e.type).filter((t) => t !== 'heartbeat')
+    console.log('live codex effort events:', types.join(', '))
+    expect(types).not.toContain('run.failed')
+    const finals = events.flatMap((e) => (e.type === 'message' && e.final ? [e.text] : []))
+    expect(finals).toEqual(['ORBIT-LOW', 'ORBIT-MEDIUM'])
+  })
 })

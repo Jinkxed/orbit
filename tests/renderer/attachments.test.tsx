@@ -303,6 +303,7 @@ describe('sending attached images', () => {
       continue: vi.fn().mockResolvedValue(undefined),
       interrupt: vi.fn().mockResolvedValue(undefined),
       setFast: vi.fn().mockResolvedValue(undefined),
+      setEffort: vi.fn().mockResolvedValue(undefined),
       resolveDelivery: vi.fn().mockResolvedValue({ ok: true }),
       listForGoal: vi.fn().mockResolvedValue([]),
       events: vi.fn().mockResolvedValue([]),

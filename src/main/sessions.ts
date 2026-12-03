@@ -4,7 +4,7 @@ import { checkMessageFiles, parsePdfLines, pdfNames, type StoredAttachment, type
 import { errorMessage } from '../shared/errors'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/handoffText'
-import { DEFAULT_MODEL, findModel } from '../shared/models'
+import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runState } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
@@ -192,9 +192,9 @@ export function parseSessionRef(v: unknown): SessionRef {
 
 /**
  * A new session from the composer, its settings checked before anything is written: a known provider, a model of that
- * provider, an effort string or null, a fast boolean, a folder string (the supervisor checks it is an absolute folder that exists), a
- * known permission profile, and a well-formed parent. Its message (`text` and `images`) is passed on as given, checked
- * when it is accepted (acceptMessage).
+ * provider, null or an effort the model takes (assertEffort), a fast boolean, a folder string (the supervisor checks it
+ * is an absolute folder that exists), a known permission profile, and a well-formed parent. Its message (`text` and
+ * `images`) is passed on as given, checked when it is accepted (acceptMessage).
  */
 export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'> & { text: unknown; images: unknown } {
   const s = (v ?? {}) as Record<string, unknown>
@@ -204,6 +204,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   if (!model || model.provider !== provider) throw new Error(`Unknown ${String(provider)} model ${String(s['model'])}`)
   const effort = s['effort'] ?? null
   if (effort !== null && typeof effort !== 'string') throw new Error('Invalid effort')
+  assertEffort(model.id, effort)
   const fast = s['fast']
   if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
   const folder = s['folder']
@@ -259,12 +260,14 @@ interface ParentFacts {
   model: string | null
   /** Orbit runs it in fast mode (never for an outside session, whose speed Orbit does not know). */
   fast: boolean
+  /** The effort Orbit runs it at; null when it names none (an outside session's is its own app's). */
+  effort: string | null
 }
 
 function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
   if ('run' in parent) {
     const r = parent.run
-    return { provider: r.provider, nativeRef: r.nativeRef, folder: r.folder || null, title: runTitle(deps.db, r), live: isActive(r.status), model: r.model, fast: r.fast }
+    return { provider: r.provider, nativeRef: r.nativeRef, folder: r.folder || null, title: runTitle(deps.db, r), live: isActive(r.status), model: r.model, fast: r.fast, effort: r.effort }
   }
   const o = parent.outside
   return {
@@ -275,6 +278,7 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
     live: outsideTurnLive(o, (deps.now ?? Date.now)()),
     model: null,
     fast: false,
+    effort: null,
   }
 }
 
@@ -320,7 +324,7 @@ async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider)
 }
 
 /**
- * What a new session under a card starts with: its top session's provider, model, speed and absolute folder, and whether a
+ * What a new session under a card starts with: its top session's provider, model, speed, effort and absolute folder, and whether a
  * new session on each provider may fork from it (null) or why not. Rejects an unknown session.
  */
 export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promise<ChildDefaults> {
@@ -334,7 +338,7 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
     forkBlockedReason(p, 'codex', readable),
     forkBlockedReason(p, 'gemini', readable),
   ])
-  return { parent: ref, provider: p.provider, model, fast: p.fast, folder: p.folder, forkBlocked: { claude, codex, gemini }, live: p.live }
+  return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini }, live: p.live }
 }
 
 /** A goal-less run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
