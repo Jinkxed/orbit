@@ -116,6 +116,13 @@
   -webkit-app-region: no-drag;
 }
 
+/* The plus, with what sits beside it (the update badge) on its left. */
+.noDrag {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+
 .controls {
   display: flex;
   align-items: center;
@@ -150,7 +157,7 @@
 .railHead {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--gap-xs);
 }
 
 .vertical {

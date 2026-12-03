@@ -386,6 +386,8 @@ export function useOrbit(bridge: OrbitBridge) {
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
+    /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
+    installUpdate: () => act(() => bridge.updates.install()),
     /**
      * Starts a session from the board's composer; opens its thread unless Settings says to run it in the background.
      * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.

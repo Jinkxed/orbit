@@ -33,8 +33,8 @@ saved where those tools keep their sessions.
 
 Download the `.dmg` from the latest [release](https://github.com/Jinkxed/orbit/releases/latest), open it, and drag
 Orbit to Applications. Releases are signed and notarized. Orbit updates itself from this repository's releases: it
-checks at launch and every four hours, downloads an update in the background, and offers **Restart to update**; an
-update you don't restart for installs when you quit.
+checks at launch and every four hours, downloads an update in the background, then shows a green up arrow beside the
+**+** that restarts into it; an update you don't restart for installs when you quit.
 
 macOS asks for folder access (Documents, Desktop, Downloads, external drives) the first time a session works in one of
 those folders, and for the microphone the first time you dictate. Orbit asks for nothing up front.

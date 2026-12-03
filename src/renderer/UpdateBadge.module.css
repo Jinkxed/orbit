@@ -1,0 +1,11 @@
+/* The ghost button in the theme's success green at rest, so a ready update reads as a badge beside the plus. Hovered
+   and disabled keep the design system's colors, as the composer's accented controls do (SessionComposer.module.css). */
+.badge:not(:hover, :disabled) {
+  --fg-primary: var(--fg-system-success);
+}
+
+/* The tooltip's wrapper takes the button's width, not its row's, so the badge sits beside the plus. */
+.tip.tip {
+  flex: none;
+  width: auto;
+}

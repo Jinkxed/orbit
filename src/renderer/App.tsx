@@ -16,7 +16,7 @@ import { ForYou } from './foryou/ForYou'
 import { GoalView } from './goal/GoalView'
 import { SearchBar } from './search/Search'
 import { SettingsPage } from './SettingsPage'
-import { UpdateBanner } from './UpdateBanner'
+import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
 import { setupAsking, setupState } from '../shared/agents'
 import { Covered, SetupCovers } from './state/covered'
@@ -178,7 +178,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           Fixture data
         </Tag>
       )}
-      <UpdateBanner bridge={bridge} />
       {/* The gear opens Settings, or, while Settings shows, goes back. */}
       <Button
         ref={gearRef}
@@ -224,6 +223,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               onCreate={orbit.create}
               onUpdate={orbit.update}
               controls={controls}
+              besidePlus={<UpdateBadge bridge={bridge} onInstall={orbit.installUpdate} />}
               // The open session's title; none while Settings covers it.
               title={settingsOpen ? undefined : sessionTitle}
               titleTickets={settingsOpen ? undefined : viewedRow?.tickets}

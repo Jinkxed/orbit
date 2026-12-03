@@ -1567,7 +1567,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   return {
     settings: { 'ui.layout': 'top', 'ui.selected': 'board', [AGENT_PREFERRED_KEY]: 'claude' },
     agents: everyAgent('installed'),
-    // A downloaded update, so the preview shows Restart to update.
+    // A downloaded update, so the preview shows the update badge beside the plus.
     update: '0.2.0',
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },

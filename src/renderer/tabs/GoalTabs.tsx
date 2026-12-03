@@ -10,7 +10,6 @@ import { GoalGlyph, STATUS_LABEL } from '../goal/look'
 import styles from './GoalTabs.module.css'
 import { BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View, ViewIntent } from '../views'
-import { CompactRail } from './compactRail'
 import { NewMenu } from './NewMenu'
 import { moveTo } from './moveTo'
 import { TabMenu } from './TabMenu'
@@ -33,6 +32,12 @@ export interface GoalTabsProps {
   onUpdate(id: string, patch: GoalPatch): void | Promise<void>
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
+  /**
+   * Beside the plus, on the side where it cannot push the plus: left of it at the strip's right-aligned end, right of it
+   * at the start of the rail's head. The icon rail is one button wide, so there it heads the rail's foot instead, where
+   * appearing moves nothing.
+   */
+  besidePlus?: ReactNode
   /** The open session's title, centered in the top strip while its thread shows; the rail shows none. */
   title?: string
   /** The Linear tickets that session created, shown read only before its title. */
@@ -64,6 +69,7 @@ export function GoalTabs({
   onCreate,
   onUpdate,
   controls,
+  besidePlus,
   title,
   titleTickets,
 }: GoalTabsProps) {
@@ -150,7 +156,10 @@ export function GoalTabs({
             <div className={styles.spacer} />
           )}
           <div className={styles.end}>
-            <div className={styles.noDrag}>{newMenu}</div>
+            <div className={styles.noDrag}>
+              {besidePlus}
+              {newMenu}
+            </div>
             {controls && <div className={styles.controls}>{controls}</div>}
           </div>
         </div>
@@ -158,6 +167,7 @@ export function GoalTabs({
         <nav className={styles.rail} aria-label="Goal navigation" data-labels={labels}>
           <div className={styles.railHead}>
             {newMenu}
+            {!iconOnly && besidePlus}
           </div>
           <VerticalTabs
             aria-label="Goals"
@@ -188,12 +198,10 @@ export function GoalTabs({
             ]}
             {...handlers}
           />
-          {controls && (
-            // The icon rail is narrow: its controls are told so, and draw themselves compact.
-            <CompactRail.Provider value={iconOnly}>
-              <div className={styles.railFoot}>{controls}</div>
-            </CompactRail.Provider>
-          )}
+          <div className={styles.railFoot}>
+            {iconOnly && besidePlus}
+            {controls}
+          </div>
         </nav>
       )}
 
