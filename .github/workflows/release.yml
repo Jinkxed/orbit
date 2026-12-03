@@ -69,7 +69,7 @@ jobs:
 
       - name: Package without signing (dry run)
         if: inputs.dry_run
-        run: pnpm exec electron-builder --mac --publish never -c.forceCodeSigning=false -c.mac.identity=null -c.mac.notarize=false
+        run: pnpm exec electron-builder --mac --publish never -c.forceCodeSigning=false -c.mac.identity=null -c.mac.notarize=false -c.dmg.sign=false
 
       - name: Write the notarization key
         if: ${{ !inputs.dry_run }}
@@ -88,6 +88,25 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: pnpm exec electron-builder --mac --publish never
 
+      # electron-builder signs the dmg (dmg.sign) but notarizes only the app inside it: the dmg gets its own ticket here,
+      # stapled so it opens offline too.
+      - name: Notarize and staple the dmg
+        if: ${{ !inputs.dry_run }}
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          dmg=$(ls dist/*.dmg)
+          auth=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          result=$(xcrun notarytool submit "$dmg" "${auth[@]}" --wait --output-format json)
+          status=$(jq -r .status <<<"$result")
+          if [[ "$status" != "Accepted" ]]; then
+            xcrun notarytool log "$(jq -r .id <<<"$result")" "${auth[@]}" || true
+            echo "::error::notarizing the dmg ended $status"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+
       - name: Remove the notarization key
         if: always()
         run: rm -f "$RUNNER_TEMP/notary.p8"
@@ -99,6 +118,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type exec --verbose "$app"
           xcrun stapler validate "$app"
+          dmg=$(ls dist/*.dmg)
+          codesign --verify --verbose=2 "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          xcrun stapler validate "$dmg"
 
       - name: List the release files
         run: |

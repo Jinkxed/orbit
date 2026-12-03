@@ -51,6 +51,9 @@ electronFuses:
   enableCookieEncryption: true
 dmg:
   writeUpdateInfo: false
+  # Signed with the Developer ID like the app; the release workflow then notarizes and staples the dmg itself
+  # (electron-builder notarizes only the app, and a signed dmg without its own ticket fails Gatekeeper).
+  sign: true
 # The update feed, written into the app: a fork that publishes its own signed releases changes owner and repo to its
 # own, or its copies keep updating from Jinkxed/orbit.
 publish:
