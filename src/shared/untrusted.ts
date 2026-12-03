@@ -39,8 +39,11 @@ export function agentMessageBlock(text: string): string {
 
 const neutralize = (text: string): string => text.replace(/</g, '\u2039').replace(/>/g, '\u203a')
 
+/** What `cap` ends a text it cut with. */
+export const ELLIPSIS = '\u2026'
+
 /** `text` cut to `max` characters (code points), trailing spaces dropped, ending with an ellipsis when cut. */
 export function cap(text: string, max: number): string {
   const chars = Array.from(text)
-  return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}\u2026` : text
+  return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}${ELLIPSIS}` : text
 }

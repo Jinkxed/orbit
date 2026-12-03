@@ -113,6 +113,43 @@ describe('Claude history', () => {
     ])
   })
 
+  it("claude history gives a running last turn's latest step as the thread shows it, and none once the turn ended", async () => {
+    const at = (s: number) => `2026-11-30T16:00:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const assistant = (id: string, s: number, content: object[], stop: string | null = null) =>
+      entry({ type: 'assistant', timestamp: at(s), message: { id, role: 'assistant', stop_reason: stop, content } })
+    const running = [
+      entry({ type: 'user', timestamp: at(0), message: { role: 'user', content: 'Fix the card' } }),
+      assistant('a1', 2, [{ type: 'text', text: 'Looking at the card.' }]),
+      assistant('a2', 3, [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/repo/src/SessionCard.tsx', old_string: 'a' } }]),
+      // A subagent's line (sidechain) is no step of the session's own turn.
+      entry({ ...JSON.parse(assistant('s1', 4, [{ type: 'tool_use', id: 's', name: 'Grep', input: { pattern: 'x' } }])), isSidechain: true }),
+    ]
+    const said = assistant('a3', 5, [{ type: 'text', text: 'Now running\nthe tests.' }])
+    const ended = assistant('a4', 6, [{ type: 'text', text: 'Done.' }], 'end_turn')
+    const nextPrompt = entry({ type: 'user', timestamp: at(7), message: { role: 'user', content: 'And the board?' } })
+    const interrupted = entry({ type: 'user', timestamp: at(8), message: { role: 'user', content: '[Request interrupted by user]' } })
+    const records = {
+      tool: running,
+      text: [...running, said],
+      completed: [...running, said, ended],
+      interrupted: [...running, interrupted],
+      next: [...running, said, ended, nextPrompt],
+    }
+    const id = (n: number) => `aaaaaaaa-0000-4000-8000-00000000030${n}`
+    const adapter = projects(Object.fromEntries(Object.values(records).map((lines, n) => [id(n), { dir: '-x', content: lines.join('\n') + '\n' }])))
+    const [tool, text, completed, stopped, next] = await Promise.all(Object.keys(records).map(async (_, n) => (await adapter.readHistory(id(n)))?.step))
+    // The newest tool call, as a thread shows it: its target on one line.
+    expect(tool).toEqual({ tool: { name: 'Edit', summary: '/repo/src/SessionCard.tsx' }, text: null })
+    // Text written after it is newer: its words on one line.
+    expect(text).toEqual({ tool: null, text: 'Now running the tests.' })
+    // Completed or interrupted: no step.
+    expect(completed).toBeUndefined()
+    expect(stopped).toBeUndefined()
+    // A new prompt starts a turn with no step yet: the turn before's never stands in.
+    expect(next).toBeUndefined()
+  })
+
   it('claude history parses completed and in-progress turns', async () => {
     const adapter = projects({
       [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-tools') },
@@ -149,13 +186,14 @@ describe('Claude history', () => {
       model: 'claude-haiku-5-5',
     })
 
-    // The app died mid-turn: the last record is a tool_use, so the turn is still in progress.
+    // The app died mid-turn: the last record is a tool_use, so the turn is still in progress, that call its step.
     expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
       turns: [{ userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null }],
       lastActivityAt: '2026-11-25T21:28:36.366Z',
       precision: 'ms',
       startedAt: '2026-11-25T21:28:31.683Z',
       model: 'claude-opus-5-5',
+      step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
 
     // An API error (here an expired login) ends the turn as failed, never as an answer.
@@ -223,6 +261,7 @@ describe('Claude history', () => {
       precision: 'ms',
       // The session start shows only when the read window holds the whole transcript.
       startedAt: null,
+      step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
   })
 
@@ -287,6 +326,7 @@ describe('Claude history', () => {
       precision: 'ms',
       startedAt: '2026-11-25T21:28:31.683Z',
       model: 'claude-opus-5-5',
+      step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
   })
 
@@ -528,6 +568,46 @@ describe('Codex history', () => {
       // Loaded here (Orbit's own server ran it) or no rollout: the app-server's word stands.
       expect(await read({ type: 'idle' }, rollout(['task_started', 'task_started', 'task_started']))).toBe(false)
       expect(await read({ type: 'notLoaded' }, null)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("codex history gives the latest step of a last turn open elsewhere from its rollout, as the thread shows it; none for Orbit's own or an ended turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-history-step-'))
+    try {
+      const recorded = codexFixture('history-read')
+      const thread = recorded['thread'] as Json & { turns: Json[] }
+      const [first] = thread.turns as [Json]
+      const path = join(dir, 'rollout.jsonl')
+      const line = (type: string, payload: Json) => JSON.stringify({ timestamp: '2026-11-30T15:11:28.000Z', type, payload })
+      const lines = [
+        line('event_msg', { type: 'task_started' }),
+        line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Run the tests' }] }),
+        line('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'pnpm test' }) }),
+      ]
+      writeFileSync(path, lines.join('\n') + '\n')
+      const read = async (turn: Json, status: Json = { type: 'idle' }) => {
+        const { adapter } = setup(() => ({ thread: { ...thread, status, path, turns: [first, turn] } }))
+        return (await adapter.readHistory(String(thread['id'])))!.step
+      }
+      const step = { tool: { name: 'exec_command', summary: 'pnpm test' }, text: null }
+      // Open in another process (the Codex app runs it).
+      expect(await read({ ...first, id: 'elsewhere', status: 'interrupted', completedAt: null }, { type: 'notLoaded' })).toEqual(step)
+      // In progress on Orbit's own app-server: a run Orbit drives, whose own events give its step.
+      expect(await read({ ...first, id: 'live', status: 'inProgress', completedAt: null })).toBeUndefined()
+      // Ended: none, whatever the rollout shows.
+      expect(await read({ ...first, id: 'done' })).toBeUndefined()
+
+      // Open elsewhere with only its prompt so far: open, with no step (the turn before's never stands in).
+      writeFileSync(
+        path,
+        [...lines, line('event_msg', { type: 'task_complete' }), line('event_msg', { type: 'task_started' }), line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Now lint' }] })].join('\n') + '\n',
+      )
+      const { adapter } = setup(() => ({ thread: { ...thread, status: { type: 'notLoaded' }, path, turns: [first, { ...first, id: 'prompted', status: 'interrupted', completedAt: null }] } }))
+      const history = (await adapter.readHistory(String(thread['id'])))!
+      expect(history.openElsewhere).toBe(true)
+      expect(history).not.toHaveProperty('step')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

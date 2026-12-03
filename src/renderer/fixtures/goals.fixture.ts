@@ -1599,16 +1599,24 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
       o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
       o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }),
-      o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
+      // Working sessions show their latest step where an idle card shows its age: a tool call, or a line of text.
+      {
+        ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
+        step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null },
+      },
       o('o5', 'codex', '~/work/research', 'Pull the public pricing pages into a table', 200),
       o('o6', 'claude', '~/work/research', 'Which of these flows asks for a credit card first?', 260),
       o('o7', 'claude', null, 'Quick question about date math', 60 * 30),
       {
         ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
+        step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null },
         tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
       },
       { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions' },
-      side(o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), 'Orbit: collapsible Previous work'),
+      side(
+        { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.' } },
+        'Orbit: collapsible Previous work',
+      ),
       side(o('o11', 'claude', '~/work/orbit', 'Add the approval hook', 8), 'Orbit: approval signal', { needsYou: true, waitingReason: 'text' }),
       side(o('o12', 'claude', '~/work/orbit', 'Fix the due date editor', 50), 'Orbit: todo due dates', { seenAt: ago(5) }),
       // o13 stands for a session whose turn ended while a codex review it started runs in the background; its side

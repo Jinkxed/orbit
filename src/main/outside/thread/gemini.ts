@@ -1,18 +1,8 @@
 import { withImages } from '../../../shared/attachments'
 import { withoutOrbitContext } from '../../../shared/handoffText'
-import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem, type ThreadToolCall } from '../../../shared/thread'
-import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
-import { parseStep, responseText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia, type GeminiToolCall } from '../../providers/gemini/transcript'
-import { isoAt, itemId, oneLine, THREAD_IMAGE_CHARS, type RecordLine } from './tail'
-
-/**
- * Argument keys that name what a Gemini tool call acts on: run_command's command line, the file tools' path (as agy's
- * ACP tools name them), the lower-case keys other tools may use, then run_command's own one-line description.
- */
-const GEMINI_TARGET_KEYS = ['CommandLine', 'Path', ...TOOL_TARGET_KEYS, 'toolSummary']
-
-/** A Gemini tool call as the thread shows it: its ACP tool name and its target on one line. */
-const geminiToolCall = (call: GeminiToolCall): ThreadToolCall => ({ name: call.name, summary: oneLine(firstTargetString(call.args, GEMINI_TARGET_KEYS)) })
+import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem } from '../../../shared/thread'
+import { geminiToolCall, parseStep, responseText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
+import { isoAt, itemId, THREAD_IMAGE_CHARS, type RecordLine } from './tail'
 
 /**
  * An Antigravity CLI record's lines (transcript_full.jsonl) as thread items: each USER_INPUT as what the person sent

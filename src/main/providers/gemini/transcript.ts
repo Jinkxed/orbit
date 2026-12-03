@@ -3,9 +3,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parsePdfLines } from '../../../shared/attachments'
 import { PROVIDER_EFFORTS } from '../../../shared/models'
+import { sessionStep, type ThreadToolCall } from '../../../shared/thread'
+import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
+import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
-import { isoAt, readTailLines, type RecordLine } from '../../outside/thread/tail'
+import { isoAt, oneLine, readTailLines, type RecordLine } from '../../outside/thread/tail'
 import { SESSION_ID_RE } from '../claude/history'
 import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 
@@ -111,6 +114,15 @@ export function toolCallsOf(step: GeminiStep): GeminiToolCall[] {
   )
 }
 
+/**
+ * Argument keys that name what a Gemini tool call acts on: run_command's command line, the file tools' path (as agy's
+ * ACP tools name them), the lower-case keys other tools may use, then run_command's own one-line description.
+ */
+const GEMINI_TARGET_KEYS = ['CommandLine', 'Path', ...TOOL_TARGET_KEYS, 'toolSummary']
+
+/** A Gemini tool call as the thread shows it: its ACP tool name and its target on one line. */
+export const geminiToolCall = (call: GeminiToolCall): ThreadToolCall => ({ name: call.name, summary: oneLine(firstTargetString(call.args, GEMINI_TARGET_KEYS)) })
+
 /** A PLANNER_RESPONSE step's text to the person, trimmed; null when it has none. */
 export function responseText(step: GeminiStep): string | null {
   return typeof step.content === 'string' && step.content.trim() ? step.content.trim() : null
@@ -145,12 +157,16 @@ function parseSteps(lines: RecordLine[]): {
   firstAt: string | null
   lastActivityAt: string | null
   model: string | null
+  /** The last turn's latest step, while it is in progress. */
+  step: SessionStep | null
 } {
   const turns: OpenTurn[] = []
   let firstAt: string | null = null
   let lastActivityAt: string | null = null
   let model: string | null = null
   let promptedFirst = false
+  /** The newest turn's latest step: its newest PLANNER_RESPONSE's last tool call, else its text. */
+  let latest: SessionStep | null = null
   const current = (): OpenTurn => {
     if (!turns.length) turns.push({ turn: { userText: null, status: 'in_progress', assistantFinal: null, endedAt: null }, lastAt: null })
     return turns.at(-1)!
@@ -168,27 +184,33 @@ function parseSteps(lines: RecordLine[]): {
       const previous = turns.at(-1)
       if (previous?.turn.status === 'in_progress') Object.assign(previous.turn, { status: 'interrupted', endedAt: previous.lastAt })
       turns.push({ turn: { userText: typeof step.content === 'string' ? userRequestParts(step.content).text : null, status: 'in_progress', assistantFinal: null, endedAt: null }, lastAt: at })
+      latest = null
       continue
     }
     const open = current()
     if (at) open.lastAt = at
     if (step.type === 'PLANNER_RESPONSE') {
       if (typeof step.model === 'string' && step.model) model = step.model.replace(THOUGHT_LEVEL_SUFFIX, '')
+      const calls = toolCallsOf(step)
       const text = responseText(step)
-      if (text !== null && toolCallsOf(step).length === 0) Object.assign(open.turn, { status: 'completed', assistantFinal: text, endedAt: at })
+      const call = calls.at(-1)
+      latest = sessionStep(call && geminiToolCall(call), text) ?? latest
+      if (text !== null && calls.length === 0) Object.assign(open.turn, { status: 'completed', assistantFinal: text, endedAt: at })
       else Object.assign(open.turn, { status: 'in_progress', assistantFinal: null, endedAt: null })
     } else if (step.type === 'ERROR_MESSAGE') {
       Object.assign(open.turn, { status: 'failed', assistantFinal: null, endedAt: at })
     }
   }
-  return { turns: turns.map((t) => t.turn), headless: turns.length > 0 && !promptedFirst, firstAt, lastActivityAt, model }
+  const step = turns.at(-1)?.turn.status === 'in_progress' ? latest : null
+  return { turns: turns.map((t) => t.turn), headless: turns.length > 0 && !promptedFirst, firstAt, lastActivityAt, model, step }
 }
 
 /**
  * Read-only: the session's own record, for recovery after a restart (ProviderAdapter.readHistory semantics): null when
  * no record exists; throws when one exists but cannot be read. Only the record's last GEMINI_TAIL_BYTES are read; when
  * the last turn's prompt lies before them, the last GEMINI_PROMPT_SCAN_BYTES are read instead. A
- * torn last line (a step being written) is skipped. Times are whole seconds.
+ * torn last line (a step being written) is skipped. Times are whole seconds. While the last turn runs, its latest step
+ * (its newest tool call, else its text) rides along.
  */
 export async function readGeminiHistory(nativeRef: string, home: string = AGY_HOME): Promise<ProviderHistory | null> {
   if (!SESSION_ID_RE.test(nativeRef)) return null
@@ -197,7 +219,7 @@ export async function readGeminiHistory(nativeRef: string, home: string = AGY_HO
   for (;;) {
     const tail = await readTailLines(path, window)
     if (!tail) return null
-    const { turns, headless, firstAt, lastActivityAt, model } = parseSteps(tail.lines)
+    const { turns, headless, firstAt, lastActivityAt, model, step } = parseSteps(tail.lines)
     // No whole step in the window (one step over it), or only the end of a turn whose prompt lies before it.
     const promptMissing = turns.length === 0 || (turns.length === 1 && headless)
     if (tail.truncated && promptMissing && window < GEMINI_PROMPT_SCAN_BYTES) {
@@ -211,6 +233,7 @@ export async function readGeminiHistory(nativeRef: string, home: string = AGY_HO
       // The session's start is known only when the window holds the whole record.
       startedAt: tail.truncated ? null : firstAt,
       ...(model ? { model } : {}),
+      ...(step ? { step } : {}),
     }
   }
 }

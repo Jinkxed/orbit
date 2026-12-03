@@ -7,7 +7,7 @@ import { sessionCardKey } from '../../shared/board'
 import { startedIn } from '../../shared/outside'
 import { isFinalAnswer } from '../../shared/runs'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
-import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus } from '../../shared/types'
+import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { dropCard, rekeyCard } from './board'
@@ -47,6 +47,7 @@ interface RunRow {
   outside_session_started_at: number | null
   outside_job_list: string | null
   outside_desktop_running: number | null
+  outside_step: string | null
   /** Joined from session_titles: the session's own name and where its push to the app stands; null when it has none. */
   session_title: string | null
   session_sync: SyncState | null
@@ -67,6 +68,8 @@ interface PendingRow {
 }
 
 function toRun(r: RunRow): Run {
+  const read = recordRead(r.outside_driven_at, r.status as RunStatus)
+  const step = read ? parseJsonObject<SessionStep>(r.outside_step) : null
   return {
     id: r.id,
     stepId: r.step_id,
@@ -96,7 +99,7 @@ function toRun(r: RunRow): Run {
     handedOffFrom: r.handed_off_from,
     stepAction: r.step_action,
     // The run's session row: a filed outside session, or a Claude session Orbit started (driven until continued
-    // elsewhere). Its jobs count while its record is read (recordRead): observed, or driven with no turn in Orbit.
+    // elsewhere). Its jobs and step count while its record is read (recordRead): observed, or driven with no turn in Orbit.
     outside:
       r.outside_id !== null
         ? {
@@ -105,7 +108,8 @@ function toRun(r: RunRow): Run {
             lastTurn: r.outside_last_turn as RunOutside['lastTurn'],
             recordActivityAt: iso(r.outside_record_activity_at),
             sessionStartedAt: iso(r.outside_session_started_at),
-            jobs: recordRead(r.outside_driven_at, r.status as RunStatus) ? liveJobs(r.outside_job_list, r.outside_desktop_running, r.outside_driven_at !== null) : [],
+            jobs: read ? liveJobs(r.outside_job_list, r.outside_desktop_running, r.outside_driven_at !== null) : [],
+            ...(step ? { step } : {}),
           }
         : null,
   }
@@ -205,7 +209,7 @@ const RUN_COLUMNS = `r.*, h.from_run_id AS handed_off_from, s.action AS step_act
     es.id AS outside_id, es.started_in AS outside_started_in, es.last_turn AS outside_last_turn,
     es.record_activity_at AS outside_record_activity_at, es.driven_at AS outside_driven_at,
     es.session_started_at AS outside_session_started_at, es.background_job_list AS outside_job_list, es.desktop_running AS outside_desktop_running,
-    st.title AS session_title, st.sync AS session_sync, st.sync_error AS session_sync_error`
+    es.session_step AS outside_step, st.title AS session_title, st.sync AS session_sync, st.sync_error AS session_sync_error`
 const RUN_FROM = `FROM runs r
   LEFT JOIN handoffs h ON h.step_id = r.step_id LEFT JOIN steps s ON s.id = r.step_id
   LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
@@ -871,7 +875,43 @@ export interface LooseRun {
   parentRef: string | null
   /** The first message of the outside session it continues (whole, for search); null for a run Orbit started (origin 'orbit'). */
   originMessage: string | null
+  /**
+   * While Orbit drives a turn on it: that turn's newest tool call or assistant message (EVENT_STEP_SQL), as JSON of its
+   * type, name, summary and the start of its text; null when it has none yet, or no turn of Orbit's is running.
+   */
+  eventStep: string | null
 }
+
+/** How much of a step's text or summary is read for its one short line: room for whitespace it collapses. */
+const STEP_READ_CHARS = 1024
+
+/** SQL for the seq of run `r`'s newest event matching `where` (on events `t`), 0 when none; walked back on the key. */
+const latestSeq = (where: string): string =>
+  `coalesce((SELECT t.seq FROM events t WHERE t.run_id = r.id AND ${where} ORDER BY t.seq DESC LIMIT 1), 0)`
+
+/**
+ * SQL for where run `r`'s running turn begins: the later of its latest `turn.started` and Chad's latest message sent as
+ * a turn of its own. A turn just sent has not started yet, so the turn before's last step never stands in, however
+ * that turn ended (a failure, an interrupt, a restart's recovery). A message steered into a running turn (`steer`)
+ * moves nothing; history replayed into the run counts for neither.
+ */
+const STARTED_SQL = latestSeq("t.type = 'turn.started'")
+// The message walk stops at the latest turn.started: one before it could never be the later of the two.
+const TURN_START_SQL = `max(${STARTED_SQL},
+      ${latestSeq(`t.type = 'message' AND t.seq > ${STARTED_SQL} AND json_extract(t.payload, '$.role') = 'user' AND json_extract(t.payload, '$.historical') IS NULL AND json_extract(t.payload, '$.steer') IS NULL`)})`
+
+/**
+ * SQL for run `r`'s newest tool call or assistant message since its running turn began (TURN_START_SQL), history
+ * replayed into the run aside. Walks the run's events back from its newest on their key, so only the running turn's
+ * are read.
+ */
+const EVENT_STEP_SQL = `(SELECT json_object('type', e.type, 'name', json_extract(e.payload, '$.name'),
+      'summary', substr(json_extract(e.payload, '$.summary'), 1, ${STEP_READ_CHARS}), 'text', substr(json_extract(e.payload, '$.text'), 1, ${STEP_READ_CHARS}))
+    FROM events e WHERE e.run_id = r.id
+      AND e.seq > ${TURN_START_SQL}
+      AND (e.type = 'tool.started' OR (e.type = 'message' AND json_extract(e.payload, '$.role') = 'assistant'))
+      AND json_extract(e.payload, '$.historical') IS NULL
+    ORDER BY e.seq DESC LIMIT 1)`
 
 /** Every goal-less run, newest activity first. */
 export function listLooseRuns(db: DatabaseSync): LooseRun[] {
@@ -881,7 +921,9 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
        -- Only a session started outside Orbit has its own first message there; Orbit's own runs keep only their title.
        CASE WHEN r.origin = 'external' THEN es.first_message END AS origin_message,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
-       EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question
+       EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
+       -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
+       CASE WHEN r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT coalesce(${observedSessionSql('es')}, 0) THEN ${EVENT_STEP_SQL} END AS event_step
      ${RUN_FROM} WHERE r.goal_id IS NULL ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
   ).all() as unknown as (RunRow & {
     step_instruction: string
@@ -890,6 +932,7 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
     open_approval: number
     open_question: number
     parent_ref: string | null
+    event_step: string | null
   })[]
   return rows.map((r) => {
     const run = toRun(r)
@@ -904,6 +947,7 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
       ...(waitingReason ? { waitingReason } : {}),
       parentRef: r.parent_ref,
       originMessage: r.origin_message,
+      eventStep: r.event_step,
     }
   })
 }

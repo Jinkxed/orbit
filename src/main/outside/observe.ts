@@ -23,6 +23,7 @@ import {
   setSessionStarted,
   setTrackedRecord,
   setTrackedSignature,
+  stepText,
   trackedSessions,
 } from '../store/external'
 import { appendEvent, expirePending, getRun, listEventsForRun, setRunModel, setRunStatus, setWaitsOnYou } from '../store/runs'
@@ -99,7 +100,7 @@ function alreadyImported(candidates: string[], imported: string[]): number {
  * mark's own second); a completed turn with no recorded end takes the record's last activity as its time. A record
  * older than the one last applied (a slow read landing late) changes nothing. With none imported yet, only the last
  * completed turn is (as filing does). The run is running while the record's last turn is in progress and idle
- * otherwise (a failed continue stays failed until the record moves on), with output to see when a turn was imported; its last activity is the record's newest write. A run
+ * otherwise (a failed continue stays failed until the record moves on), with output to see when a turn was imported; its last activity is the record's newest write, and its running turn's latest step is stored beside its jobs. A run
  * Orbit drives, or that is no filed session, is left alone. True when it changed.
  */
 export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHistory | null): boolean {
@@ -129,10 +130,12 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
     const lastTurn = watchedLastTurn(history)
     const jobs = jobsText(history?.jobs)
+    const step = stepText(history?.step)
     // A continue Orbit could not deliver left the run failed; that stays in view until the record moves on.
     const keepFailure = run.status === 'failed' && fresh.length === 0 && lastTurn !== 'in_progress'
     const status = lastTurn === 'in_progress' ? 'running' : keepFailure ? 'failed' : 'idle'
-    let changed = fresh.length > 0 || prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs
+    let changed =
+      fresh.length > 0 || prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs || prev.stepText !== step
     if (fresh.length > 0 || run.status !== status) {
       setRunStatus(db, runId, status, { allowTerminal: true, ...(fresh.length > 0 ? { hasOutput: true } : {}) })
       changed = true
@@ -146,7 +149,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     if (history?.startedAt) setSessionStarted(db, runId, Date.parse(history.startedAt))
     // The run was last heard from when the record was last written, not when Orbit read it.
     if (activity !== null) stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(activity, runId)
-    setObservedRecord(db, runId, { lastTurn, recordActivityAt: activity, importedThrough, jobsText: jobs })
+    setObservedRecord(db, runId, { lastTurn, recordActivityAt: activity, importedThrough, jobsText: jobs, stepText: step })
     return changed
   })
 }
@@ -390,7 +393,8 @@ export type OwnOutcome = 'elsewhere' | 'same' | { changed: boolean; pending: boo
  * time) and stores its last turn status and newest write, so the board can place it: working, ready to review or
  * ready; its new completed turns are queued for Tasks. A record whose listed activity has not moved since it was
  * last read is not read again; an unreadable one keeps what was known. The background jobs still running after its
- * turn ended are stored too, so the board can show it working in background. Read only. True when any session's state changed. Mirrors observeFiledRuns' bounded, signature-skipping loop.
+ * turn ended are stored too, so the board can show it working in background, and while its turn runs, that turn's
+ * latest step, so its card can show it. Read only. True when any session's state changed. Mirrors observeFiledRuns' bounded, signature-skipping loop.
  */
 export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<boolean> {
   const sessions = trackedSessions(db, OBSERVE_PER_SCAN)
@@ -417,9 +421,10 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     const lastTurn = watchedLastTurn(history)
     const awaitingUser = history.awaitingUser === true
     const jobs = jobsText(history.jobs)
+    const step = stepText(history.step)
     deps.read?.add(s.id)
-    if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText) changed = true
-    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, sig })
+    if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText) changed = true
+    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig })
     // A fresh history: its completed turns since Tasks' mark are queued (sessions marked done included).
     queueFor(db, deps, s.id, sessionTarget(s), history)
   })

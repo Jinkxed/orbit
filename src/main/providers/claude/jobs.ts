@@ -1,10 +1,11 @@
 import { open, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { claudeToolCall } from '../../../shared/thread'
-import type { BackgroundJob } from '../../../shared/types'
+import { textLine } from '../../../shared/text'
+import { claudeToolCall, sessionStep } from '../../../shared/thread'
+import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
 import { readLinesFrom, readTailLines, type RecordLine } from '../../outside/thread/tail'
-import { jobLine, type JobStart } from './background'
+import type { JobStart } from './background'
 import { blocks, NEWLINE, type Entry } from './history'
 
 /** A running agent's latest step is first looked for in this much of its transcript's tail, then once in ACTIVITY_WIDE_BYTES. */
@@ -20,8 +21,6 @@ const CACHE_MAX = 200
 
 /** An agent id as the CLI writes it: a file name part, never a path. */
 const AGENT_ID_RE = /^[\w-]+$/
-
-type Step = Pick<NonNullable<BackgroundJob['activity']>, 'tool' | 'text'>
 
 /**
  * Each agent transcript's latest step, by path: the size and mtime it was read at, and `next`, the byte after the last
@@ -73,7 +72,7 @@ async function metaName(path: string, now: number): Promise<string | null> {
   if (missed !== undefined && now - missed < META_RETRY_MS) return null
   let name: string | null = null
   try {
-    name = jobLine(parseJsonObject<{ description?: unknown }>(await readFile(path, 'utf8'))?.description)
+    name = textLine(parseJsonObject<{ description?: unknown }>(await readFile(path, 'utf8'))?.description)
   } catch {
     // Not written yet, or unreadable: a miss like any other.
   }
@@ -96,7 +95,7 @@ async function launchName(transcriptPath: string, launchId: string): Promise<str
     const line = await lineHolding(transcriptPath, Buffer.from(`"id":"${launchId}"`))
     const call = blocks(parseJsonObject<Entry>(line)?.message?.content).find((b) => b.type === 'tool_use' && b.id === launchId)
     const input = (call?.input ?? {}) as { description?: unknown; command?: unknown }
-    name = jobLine(input.description) ?? jobLine(input.command)
+    name = textLine(input.description) ?? textLine(input.command)
   } catch {
     return null // unreadable now: tried again on the next read
   }
@@ -146,7 +145,7 @@ async function latestStep(path: string): Promise<BackgroundJob['activity']> {
   }
   const known = activities.get(path)
   if (known && known.size === size && known.mtimeMs === mtimeMs) return known.activity
-  let step: Step | null
+  let step: SessionStep | null
   let next: number
   try {
     // A transcript replaced by a smaller one, or grown past the wide window since, is read from its tail again.
@@ -178,7 +177,7 @@ function endOfWholeLines(lines: RecordLine[], from: number): number {
 }
 
 /** The newest step among these lines; null when none holds one. */
-function newestStep(lines: RecordLine[]): Step | null {
+function newestStep(lines: RecordLine[]): SessionStep | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const step = stepOf(parseJsonObject<Entry>(lines[i]!.text))
     if (step) return step
@@ -187,14 +186,14 @@ function newestStep(lines: RecordLine[]): Step | null {
 }
 
 /** An assistant line's last tool call or text, as a step; null for any other line. */
-function stepOf(e: Entry | null): Step | null {
+export function stepOf(e: Entry | null): SessionStep | null {
   if (e?.type !== 'assistant') return null
   const content = blocks(e.message?.content)
   for (let i = content.length - 1; i >= 0; i--) {
     const b = content[i]!
-    if (b.type === 'tool_use' && typeof b.name === 'string') return { tool: claudeToolCall(b.name, b.input), text: null }
-    const said = b.type === 'text' ? jobLine(b.text) : null
-    if (said) return { tool: null, text: said }
+    if (b.type === 'tool_use' && typeof b.name === 'string') return sessionStep(claudeToolCall(b.name, b.input), null)
+    const said = b.type === 'text' ? sessionStep(null, b.text) : null
+    if (said) return said
   }
   return null
 }

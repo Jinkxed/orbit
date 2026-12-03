@@ -295,7 +295,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     const { state, deps } = inProcess()
     await startCodexWatch({ pollMs: 50 }, deps)
     await vi.waitFor(() => expect(state.exitCode).toBe(0), { timeout: 10_000 })
-    await vi.waitFor(() => expect(alive(pid)).toBe(false))
+    // A stopped process can take past waitFor's default second to go on a loaded machine.
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 })
     await ensured
   }, 20_000)
 

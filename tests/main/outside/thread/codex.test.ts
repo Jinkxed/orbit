@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { parseCodexThread } from '../../../../src/main/outside/thread/codex'
+import { parseCodexThread, unwrappedScript } from '../../../../src/main/outside/thread/codex'
 import { readThread, readThreadRecord, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
 
 const FIXTURE = readFileSync(join(__dirname, '../../../fixtures/codex/rollout-thread.jsonl'), 'utf8')
@@ -93,6 +93,33 @@ describe('readCodexThread', () => {
       { kind: 'shell', id: 'msg_s1:sh0', at: '2026-12-01T10:00:00.000Z', command: 'ls', stdout: 'a.ts\nb.ts', stderr: '' },
       { kind: 'shell', id: 'msg_s1:sh1', at: '2026-12-01T10:00:00.000Z', command: 'nope', stdout: '', stderr: 'zsh:1: command not found: nope\nExit code 127' },
       { kind: 'user', id: 'msg_s1', text: 'Which file is new?', at: '2026-12-01T10:00:00.000Z' },
+    ])
+  })
+
+  it("Codex's own web searches show as web_search calls of their query, else the page they open", async () => {
+    const search = (id: string, action: object) =>
+      JSON.stringify({ timestamp: '2026-11-30T11:00:11.000Z', type: 'response_item', payload: { type: 'web_search_call', id, status: 'completed', action } })
+    const thread = await readCodexThread(
+      write(
+        [
+          search('ws_1', { type: 'search', query: 'vite 7 release notes' }),
+          search('ws_2', { type: 'search', queries: ['vite 7', 'rolldown'] }),
+          search('ws_3', { type: 'open_page', url: 'https://vite.dev/blog' }),
+          search('ws_4', { type: 'other' }),
+        ].join('\n') + '\n',
+      ),
+    )
+    expect(thread!.items).toEqual([
+      {
+        kind: 'tools',
+        id: 'ws_1',
+        calls: [
+          { name: 'web_search', summary: 'vite 7 release notes' },
+          { name: 'web_search', summary: 'vite 7, rolldown' },
+          { name: 'web_search', summary: 'https://vite.dev/blog' },
+          { name: 'web_search', summary: '' },
+        ],
+      },
     ])
   })
 
@@ -244,6 +271,25 @@ const planCall = (id: string, plan: { step: string; status: string }[]): string 
     type: 'response_item',
     payload: { type: 'function_call', id, call_id: `call_${id}`, name: 'update_plan', arguments: JSON.stringify({ explanation: 'Next up', plan }) },
   })
+
+describe('unwrappedScript', () => {
+  it('reads a shell-wrapped command line as the script it runs', () => {
+    expect(unwrappedScript("/bin/zsh -lc 'echo ORBIT-APPROVAL-OK > approved.txt'")).toBe('echo ORBIT-APPROVAL-OK > approved.txt')
+    expect(unwrappedScript("bash -c 'pnpm test'")).toBe('pnpm test')
+    expect(unwrappedScript("/bin/sh -lc 'cat a.ts\nrg foo'")).toBe('cat a.ts\nrg foo')
+  })
+
+  it("unquotes a quote the script holds ('\\'')", () => {
+    expect(unwrappedScript(`/bin/zsh -lc 'echo '\\''hi'\\'' > a.txt'`)).toBe(`echo 'hi' > a.txt`)
+  })
+
+  it('leaves any other command as is', () => {
+    expect(unwrappedScript('pnpm test')).toBe('pnpm test')
+    expect(unwrappedScript('/bin/zsh -lc "echo hi"')).toBe('/bin/zsh -lc "echo hi"')
+    expect(unwrappedScript("fish -c 'echo hi'")).toBe("fish -c 'echo hi'")
+    expect(unwrappedScript("/bin/zsh -lc 'echo 'hi''")).toBe("/bin/zsh -lc 'echo 'hi''")
+  })
+})
 
 describe('the task list of a Codex session', () => {
   it('is absent when the rollout has no plan', async () => {

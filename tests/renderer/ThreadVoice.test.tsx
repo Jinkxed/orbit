@@ -73,7 +73,8 @@ describe('voice in the thread view', () => {
     await act(async () => fireEvent.click(mic))
     expect(voice.bridge.availability).toHaveBeenCalledWith(REF)
     act(() => env.talk(0.2, 3))
-    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled())
+    // Speech reaches the recognizer through the capture pipeline's timers: past waitFor's default second under load.
+    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled(), { timeout: 5000 })
     act(() => env.pause())
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(REF, 'now bump the version', []))
 

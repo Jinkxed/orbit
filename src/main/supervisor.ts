@@ -646,7 +646,15 @@ export class RunSupervisor {
     }
     // A check that took the run back may have moved it (a replayed turn end): what follows starts from now.
     run = this.requireRun(runId)
-    appendEvent(this.db, runId, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images) })
+    // Sent while a turn runs, it is steered or queued into that turn rather than starting one (the card's step stays).
+    appendEvent(this.db, runId, {
+      type: 'message',
+      role: 'user',
+      text: message.text,
+      final: true,
+      ...withImages(message.images),
+      ...(isActive(run.status) ? { steer: true as const } : {}),
+    })
     // Continuing reopens a failed or interrupted run.
     this.transition(run, 'running', { error: null, allowTerminal: true })
     this.broadcast(run.goalId)

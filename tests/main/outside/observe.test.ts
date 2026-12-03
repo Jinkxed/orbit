@@ -319,6 +319,30 @@ describe('observing filed outside sessions', () => {
     expect(messages(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Done now', final: true })
   })
 
+  it("a filed session's running turn stores its latest step; a step that moved is a change, and the turn's end clears it", () => {
+    const run = createObserved()
+    const running = (step: ProviderHistory['step'], at: number): ProviderHistory => ({
+      turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })],
+      lastActivityAt: iso(at),
+      precision: 'ms',
+      ...(step ? { step } : {}),
+    })
+    const at = Date.now() - 30_000
+    const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
+    expect(applyRecord(db, run, running(edit, at))).toBe(true)
+    expect(JSON.parse(observedRecord(db, run)!.stepText!)).toEqual(edit)
+    expect(applyRecord(db, run, running(edit, at))).toBe(false)
+    // Only the step moved (the record's newest write the same): still a change the board must see.
+    expect(applyRecord(db, run, running({ tool: null, text: 'Running the tests' }, at))).toBe(true)
+    expect(JSON.parse(observedRecord(db, run)!.stepText!)).toEqual({ tool: null, text: 'Running the tests' })
+    expect(applyRecord(db, run, { turns: [turn()], lastActivityAt: iso(at + 1_000), precision: 'ms' })).toBe(true)
+    expect(observedRecord(db, run)!.stepText).toBeNull()
+    // Continued in Orbit: its step is Orbit's own events' from then, so what the record showed is dropped.
+    applyRecord(db, run, running(edit, at + 2_000))
+    markDriven(db, run, Date.now())
+    expect(db.prepare('SELECT session_step FROM external_sessions WHERE run_id = ?').get(run)).toEqual({ session_step: null })
+  })
+
   it('a filed session whose turn ended with jobs still running makes its goal work in background', async () => {
     const run = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 60_000) })
     claude.history.set(run.nativeRef!, { turns: [turn()], lastActivityAt: iso(Date.now() - 30_000), jobs: fakeJobs(2) })
@@ -814,6 +838,20 @@ describe('tracked sessions (not filed under a goal)', () => {
     expect(getExternalSession(db, id)!.jobs).toHaveLength(1)
     expect(await observeTrackedSessions(db, deps(async () => history('completed', write + 1_000)))).toBe(true)
     expect(getExternalSession(db, id)!.jobs).toHaveLength(0)
+  })
+
+  it("stores the running turn's latest step, reports a change when only the step moved, and clears it once the turn ends", async () => {
+    const id = track()
+    const write = Date.now() - 30_000
+    const at = (step: ProviderHistory['step']) => deps(async () => ({ ...history('in_progress', write), ...(step ? { step } : {}) }))
+    const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
+    expect(await observeTrackedSessions(db, at(edit))).toBe(true)
+    expect(getExternalSession(db, id)!.step).toEqual(edit)
+    expect(await observeTrackedSessions(db, at(edit))).toBe(false)
+    expect(await observeTrackedSessions(db, at({ tool: { name: 'Bash', summary: 'pnpm test' }, text: null }))).toBe(true)
+    expect(getExternalSession(db, id)!.step).toEqual({ tool: { name: 'Bash', summary: 'pnpm test' }, text: null })
+    expect(await observeTrackedSessions(db, deps(async () => history('completed', write + 1_000)))).toBe(true)
+    expect(getExternalSession(db, id)!.step).toBeNull()
   })
 
   it('stores the jobs by name with the count, and reports a change when only an agent moved on', async () => {

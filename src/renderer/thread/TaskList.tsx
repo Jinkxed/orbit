@@ -8,8 +8,7 @@ import type { SessionTasks } from '../../shared/thread'
 import type { BackgroundJob } from '../../shared/types'
 import { STATUS_LOOK } from '../goal/look'
 import { ToolKindIcon } from '../theme/icons'
-import { ToolIcon } from './ToolIcon'
-import { toolView } from './toolViews'
+import { StepLine } from './StepLine'
 import styles from './TaskList.module.css'
 
 /** Each step status as the board draws a goal's: done's check, Working's spinning arc, Ready's empty circle. */
@@ -35,19 +34,9 @@ function useNow(ms: number): number {
 }
 
 /** A running agent's latest step in a thread's own words: its last tool call (icon, tool and target) or its last line. */
-function JobActivity({ activity }: { activity: BackgroundJob['activity'] }) {
-  if (!activity?.tool && !activity?.text) return null
-  const view = activity.tool ? toolView('claude', activity.tool) : null
-  const line = (view ? `${view.label} ${view.target}` : (activity.text ?? '')).trim()
-  return (
-    <span className={styles.activity}>
-      {view && <ToolIcon view={view} />}
-      <Text variant="body-xs" tone="tertiary" as="span" className={styles.line} title={line}>
-        {line}
-      </Text>
-    </span>
-  )
-}
+const JobActivity = ({ activity }: { activity: BackgroundJob['activity'] }) => (
+  <StepLine provider="claude" step={activity} className={styles.activity} lineClassName={styles.line} />
+)
 
 /**
  * The background jobs a session runs, one row each: what it is (an agent or a command), its name, how long it has run,

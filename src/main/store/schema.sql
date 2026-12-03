@@ -234,6 +234,9 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   -- Background jobs (shells, subagents) its record showed started and not yet ended when last read, as JSON (a
   -- BackgroundJob list); null: none. The count is its length. (Databases from before keep an unused background_jobs.)
   background_job_list TEXT,
+  -- While its record's last turn runs: that turn's latest step (its newest tool call, else a line of its text) as JSON
+  -- (a SessionStep), as last read; null otherwise. Read for a tracked session and a filed one Orbit only observes.
+  session_step TEXT,
   -- Whether a live Claude process holds it now (1: desktop or terminal), none does (0), or unknown (null: not a Claude
   -- session, or not probed). Background jobs count only while it is not known gone.
   desktop_running INTEGER,

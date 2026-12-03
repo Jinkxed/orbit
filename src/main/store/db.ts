@@ -128,6 +128,7 @@ const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
   { column: 'parent_ref', decl: 'TEXT' },
   { column: 'desktop_running', decl: 'INTEGER' },
   { column: 'background_job_list', decl: 'TEXT' },
+  { column: 'session_step', decl: 'TEXT' },
 ]
 
 /** Adds each column the table lacks; CREATE TABLE IF NOT EXISTS never adds columns to a table that already exists. */

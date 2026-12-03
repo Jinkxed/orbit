@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findRollout, ROLLOUT_TAIL_BYTES, rolloutTurnOpen } from '../../../src/main/providers/codex/rollout'
+import { findRollout, ROLLOUT_TAIL_BYTES, rolloutOpenTurn } from '../../../src/main/providers/codex/rollout'
 
 let dir: string
 beforeEach(() => {
@@ -18,26 +18,111 @@ const write = (lines: string[]) => {
   return path
 }
 
-describe('rolloutTurnOpen', () => {
+/** A rollout's response items as the thread view reads them. */
+const said = (role: string, text: string) =>
+  JSON.stringify({ timestamp: '2026-11-30T15:11:28.000Z', type: 'response_item', payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] } })
+const call = (name: string, args: object) =>
+  JSON.stringify({ timestamp: '2026-11-30T15:11:29.000Z', type: 'response_item', payload: { type: 'function_call', name, call_id: name, arguments: JSON.stringify(args) } })
+
+describe('rolloutOpenTurn step', () => {
+  const stepOf = async (path: string) => (await rolloutOpenTurn(path))?.step
+  it("is the running turn's newest tool call as the thread shows it, else its newest text on one line", async () => {
+    const earlier = [event('task_started'), said('user', 'Fix it'), call('apply_patch', { input: 'x' }), said('assistant', 'Fixed.'), event('task_complete')]
+    const turn = [event('task_started'), said('user', 'Now test it'), said('assistant', 'Running\nthe tests'), call('exec_command', { cmd: 'pnpm test' })]
+    expect(await stepOf(write([...earlier, ...turn]))).toEqual({ tool: { name: 'exec_command', summary: 'pnpm test' }, text: null })
+    expect(await stepOf(write([...earlier, ...turn, said('assistant', 'Tests pass,\nwriting it up')]))).toEqual({ tool: null, text: 'Tests pass, writing it up' })
+  })
+
+  it('is found in a tail the running turn fills, past its own start', async () => {
+    const filler = said('assistant', 'x'.repeat(4096))
+    const lines = [event('task_started'), ...Array.from({ length: Math.ceil((ROLLOUT_TAIL_BYTES * 1.5) / filler.length) }, () => filler)]
+    expect(await stepOf(write([...lines, call('exec_command', { cmd: 'pnpm build' }), event('token_count')]))).toEqual({
+      tool: { name: 'exec_command', summary: 'pnpm build' },
+      text: null,
+    })
+  })
+
+  it("is the newest call through the output, reasoning and events after it, and a torn last line", async () => {
+    const line = (type: string, payload: object) => JSON.stringify({ timestamp: '2026-11-30T15:11:30.000Z', type, payload })
+    const after = [
+      line('response_item', { type: 'function_call_output', call_id: 'exec_command', output: 'PASS 12 tests' }),
+      line('response_item', { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Tests pass.' }], encrypted_content: null }),
+      line('event_msg', { type: 'agent_message', message: 'Tests pass.' }),
+      line('event_msg', { type: 'exec_command_end', call_id: 'exec_command', exit_code: 0 }),
+      line('event_msg', { type: 'token_count' }),
+    ]
+    const torn = line('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All green' }] }).slice(0, 60)
+    const path = join(dir, 'rollout.jsonl')
+    writeFileSync(path, [event('task_started'), said('user', 'Run the tests'), call('exec_command', { cmd: 'pnpm test' }), ...after, torn].join('\n'))
+    expect(await stepOf(path)).toEqual({ tool: { name: 'exec_command', summary: 'pnpm test' }, text: null })
+  })
+
+  it("is a patch Codex records as a custom tool call, by the file it first touches", async () => {
+    const patch = JSON.stringify({
+      timestamp: '2026-11-30T11:00:11.000Z',
+      type: 'response_item',
+      payload: { type: 'custom_tool_call', id: 'ctc_1', call_id: 'call_2', name: 'apply_patch', input: '*** Begin Patch\n*** Add File: src/health.ts\n+export const ok = true\n*** End Patch\n' },
+    })
+    const output = JSON.stringify({ timestamp: '2026-11-30T11:00:12.000Z', type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'call_2', output: 'Done' } })
+    expect(await stepOf(write([event('task_started'), said('user', 'Add a health check'), patch, output]))).toEqual({ tool: { name: 'apply_patch', summary: 'src/health.ts' }, text: null })
+  })
+
+  it("is Codex's own web search, by its query", async () => {
+    const search = JSON.stringify({
+      timestamp: '2026-11-30T11:00:11.000Z',
+      type: 'response_item',
+      payload: { type: 'web_search_call', status: 'completed', action: { type: 'search', query: 'vite 7 release notes' } },
+    })
+    expect(await stepOf(write([event('task_started'), said('user', 'What changed in vite 7?'), search]))).toEqual({ tool: { name: 'web_search', summary: 'vite 7 release notes' }, text: null })
+  })
+
+  it('is the newest call though a single output after it is larger than the tail', async () => {
+    const output = JSON.stringify({
+      timestamp: '2026-11-30T15:11:30.000Z',
+      type: 'response_item',
+      payload: { type: 'function_call_output', call_id: 'exec_command', output: 'y'.repeat(ROLLOUT_TAIL_BYTES * 1.5) },
+    })
+    const path = write([event('task_started'), said('user', 'Dump the log'), call('exec_command', { cmd: 'cat build.log' }), output])
+    expect(await rolloutOpenTurn(path)).toEqual({ step: { tool: { name: 'exec_command', summary: 'cat build.log' }, text: null } })
+    // Ended after it: closed, however large its output.
+    expect(await rolloutOpenTurn(write([event('task_started'), call('exec_command', { cmd: 'cat build.log' }), output, event('task_complete')]))).toBeNull()
+  })
+
+  it('is null while the turn has only its prompt (the turn before never stands in), and with no file', async () => {
+    const earlier = [event('task_started'), said('user', 'Fix it'), call('apply_patch', { input: 'x' }), event('task_complete')]
+    expect(await stepOf(write([...earlier, event('task_started'), said('user', 'Now test it')]))).toBeNull()
+    expect(await stepOf(write([...earlier, event('task_started'), call('exec_command', { cmd: 'ls' }), said('user', 'Also lint')]))).toBeNull()
+    expect(await stepOf(join(dir, 'missing.jsonl'))).toBeUndefined()
+  })
+})
+
+describe('rolloutOpenTurn', () => {
+  const isOpen = async (path: string) => (await rolloutOpenTurn(path)) !== null
   it('a turn started with no end since is open (another process is running it)', async () => {
-    expect(await rolloutTurnOpen(write([event('task_started'), event('task_complete'), event('task_started'), item('working'), event('token_count')]))).toBe(true)
+    expect(await isOpen(write([event('task_started'), event('task_complete'), event('task_started'), item('working'), event('token_count')]))).toBe(true)
   })
 
   it('a turn that completed or was aborted is not open', async () => {
-    expect(await rolloutTurnOpen(write([event('task_started'), item('done'), event('task_complete')]))).toBe(false)
-    expect(await rolloutTurnOpen(write([event('task_started'), item('stopped'), event('turn_aborted')]))).toBe(false)
+    expect(await isOpen(write([event('task_started'), item('done'), event('task_complete')]))).toBe(false)
+    expect(await isOpen(write([event('task_started'), item('stopped'), event('turn_aborted')]))).toBe(false)
   })
 
   it('reads only the tail: a turn whose output fills the tail is still open, and a cut first line is skipped', async () => {
     const filler = item('x'.repeat(4096))
     const lines = [event('task_started'), ...Array.from({ length: Math.ceil((ROLLOUT_TAIL_BYTES * 1.5) / filler.length) }, () => filler)]
-    expect(await rolloutTurnOpen(write(lines))).toBe(true)
-    expect(await rolloutTurnOpen(write([event('task_started'), ...lines.slice(1), event('task_complete')]))).toBe(false)
+    expect(await isOpen(write(lines))).toBe(true)
+    expect(await isOpen(write([event('task_started'), ...lines.slice(1), event('task_complete')]))).toBe(false)
+  })
+
+  it('a file larger than the tail with no lifecycle event in it is open, however much of it a wider read takes in', async () => {
+    // Over the tail, within the wider read: no call and no lifecycle event anywhere, so the wider read finds nothing.
+    const output = JSON.stringify({ timestamp: '2026-11-30T15:11:30.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'x', output: 'y'.repeat(ROLLOUT_TAIL_BYTES * 1.5) } })
+    expect(await rolloutOpenTurn(write([item('session meta only'), output]))).toEqual({ step: null })
   })
 
   it('a small file with no lifecycle event, or no file, is not open', async () => {
-    expect(await rolloutTurnOpen(write([item('session meta only')]))).toBe(false)
-    expect(await rolloutTurnOpen(join(dir, 'missing.jsonl'))).toBe(false)
+    expect(await isOpen(write([item('session meta only')]))).toBe(false)
+    expect(await isOpen(join(dir, 'missing.jsonl'))).toBe(false)
   })
 })
 

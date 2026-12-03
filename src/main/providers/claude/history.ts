@@ -10,9 +10,9 @@ import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/
 import { isMissing } from '../../fsErrors'
 import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 import { liveBackgroundJobs } from '../../../shared/status'
-import type { BackgroundJob } from '../../../shared/types'
+import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
-import { describeJobs } from './jobs'
+import { describeJobs, stepOf } from './jobs'
 
 /** At most this much of a transcript is parsed: its tail. */
 export const CLAUDE_TAIL_BYTES = 2 * 1024 * 1024
@@ -432,6 +432,8 @@ function parseTranscript(
 ): Omit<ProviderHistory, 'precision'> & { lastPrompt: string | null; firstAt: string | null; lastModel: string | null; awaitingUser: boolean } {
   const turns: ProviderHistoryTurn[] = []
   let turn: ProviderHistoryTurn | null = null
+  /** The newest turn's assistant lines, so its latest step (stepOf) is found once, at the end. */
+  let said: Entry[] = []
   let lastActivityAt: string | null = null
   let firstAt: string | null = null
   let model: string | null = null
@@ -445,6 +447,7 @@ function parseTranscript(
     turn = { userText, status: 'in_progress', assistantFinal: null, endedAt: null }
     turns.push(turn)
     message = null
+    said = []
     asked.clear()
     return turn
   }
@@ -494,6 +497,7 @@ function parseTranscript(
       const previous = turns.at(-1)
       if (previous && previous.status !== 'in_progress' && e.message?.stop_reason !== 'end_turn' && !e.isApiErrorMessage) startTurn(null)
       const t = current()
+      said.push(e)
       const id = e.message?.id
       if (!message || message.id !== id) message = { id, text: [] }
       const text = textOf(e.message?.content)
@@ -508,8 +512,11 @@ function parseTranscript(
       }
     }
   }
-  const awaitingUser = asked.size > 0 && turns.at(-1)?.status === 'in_progress'
-  return { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser }
+  const open = turns.at(-1)?.status === 'in_progress'
+  const awaitingUser = asked.size > 0 && open
+  let step: SessionStep | null = null
+  for (let i = said.length - 1; open && !step && i >= 0; i--) step = stepOf(said[i]!)
+  return { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, ...(step ? { step } : {}) }
 }
 
 /**
@@ -519,7 +526,7 @@ function parseTranscript(
  * all; that line holds the CLI's display form of the prompt (whitespace collapsed, long prompts cut to 200
  * characters plus an ellipsis). With none found the prompt stays null. Background jobs still running are counted from
  * the same tail lines on a transcript's first read, then from only what was written since (see ./background), and
- * named, a running agent with its latest step (see ./jobs).
+ * named, a running agent with its latest step (see ./jobs). While the last turn runs, its own latest step (stepOf) rides along.
  */
 export async function readClaudeHistory(
   nativeRef: string,
@@ -542,7 +549,7 @@ export async function readClaudeHistory(
           if (i < whole) applyEntry(e as ScanEntry, jobs)
         }
       : undefined
-    const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser } = parseTranscript(lines, onEntry)
+    const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, step } = parseTranscript(lines, onEntry)
     // A window that holds no whole line (all of it one line, cut at both ends) finishes at its start.
     const scannedTo = lines.length ? size - Buffer.byteLength(lines.at(-1)!) : start
     const started = jobs ? finishTailScan(path, scannedTo, jobs) : await resumeScan(path, handle, size)
@@ -571,6 +578,7 @@ export async function readClaudeHistory(
       ...(model ? { model } : {}),
       ...(awaitingUser ? { awaitingUser } : {}),
       ...(named.length ? { jobs: named } : {}),
+      ...(step ? { step } : {}),
     }
   } finally {
     await handle.close()

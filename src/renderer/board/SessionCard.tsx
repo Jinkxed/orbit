@@ -2,11 +2,11 @@ import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '
 import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
 import { useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
-import { activityAt, familyOpens, rowTitle } from '../../shared/outside'
+import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
-import type { Goal, NeedsYouReason, OutsideRow } from '../../shared/types'
+import type { Goal, NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, openGoalItems } from '../MenuList'
@@ -21,6 +21,8 @@ import { folderName } from './folders'
 import { COLUMN_LOOK, placementLook } from '../goal/look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 import { TicketChip } from './TicketChip'
+import { StepLine } from '../thread/StepLine'
+import { stepLine } from '../thread/toolViews'
 
 /** A card active this recently shows its title on a band of its column's color. */
 export const FRESH_MS = 60 * 60_000
@@ -28,6 +30,25 @@ export const FRESH_MS = 60 * 60_000
 /** How long ago a session was active, or "last seen working …" while its last turn has gone quiet. */
 export const ageText = (at: string, now: number, lastSeenWorking: boolean): string =>
   lastSeenWorking ? `last seen working ${formatAgo(at, now).toLowerCase()}` : formatAgo(at, now)
+
+/**
+ * What a live card (isLive) says in place of its age: the first step among its rows (its own, then its side sessions')
+ * that is live too and says something (stepLine). Null when the card is not live or none of them shows a step yet: the
+ * card shows its age then.
+ */
+export function liveStep(
+  card: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>,
+  rows: readonly { row: OutsideRow; placement: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'> }[],
+): { provider: OutsideRow['provider']; step: SessionStep } | null {
+  if (!isLive(card)) return null
+  const live = rows.find(({ row, placement }) => isLive(placement) && stepLine(row.provider, row.step))
+  return live ? { provider: live.row.provider, step: live.row.step! } : null
+}
+
+/** A live card's step, cut short to fit its line. */
+export const CardStep = (live: { provider: OutsideRow['provider']; step: SessionStep }) => (
+  <StepLine {...live} short className={styles.step} lineClassName={styles.titleLine} />
+)
 
 export interface SessionCardProps {
   row: OutsideRow
@@ -42,6 +63,8 @@ export interface SessionCardProps {
   /** In Needs you: why it waits (its own reason, or the waiting side session's), shown as a chip on its foot. */
   reason?: NeedsYouReason
   lastSeenWorking: boolean
+  /** Where the session itself sits, its side sessions aside; the card's own placement when absent. */
+  ownPlacement?: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>
   /** Its turn ended while this many background jobs (its own and its side sessions') still run; 0 when not. */
   background: number
   /** Those jobs' names, as far as known: the card's line and its icon's hover name them. */
@@ -93,6 +116,7 @@ export function SessionCard({
   reason,
   lastSeenWorking,
   background,
+  ownPlacement = { column, lastSeenWorking, background },
   jobs,
   unseen,
   done,
@@ -115,7 +139,9 @@ export function SessionCard({
   const at = activeAt ?? activityAt(row)
   // A session Chad is done with is never highlighted as fresh, however recent.
   const fresh = !done && now - Date.parse(at) < FRESH_MS
-  const when = ageText(at, now, lastSeenWorking)
+  // While its turn runs live, the card says what it is doing (its own step, else a working side session's) for its age.
+  const live = liveStep({ column, lastSeenWorking, background }, [{ row, placement: ownPlacement }, ...sideSessions])
+  const when = live ? null : ageText(at, now, lastSeenWorking)
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
 
@@ -179,6 +205,12 @@ export function SessionCard({
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta} title={row.folder ?? undefined}>
           <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
           {[row.folder ? folderName(row.folder) : null, placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')}
+          {live && (
+            <>
+              {row.folder && <span aria-hidden>·</span>}
+              <CardStep {...live} />
+            </>
+          )}
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
@@ -331,9 +363,12 @@ export function SessionRow({
   below,
   rowProps,
   label,
+  ownPlacement = placement,
 }: {
   row: OutsideRow
   placement: Placement
+  /** Where the session itself sits when `placement` is its family's (a group member's); `placement` when absent. */
+  ownPlacement?: Placement
   opens?: OutsideRow
   /** When it was last active (ISO). */
   at: string
@@ -350,6 +385,7 @@ export function SessionRow({
 }) {
   const line = rowTitle(row)
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
+  const step = liveStep(placement, [{ row, placement: ownPlacement }])
   const out = app && (
     <HoverTooltip content={`Open in ${app}`} focusable={false} className={actions ? styles.checkWrap : styles.outWrap}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${line} in ${app}`} disabled={busy} onClick={() => onOpen(row.id)} />
@@ -366,8 +402,8 @@ export function SessionRow({
           </Text>
         </button>
         {badge}
-        <Text variant="body-xs" tone="tertiary" as="span" className={sideStyles.age}>
-          {ageText(at, now, placement.lastSeenWorking)}
+        <Text variant="body-xs" tone="tertiary" as="span" className={step ? `${sideStyles.age} ${sideStyles.ageStep}` : sideStyles.age}>
+          {step ? <CardStep {...step} /> : ageText(at, now, placement.lastSeenWorking)}
         </Text>
         {actions ? (
           <span className={sideStyles.actions}>

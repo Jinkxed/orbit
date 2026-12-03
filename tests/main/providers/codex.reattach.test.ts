@@ -126,7 +126,7 @@ describe('CodexAdapter.reattach', () => {
       { type: 'message', role: 'assistant', text: 'Earlier answer', final: true, itemId: 'msg-0' },
       { type: 'turn.completed' },
       { type: 'turn.started' },
-      { type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' },
+      { type: 'tool.started', name: 'command', summary: 'sleep 25', itemId: 'exec-1' },
     ]
     const first = launch({ 'run-1': stored })
     await expect(first.adapter.reattach(cfg('run-1', 't-done'))).resolves.toBe('replayed')
@@ -324,7 +324,7 @@ describe('CodexAdapter.reattach', () => {
     const stored: NormalizedEvent[] = [
       { type: 'message', role: 'user', text: 'go', final: true },
       turnStarted('turn-1'),
-      { type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' },
+      { type: 'tool.started', name: 'command', summary: 'sleep 25', itemId: 'exec-1' },
       { type: 'message', role: 'assistant', text: 'FINISHED', final: true, itemId: 'msg-2' },
     ]
     const { adapter, of } = launch({ 'run-f': stored })
@@ -361,7 +361,7 @@ describe('CodexAdapter.reattach', () => {
     ]
     const { adapter, of } = launch({ 'run-h': stored })
     await expect(adapter.reattach(cfg('run-h', 't-started'))).resolves.toBe('attached')
-    expect(of('run-h')).toEqual([{ type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' }])
+    expect(of('run-h')).toEqual([{ type: 'tool.started', name: 'command', summary: 'sleep 25', itemId: 'exec-1' }])
   })
 
   it('a request on a thread no run here holds is left unanswered, for the next client that resumes it', async () => {

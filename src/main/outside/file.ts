@@ -4,9 +4,12 @@ import { errorMessage } from '../../shared/errors'
 import { LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
 import { runDisplayTitle } from '../../shared/runs'
 import { needsYouReason } from '../../shared/status'
+import { oneLine } from '../../shared/text'
+import { sessionStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
-import type { NeedsYouReason, OutsideRow, Provider, Run } from '../../shared/types'
+import type { NeedsYouReason, OutsideRow, Provider, Run, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
+import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
 import { iso, stmt, transaction } from '../store/db'
@@ -123,6 +126,7 @@ export function outsideRows(
       resumeCommand: resume,
       ...waitingFields(waiting?.(s.provider, s.nativeRef) ?? false, outsideWaitingReason(s), outsideWaitsOnChad(s)),
       ...(s.jobs.length ? { jobs: s.jobs } : {}),
+      ...(s.step ? { step: s.step } : {}),
       seenAt: iso(s.seenAt),
       markedDoneAt: iso(s.markedDoneAt),
       parentId: (s.parentRef && rowByRef.get(sessionRefKey(s.provider, s.parentRef))) || null,
@@ -138,7 +142,8 @@ export function outsideRows(
  * while a request is open; seen unless its output is new since he looked (a run with no output has nothing to see).
  * It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app; a Claude
  * run Orbit started has no desktop session to open). A run started under a card from its thread view folds under that
- * card's row while it is on the board.
+ * card's row while it is on the board. While its turn runs it shows that turn's latest step: its record's while Orbit only
+ * observes it, else Orbit's own events' (LooseRun.eventStep).
  */
 export function looseRunRows(
   db: DatabaseSync,
@@ -147,7 +152,8 @@ export function looseRunRows(
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
-  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, originMessage }) => {
+  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, originMessage, eventStep: event }) => {
+    const step = run.outside?.step ?? eventStep(event)
     const { url, resume } = runOpenWays(sources, run)
     const lastActivityAt = run.lastEventAt ?? run.startedAt
     // The record is not read while Orbit runs a turn, so Orbit's own later event stands in for it then. Jobs the record
@@ -177,9 +183,17 @@ export function looseRunRows(
       parentId: (parentRef && rowByRef.get(parentRef)) || null,
       cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
       ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
+      ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
     }
   })
+}
+
+/** A driven run's newest tool call or assistant message (LooseRun.eventStep) as a step, the call's summary on one line. */
+function eventStep(json: string | null): SessionStep | null {
+  const e = parseJsonObject<{ type: string; name: string; summary: string | null; text: string | null }>(json)
+  if (e?.type === 'tool.started') return sessionStep({ name: e.name, summary: oneLine(e.summary) }, null)
+  return e?.type === 'message' ? sessionStep(null, e.text) : null
 }
 
 /** A row's or thread's `tickets` field: present only when the session created any. */

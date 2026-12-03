@@ -1,45 +1,63 @@
-import { open, readdir, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isPlainRef } from '../../../shared/runs'
+import { sessionStep } from '../../../shared/thread'
+import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
+import { parseCodexThread } from '../../outside/thread/codex'
+import { readTailLines, type RecordLine } from '../../outside/thread/tail'
 import { codexHome } from './lockdown'
 
 /** How much of a rollout's end is read: a turn's end event is among its last lines, so this always holds it. */
 export const ROLLOUT_TAIL_BYTES = 1024 * 1024
+/**
+ * How far back a rollout is read, once, when its ROLLOUT_TAIL_BYTES tail holds neither its open turn's start nor a
+ * step (a tool output larger than the tail): far enough for the call before any output a turn plausibly writes.
+ */
+const ROLLOUT_WIDE_BYTES = 8 * 1024 * 1024
 
 /** Codex's turn lifecycle events: a turn starts with one, and ends with one of the others. */
 const LIFECYCLE: Record<string, 'start' | 'end'> = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' }
 
 /**
- * Whether a Codex rollout's last turn is still open: it started (`task_started`) and has no end since
- * (`task_complete`, or `turn_aborted` when stopped or interrupted). Codex writes one or the other for every turn that
- * ends, so an open turn is one another process (the Codex app, a terminal) is running. Reads only the file's last
- * ROLLOUT_TAIL_BYTES; a tail with no lifecycle event at all is a turn still writing its output, so open. False when the
- * file is gone. Read only.
+ * A Codex rollout's last turn while it is still open, with its latest step; null once it ended, or when the file is
+ * gone. A turn is open when it started (`task_started`) and has no end since (`task_complete`, or `turn_aborted` when
+ * stopped or interrupted). Codex writes one or the other for every turn that ends, so an open turn is one another
+ * process (the Codex app, a terminal) is running. Its step is what the thread view (parseCodexThread) shows last for
+ * it: its newest tool call, else its newest assistant text on one line; null when its newest item is a message of
+ * Chad's, or it has none yet. Reads the file's last ROLLOUT_TAIL_BYTES back from the end, and once more its last
+ * ROLLOUT_WIDE_BYTES when that tail holds neither a lifecycle event nor a step; a tail with no lifecycle event at all
+ * is a turn still writing its output, so open. Read only.
  */
-export async function rolloutTurnOpen(path: string): Promise<boolean> {
-  let handle: Awaited<ReturnType<typeof open>>
-  try {
-    handle = await open(path, 'r')
-  } catch (err) {
-    if (isMissing(err)) return false
-    throw err
+export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep | null } | null> {
+  const tail = await readTailLines(path, ROLLOUT_TAIL_BYTES)
+  if (!tail) return null
+  let turn = lastTurn(tail.lines)
+  if (tail.truncated && !turn.lifecycle && turn.step === undefined) {
+    const wide = await readTailLines(path, ROLLOUT_WIDE_BYTES)
+    if (!wide) return null
+    turn = lastTurn(wide.lines)
   }
-  try {
-    const { size } = await handle.stat()
-    const length = Math.min(size, ROLLOUT_TAIL_BYTES)
-    const buf = Buffer.allocUnsafe(length)
-    await handle.read(buf, 0, length, size - length)
-    // A cut tail's first line is partial; it fails to parse and is skipped.
-    const lines = buf.toString('utf8').split('\n')
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const kind = lifecycle(lines[i]!)
-      if (kind) return kind === 'start'
-    }
-    return size > length
-  } finally {
-    await handle.close()
+  // With no lifecycle event, open or not is the first tail's to say: a wider read only looks further back for a step.
+  const open = turn.lifecycle ? turn.lifecycle === 'start' : tail.truncated
+  return open ? { step: turn.step ?? null } : null
+}
+
+/**
+ * The newest lifecycle event among a rollout's `lines` (null when none) and the step after it: undefined when no line
+ * after it yields a thread item.
+ */
+function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | null; step: SessionStep | null | undefined } {
+  let step: SessionStep | null | undefined
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    const kind = lifecycle(line.text)
+    if (kind) return { lifecycle: kind, step }
+    if (step !== undefined) continue
+    const item = parseCodexThread([line]).items[0]
+    if (item) step = item.kind === 'tools' ? sessionStep(item.calls.at(-1), null) : item.kind === 'assistant' ? sessionStep(null, item.text) : null
   }
+  return { lifecycle: null, step }
 }
 
 function lifecycle(line: string): 'start' | 'end' | null {

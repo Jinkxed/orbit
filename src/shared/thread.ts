@@ -1,11 +1,11 @@
 import { isImageMediaType, type Attachment, type UserMessage } from './attachments'
-import { joinParagraphs, oneLine } from './text'
+import { joinParagraphs, oneLine, textLine } from './text'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
 import type { OutsideApproval } from './outsideApproval'
 import { splitShellBlocks, type RecordedShell, type ShellRun } from './shell'
 import type { LinearTicket } from './tickets'
 import type { TaskCall, TaskStep } from './taskList'
-import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionSync, Worktree } from './types'
+import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionStep, SessionSync, Worktree } from './types'
 
 /** A board session: one started outside Orbit (an external_sessions row) or a goal-less run Orbit drives. */
 export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
@@ -73,6 +73,13 @@ export const withFiles = (files: string[]): { files?: string[] } => (files.lengt
 
 /** A Claude tool call as a thread shows it (and a background agent's latest step): its tool and its target on one line. */
 export const claudeToolCall = (name: string, input: unknown): ThreadToolCall => ({ name, summary: oneLine(firstTargetString(input, TOOL_SUMMARY_KEYS)) })
+
+/** A step from what a turn last did: its tool call when it made one, else its text as a short line (textLine); null when neither. */
+export function sessionStep(tool: ThreadToolCall | null | undefined, text: unknown): SessionStep | null {
+  if (tool) return { tool, text: null }
+  const line = textLine(text)
+  return line ? { tool: null, text: line } : null
+}
 
 /** The events a run's thread shows as Orbit's own lines, beside the agent's record (each carries a message). */
 export const NOTICE_EVENT_TYPES = ['speed.standard'] as const

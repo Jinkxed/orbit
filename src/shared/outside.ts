@@ -216,6 +216,10 @@ export function waitingMember<T extends { placement: Placement }>(members: reado
   return waiting.find((m) => m.placement.reason === reason)
 }
 
+/** It works live: a turn running and heard from lately, not only background jobs (a card says its step then, not its age). */
+export const isLive = (p: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>): boolean =>
+  p.column === 'working' && !p.lastSeenWorking && !p.background
+
 /**
  * Several working placements read as one: last seen working only when every one is; in background, with their jobs
  * summed and joined, only when every one is. With none working, neither.

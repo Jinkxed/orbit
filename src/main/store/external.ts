@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { startedIn } from '../../shared/outside'
-import type { BackgroundJob, NeedsYouReason, Provider, RunStatus, SessionSync, StartedIn } from '../../shared/types'
+import type { BackgroundJob, NeedsYouReason, Provider, RunStatus, SessionStep, SessionSync, StartedIn } from '../../shared/types'
 import type { AppState, OutsideSession } from '../outside/sources/types'
 import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '../../shared/status'
+import { parseJsonObject } from '../jsonl'
 import { iso, sqlList, stmt, transaction } from './db'
 import type { SyncState } from './sessionTitles'
 
@@ -38,6 +39,8 @@ export interface ExternalSession extends Omit<OutsideSession, 'startedIn'> {
    * empty when none, or once its desktop process is gone (liveJobs).
    */
   jobs: BackgroundJob[]
+  /** While its record's last turn runs: that turn's latest step, as last read; null otherwise. */
+  step: SessionStep | null
   /** A live Claude process held it (desktop or terminal) when last read (true), none did (false); null when unknown. */
   processRunning: boolean | null
   /** When Chad last looked at it (epoch ms): focused in Claude desktop or opened from Orbit. */
@@ -75,6 +78,7 @@ interface Row {
   waits_on_you: number | null
   waiting_judged_at: number | null
   background_job_list: string | null
+  session_step: string | null
   desktop_running: number | null
   seen_at: number | null
   marked_done_at: number | null
@@ -110,6 +114,9 @@ export function readJobs(text: string | null): BackgroundJob[] {
  */
 export const jobsText = (jobs: readonly BackgroundJob[] | undefined): string | null => (jobs?.length ? JSON.stringify(jobs) : null)
 
+/** A record's latest step as stored (session_step, JSON), compared as is like jobsText: null when it has none. */
+export const stepText = (step: SessionStep | undefined): string | null => (step ? JSON.stringify(step) : null)
+
 const fromRow = (r: Row): ExternalSession => ({
   id: r.id,
   provider: r.provider,
@@ -132,6 +139,7 @@ const fromRow = (r: Row): ExternalSession => ({
   desktopAwaiting: r.desktop_awaiting === 1,
   waitsOnYou: r.waits_on_you === 1 && r.waiting_judged_at === r.record_activity_at && r.last_turn === 'completed',
   jobs: liveJobs(r.background_job_list, r.desktop_running),
+  step: parseJsonObject<SessionStep>(r.session_step),
   processRunning: r.desktop_running === null ? null : r.desktop_running === 1,
   seenAt: r.seen_at,
   markedDoneAt: r.marked_done_at,
@@ -216,13 +224,15 @@ export interface TrackedSession {
   awaitingUser: boolean
   /** Its job list as stored (jobsText), compared as is with what a new read gives. */
   jobsText: string | null
+  /** Its latest step as stored (stepText), compared the same way. */
+  stepText: string | null
 }
 
 /** Tracked sessions (new), at most `limit`, in OBSERVE_ORDER. */
 export function trackedSessions(db: DatabaseSync, limit: number): TrackedSession[] {
   const rows = stmt(
     db,
-    `SELECT id, provider, native_ref, title, first_message, folder, record_sig, last_activity_at, record_activity_at, last_turn, awaiting_user, background_job_list FROM external_sessions
+    `SELECT id, provider, native_ref, title, first_message, folder, record_sig, last_activity_at, record_activity_at, last_turn, awaiting_user, background_job_list, session_step FROM external_sessions
      WHERE state = 'new'
      ORDER BY ${OBSERVE_ORDER}
      LIMIT ?`,
@@ -239,6 +249,7 @@ export function trackedSessions(db: DatabaseSync, limit: number): TrackedSession
     last_turn: string | null
     awaiting_user: number | null
     background_job_list: string | null
+    session_step: string | null
   }[]
   return rows.map((r) => ({
     id: r.id,
@@ -252,23 +263,25 @@ export function trackedSessions(db: DatabaseSync, limit: number): TrackedSession
     lastTurn: r.last_turn,
     awaitingUser: r.awaiting_user === 1,
     jobsText: r.background_job_list,
+    stepText: r.session_step,
   }))
 }
 
-/** What a tracked session's record showed when last read, and the signature it was read at. */
+/** What a tracked session's record showed when last read, and the signature it was read at. No stepText: no step. */
 export function setTrackedRecord(
   db: DatabaseSync,
   id: string,
-  r: { lastTurn: string | null; recordActivityAt: number | null; awaitingUser: boolean; jobsText: string | null; sig: string | null },
+  r: { lastTurn: string | null; recordActivityAt: number | null; awaitingUser: boolean; jobsText: string | null; stepText?: string | null; sig: string | null },
 ): void {
   stmt(
     db,
-    "UPDATE external_sessions SET last_turn = ?, record_activity_at = ?, awaiting_user = ?, background_job_list = ?, record_sig = ? WHERE id = ? AND state = 'new'",
+    "UPDATE external_sessions SET last_turn = ?, record_activity_at = ?, awaiting_user = ?, background_job_list = ?, session_step = ?, record_sig = ? WHERE id = ? AND state = 'new'",
   ).run(
     r.lastTurn,
     r.recordActivityAt,
     r.awaitingUser ? 1 : 0,
     r.jobsText,
+    r.stepText ?? null,
     r.sig,
     id,
   )
@@ -358,6 +371,8 @@ export interface ObservedRecord {
   importedThrough: number | null
   /** The background jobs the record showed running, as stored (jobsText); null when none. */
   jobsText: string | null
+  /** The latest step of the record's running turn, as stored (stepText); null when none. */
+  stepText: string | null
 }
 
 /**
@@ -393,9 +408,9 @@ export function touchFiled(db: DatabaseSync, provider: OutsideSession['provider'
 export function observedRecord(db: DatabaseSync, runId: string): ObservedRecord | null {
   const row = stmt(
     db,
-    "SELECT last_turn, record_activity_at, imported_through, background_job_list FROM external_sessions WHERE run_id = ? AND state = 'filed' AND driven_at IS NULL",
+    "SELECT last_turn, record_activity_at, imported_through, background_job_list, session_step FROM external_sessions WHERE run_id = ? AND state = 'filed' AND driven_at IS NULL",
   ).get(runId) as
-    | { last_turn: string | null; record_activity_at: number | null; imported_through: number | null; background_job_list: string | null }
+    | { last_turn: string | null; record_activity_at: number | null; imported_through: number | null; background_job_list: string | null; session_step: string | null }
     | undefined
   return row
     ? {
@@ -403,15 +418,17 @@ export function observedRecord(db: DatabaseSync, runId: string): ObservedRecord 
         recordActivityAt: row.record_activity_at,
         importedThrough: row.imported_through,
         jobsText: row.background_job_list,
+        stepText: row.session_step,
       }
     : null
 }
 
-export function setObservedRecord(db: DatabaseSync, runId: string, r: ObservedRecord): void {
+/** Stores what the watcher read of a filed session's record. No stepText: no step. */
+export function setObservedRecord(db: DatabaseSync, runId: string, r: Omit<ObservedRecord, 'stepText'> & { stepText?: string | null }): void {
   stmt(
     db,
-    'UPDATE external_sessions SET last_turn = ?, record_activity_at = ?, imported_through = ?, background_job_list = ? WHERE run_id = ?',
-  ).run(r.lastTurn, r.recordActivityAt, r.importedThrough, r.jobsText, runId)
+    'UPDATE external_sessions SET last_turn = ?, record_activity_at = ?, imported_through = ?, background_job_list = ?, session_step = ? WHERE run_id = ?',
+  ).run(r.lastTurn, r.recordActivityAt, r.importedThrough, r.jobsText, r.stepText ?? null, runId)
 }
 
 /** A session whose background jobs still count: one the watcher keeps their steps fresh for. */
@@ -496,8 +513,14 @@ export function unmarkDriven(db: DatabaseSync, runId: string): void {
 
 /** Records that Orbit drives the run's session from now; false when it already did (or the run is no filed session). */
 export function markDriven(db: DatabaseSync, runId: string, at: number): boolean {
-  // The jobs it showed while observed were checked ended (continueBlock); from here Orbit's own reads refill them.
-  return Number(stmt(db, "UPDATE external_sessions SET driven_at = ?, background_job_list = NULL WHERE run_id = ? AND state = 'filed' AND driven_at IS NULL").run(at, runId).changes) === 1
+  // The jobs it showed while observed were checked ended (continueBlock); from here Orbit's own reads refill them. Its
+  // step is Orbit's own events' from here.
+  return (
+    Number(
+      stmt(db, "UPDATE external_sessions SET driven_at = ?, background_job_list = NULL, session_step = NULL WHERE run_id = ? AND state = 'filed' AND driven_at IS NULL").run(at, runId)
+        .changes,
+    ) === 1
+  )
 }
 
 /** What a provider's app state says of a session that the board uses. */
@@ -573,7 +596,7 @@ export function trackOrbitSession(db: DatabaseSync, runId: string, now = Date.no
       const moved = stmt(
         db,
         `UPDATE OR IGNORE external_sessions SET native_ref = ?, last_turn = NULL, record_activity_at = NULL, imported_through = NULL,
-           background_job_list = NULL, record_sig = NULL, desktop_running = NULL, desktop_session_id = NULL, last_activity_at = 0,
+           background_job_list = NULL, session_step = NULL, record_sig = NULL, desktop_running = NULL, desktop_session_id = NULL, last_activity_at = 0,
            driven_at = coalesce(driven_at, ?)
          WHERE id = ?`,
       ).run(run.native_ref, now, row.id)

@@ -38,8 +38,16 @@ interface RolloutLine {
     arguments?: unknown
     input?: unknown
     output?: unknown
+    /** A local shell call's: its command. (A web search call's is read by webSearchTarget.) */
     action?: { command?: unknown }
   }
+}
+
+/** What a Codex web search looked up: its query (or queries), else the page it opened or searched in; null when none. */
+export function webSearchTarget(action: unknown): string | null {
+  const queries = (action as { queries?: unknown } | null)?.queries
+  const named = Array.isArray(queries) ? queries.filter((q): q is string => typeof q === 'string' && q !== '') : []
+  return firstTargetString(action, ['query']) ?? (named.length > 0 ? named.join(', ') : null) ?? firstTargetString(action, ['url'])
 }
 
 /**
@@ -83,9 +91,18 @@ const messageImages = (content: unknown): string[] =>
     return url ? [url] : []
   })
 
-/** A command as Codex records it (an argv array or a string), with a `bash -lc <script>` wrapper read as the script. */
+/** A command line that runs a single-quoted script in a shell: `/bin/zsh -lc 'echo hi'`, a quote in it as `'\''`. */
+const WRAPPED_SCRIPT_RE = /^(?:\S*\/)?(?:ba|z)?sh -l?c '((?:[^']|'\\'')*)'$/
+
+/** A command line with its shell wrapper (WRAPPED_SCRIPT_RE) read as the script it runs, unquoted; any other as is. */
+export const unwrappedScript = (command: string): string => WRAPPED_SCRIPT_RE.exec(command)?.[1]?.replaceAll(`'\\''`, `'`) ?? command
+
+/**
+ * A command as Codex records it (an argv array or a string), with a shell wrapper read as its script: `bash -lc
+ * <script>` as argv, or as one string (unwrappedScript).
+ */
 function commandLine(command: unknown): string | null {
-  if (typeof command === 'string') return command
+  if (typeof command === 'string') return unwrappedScript(command)
   if (!Array.isArray(command) || !command.every((c) => typeof c === 'string')) return null
   const argv = command as string[]
   if (argv.length === 3 && /(^|\/)(ba|z)?sh$/.test(argv[0]!) && (argv[1] === '-lc' || argv[1] === '-c')) return argv[2]!
@@ -162,8 +179,8 @@ function toolCall(name: string, code: unknown, target: () => string | null): Thr
 
 /**
  * A Codex rollout's lines as thread items: `response_item` user and assistant messages (developer and system items,
- * and the user items Codex injects itself, are skipped), and function, custom tool and local shell calls as tool calls.
- * A code tool's call (the Codex app's `exec` and `js`) is shown as the first tool its script calls. Reasoning, tool
+ * and the user items Codex injects itself, are skipped), and function, custom tool and local shell calls as tool calls,
+ * with Codex's own web searches as `web_search` calls of their query. A code tool's call (the Codex app's `exec` and `js`) is shown as the first tool its script calls. Reasoning, tool
  * outputs and events are not part of the thread, but the text of tool outputs since Chad's last message is kept
  * (toolOutputs), to find folders macOS kept them from. Each `update_plan` call is a task-list call holding the whole
  * plan.
@@ -207,6 +224,9 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
       addToolCall(items, id, toolCall(p.name, input, () => inputTarget(input)))
     } else if (p.type === 'local_shell_call') {
       addToolCall(items, id, { name: 'local_shell', summary: oneLine(commandLine(p.action?.command)) })
+    } else if (p.type === 'web_search_call') {
+      // Codex's own web search, which it runs itself: no output follows it.
+      addToolCall(items, id, { name: 'web_search', summary: oneLine(webSearchTarget(p.action)) })
     } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output' || p.type === 'local_shell_call_output') {
       toolOutputs.push(resultTexts(p.output).join('\n'))
     }

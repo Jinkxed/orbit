@@ -1,6 +1,7 @@
 import type { ThreadToolCall } from '../../shared/thread'
-import { capitalize, plural } from '../../shared/text'
-import type { Provider } from '../../shared/types'
+import { basename, capitalize, plural } from '../../shared/text'
+import { ELLIPSIS } from '../../shared/untrusted'
+import type { Provider, SessionStep } from '../../shared/types'
 
 /** What a tool call did, by the groups each app counts in its folded line. */
 export type ToolKind = 'read' | 'search' | 'list' | 'edit' | 'command' | 'web' | 'agent' | 'plan' | 'other'
@@ -37,10 +38,16 @@ const CLAUDE_TOOLS: Record<string, KnownTool> = {
   TodoWrite: { kind: 'plan', label: 'Update todos' },
 }
 
-/** Codex's tools by name: shell runs (classified by their command), patches, plans and the web. */
-const CODEX_SHELL = /^(shell|shell_command|local_shell|exec_command|container\.exec|unified_exec|bash)$/
+/**
+ * Codex's tools by name: shell runs (classified by their command), patches, plans and the web. Its record's names, and
+ * the names a run Orbit drives gives them in its events (`command`, `file change`, `web search`).
+ */
+const CODEX_SHELL = /^(shell|shell_command|local_shell|exec_command|container\.exec|unified_exec|bash|command)$/
 const CODEX_TOOLS: Record<string, KnownTool> = {
   apply_patch: { kind: 'edit', label: 'Edited', file: true },
+  // Its summary lists every file it changed, so it is not one file's.
+  'file change': { kind: 'edit', label: 'Edited' },
+  'web search': { kind: 'web', label: 'Searched the web' },
   update_plan: { kind: 'plan', label: 'Updated plan' },
   web_search: { kind: 'web', label: 'Searched the web' },
   web__run: { kind: 'web', label: 'Searched the web' },
@@ -149,4 +156,19 @@ export function toolsSummary(provider: Provider, views: ToolView[]): string {
     if (n(kind) > 0) parts.push(((provider === 'codex' && CODEX_PHRASE[kind]) || PHRASE[kind])(n(kind)))
   }
   return capitalize(parts.join(', '))
+}
+
+/**
+ * A step as one line in a thread's own words: its tool call's view and "Label target" (`short`: a file's name rather
+ * than its path, for a card), else its line of text. Null when it holds neither. A path its summary cut short
+ * (oneLine's ellipsis) has lost its file name, so it stays whole rather than showing a folder's name as the file's.
+ */
+export function stepLine(provider: Provider, step: SessionStep | null | undefined, short = false): { view: ToolView | null; line: string } | null {
+  const view = step?.tool ? toolView(provider, step.tool) : null
+  if (view) {
+    const target = short && view.file && !view.target.endsWith(ELLIPSIS) ? basename(view.target) : view.target
+    return { view, line: `${view.label} ${target}`.trim() }
+  }
+  const text = step?.text?.trim()
+  return text ? { view: null, line: text } : null
 }

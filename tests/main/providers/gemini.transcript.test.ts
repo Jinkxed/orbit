@@ -137,6 +137,34 @@ describe('readGeminiHistory', () => {
     ])
   })
 
+  it("gives a running last turn's latest step as the thread shows it (its newest tool call), and none once the turn ended", async () => {
+    // A real record waiting on an approval: its write_file call, by its path, as the thread view names it.
+    write(fixture('full-awaiting-permission.jsonl'))
+    expect((await readGeminiHistory(REF, home))?.step).toEqual({ tool: { name: 'write_file', summary: '/tmp/orbit-acp-t3/ws/notes.txt' }, text: null })
+    // A later prompt ends that turn and starts one with no step yet.
+    const [waiting, toolCall] = lines('full-awaiting-permission.jsonl')
+    write([waiting, toolCall, lines('full-write-and-run.jsonl')[6]!].join('\n') + '\n')
+    expect((await readGeminiHistory(REF, home))?.step).toBeUndefined()
+    // Completed, then failed: no step.
+    write(fixture('full-write-and-run.jsonl'))
+    expect((await readGeminiHistory(REF, home))?.step).toBeUndefined()
+  })
+
+  it('gives no step for a turn an error ended after a tool call, and keeps the step through a response that says nothing', async () => {
+    const [waiting, toolCall] = lines('full-awaiting-permission.jsonl')
+    const error = lines('full-tools-image-cancel.jsonl').find((l) => JSON.parse(l).type === 'ERROR_MESSAGE')!
+    write([waiting, toolCall, error].join('\n') + '\n')
+    const failed = await readGeminiHistory(REF, home)
+    expect(failed?.turns.at(-1)?.status).toBe('failed')
+    expect(failed?.step).toBeUndefined()
+    // A later response with neither a call nor text: the turn still runs, on the step before it.
+    const empty = JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T16:34:40Z', model: 'gemini-4-hydrogen-high' })
+    write([waiting, toolCall, empty].join('\n') + '\n')
+    const running = await readGeminiHistory(REF, home)
+    expect(running?.turns.at(-1)?.status).toBe('in_progress')
+    expect(running?.step).toEqual({ tool: { name: 'write_file', summary: '/tmp/orbit-acp-t3/ws/notes.txt' }, text: null })
+  })
+
   it('reads a turn a later prompt followed before it answered as interrupted, ended at its last step', async () => {
     const [waiting, toolCall] = lines('full-awaiting-permission.jsonl')
     const nextPrompt = lines('full-write-and-run.jsonl')[6]!

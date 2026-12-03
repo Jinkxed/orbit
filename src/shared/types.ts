@@ -4,7 +4,7 @@ import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
-import type { ChildDefaults, NewSession, SessionRef, SessionThread } from './thread'
+import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { AgentDetection } from './agents'
@@ -135,6 +135,12 @@ export interface TodoSuggestion {
   createdAt: string
 }
 
+/** One step of an agent's work as a thread shows it: its last tool call (name and one-line summary), else a short line of its text. */
+export interface SessionStep {
+  tool: ThreadToolCall | null
+  text: string | null
+}
+
 /**
  * One background job a session started and has not seen end: a subagent or a shell. `name` is the agent's description,
  * else the shell call's description, else its command on one line; null while nothing names it (jobLabel shows a
@@ -148,7 +154,7 @@ export interface BackgroundJob {
   name: string | null
   /** ISO time it started; null when its start was not in what was read. */
   startedAt: string | null
-  activity: { tool: { name: string; summary: string } | null; text: string | null; at: string } | null
+  activity: (SessionStep & { at: string }) | null
 }
 
 /**
@@ -236,6 +242,11 @@ export interface OutsideRow {
   jobs?: BackgroundJob[]
   /** Linear tickets the session created, in creation order; absent when none. */
   tickets?: LinearTicket[]
+  /**
+   * While its last turn runs: that turn's latest step (its newest tool call, else its newest line of text), as last
+   * read from its record or, for a run Orbit drives, its events. Absent when the turn has ended or shows no step yet.
+   */
+  step?: SessionStep
 }
 
 /** Which board row: an outside session or a goal-less run, by id. */
@@ -609,6 +620,8 @@ export interface RunOutside {
    * turn runs in Orbit.
    */
   jobs: BackgroundJob[]
+  /** While its record's last turn runs: that turn's latest step, as last read, under the same rule as jobs; absent otherwise. */
+  step?: SessionStep
 }
 
 /** Every decision an approval answer can carry. */
@@ -692,6 +705,8 @@ export type NormalizedEvent =
       itemId?: string
       /** Said by a child the run has moved on from (an older keeper generation): stored, never applied to the run. */
       historical?: true
+      /** A user message Orbit sent while a turn ran: steered or queued into it, so it began no turn of its own. */
+      steer?: true
     }
   /**
    * paths: the files a Write/Edit/MultiEdit/NotebookEdit call or a Codex fileChange item changes, absolute as the CLI

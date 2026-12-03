@@ -372,3 +372,15 @@
 .hostOff.hostOff {
   opacity: 0.4;
 }
+
+/* A working card's latest step, in place of its age: its tool's icon, then one line cut short to fit (titleLine). */
+.step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  min-width: 0;
+}
+
+.step > svg {
+  flex-shrink: 0;
+}

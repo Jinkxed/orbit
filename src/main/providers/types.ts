@@ -1,5 +1,5 @@
 import type { UserMessage } from '../../shared/attachments'
-import type { BackgroundJob, NormalizedEvent, PermissionProfile, Provider, RequestAnswer } from '../../shared/types'
+import type { BackgroundJob, NormalizedEvent, PermissionProfile, Provider, RequestAnswer, SessionStep } from '../../shared/types'
 import { KEEPER_ANSWER_MS } from '../keeper/trust'
 
 export type { NormalizedEvent, Provider, RequestAnswer }
@@ -107,6 +107,13 @@ export interface ProviderHistory {
    * running agent with its latest step (Claude only); absent when none, or for providers that do not record them.
    */
   jobs?: BackgroundJob[]
+  /**
+   * While the last turn is in progress (openElsewhere included): its latest step, as the thread view shows it (its
+   * newest tool call, else its newest line of text); absent once it ended, or while it shows no step yet. Codex gives
+   * it only for a turn open elsewhere: one in progress on Orbit's own app-server is a run Orbit drives, whose events
+   * give its step.
+   */
+  step?: SessionStep
   /**
    * The last turn reads interrupted here but is still open in another process (a Codex thread the Codex app runs).
    * Recovery keeps the status as read; watching outside sessions treats such a turn as in progress.

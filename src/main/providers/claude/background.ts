@@ -1,5 +1,5 @@
 import type { FileHandle } from 'node:fs/promises'
-import { oneLine } from '../../../shared/text'
+import { textLine } from '../../../shared/text'
 import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
 import { blocks, NEWLINE, textOf, type Entry } from './history'
@@ -10,8 +10,6 @@ export const MAX_GAP_BYTES = 16 * 1024 * 1024
 export const SCAN_CHUNK_BYTES = 1024 * 1024
 /** How many transcripts' scan state is kept; the oldest scanned is dropped first. */
 const SCAN_CACHE_MAX = 500
-/** A job's name is one line of at most this many characters. */
-export const JOB_NAME_MAX = 120
 
 /** The tools Claude stops a background job with; their input names the job. */
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell'])
@@ -28,9 +26,6 @@ export type JobStart = Omit<BackgroundJob, 'activity'> & { launchId?: string }
 export type JobScan = Map<string, JobStart>
 
 export const newJobScan = (): JobScan => new Map()
-
-/** Text as a job's name: one line of at most JOB_NAME_MAX characters; null when it is not text or is empty. */
-export const jobLine = (text: unknown): string | null => (typeof text === 'string' && oneLine(text, JOB_NAME_MAX)) || null
 
 /** A transcript line as the background scan reads it: an entry (a queued operation's content among its fields), plus a tool's result. */
 export type ScanEntry = Entry & { toolUseResult?: unknown }
@@ -96,7 +91,7 @@ function startedJob(result: unknown): { id: string; kind: JobStart['kind']; name
   const id = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
   const shell = id(r.backgroundTaskId)
   if (shell) return { id: shell, kind: 'shell', name: null }
-  if (r.isAsync === true && r.status === 'async_launched' && id(r.agentId)) return { id: id(r.agentId)!, kind: 'agent', name: jobLine(r.description) }
+  if (r.isAsync === true && r.status === 'async_launched' && id(r.agentId)) return { id: id(r.agentId)!, kind: 'agent', name: textLine(r.description) }
   const resumed = id(r.resumedAgentId) ?? id(r.revivedAgentId)
   return resumed ? { id: resumed, kind: 'agent', name: null } : null
 }

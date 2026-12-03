@@ -116,6 +116,14 @@
   margin-left: auto;
 }
 
+/* A working row's step in place of its age shrinks before its title does, cut short at half the row. */
+.ageStep {
+  display: inline-flex;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 50%;
+}
+
 /* A row's icon actions (a group member's): quiet until the row is hovered or focused, like a card's. */
 .actions {
   display: flex;

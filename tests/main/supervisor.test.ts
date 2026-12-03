@@ -405,6 +405,21 @@ describe('RunSupervisor', () => {
     expect(claude.sessionsCreated).toBe(1)
   })
 
+  it('continueRun tags a message sent into a running turn as a steer, and one that starts a turn not', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const userMessages = () => listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user')
+    expect(getRun(db, run.id)?.status).toBe('running')
+    await sup.continueRun(run.id, msg('also do this'))
+    expect(userMessages().at(-1)).toEqual({ type: 'message', role: 'user', text: 'also do this', final: true, steer: true })
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Done.', final: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('idle')
+    await sup.continueRun(run.id, msg('next thing'))
+    expect(userMessages().at(-1)).toEqual({ type: 'message', role: 'user', text: 'next thing', final: true })
+    // The first message, which started the run, is no steer either.
+    expect(userMessages()[0]).not.toHaveProperty('steer')
+  })
+
   it('continueRun on a failed run resumes then sends', async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Do it'))
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
@@ -1011,9 +1026,10 @@ describe('images', () => {
     const run = await sup.startRun(goalId, 'codex', msg('Start'))
     await sup.continueRun(run.id, { text: '', images: [b] })
     await sup.continueRun(run.id, msg('Text only'))
+    // Both go into the running first turn, so both are steers.
     expect(userMessages(run.id).slice(1)).toEqual([
-      { type: 'message', role: 'user', text: '', final: true, images: [b] },
-      { type: 'message', role: 'user', text: 'Text only', final: true },
+      { type: 'message', role: 'user', text: '', final: true, images: [b], steer: true },
+      { type: 'message', role: 'user', text: 'Text only', final: true, steer: true },
     ])
     expect(codex.callsOf('send').map((c) => [c.text, c.images])).toEqual([['', [b]], ['Text only', undefined]])
   })

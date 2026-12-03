@@ -9,7 +9,8 @@ import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUI
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StoredTurn } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
-import { rolloutTurnOpen } from './rollout'
+import { rolloutOpenTurn } from './rollout'
+import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { errorMessage } from '../../../shared/errors'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
@@ -461,10 +462,13 @@ export class CodexAdapter implements ProviderAdapter {
       const res = (await this.request(rpc, 'thread/read', params, ms)) as ThreadReadResponse
       const turns = res.thread.turns.map(historyTurn)
       // A thread another process runs (the Codex app, a terminal) is not loaded here, so its unfinished turn reads as
-      // interrupted; its rollout says whether that turn really ended.
+      // interrupted; its rollout says whether that turn really ended, and its latest step as the thread view shows it.
+      // A turn in progress here is one Orbit runs, whose own events give its step.
       const { thread } = res
-      const openElsewhere =
-        turns.at(-1)?.status === 'interrupted' && thread.status.type === 'notLoaded' && thread.path !== null && (await rolloutTurnOpen(thread.path))
+      const elsewhere =
+        turns.at(-1)?.status === 'interrupted' && thread.status.type === 'notLoaded' && thread.path !== null ? await rolloutOpenTurn(thread.path) : null
+      const openElsewhere = elsewhere !== null
+      const step = elsewhere?.step
       // The app-server keeps times in whole seconds.
       return {
         turns,
@@ -473,6 +477,7 @@ export class CodexAdapter implements ProviderAdapter {
         startedAt: isoFromSeconds(res.thread.createdAt),
         ...(res.thread.model ? { model: res.thread.model } : {}),
         ...(openElsewhere ? { openElsewhere } : {}),
+        ...(step ? { step } : {}),
       }
     } catch (err) {
       if (err instanceof JsonRpcError && NO_THREAD_RE.test(err.message)) return null
@@ -1403,7 +1408,8 @@ function carries(turn: Turn, sent: string, stored: Set<string>): boolean {
 function toolSummary(item: ThreadItem): { name: string; summary: string; paths?: string[] } | null {
   switch (item.type) {
     case 'commandExecution':
-      return { name: 'command', summary: item.command }
+      // The app-server gives the command as the shell runs it (`/bin/zsh -lc '<script>'`): the script is what ran.
+      return { name: 'command', summary: unwrappedScript(item.command) }
     case 'fileChange':
       return { name: 'file change', summary: item.changes.map((c) => c.path).join(', '), paths: item.changes.map((c) => c.path) }
     case 'mcpToolCall':
@@ -1411,7 +1417,8 @@ function toolSummary(item: ThreadItem): { name: string; summary: string; paths?:
     case 'dynamicToolCall':
       return { name: item.tool, summary: '' }
     case 'webSearch':
-      return { name: 'web search', summary: item.query }
+      // A search that opens or searches in a page has no query: it is named by the page, as its rollout's call is.
+      return { name: 'web search', summary: item.query || webSearchTarget(item.action) || '' }
     default:
       return null
   }

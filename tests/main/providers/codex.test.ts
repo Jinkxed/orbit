@@ -120,8 +120,8 @@ describe('CodexAdapter', () => {
     const prompt = (opened.e as { prompt: Json }).prompt
     expect(prompt['method']).toBe('item/commandExecution/requestApproval')
     expect(String((prompt['params'] as Json)['command'])).toContain('ORBIT-APPROVAL-OK')
-    // A command item started before the approval: surfaced as a tool event.
-    expect(events.some((x) => x.e.type === 'tool.started' && x.e.summary.includes('ORBIT-APPROVAL-OK'))).toBe(true)
+    // A command item started before the approval: surfaced as a tool event, the script its shell wrapper runs.
+    expect(events.find((x) => x.e.type === 'tool.started')?.e).toMatchObject({ name: 'command', summary: 'echo ORBIT-APPROVAL-OK > approved.txt' })
   })
 
   it('answer responds once with decision', async () => {
