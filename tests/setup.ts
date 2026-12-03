@@ -6,6 +6,10 @@ import { registerLevels } from '../src/renderer/theme/levels'
 // The theme levels, registered as main.tsx does at startup.
 registerLevels()
 
+// A fake server a test starts is detached and would outlive a killed run; it watches this pid and ends itself once this
+// worker is gone (tests/fixtures/codex/fake-codex.mjs).
+process.env['ORBIT_TEST_OWNER_PID'] = String(process.pid)
+
 // globals are off, so Testing Library cannot register its own cleanup.
 // Node 25 defines a global localStorage stub (no methods without --localstorage-file) that hides jsdom's; Electron's
 // renderer has a real one. Tests get an in-memory Storage instead.

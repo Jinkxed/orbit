@@ -8,6 +8,10 @@
 //   socket in that folder, as the real server does. FAKE_CODEX_DRAIN_MS keeps it serving that long after SIGTERM, as a
 //   server draining its turns. FAKE_CODEX_LISTEN_DELAY_MS makes it publish its socket that long after it starts, as a
 //   server slow to come up.
+// A test starts the server detached, as Orbit starts the real one, so nothing stops it when the run that started it is
+// killed mid-test or tears down without its pid. It ends itself once the test process that owns it
+// (ORBIT_TEST_OWNER_PID, which tests/setup.ts sets in every worker) is gone, or the ORBIT_HOME it serves was removed. It
+// looks every FAKE_CODEX_WATCH_MS (a second by default).
 // A test scripts threads over its own connection, as the real server behaves (feasibility.md, "Detached runs"):
 //   `fake/thread` { thread, pending?, afterResume?, readError?, resumeError? } sets a thread (`status`, `turns`), loaded
 //     from then on; readError and resumeError make thread/read and thread/resume fail with that message. Each pending server request gets
@@ -18,7 +22,7 @@
 //   `fake/redeliver` { threadId, newIds? } sends the thread's pending requests again (with new ids when asked).
 //   `fake/responses` returns the responses clients sent to server requests; one to a pending request resolves it.
 //   `fake/clients` { threadId } returns how many connections are subscribed to the thread (thread/unsubscribe drops one).
-import { symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, symlinkSync, unlinkSync } from 'node:fs'
 
 const args = process.argv.slice(2)
 const env = process.env
@@ -170,6 +174,28 @@ wss.on('connection', (ws) => {
     else ws.send(JSON.stringify(result === undefined ? { id: m.id, error: { code: -32601, message: `fake: no ${m.method}` } } : { id: m.id, result }))
   })
 })
+const exit = () => {
+  removeSocket()
+  process.exit(0)
+}
+const owner = Number(env.ORBIT_TEST_OWNER_PID) || null
+const stopped = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return err.code === 'ESRCH'
+  }
+}
+const homeThere = () => Boolean(env.ORBIT_HOME) && existsSync(env.ORBIT_HOME)
+// A home that was never there (one made later, or none) is not one that was removed.
+let homeSeen = homeThere()
+// unref: the server, not this watch, keeps the process alive.
+setInterval(() => {
+  const there = homeThere()
+  if ((owner && stopped(owner)) || (homeSeen && !there)) exit()
+  homeSeen ||= there
+}, Number(env.FAKE_CODEX_WATCH_MS ?? 1000)).unref()
 setTimeout(() => {
   http.listen(target, () => {
     if (target !== path) symlinkSync(target, path)
@@ -177,10 +203,6 @@ setTimeout(() => {
   })
 }, Number(env.FAKE_CODEX_LISTEN_DELAY_MS ?? 0))
 process.on('SIGTERM', () => {
-  const exit = () => {
-    removeSocket()
-    process.exit(0)
-  }
   if (env.FAKE_CODEX_DRAIN_MS) setTimeout(exit, Number(env.FAKE_CODEX_DRAIN_MS))
   else exit()
 })

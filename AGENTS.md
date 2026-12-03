@@ -106,8 +106,8 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    ```
 
    This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
-   file), releases it as a patch unless the merge is docs-only (see Releases), removes the worktree, deletes the branch, prints
-   `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
+   file), releases it as a patch unless the merge is docs-only (see Releases), removes the worktree, deletes the branch, stops any
+   parentless process the worktree left running, prints `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
    process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
    last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
    no second test run on `main`. The main checkout may hold another session's uncommitted edits; leave them
@@ -121,8 +121,15 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
 ## Keeping the tree clean
 
 - **Session start:** run `node scripts/worktree.mjs clean`. It removes every worktree and branch already
-  merged into `main`, and keeps anything unmerged, freshly created, dirty, or in use. Mention what it kept.
+  merged into `main`, keeps anything unmerged, freshly created, dirty, or in use, and stops the parentless processes
+  that worktrees removed earlier left running. Mention what it kept and what it stopped.
 - **Subagent worktrees** follow the same lifecycle: merge the result into the parent branch, then remove the
   worktree and branch when that task ends.
+- **Processes you start** end with the turn that started them: a dev or preview server, a probe, a watcher, anything
+  put in the background. Stop each one and check with `ps` that it is gone before you report. Never start CPU-burning
+  loops to put a test under load: the machine is shared by every session, and the slow process starts that make tests
+  time out here come from the endpoint-security agent, not from CPU. `clean` and `ship` stop the parentless processes
+  a removed worktree left behind when their command line names a path inside it; they cannot find anything else (one
+  started from `/tmp`, a bare `node -e`, one whose worktree is still there).
 - **Abandoned work** (Chad redirected, or the approach was dropped) is not parked. Confirm with Chad once
   that nothing on it is wanted, then `git worktree remove` it and `git branch -D` the branch.

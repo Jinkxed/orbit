@@ -1,7 +1,7 @@
 // The worktree lifecycle from AGENTS.md as one command per step.
 //   node scripts/worktree.mjs new <slug>              worktree + claude/<slug> branch from local main, deps installed
-//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, release it unless docs-only, remove the worktree and branch, tidy Codex
-//   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main
+//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, release it unless docs-only, remove the worktree and branch, stop what it left running, tidy Codex
+//   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main, and stop what removed worktrees left running
 //   node scripts/worktree.mjs publish "<summary>"      publish main to origin (what ship does after its merge; a retry)
 //
 // origin (the public Jinkxed/orbit) is a squashed mirror of local main: local main keeps its full history and is never
@@ -41,7 +41,8 @@ export const docsOnly = (paths) => paths.length > 0 && paths.every((p) => p.ends
 const PUSH_TIMEOUT_MS = Number(process.env.WORKTREE_PUSH_TIMEOUT_MS) || 120_000
 
 const root = dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']))
-const worktreeDir = (slug) => join(root, '.claude', 'worktrees', slug)
+const worktreesRoot = join(root, '.claude', 'worktrees')
+const worktreeDir = (slug) => join(worktreesRoot, slug)
 const hasOrigin = () => git(['remote']).split('\n').includes('origin')
 /** origin's URL, read once per run. */
 let originUrl
@@ -147,18 +148,34 @@ function processesIn(worktree) {
     .map(({ pid }) => pid)
 }
 
-/** Every process's working directory, minus this command and its ancestors. One ps and one lsof per run. */
+/** Room for the whole process list: full command lines of a thousand processes pass execFileSync's default megabyte. */
+const LISTING_BYTES = 64 * 1024 * 1024
+
+/** Every process now: pid, parent and full command line. */
+const readProcesses = () =>
+  run('ps', ['-A', '-ww', '-o', 'pid=,ppid=,command='], undefined, { maxBuffer: LISTING_BYTES })
+    .split('\n')
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+    .filter(Boolean)
+    .map(([, pid, ppid, command]) => ({ pid: Number(pid), ppid: Number(ppid), command }))
+
+/** This command and its ancestors among `all`. */
+function ancestry(all) {
+  const parents = new Map(all.map(({ pid, ppid }) => [pid, ppid]))
+  const ours = new Set()
+  for (let pid = process.pid; pid > 1; pid = parents.get(pid) ?? 0) ours.add(pid)
+  return ours
+}
+
+/** Every process's working directory, minus this command and its ancestors. One lsof per reading. */
 let cwdCache
 function foreignCwds() {
   if (cwdCache) return cwdCache
-  const parents = new Map(
-    run('ps', ['-A', '-o', 'pid=,ppid=']).split('\n').map((line) => line.trim().split(/\s+/).map(Number)),
-  )
-  const ours = new Set()
-  for (let pid = process.pid; pid > 1; pid = parents.get(pid) ?? 0) ours.add(pid)
+  const ours = ancestry(readProcesses())
   let listing
   try {
-    listing = run('lsof', ['-d', 'cwd', '-Fpn'], '/') // from /, or lsof would find itself inside the worktree
+    // From /, or lsof would find itself inside the worktree.
+    listing = run('lsof', ['-d', 'cwd', '-Fpn'], '/', { maxBuffer: LISTING_BYTES })
   } catch (error) {
     if (error.status !== 1) throw error // anything but lsof's partial-read exit must not pass as "nothing running"
     listing = error.stdout
@@ -170,6 +187,92 @@ function foreignCwds() {
     else if (line.startsWith('n') && !ours.has(pid)) cwdCache.push({ pid, cwd: line.slice(1) })
   }
   return cwdCache
+}
+
+/** Sleeps without yielding: this script is synchronous from end to end. */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code === 'EPERM'
+  }
+}
+
+/**
+ * Stops the parentless processes a removed worktree left running, each with everything it started. A test run or dev
+ * server killed mid-run leaves what it started detached (a fake server, a watcher, a dev build of the app); launchd
+ * adopts those, and with their worktree gone nothing else would ever stop them.
+ *
+ * A stray is named by its command line: it holds a path inside a worktree that is gone, and none inside one that is
+ * still there (that worktree's session may want the process). A working directory alone names nothing: a daemon that
+ * merely started there (tmux, pm2) serves other work too. An app that lives outside this repository is spared, since
+ * it was only opened on the folder (an editor). Reads the processes itself, since ship gets here minutes after its
+ * in-use check, and reads them again before each signal, so a pid that ended and was given to another process is
+ * never signalled.
+ */
+function stopStrays() {
+  const base = worktreesRoot + sep
+  /** The worktrees `command` names, by slug. A slug ends where its characters do, so a quote or colon after a path is not part of it. */
+  const slugsIn = (command) =>
+    command
+      .split(base)
+      .slice(1)
+      .map((rest) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/.exec(rest)?.[0])
+      .filter(Boolean)
+  /** Whether `command` runs from an app bundle outside this repository: the bundle's path is what precedes `.app/Contents/`, with no second path before it. */
+  const appElsewhere = (command) => {
+    const at = command.indexOf('.app/Contents/')
+    if (at === -1) return false
+    const bundle = command.slice(0, at)
+    return !bundle.includes(' /') && !bundle.startsWith(root + sep)
+  }
+  const all = readProcesses()
+  const ours = ancestry(all)
+  const roots = all
+    .filter(({ pid, ppid, command }) => ppid === 1 && !ours.has(pid) && !appElsewhere(command))
+    .map(({ pid, command }) => ({ pid, slugs: slugsIn(command) }))
+    .filter(({ slugs }) => slugs.length > 0 && slugs.every((slug) => !existsSync(worktreeDir(slug))))
+  if (!roots.length) return
+  const children = new Map()
+  for (const { pid, ppid } of all) children.set(ppid, [...(children.get(ppid) ?? []), pid])
+  const commands = new Map(all.map(({ pid, command }) => [pid, command]))
+  /** Each stray after everything it started, so no child is left for launchd to adopt in its turn. */
+  const targets = []
+  const visit = (pid) => {
+    for (const child of children.get(pid) ?? []) visit(child)
+    targets.push({ pid, command: commands.get(pid) })
+  }
+  for (const { pid } of roots) visit(pid)
+  /** The targets still running as the processes they were when found. */
+  const left = () => {
+    const now = new Map(readProcesses().map(({ pid, command }) => [pid, command]))
+    return targets.filter(({ pid, command }) => now.get(pid) === command)
+  }
+  const refused = new Set()
+  const signal = (name, to) => {
+    for (const { pid } of to) {
+      try {
+        process.kill(pid, name)
+      } catch (err) {
+        if (err.code !== 'ESRCH') refused.add(pid) // ESRCH: it ended meanwhile
+      }
+    }
+  }
+  signal('SIGTERM', targets)
+  for (let waited = 0; waited < 2000 && targets.some(({ pid }) => pidAlive(pid)); waited += 100) pause(100)
+  signal('SIGKILL', left())
+  pause(200)
+  const remaining = left()
+  const stopped = targets.length - remaining.length
+  const slugs = [...new Set(roots.flatMap(({ slugs }) => slugs))].sort().join(', ')
+  if (stopped) console.log(`stopped ${stopped} ${stopped === 1 ? 'process' : 'processes'} left by removed worktrees (${slugs})`)
+  if (remaining.length) {
+    const why = refused.size ? ' (the system refused the signal)' : ''
+    console.log(`could not stop pid ${remaining.map(({ pid }) => pid).join(', ')}, left by removed worktrees (${slugs})${why}`)
+  }
 }
 
 /** Why `path` can't be removed yet, or null when it can. */
@@ -240,6 +343,8 @@ if (command === 'new' && slug) {
   } catch {
     fail(`merged, but removing ${target.path} failed (above); stop what holds it, then run \`node scripts/worktree.mjs clean\``)
   }
+  // What the worktree's last test run or dev server left detached (its folder was /, so the check above never saw it).
+  bestEffort(stopStrays, 'could not look for processes left by removed worktrees')
   console.log(git(['worktree', 'list']))
   // Checking a change against real Codex leaves threads in Chad's Codex app; archiving them is part of finishing it.
   // Skipped in a repo without the script (worktree.test.ts ships in throwaway repos).
@@ -274,6 +379,7 @@ if (command === 'new' && slug) {
         console.log(`removed ${b}`)
       })
   }
+  bestEffort(stopStrays, 'could not look for processes left by removed worktrees')
   console.log(git(['worktree', 'list']))
 } else if (command === 'publish' && slug) {
   // The second argument is the summary here: publish takes no slug.
