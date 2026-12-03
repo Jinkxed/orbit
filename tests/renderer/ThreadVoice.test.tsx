@@ -288,7 +288,7 @@ describe('voice across thread views', () => {
     await show(OUTSIDE, outsideThread)
     await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Board' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Home' })))
     expect(env.micStop).toHaveBeenCalledTimes(1)
   })
 

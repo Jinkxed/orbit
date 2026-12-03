@@ -12,9 +12,13 @@ import type { SendAction } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
 import { BOARD, goalView, sessionView, viewFromKey, viewKey } from '../views'
-import type { Layout, View, ViewIntent, VoiceStart } from '../views'
+import type { Layout, NavLabels, View, ViewIntent, VoiceStart } from '../views'
+import { useSettingsChoice } from './useSettingsChoice'
 
 export const LAYOUT_KEY = 'ui.layout'
+export const NAV_LABELS_KEY = 'ui.navLabels'
+/** The stored tab labels; anything but 'icons' is text. */
+const readNavLabels = async (settings: OrbitBridge['settings']): Promise<NavLabels> => ((await settings.get(NAV_LABELS_KEY)) === 'icons' ? 'icons' : 'text')
 export const SELECTED_KEY = 'ui.selected'
 /** Status summaries carry "last seen working" times, so the view refreshes even when nothing broadcasts. */
 const REFRESH_EVERY_MS = 60_000
@@ -78,6 +82,7 @@ export function useOrbit(bridge: OrbitBridge) {
   const [ready, setReady] = useState(false)
   const [goals, setGoals] = useState<Goal[]>([])
   const [layout, setLayoutState] = useState<Layout>('top')
+  const navLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readNavLabels)
   /** The stored view key ('board', 'for-you' or a goal id); see views.ts. */
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
@@ -336,6 +341,9 @@ export function useOrbit(bridge: OrbitBridge) {
     todos: followUps.todos,
     suggestions: followUps.suggestions,
     layout,
+    /** The tabs' labels; a pick shows at once, and a failed save puts the stored choice back with `navLabelsError`. */
+    navLabels: navLabels.value,
+    navLabelsError: navLabels.error,
     selected,
     /** What the content area shows: the board, For You, or the selected goal (only while its tab is open). */
     view,
@@ -353,6 +361,7 @@ export function useOrbit(bridge: OrbitBridge) {
     },
     clearFocus,
     setLayout,
+    setNavLabels: (next: NavLabels) => navLabels.write(next, [[NAV_LABELS_KEY, next]]),
     close: (id: string) =>
       act(async () => {
         await bridge.goals.setTabOpen(id, false)

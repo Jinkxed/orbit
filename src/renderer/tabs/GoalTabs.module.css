@@ -1,10 +1,12 @@
-/* Top strip: one row under the window's traffic lights, which take the first 80px. The strip drags the window. */
+/* Top strip: one row under the window's traffic lights, which take the first 80px; the first tab starts clear of them
+   (--strip-start). The strip drags the window. */
 .strip {
+  --strip-start: calc(var(--padding-6xl) + var(--padding-2xl));
   display: flex;
   align-items: center;
   gap: var(--padding-lg);
   min-height: var(--size-height-standard-md);
-  padding: 0 var(--padding-2xl) 0 calc(var(--padding-6xl) + var(--padding-sm));
+  padding: 0 var(--padding-2xl) 0 var(--strip-start);
   border-bottom: var(--border-width-thin) solid var(--border-primary);
   -webkit-app-region: drag;
 }
@@ -38,9 +40,10 @@
   cursor: pointer;
 }
 
-/* Board and For You are short and never shrink. */
+/* Home and Tasks are short and never shrink; icon-only tabs are as wide as their icon. */
 .tab[data-value='board'],
-.tab[data-value='for-you'] {
+.tab[data-value='for-you'],
+.strip[data-labels='icons'] .tab {
   flex: none;
   min-width: 0;
 }
@@ -88,8 +91,8 @@
 
 .strip[data-titled] .tabs {
   justify-self: start;
-  max-width: calc(100% - var(--padding-6xl) - var(--padding-sm));
-  margin-left: calc(var(--padding-6xl) + var(--padding-sm));
+  max-width: calc(100% - var(--strip-start));
+  margin-left: var(--strip-start);
 }
 
 .strip[data-titled] .end {
@@ -119,7 +122,8 @@
   gap: var(--padding-lg);
 }
 
-/* Left rail: a column the width of the design system's navigation, ruled off from the content. */
+/* Left rail: a column the width of the design system's navigation, ruled off from the content. Icon only, it is a
+   fixed narrow column: room for a tab's icon and its status dot or count. */
 .rail {
   display: flex;
   flex-direction: column;
@@ -131,6 +135,10 @@
   padding: var(--padding-4xl) var(--padding-md) var(--padding-lg);
   border-right: var(--border-width-thin) solid var(--border-primary);
   -webkit-app-region: drag;
+}
+
+.rail[data-labels='icons'] {
+  width: calc(var(--padding-6xl) + var(--padding-sm));
 }
 
 .railHead,

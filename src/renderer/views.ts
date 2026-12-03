@@ -4,6 +4,9 @@ import type { SessionRef } from '../shared/thread'
 /** Where the goal tabs sit: a strip across the top or a rail down the left. */
 export type Layout = 'top' | 'left'
 
+/** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
+export type NavLabels = 'text' | 'icons'
+
 /** What the content area shows: the board, For You, one goal, or one board session's thread. */
 export type View = { kind: 'board' } | { kind: 'for-you' } | { kind: 'goal'; id: string } | { kind: 'session'; ref: SessionRef }
 

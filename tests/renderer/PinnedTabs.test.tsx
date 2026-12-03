@@ -94,11 +94,11 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/** The navigation in the window's top strip holds only Board, For You and the goal tabs, whatever is pinned. */
+/** The navigation in the window's top strip holds only Home, Tasks and the goal tabs, whatever is pinned. */
 const expectGoalStripUntouched = () => {
   expect(namesIn(goalStrip())).toEqual([
-    'Board',
-    'For You',
+    'Home',
+    'Tasks',
     expect.stringMatching(/^RFP response/),
     expect.stringMatching(/^Pricing model/),
     expect.stringMatching(/^Board deck/),
@@ -167,7 +167,7 @@ describe('The pinned row in the app', () => {
     fireEvent.click(goalTab(/RFP response/))
     await shownView(bridge, 'g1')
     expectRowAboveMain(pinRow())
-    fireEvent.click(goalTab('For You'))
+    fireEvent.click(goalTab('Tasks'))
     await shownView(bridge, 'for-you')
     expectRowAboveMain(pinRow())
     fireEvent.click(pinTab('Vendor review'))
@@ -194,7 +194,7 @@ describe('The pinned row in the app', () => {
     expect(queryFamilyRow()).not.toBeInTheDocument()
     onlySearch()
     // A thread of a card with side sessions: the row holds its sessions alone.
-    fireEvent.click(goalTab('Board'))
+    fireEvent.click(goalTab('Home'))
     // Its card opens the side session waiting on Chad.
     fireEvent.click(await screen.findByRole('button', { name: 'Open Changelog wording' }))
     await shownView(bridge, 'session:outside:s2c')
@@ -214,7 +214,7 @@ describe('The pinned row in the app', () => {
     expect(queryFamilyRow()).not.toBeInTheDocument()
     expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
     // A thread is the board's child: Board stays lit in the top navigation.
-    expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Board'])
+    expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Home'])
   })
 
   describe('in a thread of a card with side sessions', () => {
@@ -242,7 +242,7 @@ describe('The pinned row in the app', () => {
       expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
 
       // Back on the board, the pinned session takes its place in the row again.
-      fireEvent.click(goalTab('Board'))
+      fireEvent.click(goalTab('Home'))
       await shownView(bridge, 'board')
       await waitFor(() => expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Release notes', 'Pricing model']))
       expect(queryFamilyRow()).not.toBeInTheDocument()
@@ -309,7 +309,7 @@ describe('The pinned row in the app', () => {
       expect(card).toHaveAttribute('data-flash')
       expect(scrolled).toContain(card)
       // The board is the Board tab's view, so Board is the one selected tab; the group's tab stands for its sessions.
-      expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Board'])
+      expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Home'])
       expect(selectedIn(pinRow())).toEqual([])
       // Another session card stays unlit.
       expect(screen.getByRole('listitem', { name: 'Vendor review' })).not.toHaveAttribute('data-flash')
@@ -343,7 +343,7 @@ describe('The pinned row in the app', () => {
       fireEvent.click(goalTab(/RFP response/))
       await shownView(bridge, 'g1')
       scrolled = []
-      fireEvent.click(goalTab('Board'))
+      fireEvent.click(goalTab('Home'))
       const card = await screen.findByRole('listitem', { name: 'Quiet work' })
       expect(card).not.toHaveAttribute('data-flash')
       expect(scrolled).not.toContain(card)

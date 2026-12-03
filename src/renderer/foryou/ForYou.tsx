@@ -131,7 +131,7 @@ export function ForYou({
     // typeToAdd.
     <div ref={pageRef} className={styles.page} tabIndex={-1} onKeyDown={typeToAdd}>
       <Text variant="heading-h3" as="h1">
-        For You
+        Tasks
       </Text>
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
       <QuickAdd goals={goals} focusQuickAdd={focusQuickAdd} onFocused={onFocused} onCreate={onCreate} inputRef={quickRef} />

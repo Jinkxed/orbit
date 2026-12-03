@@ -247,7 +247,7 @@ describe('ThreadView', () => {
       expect(el.style.getPropertyValue('--text-color')).toBe('')
     }
     expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
     expect(onBack).toHaveBeenCalled()
   })
 

@@ -1,5 +1,5 @@
 import { Button, Text, ToggleGroup, VerticalTabs } from '@orbit/design-system'
-import { ArrowLeft, PanelLeft, PanelTop } from 'lucide-react'
+import { ArrowLeft, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
@@ -8,16 +8,21 @@ import { AppearanceSettings } from './AppearanceSettings'
 import { DefaultAgentPicker } from './DefaultAgentPicker'
 import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
-import { HousekeepingPicker } from './HousekeepingPicker'
+import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
 import { OpenStartedPicker } from './OpenStartedPicker'
 import { SupportedFeatures } from './SupportedFeatures'
 import { VoiceSettings } from './VoiceSettings'
-import type { Layout } from './views'
+import type { Layout, NavLabels } from './views'
 import styles from './Settings.module.css'
 
 const LAYOUTS = [
   { value: 'top', label: 'Top', icon: <PanelTop /> },
   { value: 'left', label: 'Left', icon: <PanelLeft /> },
+] as const
+
+const NAV_LABELS = [
+  { value: 'text', label: 'Text', icon: <Type /> },
+  { value: 'icons', label: 'Icons', icon: <Shapes /> },
 ] as const
 
 const SECTIONS = [
@@ -34,7 +39,7 @@ type Section = (typeof SECTIONS)[number]['value']
 
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
- * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout,
+ * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
  * whether new sessions open, and the housekeeping backend; Approvals the Claude and Codex approval hooks; then For You,
  * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
  * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
@@ -43,6 +48,9 @@ type Section = (typeof SECTIONS)[number]['value']
 export function SettingsPage({
   layout,
   onLayout,
+  navLabels,
+  navLabelsError,
+  onNavLabels,
   settings,
   approvalHook,
   voice,
@@ -51,6 +59,10 @@ export function SettingsPage({
 }: {
   layout: Layout
   onLayout(layout: Layout): void
+  navLabels: NavLabels
+  /** Why the last Tab labels pick was not saved, until the next pick. */
+  navLabelsError?: string | null
+  onNavLabels(labels: NavLabels): void
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   voice: OrbitBridge['voice']
@@ -90,6 +102,18 @@ export function SettingsPage({
                 onValueChange={(v) => onLayout(v as Layout)}
               />
             </div>
+            <div className={styles.row}>
+              <Text variant="body-sm" tone="secondary">
+                Tab labels
+              </Text>
+              <ToggleGroup
+                aria-label="Tab labels"
+                items={NAV_LABELS}
+                value={navLabels}
+                onValueChange={(v) => onNavLabels(v as NavLabels)}
+              />
+            </div>
+            {navLabelsError && <SettingsError error={navLabelsError} />}
             <OpenStartedPicker settings={settings} />
             <HousekeepingPicker settings={settings} />
           </div>

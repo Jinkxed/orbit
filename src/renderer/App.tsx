@@ -209,11 +209,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           <div className={styles.strip} {...inertWhen(asking)}>
             <GoalTabs
               goals={orbit.goals}
-              // A session's thread is the board's child: the Board tab stays lit while it shows. No tab is lit under
+              // A session's thread is the board's child: the Home tab stays lit while it shows. No tab is lit under
               // Settings.
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               forYouCount={forYouCount}
               layout={layout}
+              labels={orbit.navLabels}
               onSelect={(next, intent) => {
                 setSettingsOpen(false)
                 void orbit.select(next, intent)
@@ -422,6 +423,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   <SettingsPage
                     layout={layout}
                     onLayout={orbit.setLayout}
+                    navLabels={orbit.navLabels}
+                    navLabelsError={orbit.navLabelsError}
+                    onNavLabels={orbit.setNavLabels}
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     voice={bridge.voice}

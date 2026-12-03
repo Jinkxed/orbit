@@ -18,7 +18,7 @@ export function NewMenu({
 }) {
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   const items: MenuItem[] = [
-    { label: 'New Todo', tooltip: 'A follow-up to come back to, added to your For You list', onSelect: onNewTodo },
+    { label: 'New Todo', tooltip: 'A follow-up to come back to, added to your Tasks list', onSelect: onNewTodo },
     { label: 'New Goal', tooltip: 'A tab for one outcome, with its own folder and the sessions working toward it', onSelect: onNewGoal },
   ]
   return (

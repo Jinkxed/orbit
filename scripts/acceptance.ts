@@ -453,7 +453,7 @@ async function step2(): Promise<void> {
   await startFromComposer(page, 'Opus 5.5', prompt, 'Claude')
   ev.push(`Started Claude (Opus 5.5) run from the composer: "${prompt}"`)
   // Watch from the board so the output stays unseen until the goal is opened.
-  await openTab(page, 'Board')
+  await openTab(page, 'Home')
   const working = await waitFor(
     'board Working column',
     async () => {
@@ -1218,7 +1218,7 @@ async function step11(): Promise<void> {
   // Edit the file by hand, then refresh the goal view by leaving and reopening the tab.
   appendFileSync(file, '4. Added by hand after the review.\n')
   ev.push(`Appended a line to ${file}; new sha256 ${sha256(file)}`)
-  await openTab(page, 'Board')
+  await openTab(page, 'Home')
   await openTab(page, CMP)
   const block = page.getByRole('article', { name: 'Review of answer.md' })
   const original = block.getByRole('group', { name: 'Original' })
@@ -1830,7 +1830,7 @@ async function step15(): Promise<void> {
   const sug = (r?: { suggestion: { goalId: string; source: string } | null }) =>
     r?.suggestion ? `${r.suggestion.source}:${titles.get(r.suggestion.goalId)}` : 'none'
   ev.push(`Listed ${rows.length} (stored ${stored}, all made by acceptance): ${JSON.stringify(rows.map((r) => ({ provider: r.provider, line: r.title ?? r.firstMessage, folder: r.folder, suggestion: sug(r) })))}`)
-  await openTab(page, 'Board')
+  await openTab(page, 'Home')
   const aText = claudeRow ? await outsideItem(page, claudeRow.title ?? claudeRow.firstMessage).innerText() : ''
   const bText = codexRow ? await outsideItem(page, codexRow.title ?? codexRow.firstMessage).innerText() : ''
   const sameA = aText.includes(`Same folder as ${OUT_A}`)
@@ -1874,7 +1874,7 @@ async function step16(): Promise<void> {
   if (!st.claude || !st.filed || !st.scratch) throw new Error('Step 16 needs step 15 first (same ORBIT_ACCEPT_HOME)')
   const l = await launch(outsideEnv())
   const { page } = l
-  await openTab(page, 'Board')
+  await openTab(page, 'Home')
   await waitFor('outside rows', async () => ((await outsideRows(page)).length >= 2 ? true : null), 60_000)
   assertOnlyOurSessions(st)
   const gB = await goal(page, OUT_B)

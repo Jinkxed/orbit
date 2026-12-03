@@ -190,7 +190,7 @@ describe('ForYou', () => {
   it('typing on the tab goes to quick add', () => {
     // Keys reach the page once it has focus (a click on its blank space focuses it).
     render(<ForYou {...props({ todos: [openOne] })} />)
-    const page = screen.getByRole('heading', { name: 'For You' }).parentElement!
+    const page = screen.getByRole('heading', { name: 'Tasks' }).parentElement!
     page.focus()
     fireEvent.keyDown(page, { key: 'f' })
     expect(screen.getByRole('textbox', { name: 'New todo' })).toHaveFocus()
@@ -198,7 +198,7 @@ describe('ForYou', () => {
 
   it('on arrival the page takes focus, but not from a field being typed in or an open menu', () => {
     const view = render(<ForYou {...props()} />)
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'For You' }).parentElement)
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Tasks' }).parentElement)
     view.unmount()
 
     const field = document.createElement('input')
@@ -230,7 +230,7 @@ describe('ForYou', () => {
     edit.focus()
     fireEvent.keyDown(edit, { key: 'f' })
     expect(edit).toHaveFocus()
-    const page = screen.getByRole('heading', { name: 'For You' }).parentElement!
+    const page = screen.getByRole('heading', { name: 'Tasks' }).parentElement!
     page.focus()
     fireEvent.keyDown(page, { key: 'k', metaKey: true })
     fireEvent.keyDown(page, { key: 'Enter' })

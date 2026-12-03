@@ -1,4 +1,5 @@
 import { Text, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
+import { House, ListTodo, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,7 +9,8 @@ import { GoalDialog } from '../goal/GoalDialog'
 import { GoalGlyph, STATUS_LABEL } from '../goal/look'
 import styles from './GoalTabs.module.css'
 import { BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
-import type { Layout, View, ViewIntent } from '../views'
+import type { Layout, NavLabels, View, ViewIntent } from '../views'
+import { CompactRail } from './compactRail'
 import { NewMenu } from './NewMenu'
 import { moveTo } from './moveTo'
 import { TabMenu } from './TabMenu'
@@ -18,6 +20,8 @@ export interface GoalTabsProps {
   /** What is showing: the board, For You or a goal; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
+  /** Names on the tabs, or only their icons; the name is still each tab's accessible name and tooltip. */
+  labels?: NavLabels
   /** Picks a view; "New Todo" picks For You with the intent to focus its quick add. */
   onSelect(view: View, intent?: ViewIntent): void
   /** Open todos due today or earlier; shown on the For You tab only when above zero. */
@@ -35,16 +39,24 @@ export interface GoalTabsProps {
   titleTickets?: LinearTicket[]
 }
 
+/** The two tabs before the goals: the board, and For You's todos. */
+const HOME = { name: 'Home', Icon: House }
+const TASKS = { name: 'Tasks', Icon: ListTodo }
+
 /** A short status for a tab; Ready says nothing worth a glance. */
 function shortStatus(status: GoalStatus): string | null {
   return status === 'ready' ? null : STATUS_LABEL[status]
 }
+
+/** An icon-only goal tab's tooltip: its title, and the status its dot shows in color. */
+const goalTip = (goal: Goal) => [goal.title, shortStatus(goal.status)].filter(Boolean).join(' · ')
 
 /** The goal tabs as a top strip or a left rail. Same order, selection and menu in both. */
 export function GoalTabs({
   goals,
   view,
   layout,
+  labels = 'text',
   onSelect,
   forYouCount = 0,
   onReorder,
@@ -114,11 +126,21 @@ export function GoalTabs({
   )
 
   const current = view ? viewKey(view) : ''
+  const iconOnly = labels === 'icons'
+  /** A tab's tooltip: its name, needed only when the name does not show. */
+  const tip = (name: string) => (iconOnly ? name : undefined)
   return (
     <>
       {layout === 'top' ? (
-        <div className={styles.strip} data-titled={title ? '' : undefined}>
-          <TopTabs goals={open} current={current} forYouCount={forYouCount} onSelect={(key) => onSelect(viewFromKey(key))} handlers={handlers} />
+        <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
+          <TopTabs
+            goals={open}
+            current={current}
+            forYouCount={forYouCount}
+            iconOnly={iconOnly}
+            onSelect={(key) => onSelect(viewFromKey(key))}
+            handlers={handlers}
+          />
           {title ? (
             <Text variant="body-emphasis-sm" as="p" className={styles.stripTitle} title={title} data-strip-title>
               <TicketMark tickets={titleTickets} className={styles.stripMark} />
@@ -133,7 +155,7 @@ export function GoalTabs({
           </div>
         </div>
       ) : (
-        <nav className={styles.rail} aria-label="Goal navigation">
+        <nav className={styles.rail} aria-label="Goal navigation" data-labels={labels}>
           <div className={styles.railHead}>
             {newMenu}
           </div>
@@ -143,22 +165,35 @@ export function GoalTabs({
             value={current}
             onValueChange={(v) => onSelect(viewFromKey(v))}
             items={[
-              { value: viewKey(BOARD), label: 'Board' },
-              { value: viewKey(FOR_YOU), label: <ForYouLabel count={forYouCount} /> },
+              { value: viewKey(BOARD), label: <FixedLabel tab={HOME} iconOnly={iconOnly} />, title: tip(HOME.name) },
+              { value: viewKey(FOR_YOU), label: <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} />, title: tip(TASKS.name) },
               ...open.map((g) => ({
                 value: g.id,
                 label: (
                   <span className={styles.railLabel} draggable>
-                    <GoalGlyph icon={g.icon} color={g.color} />
-                    <span className={styles.title}>{g.title}</span>
+                    {iconOnly ? (
+                      // Icon only, the status rides as the strip's dot, not as a line under the name.
+                      <GoalContent goal={g} iconOnly />
+                    ) : (
+                      <>
+                        <GoalGlyph icon={g.icon} color={g.color} />
+                        <span className={styles.title}>{g.title}</span>
+                      </>
+                    )}
                   </span>
                 ),
-                summary: shortStatus(g.status) ?? undefined,
+                title: tip(goalTip(g)),
+                summary: iconOnly ? undefined : (shortStatus(g.status) ?? undefined),
               })),
             ]}
             {...handlers}
           />
-          {controls && <div className={styles.railFoot}>{controls}</div>}
+          {controls && (
+            // The icon rail is narrow: its controls are told so, and draw themselves compact.
+            <CompactRail.Provider value={iconOnly}>
+              <div className={styles.railFoot}>{controls}</div>
+            </CompactRail.Provider>
+          )}
         </nav>
       )}
 
@@ -199,6 +234,7 @@ function TopTabs({
   goals,
   current,
   forYouCount,
+  iconOnly,
   onSelect,
   handlers,
 }: {
@@ -206,6 +242,8 @@ function TopTabs({
   /** The selected view's key. */
   current: string
   forYouCount: number
+  /** Only the tabs' icons show; each tab's name is its tooltip. */
+  iconOnly: boolean
   /** Receives the picked tab's view key. */
   onSelect(key: string): void
   handlers: Handlers
@@ -237,11 +275,12 @@ function TopTabs({
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(next)}"]`)?.focus())
   }
 
-  const tab = (value: string, content: ReactNode, draggable: boolean) => (
+  const tab = (value: string, name: string, content: ReactNode, draggable: boolean) => (
     <button
       key={value}
       type="button"
       role="tab"
+      title={iconOnly ? name : undefined}
       data-value={value}
       aria-selected={value === current}
       tabIndex={value === stop ? 0 : -1}
@@ -255,25 +294,30 @@ function TopTabs({
 
   return (
     <div ref={listRef} role="tablist" aria-label="Goals" aria-orientation="horizontal" className={styles.tabs} onKeyDown={onKeyDown} {...handlers}>
-      {tab(viewKey(BOARD), <Text variant="body-emphasis-sm" tone="inherit" as="span">Board</Text>, false)}
-      {tab(viewKey(FOR_YOU), <ForYouLabel count={forYouCount} />, false)}
-      {goals.map((g) => tab(g.id, <GoalContent goal={g} />, true))}
+      {tab(viewKey(BOARD), HOME.name, <FixedLabel tab={HOME} iconOnly={iconOnly} emphasis />, false)}
+      {tab(viewKey(FOR_YOU), TASKS.name, <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} emphasis />, false)}
+      {goals.map((g) => tab(g.id, goalTip(g), <GoalContent goal={g} iconOnly={iconOnly} />, true))}
     </div>
   )
 }
 
 /**
  * A goal tab's face in a strip: its glyph, title and a status dot when its status is worth a glance. The top strip sets
- * every title in emphasis; the pinned row only the selected tab's (`emphasis`).
+ * every title in emphasis; the pinned row only the selected tab's (`emphasis`). Icon only, the title is kept for the
+ * tab's accessible name but not shown.
  */
-export function GoalContent({ goal, emphasis = true }: { goal: Goal; emphasis?: boolean }) {
+export function GoalContent({ goal, emphasis = true, iconOnly = false }: { goal: Goal; emphasis?: boolean; iconOnly?: boolean }) {
   const status = shortStatus(goal.status)
   return (
     <>
       <GoalGlyph icon={goal.icon} color={goal.color} />
-      <Text variant={emphasis ? 'body-emphasis-sm' : 'body-sm'} tone="inherit" as="span" className={styles.title}>
-        {goal.title}
-      </Text>
+      {iconOnly ? (
+        <VisuallyHidden>{goal.title}</VisuallyHidden>
+      ) : (
+        <Text variant={emphasis ? 'body-emphasis-sm' : 'body-sm'} tone="inherit" as="span" className={styles.title}>
+          {goal.title}
+        </Text>
+      )}
       {status && (
         <span className={styles.dot} data-status={goal.status} title={status}>
           <VisuallyHidden>{status}</VisuallyHidden>
@@ -283,11 +327,36 @@ export function GoalContent({ goal, emphasis = true }: { goal: Goal; emphasis?: 
   )
 }
 
-/** "For You", with the count of due and overdue follow-ups after it when there are any. */
-function ForYouLabel({ count }: { count: number }) {
+/**
+ * Home's or Tasks' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
+ * after it when there are any. The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
+ * heavier only when chosen.
+ */
+function FixedLabel({
+  tab: { name, Icon },
+  iconOnly,
+  count = 0,
+  emphasis = false,
+}: {
+  tab: { name: string; Icon: LucideIcon }
+  iconOnly: boolean
+  count?: number
+  emphasis?: boolean
+}) {
   return (
     <>
-      <Text variant="body-emphasis-sm" tone="inherit" as="span">For You</Text>
+      {iconOnly ? (
+        <>
+          <Icon size={16} aria-hidden focusable={false} />
+          <VisuallyHidden>{name}</VisuallyHidden>
+        </>
+      ) : emphasis ? (
+        <Text variant="body-emphasis-sm" tone="inherit" as="span">
+          {name}
+        </Text>
+      ) : (
+        name
+      )}
       {count > 0 && (
         <Text variant="body-sm" tone="inherit" as="span" className={styles.count}>
           {count}

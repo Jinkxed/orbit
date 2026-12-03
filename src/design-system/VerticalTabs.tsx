@@ -9,6 +9,8 @@ export interface VerticalTabsItem {
   label: ReactNode
   /** A line under the label about what the tab holds; a string reads quiet and is cut to one line. */
   summary?: ReactNode
+  /** The tab's tooltip, for a label that does not say its name (an icon). */
+  title?: string
   /** The panel the tab shows, for `aria-controls`. */
   panelId?: string
   disabled?: boolean
@@ -55,6 +57,7 @@ export const VerticalTabs = forwardRef<HTMLDivElement, VerticalTabsProps>(functi
             type="button"
             role="tab"
             className={styles.tab}
+            title={item.title}
             data-value={item.value}
             aria-selected={chosen}
             aria-controls={item.panelId}

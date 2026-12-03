@@ -289,7 +289,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
         <div className={styles.measure}>
           <div className={styles.topRow}>
             <Button hierarchy="ghost" size="xs" startIcon={<ArrowLeft />} onClick={onBack}>
-              Board
+              Home
             </Button>
             {parent && (
               <HoverTooltip content="New child session" focusable={false} className={styles.tip}>

@@ -41,7 +41,7 @@ describe('Board sessions on the fixture bridge', () => {
     expect(await bridge.settings.get('ui.selected')).toBe('session:run:l1')
     // Stop shows while it works; back returns to the board.
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
     expect(await screen.findByRole('region', { name: 'Working' })).toBeInTheDocument()
   })
 
@@ -74,7 +74,7 @@ describe('Board sessions on the fixture bridge', () => {
       expect(await within(working).findByRole('listitem', { name: 'Write the changelog for 2.4' })).toBeInTheDocument()
       expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Write the changelog for 2.4')).toBe(true)
       expect(screen.queryByRole('heading', { name: 'Write the changelog for 2.4' })).not.toBeInTheDocument()
-      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
       expect(await bridge.settings.get('ui.selected')).not.toMatch(/^session:/)
       // The composer is ready for the next one.
       expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')

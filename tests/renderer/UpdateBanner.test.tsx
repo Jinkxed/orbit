@@ -35,6 +35,36 @@ describe('UpdateBanner', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it.each([
+    ['icons', true],
+    ['text', false],
+  ] as const)('in the left rail with %s tab labels, the restart button is an icon only: %s', async (labels, icon) => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), update: '0.2.0', settings: { 'ui.layout': 'left', 'ui.navLabels': labels } })
+    render(<App bridge={bridge} />)
+    const button = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
+    // Its name stays either way; icon only, the words are screen-reader text beside a restart icon.
+    expect(button.querySelector('svg') !== null).toBe(icon)
+  })
+
+  it('in the icon rail a failed restart says why in its tooltip and to screen readers, not as text in the narrow column', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), update: '0.2.0', settings: { 'ui.layout': 'left', 'ui.navLabels': 'icons' } })
+    vi.spyOn(bridge.updates, 'install').mockRejectedValueOnce(new Error('No update is downloaded yet'))
+    render(<App bridge={bridge} />)
+    const button = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
+    fireEvent.click(button)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('No update is downloaded yet')
+    expect(alert.className).toMatch(/hidden/)
+    fireEvent.mouseEnter(button.parentElement!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('No update is downloaded yet')
+  })
+
+  it('in the top strip the restart button keeps its words whatever the tab labels', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), update: '0.2.0', settings: { 'ui.layout': 'top', 'ui.navLabels': 'icons' } })
+    render(<App bridge={bridge} />)
+    expect((await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })).querySelector('svg')).toBeNull()
+  })
+
   it('shows an update downloaded before it mounted', async () => {
     render(<UpdateBanner bridge={createFixtureBridge({ update: '0.3.1' })} />)
     expect(await screen.findByRole('button', { name: 'Restart to update to 0.3.1' })).toBeInTheDocument()

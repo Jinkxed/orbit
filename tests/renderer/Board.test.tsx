@@ -723,7 +723,7 @@ describe('Board folds Previous work away', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open Vendor contract/ }))
     await screen.findByRole('heading', { name: 'Vendor contract' })
     const get = vi.spyOn(bridge.settings, 'get')
-    fireEvent.click(screen.getByText('Board'))
+    fireEvent.click(screen.getByText('Home'))
     // Folded on the first frame back, with no fresh read.
     expect(within(await screen.findByRole('region', { name: 'Previous work' })).getByRole('button', { name: 'Expand Previous work' })).toBeInTheDocument()
     expect(get).not.toHaveBeenCalledWith('ui.board.previousCollapsed')

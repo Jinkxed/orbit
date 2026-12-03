@@ -155,7 +155,7 @@ async function startSession(page: Page, provider: 'codex' | 'claude', model: str
     return !t.working && t.text.includes('assistant')
   })
   // Orbit reopens the view last shown; the session's card is on the board.
-  const back = page.getByRole('button', { name: 'Board', exact: true })
+  const back = page.getByRole('button', { name: 'Home', exact: true })
   if (await back.isVisible()) await back.click()
   await page.getByRole('button', { name: `Open ${text}` }).first().click()
   await voiceButton(page).waitFor()
@@ -297,7 +297,7 @@ await step('board', async (ev) => {
     await page.reload()
     await page.waitForSelector('[role="tablist"][aria-label="Goals"]')
     // Orbit reopens the view last shown (a thread an earlier step opened); the box is on the board.
-    const back = page.getByRole('button', { name: 'Board', exact: true })
+    const back = page.getByRole('button', { name: 'Home', exact: true })
     if (await back.isVisible()) await back.click()
     await page.getByRole('button', { name: /^Model:/ }).first().click()
     await page.getByRole('option', { name: /GPT-6\.2 Sol/ }).first().click()

@@ -65,8 +65,8 @@ describe('Settings page', () => {
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
     await openSettings()
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(strip().getByRole('tab', { name: /For You/ }))
-    await backOn(/For You/)
+    fireEvent.click(strip().getByRole('tab', { name: /Tasks/ }))
+    await backOn(/Tasks/)
     await showTab(/RFP response/)
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
   })
@@ -108,7 +108,7 @@ describe('Settings page', () => {
 
   it.each([
     ['the goal', /Pricing model/, 'g2'],
-    ['For You', /For You/, 'for-you'],
+    ['Tasks', /Tasks/, 'for-you'],
   ])('Back returns to %s when Settings was opened from there', async (_, tab, key) => {
     const bridge = await start()
     await showTab(tab)
@@ -126,7 +126,7 @@ describe('Settings page', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Close tab' }))
     })
-    await backOn(/^Board/)
+    await backOn(/^Home/)
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('board'))
     expect(strip().queryByRole('tab', { name: /Pricing model/ })).not.toBeInTheDocument()
   })
@@ -211,10 +211,10 @@ describe('Settings page', () => {
 
   it('Escape on the page goes back to the view it was opened from', async () => {
     await start()
-    await showTab(/For You/)
+    await showTab(/Tasks/)
     await openSettings()
     fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
-    await backOn(/For You/)
+    await backOn(/Tasks/)
   })
 
   it('Escape with a select open closes its list and stays on the page; the next Escape goes back', async () => {
@@ -227,7 +227,7 @@ describe('Settings page', () => {
     expect(onPage()).toBe(true)
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
     fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
-    await backOn(/^Board$/)
+    await backOn(/^Home$/)
   })
 
   it('Command K focuses search on the page; Escape in search leaves search and stays on the page', async () => {
@@ -286,7 +286,7 @@ describe('Settings page', () => {
     await openSettings()
     expect(screen.queryByRole('textbox', { name: 'Message' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await backOn(/^Board$/)
+    await backOn(/^Home$/)
     // The same element, not a fresh composer: the view under Settings stayed mounted.
     expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
     expect(box).toHaveValue('Summarize the RFP before I forget')

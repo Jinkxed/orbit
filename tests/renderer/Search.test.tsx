@@ -55,7 +55,7 @@ function setup(hits?: SearchHit[], edit?: (s: FixtureSeed) => void) {
 }
 
 const openSearch = async () => {
-  await screen.findByRole('tab', { name: 'Board' })
+  await screen.findByRole('tab', { name: 'Home' })
   fireEvent.keyDown(window, { key: 'k', metaKey: true })
   const input = screen.getByRole('combobox', { name: 'Search' })
   await waitFor(() => expect(input).toHaveFocus())
@@ -68,7 +68,7 @@ const shownResults = () => screen.queryByRole('listbox', { name: 'Results' })
 describe('Search', () => {
   it('the field sits at the end of the pinned row with no pins, and cmd+k focuses it', async () => {
     setup()
-    await screen.findByRole('tab', { name: 'Board' })
+    await screen.findByRole('tab', { name: 'Home' })
     const input = screen.getByRole('combobox', { name: 'Search' })
     expect(input).not.toHaveFocus()
     // No dialog and no separate search button: the field itself is search.
@@ -80,7 +80,7 @@ describe('Search', () => {
 
   it('the field shows in the left layout too', async () => {
     setup(undefined, (s) => (s.settings!['ui.layout'] = 'left'))
-    await screen.findByRole('tab', { name: 'Board' })
+    await screen.findByRole('tab', { name: 'Home' })
     expect(screen.getByRole('combobox', { name: 'Search' })).toBeInTheDocument()
   })
 
@@ -261,7 +261,7 @@ describe('Search', () => {
 
   it('cmd+k does nothing while another dialog is open', async () => {
     setup()
-    await screen.findByRole('tab', { name: 'Board' })
+    await screen.findByRole('tab', { name: 'Home' })
     fireEvent.click(screen.getByRole('button', { name: 'New' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'New Goal' }))
     await screen.findByRole('dialog', { name: 'New goal' })
