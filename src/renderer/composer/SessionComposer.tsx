@@ -1,6 +1,6 @@
 import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
 import { ArrowUp, AudioLines, Mic, Square } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { findModel, modelLabel } from '../../shared/models'
 import { withImages } from '../../shared/attachments'
@@ -22,6 +22,7 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
+import { SpeedPicker, type RunSpeed } from './SpeedPicker'
 import { choiceForModel, newSessionChoice, PROVIDER_LABEL } from './send'
 import styles from './SessionComposer.module.css'
 import { useAttachments } from './useAttachments'
@@ -81,7 +82,7 @@ export type ComposerMode =
        * The run's speed, which can change mid-session (an Orbit run on a model that offers fast mode): the model then
        * shows as a picker with only its Fast row. Absent: the model shows as words.
        */
-      speed?: { fast: boolean; onChange(fast: boolean): Promise<unknown> }
+      speed?: RunSpeed
     }
 
 export interface SessionComposerProps {
@@ -423,35 +424,6 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
       {mode.folder && (
         <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact} title={mode.folder}>
           {folderName(mode.folder)}
-        </Text>
-      )}
-    </>
-  )
-}
-
-/**
- * A running session's speed: the model picker with only its Fast row. Each pick flips the speed. It has its own action,
- * so a change and a send never refuse each other, and a change that fails says why beside it.
- */
-function SpeedPicker({
-  provider,
-  model,
-  speed,
-}: {
-  provider: Provider
-  model: string
-  speed: NonNullable<ReplyComposerMode['speed']>
-}) {
-  const { fast, onChange } = speed
-  const { run, error } = useAction()
-  const choice = useMemo(() => ({ provider, model, effort: null, fast }), [provider, model, fast])
-  const change = useCallback((next: AgentChoice) => void run(() => onChange(next.fast)), [run, onChange])
-  return (
-    <>
-      <ModelPicker speedOnly choice={choice} onChange={change} />
-      {error && (
-        <Text variant="body-sm" tone="system-destructive" as="span" role="alert">
-          {error}
         </Text>
       )}
     </>

@@ -96,6 +96,16 @@ describe('RunSupervisor', () => {
     expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
   })
 
+  it('a notice or a speed change tells the run\'s thread view (onThreadChanged), whatever goal the run is in', async () => {
+    const changed: string[] = []
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onThreadChanged: (run) => void changed.push(run.id) })
+    const run = await s.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    claude.emit(run.id, { type: 'speed.standard', message: 'standard for now', temporary: true })
+    s.setFast(run.id, true)
+    s.setFast(run.id, true) // no change: nothing to tell
+    expect(changed).toEqual([run.id, run.id])
+  })
+
   it('setFast stores the speed, tells the adapter, and later resumes name it either way; refused where it cannot apply', async () => {
     const calls: [string, boolean][] = []
     claude.setFast = (runId, fast) => void calls.push([runId, fast])

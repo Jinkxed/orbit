@@ -49,6 +49,8 @@ export type ThreadItem =
   | { kind: 'tools'; id: string; calls: ThreadToolCall[] }
   /** A shell command Chad ran himself (`!cmd`) and its output, as the record holds it. */
   | ({ kind: 'shell'; id: string; at: string | null } & RecordedShell)
+  /** A line from Orbit, not the agent: why the session runs at another speed than picked (a run's speed notices). */
+  | { kind: 'notice'; id: string; text: string; at: string }
 
 /**
  * An image as a data URL the thread can show, or null for any other type. The payload is used as recorded: it is the
@@ -71,6 +73,30 @@ export const withFiles = (files: string[]): { files?: string[] } => (files.lengt
 
 /** A Claude tool call as a thread shows it (and a background agent's latest step): its tool and its target on one line. */
 export const claudeToolCall = (name: string, input: unknown): ThreadToolCall => ({ name, summary: oneLine(firstTargetString(input, TOOL_SUMMARY_KEYS)) })
+
+/** The events a run's thread shows as Orbit's own lines, beside the agent's record (each carries a message). */
+export const NOTICE_EVENT_TYPES = ['speed.standard'] as const
+
+/**
+ * The thread with Orbit's notices placed by time: each goes before the first timed item later than it (items with no
+ * time are passed over), so it reads where it happened; a notice later than every timed item goes last. A truncated
+ * thread (only its latest part read) leaves out the notices from before its first timed item: they belong to the part
+ * not shown.
+ */
+export function withNotices(items: ThreadItem[], notices: Extract<ThreadItem, { kind: 'notice' }>[], truncated = false): ThreadItem[] {
+  if (notices.length === 0) return items
+  // Times compare as instants: a record's ISO time and Orbit's need not be written alike.
+  const when = (at: string | null | undefined): number => (at ? Date.parse(at) : NaN)
+  const first = items.find((it) => 'at' in it && it.at)
+  const from = truncated && first && 'at' in first ? when(first.at) : -Infinity
+  const out = [...items]
+  for (const notice of notices.filter((n) => when(n.at) >= from).toSorted((a, b) => when(a.at) - when(b.at))) {
+    // Before the first timed item that is later than the notice.
+    const later = out.findIndex((it) => 'at' in it && when(it.at) > when(notice.at))
+    out.splice(later < 0 ? out.length : later, 0, notice)
+  }
+  return out
+}
 
 /** Adds a tool call to the thread: into the `tools` item it follows directly, else as a new one with this id. */
 export function addToolCall(items: ThreadItem[], id: string, call: ThreadToolCall): void {

@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { speedChangeable } from '../../shared/models'
+import { runSpeed } from '../composer/SpeedPicker'
 import { outsideLine } from '../../shared/outside'
 import type { ShellRun } from '../../shared/shell'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
@@ -198,6 +198,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // Stable per run, so the composer's speed picker keeps its memoized props across thread updates.
   const runId = data?.run?.id ?? null
   const setRunFast = useCallback((fast: boolean) => (runId ? bridge.runs.setFast(runId, fast) : Promise.resolve()), [bridge, runId])
+  const speed = runSpeed(data?.run, setRunFast)
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const composerProps: SessionComposerProps | null = !data
@@ -235,10 +236,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               if (sessionKey(next) !== key) moveTo(next)
             },
             onShell: runShell,
-            // An Orbit run on a model with fast mode can change speed mid-session; it applies from the next message.
-            ...(data.run && speedChangeable(data.run)
-              ? { speed: { fast: data.run.fast, onChange: setRunFast } }
-              : {}),
+            // An Orbit run on a model with fast mode can change speed mid-session; it applies from the next turn.
+            ...(speed ? { speed } : {}),
             warmShell: () => void bridge.sessions.warmShell().catch(() => {}),
             session: sessionRef,
             answer,
@@ -593,6 +592,16 @@ const Item = memo(function Item({
   onRunCommand?: ((command: string) => void) | undefined
 }) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} />
+  // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
+  if (item.kind === 'notice') {
+    return (
+      <li>
+        <Text variant="body-sm" tone="tertiary" role="note">
+          {item.text}
+        </Text>
+      </li>
+    )
+  }
   if (item.kind === 'shell') {
     return (
       <li>

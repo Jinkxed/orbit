@@ -93,6 +93,25 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Model: Opus 5.5 · Fast' })).toBeDisabled()
   })
 
+  it('continuing a run whose speed can change offers only its Fast row, and a pick changes the run', async () => {
+    const onChange = vi.fn().mockResolvedValue(undefined)
+    render(
+      <Composer
+        lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude' })}
+        busy={false}
+        onSend={vi.fn()}
+        onPreviewHandoff={vi.fn()}
+        speed={{ fast: false, onChange }}
+      />,
+    )
+    const picker = screen.getByRole('button', { name: 'Model: Opus 5.5' })
+    expect(picker).toBeEnabled()
+    fireEvent.click(picker)
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['FastFrom the next turnOff'])
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(true))
+  })
+
   it('New run starts a run with the picked model when nothing is running', async () => {
     const runs = fakeRuns()
     const last = run({ id: 'r9', goalId: 'g1', provider: 'codex' })
@@ -280,6 +299,7 @@ describe('Composer', () => {
         onSnapshotText={vi.fn()}
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
+        onSetFast={vi.fn()}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -290,7 +310,9 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeInTheDocument()
     rerender(view([r1, r2]))
     expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ })).toBeDisabled()
+    // Continuing r2: its model is fixed (the menu offers no model), only its speed can change.
+    fireEvent.click(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ }))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['FastFrom the next turnOff'])
   })
 
   it('Escape or Tab closes the model picker; Escape hands focus back to the button', () => {
@@ -330,6 +352,7 @@ describe('Composer', () => {
         onSnapshotText={vi.fn().mockResolvedValue({ text: null, truncated: false })}
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
+        onSetFast={vi.fn()}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -472,6 +495,7 @@ describe('GoalView with an outside session', () => {
         onSnapshotText={vi.fn()}
         onRevealSnapshot={vi.fn()}
         onStop={onStop}
+        onSetFast={vi.fn()}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}

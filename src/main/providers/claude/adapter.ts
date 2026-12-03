@@ -38,7 +38,7 @@ import { buildClaudeArgs, keptChildOf } from './args'
 import { pendingClaudeJobs, readClaudeHistory } from './history'
 import { claudeChildEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
-import { fastUnavailable, findModel } from '../../../shared/models'
+import { fastUnavailable, findModel, SPEED_WAITS } from '../../../shared/models'
 import {
   controlError,
   controlRequest,
@@ -150,9 +150,6 @@ export const FAST_DECLINED =
 /** What a fast run on a model this Claude Code is too old for hears: it runs at standard speed until the CLI updates. */
 export const fastNeedsCli = (needs: string, has: string): string =>
   `Claude Code is running this session at standard speed: fast mode on this model needs Claude Code ${needs} or later, and this Mac has ${has}.`
-/** Said once when a speed change cannot relaunch the child yet: it applies after the turn and background jobs end. */
-export const SPEED_WAITS =
-  'Claude Code keeps its current speed until this turn and any background jobs end; the speed you picked applies to the message after that.'
 /** The child runs at another speed than its session asks (setFast since it launched): it is stopped once that is safe. */
 const speedStale = (session: Session, proc: Proc): boolean => proc.fast !== (session.cfg.fast === true)
 /** The quiet a child at a stale speed gets after a turn before it is stopped: a message queued in that turn starts within it. */

@@ -38,7 +38,7 @@ import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
 import { createGoal } from '../../src/main/store/goals'
-import { runInstruction, getRun, listEventsForRun, openPending } from '../../src/main/store/runs'
+import { appendEvent, runInstruction, getRun, listEventsForRun, openPending } from '../../src/main/store/runs'
 import { runState } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -244,6 +244,18 @@ describe('sessionThread', () => {
     const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).worktree).toEqual(tree)
     expect(await sessionThread(deps, { type: 'outside', id: outsideSession('claude', '00000000-0000-4000-8000-0000000000fa') })).not.toHaveProperty('worktree')
+  })
+
+  it("a run's speed notices show in its thread, after what came before them", async () => {
+    const ref = '00000000-0000-4000-8000-0000000000f4'
+    setThread(ref)
+    const run = await fileOutsideSession(db, outsideSession('claude', ref), null, { readHistory: async () => null })
+    appendEvent(db, run.id, { type: 'speed.standard', message: 'Claude Code keeps its current speed for now.', temporary: true })
+    const { thread } = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(thread!.items.map((i) => [i.kind, 'text' in i ? i.text : null])).toEqual([
+      ['user', 'Placeholder ask'],
+      ['notice', 'Claude Code keeps its current speed for now.'],
+    ])
   })
 
   it('a filed session shows as its run, with the approvals of its native ref', async () => {

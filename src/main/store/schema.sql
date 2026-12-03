@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS events (
   at INTEGER NOT NULL,
   PRIMARY KEY (run_id, seq)
 );
+-- A run's events of given types (its thread's notices, its last turn's end) without reading the rest of the run's.
+CREATE INDEX IF NOT EXISTS idx_events_run_type ON events(run_id, type, seq);
 
 CREATE TABLE IF NOT EXISTS pending_requests (
   id TEXT PRIMARY KEY,

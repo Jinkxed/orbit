@@ -40,6 +40,13 @@ export const supportsFast = (id: string): boolean => findModel(id)?.fast === tru
  */
 export const speedChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && supportsFast(run.model)
 
+/**
+ * What a Claude run hears, once, when a speed change cannot relaunch its child yet: it applies after the turn and
+ * background jobs end. Shared so the fixture says what main says.
+ */
+export const SPEED_WAITS =
+  'Claude Code keeps its current speed until this turn and any background jobs end; the speed you picked applies to the message after that.'
+
 /** Whether dotted version a is at least b ("2.1.321" against "2.1.319"), part by part. */
 export function versionAtLeast(a: string, b: string): boolean {
   const x = a.split('.').map(Number)

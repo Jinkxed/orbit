@@ -491,6 +491,8 @@ export function useOrbit(bridge: OrbitBridge) {
     snapshotText: bridge.comparisons.snapshotText,
     revealSnapshot: (comparisonId: string) => act(() => bridge.comparisons.revealSnapshot(comparisonId)),
     stop: (runId: string) => act(() => bridge.runs.interrupt(runId)),
+    // Rejects with why, which the speed picker shows beside itself.
+    setFast: (runId: string, fast: boolean) => bridge.runs.setFast(runId, fast),
     /** Resolves or rejects to the run log, which locks its buttons and shows its own error. */
     resolveDelivery: bridge.runs.resolveDelivery,
     /** Decision actions resolve or reject to the caller, which shows its own error beside the decision. */

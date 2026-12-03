@@ -10,6 +10,7 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import type { Provider } from '../shared/types'
 import { errorMessage } from '../shared/errors'
+import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
@@ -343,7 +344,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     log: (message) => console.error(message),
   })
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
-  const supervisor = new RunSupervisor(db, { claude, codex, gemini }, broadcastGoal, combineHooks(jobs, forYou, { onCardMoved: () => broadcast({ kind: 'board' }), onTurnEnded: () => quitGuard.turnEnded() }))
+  // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
+  const supervisor = new RunSupervisor(
+    db,
+    { claude, codex, gemini },
+    broadcastGoal,
+    combineHooks(jobs, forYou, {
+      onCardMoved: () => broadcast({ kind: 'board' }),
+      onTurnEnded: () => quitGuard.turnEnded(),
+      onThreadChanged: (run) => broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: run.id }) }),
+    }),
+  )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
   const heldReplies = new HeldReplies(broadcast)

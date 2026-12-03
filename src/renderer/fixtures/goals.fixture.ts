@@ -5,12 +5,12 @@
 import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, isPdf, pdfNames, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { DEFAULT_MODEL, findModel } from '../../shared/models'
+import { DEFAULT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
-import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, sessionKey, withFiles } from '../../shared/thread'
+import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
@@ -399,14 +399,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** A run's thread from its stored events, as main reads it from the provider's record: tool calls between texts fold. */
   const runThread = (r: Run): Thread => {
     const items: ThreadItem[] = [...(runHistory.get(r.id) ?? [])]
+    const notices: Extract<ThreadItem, { kind: 'notice' }>[] = []
     for (const e of events.filter((x) => x.runId === r.id)) {
       const ev = e.event
       const id = `${r.id}:${e.seq}`
       if (ev.type === 'message' && ev.final && ev.role === 'user') items.push({ kind: 'user', id, text: ev.text, at: e.at, ...threadAttachments(ev.images ?? []) })
       else if (ev.type === 'message' && ev.final) items.push({ kind: 'assistant', id, text: ev.text, at: e.at })
       else if (ev.type === 'tool.started') addToolCall(items, id, { name: ev.name, summary: ev.summary ?? '' })
+      else if ((NOTICE_EVENT_TYPES as readonly string[]).includes(ev.type) && 'message' in ev) notices.push({ kind: 'notice', id, text: ev.message, at: e.at })
     }
-    return { items, truncated: false }
+    // Placed by time with main's own rule.
+    return { items: withNotices(items, notices), truncated: false }
   }
 
   const openPending = (runId: string) => pending.filter((p) => p.runId === runId && p.state === 'open')
@@ -946,7 +949,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       setFast: async (runId, fast) => {
         const r = run(runId)
+        // As main: no change, nothing to do or say.
+        if (r.fast === fast) return
         r.fast = fast
+        // As a Claude run mid-turn does in main: the change waits for the turn, and its thread says so.
+        if (r.provider === 'claude' && r.status === 'running') {
+          append(runId, {
+            type: 'speed.standard',
+            message: SPEED_WAITS,
+            temporary: true,
+          })
+        }
         runChanged(r)
       },
       continue: async (runId, text, images) => {

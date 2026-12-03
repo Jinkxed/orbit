@@ -11,7 +11,7 @@ import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isStale, isTerminal, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../shared/status'
 import { sessionKey } from '../shared/thread'
-import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles } from '../shared/thread'
+import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
 import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
@@ -28,7 +28,7 @@ import { WriterHeldError } from './providers/types'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { getRun, listOpenPendingForRun, recentUserMessages, runInstruction, type SentMessage } from './store/runs'
+import { getRun, listOpenPendingForRun, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { ticketsForSession } from './store/tickets'
 import type { ShellRuns } from './shell'
 import { assertFolder, type RunSupervisor } from './supervisor'
@@ -586,7 +586,9 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const filed = run.provider === 'claude' ? externalSessionOfRun(db, run.id) : null
   const key = sessionKey({ type: 'run', id: run.id })
   // A run that just started may not have written its record yet: its thread is empty, not unreadable.
-  const recorded = record?.thread ?? (isActive(run.status) ? { items: [], truncated: false } : null)
+  const read = record?.thread ?? (isActive(run.status) ? { items: [], truncated: false } : null)
+  // Orbit's own lines about the run (its notices), where they happened, so the thread says what the run log says.
+  const recorded = read && { ...read, items: withNotices(read.items, runNotices(db, run.id), read.truncated) }
   // What Orbit sent into it: its own messages to the run, and replies posted into the live process holding it.
   const { thread, queued } = queuedOf(recorded, isActive(run.status) || (filed !== null && takesQueued(filed)), () => [
     ...recentUserMessages(db, run.id).reverse(),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { splitShellBlocks } from '../../shared/shell'
 import { pdfNames, type StoredAttachment } from '../../shared/attachments'
-import { withFiles } from '../../shared/thread'
+import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { startedIn } from '../../shared/outside'
@@ -359,6 +359,16 @@ export function previousTurnEndSeq(db: DatabaseSync, runId: string, uptoSeq: num
        AND seq < (SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'turn.completed' AND seq <= ?2)`,
   ).get(runId, uptoSeq) as { seq: number | null }
   return row.seq ?? 0
+}
+
+/** The run's notice events (NOTICE_EVENT_TYPES), oldest first, as thread notices placed by when each was recorded. */
+export function runNotices(db: DatabaseSync, runId: string): Extract<ThreadItem, { kind: 'notice' }>[] {
+  const rows = stmt(db, `SELECT seq, payload, at FROM events WHERE run_id = ? AND type IN (${sqlList(NOTICE_EVENT_TYPES)}) ORDER BY seq`).all(runId) as {
+    seq: number
+    payload: string
+    at: number
+  }[]
+  return rows.map((r) => ({ kind: 'notice', id: `ev-${r.seq}`, text: (JSON.parse(r.payload) as { message: string }).message, at: iso(r.at)! }))
 }
 
 /**

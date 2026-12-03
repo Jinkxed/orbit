@@ -13,6 +13,7 @@ import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
+import { SpeedPicker, type RunSpeed } from './SpeedPicker'
 
 export interface ComposerProps {
   /** The run "Continue" goes to: the goal's most recent run. */
@@ -25,6 +26,8 @@ export interface ComposerProps {
   onStop?(): void
   /** What a handoff from this run would carry; fetched when Chad sends a new run on the other provider. */
   onPreviewHandoff(fromRunId: string): Promise<HandoffPacket>
+  /** The last run's speed, which can change while continuing it; absent: the locked picker shows its model only. */
+  speed?: RunSpeed
 }
 
 /**
@@ -39,7 +42,7 @@ export interface ComposerProps {
  *
  * Files (images and PDFs) attach by paste, drop or the paperclip and go with the message; a message may be files alone.
  */
-export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff }: ComposerProps) {
+export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, speed }: ComposerProps) {
   const [text, setText] = useState('')
   const [newRun, setNewRun] = useState(lastRun === null)
   // With no run yet, a new run starts on the preferred agent, following it until a model is picked here.
@@ -119,12 +122,17 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff }: Co
       <HStack gap="gap-lg" align="center" justify="between">
         <HStack gap="gap-lg" align="center">
           <AttachButton attachments={attachments} disabled={sending} />
-          <ModelPicker
-            choice={shown}
-            onChange={setPicked}
-            disabled={!starting || sending}
-            note={!starting && lastRun?.model === UNKNOWN_MODEL ? '(session model unknown)' : undefined}
-          />
+          {!starting && lastRun && speed ? (
+            // Continuing the run: its model is fixed, its speed is not.
+            <SpeedPicker provider={lastRun.provider} model={lastRun.model} speed={speed} disabled={sending} />
+          ) : (
+            <ModelPicker
+              choice={shown}
+              onChange={setPicked}
+              disabled={!starting || sending}
+              note={!starting && lastRun?.model === UNKNOWN_MODEL ? '(session model unknown)' : undefined}
+            />
+          )}
           {lastRun &&
             (newRun ? (
               <Button hierarchy="ghost" size="xs" disabled={sending} onClick={() => setNewRun(false)}>

@@ -102,6 +102,11 @@ export interface RunHooks {
   onTurnCompleted?(run: Run, uptoSeq: number): void
   /** The run's board card moved to a new key with its group and pin: its native ref arrived or changed. */
   onCardMoved?(run: Run): void
+  /**
+   * What the run's thread view shows changed on Orbit's side, not in the agent's record: a notice was recorded, or its
+   * speed changed. The view reloads on it (record writes reach it through its own file watch).
+   */
+  onThreadChanged?(run: Run): void
 }
 
 /**
@@ -123,6 +128,7 @@ export function combineHooks(...hooks: RunHooks[]): RunHooks {
     onTurnEnded: (run, uptoSeq) => each('onTurnEnded', (h) => h.onTurnEnded?.(run, uptoSeq), run),
     onTurnCompleted: (run, uptoSeq) => each('onTurnCompleted', (h) => h.onTurnCompleted?.(run, uptoSeq), run),
     onCardMoved: (run) => each('onCardMoved', (h) => h.onCardMoved?.(run), run),
+    onThreadChanged: (run) => each('onThreadChanged', (h) => h.onThreadChanged?.(run), run),
   }
 }
 
@@ -863,6 +869,7 @@ export class RunSupervisor {
     setRunFast(this.db, runId, fast)
     this.adapters[run.provider].setFast?.(runId, fast)
     this.broadcast(run.goalId)
+    this.notify('onThreadChanged', run)
   }
 
   /**
@@ -971,7 +978,11 @@ export class RunSupervisor {
     // What a child the run has moved on from said: part of the log, but neither the current turn's nor its status.
     if ((e.type === 'message' || e.type === 'tool.started') && e.historical) return null
     // Whatever the status: the run is recorded at the speed it really has, so a resume stops asking for fast mode.
-    if (e.type === 'speed.standard' && !e.temporary) setRunFast(this.db, runId, false)
+    if (e.type === 'speed.standard') {
+      if (!e.temporary) setRunFast(this.db, runId, false)
+      // Its thread shows the notice (runNotices): an open view reloads, whatever goal the run is in.
+      this.notify('onThreadChanged', run)
+    }
     // A user message the agent reports (a request live voice handed to Codex; Orbit stores the ones it sends itself)
     // reopens an ended run, as continueRun does. The turn.started before it on the ended run was only recorded.
     if (e.type === 'message' && e.role === 'user' && isTerminal(run.status)) {

@@ -134,6 +134,22 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', true))
   })
 
+  it("a run's speed notice shows in the thread as Orbit's quiet line, not the agent's words", async () => {
+    const text = 'Claude Code keeps its current speed until this turn and any background jobs end.'
+    show(
+      thread({
+        thread: {
+          items: [
+            { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
+            { kind: 'notice', id: 'speed-3', text, at: '2026-12-03T10:00:00.000Z' },
+          ],
+          truncated: false,
+        },
+      }),
+    )
+    expect(await screen.findByRole('note')).toHaveTextContent(text)
+  })
+
   it('a speed change that fails says why beside the picker, and the box still sends', async () => {
     const { fake } = show(thread())
     fake.runs.setFast.mockRejectedValueOnce(new Error('Fast mode is not available on claude-opus-5-5'))
