@@ -232,3 +232,302 @@ Probed with codex-cli 0.171.0-alpha.13.2 (ChatGPT-bundled) on a scratch app-serv
 ## Known limits
 
 - **Home-folder scans attribute by time, not by writer.** A goal's file scan records every file in that goal's home folder modified during the run's window (from the run's start to the turn's end) as that goal's artifact. A file Chad (or another tool) edits in that home folder while a run is going is recorded as if the run wrote it. Files a run writes outside the home folder are recorded only from the write tools' own paths (Claude Write/Edit/MultiEdit/NotebookEdit, Codex fileChange); a file a shell command writes in a project folder is not recorded.
+
+## Detached runs (probed 2026-12-02)
+
+Task 1 of the detached-runs plan. Probed on two builds, each its own server on a socket under a temp `ORBIT_HOME`
+(`/tmp/ob-13a97d`), started detached with cwd `/` and the flags Orbit passes today:
+
+```sh
+cd / && nohup /opt/homebrew/bin/codex app-server --enable default_mode_request_user_input \
+  --listen unix:///tmp/ob-13a97d/run/codex.sock > /tmp/ob-13a97d/codex-server.log 2>&1 &   # codex-cli 0.163.0
+cd / && nohup /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server \
+  --enable default_mode_request_user_input --listen unix:///tmp/ob-13a97d/run/cx171.sock ... &   # 0.171.0-alpha.13.2
+```
+
+Clients were Node scripts using `ws` 8 (`new WebSocket('ws+unix:///tmp/ob-13a97d/run/codex.sock')`), one JSON-RPC
+message per text frame, Orbit's `initialize` params (`experimentalApi: true`), model `gpt-6.1-terra` (listed by
+`model/list` on both builds), turns in scratch folders under `/tmp/ob-work-13a97d`. A "drop" is `ws.terminate()` (no
+close frame, like a killed Electron). Every thread created (10) was archived with `thread/archive` afterwards, and both
+servers were stopped by pid. Results are the same on both builds unless a line says otherwise.
+
+### Handshake
+
+- `--listen unix://PATH` does not put the socket at PATH: PATH becomes a symlink to
+  `/private/tmp/codex-daemon-502/<sha256>`, where the real socket lives. `ws+unix://PATH` follows it. SIGTERM on an
+  idle server exits at once and removes both the symlink and the target.
+- `initialize` over the socket answers as over stdio:
+  `{"userAgent":"orbit-probe/0.163.0 (Mac OS 26.3.1; arm64) ...","codexHome":"/Users/chadupton/.codex","platformFamily":"unix","platformOs":"macos"}`,
+  then `remoteControl/status/changed` and `account/updated` notifications.
+- The server never sends a close frame back: every client close, graceful or not, logs code `1006`. A client should
+  treat `1006` after its own `close()` as normal.
+
+### Disconnect mid-turn, reconnect after the turn ended
+
+Turn: "Run this exact shell command: sleep 25 && echo done > out.txt", then reply `FINISHED`, `approvalPolicy: never`.
+Client A dropped on `item/started` of the `commandExecution`. Client C (no resume) read the thread 3 s later; client B
+reconnected 40 s later and sent `thread/resume { threadId, cwd, model, excludeTurns: false, approvalPolicy, sandbox }`.
+
+- The turn kept running with no client: `out.txt` was written and the turn completed.
+- `thread/read` mid-turn (C): `thread.status {"type":"active","activeFlags":[]}`, turn `status: "inProgress"`.
+- `thread/resume` result keys: `thread, model, modelProvider, serviceTier, disabledPluginIds, cwd,
+  runtimeWorkspaceRoots, instructionSources, approvalPolicy, approvalsReviewer, sandbox, activePermissionProfile,
+  reasoningEffort, collaborationMode, multiAgentMode, initialTurnsPage, turnsBackwardsCursor, itemsBackwardsCursor`.
+  `thread.status` is `{"type":"idle"}`, `thread.turns` holds every turn, `initialTurnsPage` is null. A
+  `deprecationNotice` notification ("Full-history hydration is deprecated for paginated threads; use
+  `excludeTurns: true`, then page with `thread/turns/list` and `thread/items/list`") arrives, but it works.
+- The finished turn (0.163.0):
+
+  ```json
+  { "id": "01a2387f-2ec1-...", "status": "completed", "itemsView": "full", "error": null,
+    "startedAt": 1796244188, "completedAt": 1796244219, "items": [
+    { "type": "userMessage", "id": "01a2387f-3662-7531-b8a0-4406fdf104e8", "content": [...] },
+    { "type": "commandExecution", "id": "exec-1f81f4c8-9c50-4991-bf7f-d8b7ee4ceba9", "status": "completed", "exitCode": 0, ... },
+    { "type": "agentMessage", "id": "msg_083b93f79f6907ba016b1082fb92e087d1a27c6e8deec31368", "text": "FINISHED", "phase": "final_answer", ... } ] }
+  ```
+
+  0.171 returns the same shape (plus `startedAtMs`/`completedAtMs` on items, and a `commentary` agentMessage when
+  the model narrates). The final message is the turn's last `agentMessage` whose `phase` is `final_answer`.
+- Every item carries an `id`, and the ids are the ones the live `item/started`/`item/completed` notifications carried
+  (`userMessage` a UUIDv7, `commandExecution` `exec-<uuid>`, `agentMessage` `msg_<hex>`). Everything A had seen
+  completed was present. No notifications are replayed to B for the already finished turn: B got only
+  `thread/tokenUsage/updated` and `thread/goal/cleared` after the resume.
+
+### Reconnect while the turn is still running
+
+Same turn shape (`sleep 20`). A closed (graceful) at the command start; B resumed 3 s later.
+
+- Resume shows `thread.status {"type":"active","activeFlags":[]}` and the turn `inProgress` with the items so far,
+  including the running `commandExecution` (`status: "inProgress"`, `exitCode: null`).
+- B keeps streaming the same turn: `item/completed` for the command (same `exec-` id), `item/started` and
+  `item/completed` for the final `agentMessage`, `thread/status/changed` to idle, and `turn/completed` with the same
+  turn id. Notifications for items that started before the resume are not re-sent (no second `item/started` for the
+  command). Ids streamed to B all match `thread/read` afterwards.
+- **0.163.0 only:** the in-progress turn's `userMessage` comes back with a placeholder id `"item-1"`, not its real id
+  (`01a23881-581a-...`); after the turn completes the stored id is the real one. 0.171 returns the real id. An
+  item-id dedupe must not rely on the user message of an in-progress turn on 0.163.
+- `thread/status/changed` is broadcast to every connection (on 0.171 a client saw status changes for a thread it
+  never started or resumed); thread-scoped item and turn notifications go only to clients that started or resumed it.
+
+### Approval redelivery
+
+`approvalPolicy: untrusted`, `approvalsReviewer: user`, `sandbox: workspace-write` (Orbit's `ORBIT_FORCE_PROMPTS`
+settings). Prompt "Run this exact shell command: touch approved.txt", then reply `DONE`.
+
+- A received:
+  `{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"01a23883-...","turnId":"01a23883-7a6b-...","itemId":"exec-89f98aca-...","startedAtMs":1796244474474,"command":"/bin/zsh -lc 'touch approved.txt'",...,"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{...}},"cancel"]}}`
+  and `thread/status/changed` to `activeFlags: ["waitingOnApproval"]`. A dropped without answering.
+- **Redelivered with the same JSON-RPC id.** B's `thread/resume` was followed at once by the identical request (`id: 0`,
+  params byte-identical). B dropped too; D resumed and got it a third time, still `id: 0`. The turn waited through
+  both drops; nothing declined it.
+- A second `thread/resume` on the same connection sends the request again (D held two copies of `id: 0`), and so does
+  `excludeTurns: true`. Dedupe applies on one connection too.
+- D answered `{"decision":"accept"}`: `serverRequest/resolved {"threadId":"01a23883-...","requestId":0}`, the command
+  ran (`approved.txt` written) and the turn completed `DONE`.
+- While waiting on approval, the resumed in-progress turn does not list the pending `commandExecution` item (only the
+  user message and any commentary); the item appears once approved.
+- **Request ids are one counter per server process**, not per connection or thread: the next approvals on the same
+  server (two threads at once, a different connection) were `id: 1` and `id: 2`, and came back as 1 and 2 after a drop
+  and resume of both threads. A restarted server starts again at 0, so a stable key is `threadId` plus `itemId` (or
+  the server instance plus id), not the bare id.
+
+### thread/loaded/list
+
+- Shape: `{"data":["<threadId>", ...],"nextCursor":null}`. Thread ids only, no status. Active and idle look the same:
+  the thread was listed while its turn ran, while waiting on approval, and after it went idle.
+- Whether an idle thread stays listed differs by build. 0.163.0 kept all five probe threads loaded after every client
+  left. 0.171 had unloaded idle threads once their last subscribed client disconnected (`{"data":[]}` at the end),
+  but kept a thread whose client dropped mid-turn loaded after that turn ended until a client resumed and left it.
+- To tell whether a loaded thread has an active turn, read `thread.status.type` (`active`, with `activeFlags` such as
+  `waitingOnApproval`, or `idle`) from `thread/read` or `thread/resume`, or follow `thread/status/changed`.
+
+### Against the spec
+
+- The spec's "restart only when `thread/loaded/list` shows no thread with an active turn" needs a status read per
+  listed thread: the list carries no status.
+- Orbit runs the ChatGPT-bundled build (0.171), not the Homebrew 0.163.0 the spec names; every fact the spec relies on
+  held on both.
+- Reattach dedupe by item id holds for completed turns on both builds and for in-progress turns on 0.171; on 0.163 the
+  in-progress user message id is a placeholder.
+
+## Detached runs: keeper across an app update (probed 2026-12-03)
+
+What happens to a running claude keeper when the app it runs from is updated under it. The packaged app from
+`pnpm package:local` (ad hoc signed, at `claude/detached-runs` after the keeper-mode launch), copied to a temp folder
+with `ditto` and run from there, with a temp ORBIT_HOME and the fake claude (`tests/fixtures/keeper/fake-claude.mjs`).
+The probe script was a throwaway built on the packaged check's pieces (`spawnKept`, `attachKept`, `keeperAlive`).
+
+- Two keepers (A and B) started from the bundle, each holding its fake child mid-turn (`hold`: init and echo out, no
+  result). Then the update: the bundle moved aside (`Orbit.app` to `Orbit-old.app`) and a fresh copy put in its place.
+- **Moved aside (keeper A).** Keeper and child kept running; `lsof` showed the keeper's executable as the moved file
+  (same inode, path now under `Orbit-old.app`). `keeperAlive` still matched it (its command line is its argv, unchanged
+  by the move). A control request round-tripped on the attached client. A new turn asked a `can_use_tool` request
+  after the client detached: the keeper logged `notifying: run <id> needs you (request req-1)` and no notification
+  failure. A new client attached: hello carried `busy: true`, the same child pid and `open: ["req-1"]`, and the
+  request replayed. Its answer came back as the result `answered`. Ending stdin ended the child with code 0; the keeper
+  wrote `exit.json` (`code: 0`) and exited.
+- **Old bundle then deleted too (keeper B)**: every check above passed the same way, with the keeper running from a
+  deleted file.
+- **A keeper started after the swap (C)** runs the new bundle: its executable is the fresh copy's inode at
+  `Orbit.app`, never the old one; it round-tripped a line and exited with its child.
+- Nothing was left running, and the temp folders went.
+
+So a bundle swapped (or swapped and deleted) under running keepers leaves each working to its end, and a new client
+attaches to them as to any other keeper (`attachKept`, what Orbit's reattach uses; a relaunched Orbit itself was not
+run here). Not covered: a protocol bump in the update (the client then treats the run as not
+reattachable, by design), and Codex, whose watcher and app-server were not part of this probe.
+
+## Detached runs: keepers and LaunchServices (probed 2026-12-03)
+
+Whether a running keeper (Orbit's own binary with `--orbit-keeper`) captures LaunchServices events meant for the app,
+and whether it holds up a Squirrel.Mac install. The packaged app from `pnpm package:local` (ad hoc signed, at 1776c5f;
+its `out/main/index.js` matched HEAD), copied with `ditto` to `/tmp/obp/Orbit.app`, one claude keeper from it holding
+the fake claude mid-turn (`hold`), temp ORBIT_HOME. Throwaway scripts outside the repo.
+
+- **The keeper is a LaunchServices instance of the app.** `lsappinfo`: `ApplicationType=UIElement`,
+  `LSBundlePath=/tmp/obp/Orbit.app`. `NSRunningApplication runningApplicationsWithBundleIdentifier:com.jinkxed.orbit`:
+  `pid=<keeper> policy=1 bundleURL=/tmp/obp/Orbit.app`.
+- **Opening Orbit activates the keeper; no app starts.** `open --env ORBIT_HOME=<temp> /tmp/obp/Orbit.app` (what a
+  Dock or Finder open does) printed `Application /tmp/obp/Orbit.app was already running` and started no process; the
+  temp home stayed empty. The keeper turned `ApplicationType=Foreground`, `policy=0` (a Dock icon and the menu bar)
+  with 0 on-screen windows, and stayed that way. Keeper mode adds no `activate` or `open-url` listener, so nothing
+  answers.
+- **An orbit:// link goes to the keeper too.** `open -a /tmp/obp/Orbit.app 'orbit://session/claude/<uuid>'`: "already
+  running", no new process, temp home untouched. The keeper drops it (no `open-url` listener).
+- **`open -b com.jinkxed.orbit` picks LaunchServices' preferred copy, not the running one.** With the keeper running
+  from `/tmp/obp`, it launched `dist/mac-arm64/Orbit.app` as a new full app (no ORBIT_HOME). With `/Applications/Orbit.app`
+  as the only copy it would find the keeper (inferred from the path tests, not run).
+- **Activation policy does not matter (scratch Electron 45.5.0 app, own bundle id and URL scheme, ad hoc re-signed).**
+  A stand-in keeper started by exec with `app.dock.hide()` (UIElement, policy 1), `app.setActivationPolicy('prohibited')`
+  before ready (BackgroundOnly, policy 2) or nothing (Foreground): in all three, `open <bundle>` started no new process
+  and the stand-in got `activate`, and `open -a <bundle> <scheme>://...` gave it `open-url`. Each ended at policy 0.
+  Control with nothing running: `open` started the app (window opened) and it got the link.
+- **A symlinked bundle path does not help with open.** A stand-in exec'd through `ScratchLink.app -> Scratch.app`
+  registered `bundleURL=/tmp/obp/ScratchLink.app`, but `open Scratch.app` still activated it.
+- **A separate bundle id does.** A copy with bundle id `com.example.orbitlsprobe.keeper` and `LSBackgroundOnly`
+  running as the stand-in: `open Scratch.app` started a new app instance (window opened), the link went to that
+  instance, and `NSRunningApplication` for the app's id did not list the stand-in.
+- **Electron's helper cannot be a keeper.** `Orbit Helper` (`com.jinkxed.orbit.helper`) with `--orbit-keeper
+  fuse-check`: "This is a helper executable and cannot be launched directly; it requires a --type argument from the
+  browser process", exit 64.
+
+### Squirrel.Mac waits on keepers
+
+Electron 45.5.0 pins Squirrel.Mac `fffea30e4a339a7f7d69a3391314b72548d209bd` (electron `DEPS`), patched by
+`build_add_gn_config.patch` and `fix_don_t_leave_a_broken_app_behind_when_an_install_is_interrupted.patch` (neither
+changes the wait). electron-updater's `MacUpdater.quitAndInstall()` calls Electron's `autoUpdater.quitAndInstall()`.
+`SQRLUpdater.m` builds the ShipIt request with `bundleIdentifier:currentApplication.bundleIdentifier` and
+`targetBundleURL = currentApplication.bundleURL.URLByResolvingSymlinksInPath`. `ShipIt-main.m`
+`waitForTerminationIfNecessary` ("Waits for all instances of the target application ... to exit") runs
+`SQRLTerminationListener -waitForTermination`, which takes
+`[NSRunningApplication runningApplicationsWithBundleIdentifier:]`, keeps those whose standardized `bundleURL` equals
+the target's, and waits for each pid to exit (`DISPATCH_PROC_EXIT`). The list is taken once, when the wait starts.
+So the wait covers **every running instance of the bundle id at that path, keepers included** (they are listed with
+that bundle id and URL, above). A keeper's run can last hours, and while it runs the update does not install and
+opening Orbit only activates the keeper. Read from source and the listing above; a real ShipIt install was not run.
+(The earlier probe swapped the bundle by hand and did not cover this.) A symlinked keeper path would not match the
+target URL (`equal=false`) but is still captured by `open`.
+
+### Not verified
+
+How macOS attributes privacy (TCC) checks for a keeper in a separate bundle. Whether an Electron main executable
+starts from a bundle nested in Orbit.app with Frameworks and Resources pointing at the outer bundle. Whether such a
+bundle signs and notarizes. (The nested bundle and its ad hoc signing were answered the same day, below, in "keeper
+bundle and keeper trust"; TCC and notarization still wait on a signed release.)
+
+## Detached runs: keeper bundle and keeper trust (verified 2026-12-03)
+
+Chad's decisions 2a (keepers run as a nested background-only bundle) and 3a (keepers trust only Orbit), as built on
+`claude/detached-runs` after ff736ec. Spec: the keeper section of `docs/superpowers/specs/2026-12-02-detached-runs-design.md`.
+
+### How the nested bundle finds Orbit
+
+- Electron 45.5.0 `shell/common/mac/main_application_bundle.mm`: `MainApplicationBundlePath()` takes the app five
+  folders above an executable whose name ends in " Helper" (unless its Info.plist sets `ElectronMainProcess`), else two.
+  The framework path, `process.resourcesPath` and the asar integrity lookup (`archive_mac.mm`: the relative path under
+  that app's `Contents`, the hash from that app's Info.plist `ElectronAsarIntegrity`) all follow it. So
+  `Orbit.app/Contents/Frameworks/Orbit Keeper Helper.app/Contents/MacOS/Orbit Keeper Helper` runs Orbit's Electron
+  Framework (where the fuses live: `@electron/fuses` writes them there on macOS) and Orbit's `app.asar`, checked
+  against Orbit's own hash. Electron's helper-only "cannot be launched directly" check is compiled into the helper
+  binaries, not the main executable copied here.
+- Orbit's main executable has one rpath, `@executable_path/../Frameworks`; the copy's is rewritten to
+  `@executable_path/../../..` (Orbit's Frameworks folder), as Electron's helpers have it. Without that, dyld fails
+  (`Library not loaded: @rpath/Electron Framework.framework`), probed.
+- Probed on a re-identified ad hoc copy: the nested executable with `--orbit-keeper fuse-check` ran Orbit's main entry
+  (`unknown keeper mode "fuse-check"`), with and without `ELECTRON_RUN_AS_NODE=1 -e`. With the copy's outer
+  `ElectronAsarIntegrity` hash set to zeros and re-signed, the nested executable died at once:
+  `FATAL:electron/shell/common/asar/asar_util.cc:357] Integrity check failed for asar archive entry '<header>'`. The
+  keeper validates Orbit's asar against Orbit's Info.plist.
+- electron-builder 26.18.0 runs `afterPack` before flipping fuses and before signing; `scripts/after-pack.mjs` makes
+  the bundle there, and `pnpm package:local` signed it: `codesign -dv` on the nested bundle gives
+  `Identifier=com.jinkxed.orbit.keeper` with Orbit's entitlements (allow-jit, allow-unsigned-executable-memory,
+  audio-input). `package:local` turns the hardened runtime off, so it and notarization of the nested bundle are only
+  checked by the next signed release.
+- `app.dock.hide()` made a keeper a `UIElement` even with `LSBackgroundOnly`; keeper mode now sets the activation policy
+  to `prohibited` before ready, and LaunchServices lists it as `BackgroundOnly`.
+
+### The packaged check (scripts/keeper-packaged-check.ts)
+
+Run on `pnpm package:local` output, all 21 checks passed, twice, with nothing left running and the temp folders and
+LaunchServices registrations removed. Everything ran from a copy in `/tmp/okc-<hex>/OrbitCheck.app` with bundle id
+`com.jinkxed.orbitcheck<hex>`, keeper id `<that>.keeper`, scheme `orbitcheck<hex>`, temp ORBIT_HOMEs (also in the
+copy's `LSEnvironment`), fake CLIs, re-signed ad hoc. The check cannot drive Orbit's window, so for the keepers started
+"by Orbit" a copy of Node sat at the copy's `Contents/MacOS/Orbit` path while it started them, and the real executable
+was put back (the copy verified again) before LaunchServices saw the copy.
+
+- (f) `codesign --verify --deep --strict` on `dist/mac-arm64/Orbit.app`: "valid on disk", "satisfies its Designated
+  Requirement"; the copy verified too.
+- Fuse: the dev Electron ran `-e` as Node under `ELECTRON_RUN_AS_NODE=1` (control); the keeper bundle did not: it ran
+  Orbit's main entry, which refused its parent (`refused to run: its parent (pid 68037) runs .../node, not Orbit
+  (/private/tmp/okc-.../OrbitCheck.app/Contents/MacOS/Orbit)`), exit 1. Orbit's own executable in keeper mode:
+  `refused to run: a packaged keeper runs only from Orbit's keeper bundle`, exit 1.
+- 3a launcher check: a claude keeper and the Codex watcher spawned by the check script (Node) each exited 1 with that
+  reason in their logs; the claude keeper wrote no `meta.json` and started no child.
+- (a) Started from Orbit's executable path, the keeper ran as the nested bundle (lsof: `.../OrbitCheck.app/Contents/
+  Frameworks/Orbit Keeper Helper.app/Contents/MacOS/Orbit Keeper Helper`), held a fake claude turn, and the watcher
+  watched the fake app-server (`watching 1 thread`). A client attached after the starter exited got `busy: true` and
+  the same child pid, ended the held turn and round-tripped a new one (`system, assistant, result, system, assistant,
+  result`); a kill through the keeper ended both; `stopCodexWatcher` stopped the watcher with the server running on.
+- (d) `lsappinfo`: keeper and watcher `{"bundleId":"com.jinkxed.orbitcheck<hex>.keeper","type":"BackgroundOnly"}`.
+- (e) `NSRunningApplication runningApplicationsWithBundleIdentifier:` (what `SQRLTerminationListener` lists): the app's
+  id `[]`, the keeper's id `[keeper pid, watcher pid]`. ShipIt's wait covers only the app's id at the app's URL, so it
+  no longer waits on keepers. A real ShipIt install was not run.
+- (b) `open --env ORBIT_HOME=<temp> ... OrbitCheck.app --args --user-data-dir=<temp>` with the keeper and watcher
+  running: `open` printed nothing (no "already running"), a new app instance started (its executable the copy's
+  `Contents/MacOS/Orbit`), wrote `orbit.db` in its temp home, and quit on SIGTERM; the keeper stayed `BackgroundOnly`.
+  (`open --env` was first confirmed on a throwaway shell-script app: the variable reached it.)
+- (c) `open -a OrbitCheck.app orbitcheck<hex>://session/claude/<uuid>` with only keepers running: a new app instance
+  started for the link; the keeper stayed `BackgroundOnly`. The copy's Orbit handles only `orbit://` itself, so the
+  check shows where LaunchServices delivered the link, not Orbit opening it.
+- (g) RSS: claude keeper 125,536 KB (claude child 50,832 KB), Codex watcher 128,048 KB, each one process with no
+  helpers; unchanged from the same-binary keepers (127.5 MB).
+
+### Trust (3a), from the tests
+
+`tests/main/keeper/trust.test.ts`, `keeper.test.ts`, `codexWatch.test.ts`, `mode.test.ts`: the launcher check refuses a
+parent that is gone, launchd, unreadable or another program (lsof gives `/bin/sleep` for a process whose argv[0] claims
+Node's path), and passes the same executable by a symlinked path; a keeper started by `/bin/sh` exits 1 before writing
+anything. The config is refused outside `keepers/<run>/<gen>/config.json`, copied into another keeper's folder, with
+mode 644, with a 755 folder, through a symlinked file or folder, with `args` (top level or in `child`), a model or
+effort that reads as a flag, a non-UUID session or fork id, a relative cwd or an unknown permission profile; `bin`
+must be an absolute path to an executable file named `claude` (`/bin/sh`, Node, a relative `claude`, a missing or
+non-executable one are refused). A kept child's command line (ps) is the fake claude plus exactly `buildClaudeArgs` of
+the typed fields. The watcher ignores a symlinked or 0644 titles file (notifies "A Codex session needs you" and logs
+why), and removes the titles file when it stops the idle server; Orbit stopping it keeps them. Not covered: a file or
+folder owned by another user (needs root to set up).
+
+### TCC attribution: not verified
+
+Ad hoc builds cannot show how macOS attributes privacy checks for the signed keeper bundle. The reasoning: Orbit
+starts keepers with posix_spawn (Node's child_process), which does not disclaim responsibility, so the keeper and its
+claude child have Orbit as their responsible process, as the same-binary keepers did; TCC then checks Orbit's grants.
+What was seen here agrees: a keeper of the never-granted ad hoc keeper bundle, started from the check's Terminal
+session, ran a Node child that read scripts from `~/Documents` without a prompt, while a Node child of an app instance
+LaunchServices started for OrbitCheck (its own responsible process) did the same read and sat waiting on a Documents
+prompt for OrbitCheck (two early runs of the check; the check now keeps those CLIs in its temp folder). Two things stay
+open: whether a check made after Orbit quit (its responsible pid gone) is still Orbit's, and whether TCC would key a
+keeper-attributed prompt on `com.jinkxed.orbit.keeper` as a separate client. The keeper bundle carries Orbit's usage
+strings, so such a prompt would not kill it. To check on the next signed release: with Orbit granted Documents, start
+a Claude run, quit Orbit mid-turn, have the turn read a folder Orbit was not granted yet (Desktop), and watch
+`log stream --predicate 'subsystem == "com.apple.TCC"'` for the responsible identity and System Settings, Privacy &
+Security, Files and Folders for an "Orbit Keeper" entry.

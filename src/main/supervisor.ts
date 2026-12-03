@@ -8,9 +8,10 @@ import { isActive, isTerminal } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
-import { CLOSED_WHILE_ACTIVE, START_NEW_RUN } from '../shared/runs'
+import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
 import { packetForSend, sourceRun } from './context/packet'
-import { RequestGoneError, WriterHeldError } from './providers/types'
+import { discardKeeper, listKeepers } from './keeper/client'
+import { HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, WriterHeldError } from './providers/types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StoredTurn } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
@@ -25,6 +26,7 @@ import {
   expirePendingById,
   getPending,
   getRun,
+  keeperStateStore,
   lastEventSeq,
   latestRunFolder,
   lastRecoveryRecord,
@@ -38,10 +40,13 @@ import {
   setNativeRef,
   setRunFast,
   setRunModel,
+  restoreRun,
+  setRunError,
   setRunStatus,
   touch,
 } from './store/runs'
-import { transaction } from './store/db'
+import { afterCommit, transaction } from './store/db'
+import { waitAtMost, withDeadline } from './timeout'
 import { getGoalMeta } from './store/goals'
 import { saveHandoff } from './store/handoffs'
 
@@ -141,11 +146,49 @@ interface RestartCheck {
   stored: StoredTurn
 }
 
-/** The setting that keeps when Orbit last quit (epoch ms), so the next launch knows its CLIs stopped writing then. */
+/**
+ * The setting that keeps when Orbit last quit (epoch ms), so the next launch knows when Orbit let go of the sessions
+ * no keeper accounts for.
+ */
 export const LAST_QUIT_KEY = 'orbit.lastQuitAt'
 
-/** Orbit is quitting: no CLI of its writes a session after now. */
+/**
+ * Orbit is quitting: its idle children stop now, and a turn still running goes on under its keeper (Claude) or Orbit's
+ * Codex app-server, for the next launch to reattach. Bounds the sessions no keeper accounts for.
+ */
 export const markQuit = (db: DatabaseSync, at = Date.now()): void => setSetting(db, LAST_QUIT_KEY, String(at))
+
+/** What a start, send or continue hears once a quit is under way: nothing new starts while the runs are let go. */
+export const QUITTING = 'Orbit is quitting'
+
+/** How often a run whose process another Orbit holds is checked again, while there is any. */
+export const AWAY_RECHECK_MS = 15_000
+
+export interface SupervisorOptions {
+  /** Default AWAY_RECHECK_MS; tests shorten it. */
+  awayRecheckMs?: number
+}
+
+/**
+ * At quit, once For You stopped its own runs: each adapter lets go of its runs its own way (Claude's busy children go
+ * on under their keepers, Codex's turns in Orbit's app-server under the watcher), all at once, each by its own deadline
+ * (`quitMs` from now). Codex waits first for `first` (the launch's stop of the Codex watcher a quit left), at most
+ * OLD_WATCHER_STOP_MS, so its letting go never meets a watcher still stopping; Claude's keepers have nothing to do with
+ * it and start at once. Never takes longer than the latest deadline; a failure is logged, never thrown.
+ */
+export async function letRunsGo(
+  adapters: readonly { provider: 'claude' | 'codex'; dispose(deadline?: number): Promise<void> }[],
+  quitMs: Readonly<Record<'claude' | 'codex', number>> = QUIT_MS,
+  first?: Promise<unknown>,
+): Promise<void> {
+  const warn = (what: string) => (err: unknown) => console.warn(`[orbit] ${what} at quit failed: ${errorMessage(err)}`)
+  // Each adapter is told when its time ends, so its own waits end in time to still act.
+  const start = Date.now()
+  const ready = (a: { provider: Provider }) => (first && a.provider === 'codex' ? waitAtMost(first, OLD_WATCHER_STOP_MS) : Promise.resolve())
+  const all = Promise.all(adapters.map((a) => ready(a).then(() => a.dispose(start + quitMs[a.provider])).catch(warn(`letting ${a.provider} runs go`))))
+  const ms = Math.max(0, ...adapters.map((a) => quitMs[a.provider]))
+  await withDeadline(all, start + ms - Date.now(), `letting runs go took over ${ms} ms`).catch(warn('waiting for runs to be let go'))
+}
 
 /**
  * Owns the provider adapters, persists their events, and broadcasts run changes: by the run's goal, or null for a
@@ -156,17 +199,29 @@ export class RunSupervisor {
   private finalSeen = new Set<string>()
   /** Observed outside runs a continue is taking over right now. */
   private takingOver = new Set<string>()
+  /** A quit is under way (closeForQuit): no run starts, and nothing more is sent to one. */
+  private quitting = false
   /**
-   * When Orbit last quit before this launch (epoch ms; 0 when none was recorded). Every CLI of Orbit's ends at a quit,
-   * so a session written after it, with no process of this launch holding it, was written by another process.
+   * When Orbit last quit before this launch (epoch ms; 0 when none was recorded). A Claude child kept past the quit is
+   * reattached at launch, which holds its session again or dates when it ended; every other child of Orbit's ended at
+   * the quit, so a session written after it, with no process of this launch holding it, was written by another process.
    */
   private readonly lastQuitAt: number
+  /**
+   * Runs whose process runs on out of this Orbit's reach (another Orbit holds its keeper), by run id, with the error
+   * they show. Nothing is sent to one (takeBack); each is checked again every awayRecheckMs until taken back or settled.
+   */
+  private away = new Map<string, string>()
+  private awayTimer: ReturnType<typeof setInterval> | null = null
+  /** Each away run's check in flight, so the timer and a send never take one back twice at once. */
+  private retaking = new Map<string, Promise<boolean>>()
 
   constructor(
     private db: DatabaseSync,
     private adapters: Record<Provider, ProviderAdapter>,
     private broadcast: (goalId: string | null) => void,
     private hooks: RunHooks = {},
+    private readonly opts: SupervisorOptions = {},
   ) {
     const quit = Number(getSetting(this.db, LAST_QUIT_KEY))
     this.lastQuitAt = Number.isFinite(quit) && quit > 0 ? quit : 0
@@ -176,18 +231,227 @@ export class RunSupervisor {
   }
 
   /**
-   * Run once at launch, before any IPC call is answered. No CLI process outlives Orbit, so each run that was active
-   * when Orbit closed (and each run an earlier launch interrupted within RECOVERY_WINDOW_MS, not yet checked) is
-   * settled from the provider's own record, read in parallel and read only: a turn that finished while closed is
-   * recovered, a send the record cannot confirm is marked delivery uncertain, and anything else is interrupted. Nothing
-   * is ever sent to a provider here.
+   * Run once at launch, before any IPC call is answered. A turn Orbit left running goes on under its keeper (Claude)
+   * or Orbit's Codex app-server, so each run that was active when Orbit closed is first taken back by its adapter, as is
+   * every run a keeper folder names: its events continue from where the last Orbit left off, ordinary ones, with no
+   * "Recovered" label. Each attempt is bounded like a history read, all in parallel. A run that cannot be taken back (its process
+   * died with the machine or its keeper, an attempt failed or timed out), and each run an earlier launch interrupted
+   * within RECOVERY_WINDOW_MS not yet checked, is settled from the provider's own record, read only: a turn that
+   * finished while closed is recovered, a send the record cannot confirm is marked delivery uncertain, and anything else
+   * is interrupted. A run whose process still runs but cannot be taken back (another Orbit holds its keeper, it speaks
+   * another protocol, or it did not answer in time) is neither: it keeps its status, its error says it runs on in the
+   * background, and its adapter counts it as held. A keeper folder nothing took back goes once its keeper is gone. No
+   * message, answer or resend is ever sent to an agent here.
    */
   async reconcileAfterRestart(): Promise<void> {
     const runs = runsToReconcile(this.db, CLOSED_WHILE_ACTIVE, Date.now() - RECOVERY_WINDOW_MS)
-    const outcomes = await Promise.all(runs.map((run) => this.reconcileOne(run)))
-    const ends = transaction(this.db, () => runs.map((run, i) => this.settleAfterRestart(run, outcomes[i]!)))
-    for (const goalId of new Set(runs.map((r) => r.goalId))) this.broadcast(goalId)
+    const keepers = await listKeepers().catch((err: unknown): string[] => {
+      console.warn(`[orbit] could not list run keepers: ${errorMessage(err)}`)
+      return []
+    })
+    // The runs active at the quit, and every run a keeper folder names: an interrupted one an earlier launch could not
+    // take back, or an idle one whose background jobs kept its child going. Each is tried once.
+    const kept = new Set(keepers)
+    const listed = new Set(runs.map((r) => r.id))
+    const tried = [
+      ...runs.filter((r) => isActive(r.status) || kept.has(r.id)),
+      ...keepers.filter((id) => !listed.has(id)).flatMap((id) => getRun(this.db, id) ?? []),
+    ]
+    const outcomes = await Promise.all(tried.map(async (run) => ({ run, ...(await this.checkBack(run)) })))
+    const back = new Set(outcomes.filter((o) => o.back).map((o) => o.run.id))
+    // A run whose process still runs out of reach (its keeper refused, spoke another protocol, or did not answer in
+    // time) is not settled from its record: its turn goes on. It keeps its status, and its error says so (markAway).
+    const away = new Map(outcomes.flatMap((o) => (o.away === null ? [] : [[o.run.id, o.away] as const])))
+    const left = runs.filter((r) => !back.has(r.id) && !away.has(r.id))
+    const lines = keeperStateStore(this.db)
+    const [checks] = await Promise.all([
+      Promise.all(left.map((run) => this.reconcileOne(run))),
+      Promise.all(
+        keepers
+          .filter((id) => !back.has(id))
+          .map((id) =>
+            discardKeeper(id, (gen) => lines.forget(id, gen)).catch((err: unknown) =>
+              console.warn(`[orbit] could not remove the keeper folder of run ${id}: ${errorMessage(err)}`),
+            ),
+          ),
+      ),
+    ])
+    const checkOf = new Map(left.map((run, i) => [run.id, checks[i]!]))
+    // The away runs' errors are written with the settlements, in one transaction; the goals are told once, below.
+    const ends = transaction(this.db, () => {
+      for (const [id, message] of away) setRunError(this.db, id, message)
+      return runs.map((run) => {
+        if (away.has(run.id)) return null
+        const check = checkOf.get(run.id)
+        if (check) return this.settleAfterRestart(run, check)
+        // An interrupted run its keeper gave back: what its turn did came through as events, so no later launch reads
+        // its record for it again. Its status stands, as for any late event on an ended run.
+        if (!isActive(run.status)) markRecoveryChecked(this.db, run.id)
+        return null
+      })
+    })
+    // Only once their errors are committed are they held in memory and checked again.
+    for (const [id, message] of away) this.holdAway(id, message)
+    for (const goalId of new Set([...runs, ...tried].map((r) => r.goalId))) this.broadcast(goalId)
     for (const end of ends) this.announce(end)
+  }
+
+  private armAwayRecheck(): void {
+    if (this.awayTimer || this.away.size === 0) return
+    this.awayTimer = setInterval(() => void this.recheckAway(), this.opts.awayRecheckMs ?? AWAY_RECHECK_MS)
+    this.awayTimer.unref?.()
+  }
+
+  /** Checks every run another Orbit held at the last check again; the timer stops once none is left. */
+  async recheckAway(): Promise<void> {
+    await Promise.all([...this.away.keys()].map((id) => this.retake(id)))
+    if (this.away.size === 0 && this.awayTimer) {
+      clearInterval(this.awayTimer)
+      this.awayTimer = null
+    }
+  }
+
+  /**
+   * Checks one run another Orbit held: taken back once its keeper is free (or what that keeper left is replayed once it
+   * ended), else settled from its record once nothing of it runs any more. True while it still runs out of reach. The
+   * run stays away until the check's outcome is committed, so a send meanwhile waits on this check (takeBack) rather
+   * than start a turn the settlement would end. Never rejects: a failure is logged, and the run is checked again later.
+   */
+  private retake(runId: string): Promise<boolean> {
+    let check = this.retaking.get(runId)
+    if (!check) {
+      check = this.retakeOnce(runId)
+        .catch((err: unknown) => {
+          console.warn(`[orbit] checking run ${runId} held by another Orbit failed: ${errorMessage(err)}`)
+          return this.away.has(runId)
+        })
+        .finally(() => this.retaking.delete(runId))
+      this.retaking.set(runId, check)
+    }
+    return check
+  }
+
+  private async retakeOnce(runId: string): Promise<boolean> {
+    const run = getRun(this.db, runId)
+    const shown = this.away.get(runId)
+    if (!run || shown === undefined) return false
+    const { back, away } = await this.checkBack(run)
+    if (away) return true
+    const now = this.requireRun(runId)
+    let end: TurnEnd | null = null
+    if (!back && isActive(now.status)) {
+      // Nothing of it runs any more and nothing replayed ended its turn: its record says what became of it.
+      const check = await this.reconcileOne(now)
+      end = transaction(this.db, () => this.settleAfterRestart(this.requireRun(runId), check))
+    } else if (now.error === shown) {
+      setRunError(this.db, runId, null)
+    }
+    this.away.delete(runId)
+    this.broadcast(run.goalId)
+    this.announce(end)
+    return false
+  }
+
+  /**
+   * Before anything is sent to a run or recorded for it (a send, an interrupt, an answer): a run another Orbit holds is
+   * checked again (retake), and while it still runs out of reach the action is refused with ProcessAwayError, the run
+   * and its requests left as they were. With `leftover` (a send, which resumes the run), a run not known to be away
+   * whose adapter can meet a process of it out of reach is checked too (checkBack): a process that outlived the last
+   * Orbit is taken back first, or what it left replayed, so the resume after the message never finds it held by another
+   * Orbit once the message is recorded. While another Orbit holds it, it is marked away (markAway) and the send refused,
+   * nothing recorded. A run just checked again is not checked a second time.
+   */
+  private async takeBack(run: Run, leftover = false): Promise<void> {
+    if (this.away.has(run.id)) {
+      if (await this.retake(run.id)) throw new ProcessAwayError(processAwayMessage())
+      return
+    }
+    if (!leftover || !this.adapters[run.provider].unreachable) return
+    const { away } = await this.checkBack(run)
+    if (!away) return
+    this.markAway(run.id, away)
+    throw new ProcessAwayError(processAwayMessage())
+  }
+
+  /**
+   * The run's process runs on out of reach (another Orbit holds it): its error says so and the board is told, nothing
+   * is sent to it, and it is checked again every awayRecheckMs until taken back (retakeOnce clears that error) or
+   * settled.
+   */
+  private markAway(runId: string, message: string): void {
+    const run = getRun(this.db, runId)
+    if (!run) return
+    // Only the error: the run's status, end time and open requests stand, since its process runs on elsewhere.
+    setRunError(this.db, runId, message)
+    this.holdAway(runId, message)
+    this.broadcast(run.goalId)
+  }
+
+  /** Holds a run whose away error is written: refused until taken back, and checked again every awayRecheckMs. */
+  private holdAway(runId: string, message: string): void {
+    this.away.set(runId, message)
+    if (!this.quitting) this.armAwayRecheck()
+  }
+
+  /**
+   * Takes the run back from a process of it that outlived the last Orbit (reattach), and when that took nothing back,
+   * why it still runs out of this Orbit's reach (stillRunning): `away` is null once nothing of it does.
+   */
+  private async checkBack(run: Run): Promise<{ back: boolean; away: string | null }> {
+    const { back, why } = await this.reattach(run)
+    return { back, away: back ? null : await this.stillRunning(run, why) }
+  }
+
+  /**
+   * Whether the run's adapter took it back from a process that outlived the last Orbit, and when not, why (a failed
+   * or timed out attempt). Not back for an adapter with no such processes, a run with no session id or observed
+   * elsewhere, and an attempt that failed or timed out. A timed out attempt is aborted, so the adapter undoes it rather
+   * than take the run back after it was reconciled. A replay that leaves the run active with no process holding it
+   * (its turn never ended where the replay could see it) is not back either: the run is settled from its record.
+   */
+  private async reattach(run: Run): Promise<{ back: boolean; why?: string }> {
+    const adapter = this.adapters[run.provider]
+    if (!adapter.reattach || !run.nativeRef || isObserved(run)) return { back: false }
+    const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
+    const message = `Reattach timed out after ${HISTORY_READ_TIMEOUT_MS} ms`
+    const abort = new AbortController()
+    const deadline = Date.now() + HISTORY_READ_TIMEOUT_MS
+    try {
+      const result = await withDeadline(
+        Promise.resolve().then(() => adapter.reattach!(cfg, abort.signal, deadline)),
+        HISTORY_READ_TIMEOUT_MS,
+        message,
+        () => abort.abort(new Error(message)),
+      )
+      if (result === 'replayed' && isActive(this.requireRun(run.id).status) && !adapter.hold?.(run.id).live) return { back: false }
+      return { back: result !== 'none' }
+    } catch (err) {
+      console.warn(`[orbit] could not reattach run ${run.id}: ${errorMessage(err)}`)
+      return { back: false, why: errorMessage(err) }
+    }
+  }
+
+  /** Why a run not taken back still runs out of this Orbit's reach (the adapter's unreachable), or null. Bounded. */
+  private async stillRunning(run: Run, why?: string): Promise<string | null> {
+    const adapter = this.adapters[run.provider]
+    if (!adapter.unreachable || !run.nativeRef || isObserved(run)) return null
+    try {
+      return await withDeadline(Promise.resolve().then(() => adapter.unreachable!(run.id, why)), HISTORY_READ_TIMEOUT_MS, 'checking for a process out of reach timed out')
+    } catch (err) {
+      console.warn(`[orbit] could not check whether run ${run.id} still runs: ${errorMessage(err)}`)
+      return null
+    }
+  }
+
+  /** A quit is under way: from now on a start, send or continue is refused with QUITTING. */
+  closeForQuit(): void {
+    this.quitting = true
+    if (this.awayTimer) clearInterval(this.awayTimer)
+    this.awayTimer = null
+  }
+
+  private assertOpen(): void {
+    if (this.quitting) throw new Error(QUITTING)
   }
 
   /**
@@ -233,8 +497,9 @@ export class RunSupervisor {
 
   /**
    * Orbit's own hold on the run's session. Held while a process of Orbit's has it. Otherwise releasedAt is when Orbit's
-   * last process for it ended this launch, else when Orbit last quit (no CLI outlives a quit), else 0 when no quit was
-   * recorded (a first launch, or after a crash): then only the run's last event bounds what reads as written elsewhere.
+   * last process for it ended this launch (for a child reattached at launch, when it ended under its keeper), else when
+   * Orbit last quit (a child no keeper kept ended then), else 0 when no quit was recorded (a first launch, or after a
+   * crash): then only the run's last event bounds what reads as written elsewhere.
    * An adapter that cannot tell gives UNKNOWN_HOLD (held), so a session it drives never reads as continued elsewhere.
    */
   orbitHold(runId: string): OrbitHold {
@@ -265,6 +530,7 @@ export class RunSupervisor {
    * is recorded: a start that fails after it is recorded on the run.
    */
   async startRun(goalId: string | null, provider: Provider, message: UserMessage, opts: StartOptions = {}): Promise<Run> {
+    this.assertOpen()
     const instruction = message.text
     const goal = goalId === null ? null : getGoalMeta(this.db, goalId)
     if (goalId !== null && !goal) throw new Error(`Unknown goal ${goalId}`)
@@ -343,6 +609,7 @@ export class RunSupervisor {
    * the session).
    */
   async continueRun(runId: string, message: UserMessage): Promise<void> {
+    this.assertOpen()
     let run = this.requireRun(runId)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
     if (takenOver) run = takenOver.run
@@ -357,11 +624,16 @@ export class RunSupervisor {
     }
     try {
       this.assertResumable(run)
+      await this.takeBack(run, true)
+      // A quit that began while the check ran refuses the send, as one before it would have.
+      this.assertOpen()
     } catch (err) {
       undoTakeover()
       this.broadcast(run.goalId)
       throw err
     }
+    // A check that took the run back may have moved it (a replayed turn end): what follows starts from now.
+    run = this.requireRun(runId)
     appendEvent(this.db, runId, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images) })
     // Continuing reopens a failed or interrupted run.
     this.transition(run, 'running', { error: null, allowTerminal: true })
@@ -386,7 +658,7 @@ export class RunSupervisor {
       // reached it: the run goes back to how it was, observed again if it was taken over, and the caller says why.
       if (err instanceof WriterHeldError) {
         undoTakeover()
-        setRunStatus(this.db, runId, run.status, { error: run.error, allowTerminal: true })
+        restoreRun(this.db, runId, run)
         this.broadcast(run.goalId)
         throw err
       }
@@ -448,6 +720,7 @@ export class RunSupervisor {
    * nothing open and is a no-op ({ ok: false }).
    */
   async resolveDelivery(runId: string, action: 'resend' | 'dismiss'): Promise<{ ok: boolean }> {
+    if (action === 'resend') this.assertOpen()
     const run = this.requireRun(runId)
     // Claim synchronously: the read, the checks and the append share one transaction and no await sits between them.
     // A send that cannot start throws before the append, leaving the delivery open so it can still be dismissed.
@@ -503,12 +776,20 @@ export class RunSupervisor {
 
   /**
    * Holds a run's session in Orbit's own provider process for live voice, sending nothing: resumes it (a no-op when it
-   * is live there already). Rejects with WriterHeldError when another app holds it.
+   * is live there already). Rejects with WriterHeldError when another app holds it, and with ProcessAwayError when
+   * another Orbit holds its process.
    */
   async holdForVoice(runId: string, nativeRef: string): Promise<void> {
+    this.assertOpen()
     const run = this.requireRun(runId)
     const cfg = { ...this.configFor(run), nativeRef }
-    await this.adapters[run.provider].resume(cfg)
+    try {
+      await this.adapters[run.provider].resume(cfg)
+    } catch (err) {
+      // Another Orbit holds the run's process: nothing was sent, and the run is checked again until taken back.
+      if (err instanceof ProcessAwayError) this.markAway(runId, err.message)
+      throw err
+    }
     this.syncSpeed(run.id, cfg)
   }
 
@@ -521,6 +802,7 @@ export class RunSupervisor {
     const pending = getPending(this.db, pendingId)
     if (!pending) return { ok: false, reason: 'not_found' }
     if (pending.state === 'expired') return { ok: false, reason: 'expired' }
+    await this.takeBack(this.requireRun(pending.runId))
     // Claim first: a second or concurrent call sees a non-open row and is a no-op.
     if (!answerPending(this.db, pendingId)) return { ok: false, reason: 'already_answered' }
     const run = this.requireRun(pending.runId)
@@ -553,6 +835,7 @@ export class RunSupervisor {
     if (run.status === 'failed' || run.status === 'completed') return
     // Orbit holds no process for an outside session; only the app or terminal running it can stop it.
     if (isObserved(run)) throw new Error(`This session runs outside Orbit. Stop it in ${OUTSIDE_PLACE[run.outside.startedIn]}`)
+    await this.takeBack(run)
     await this.adapters[run.provider].interrupt(runId)
     // A run that failed or finished while the adapter call was pending keeps that outcome (setRunStatus refuses).
     // Interrupting an idle run ends no turn: its last turn already ended.
@@ -606,6 +889,7 @@ export class RunSupervisor {
       ...(run.origin === 'orbit' ? { fast: run.fast } : {}),
       permissionProfile: run.permissionProfile,
       ...(run.nativeRef ? { nativeRef: run.nativeRef } : {}),
+      title: runDisplayTitle(run),
     }
   }
 
@@ -655,16 +939,20 @@ export class RunSupervisor {
     // record (touch skips it too).
     if (isObserved(run)) return
     // One event's writes (event row, last_event_at, status, requests) land together in one commit.
-    // record() runs inside the transaction (run.failed fails the run there), so hooks fire only after the commit.
+    // record() runs inside the transaction (run.failed fails the run there), so hooks fire only after the commit. An
+    // event emitted inside a caller's transaction (a kept line's commit, with its handled-line cursor) joins it, so the
+    // broadcast and the hooks wait for that commit, and are never told of writes it rolls back.
     // A run.started's ref is stored whatever the run's status.
     let cardMoved = false
     const ended = transaction(this.db, () => {
       if (e.type === 'run.started') cardMoved = setNativeRef(this.db, runId, e.nativeRef)
       return this.record(run, e)
     })
-    this.broadcast(run.goalId)
-    if (cardMoved) this.notify('onCardMoved', run)
-    this.announce(ended)
+    afterCommit(this.db, () => {
+      this.broadcast(run.goalId)
+      if (cardMoved) this.notify('onCardMoved', run)
+      this.announce(ended)
+    })
   }
 
   /** Tells a hook, after the writes committed; a hook that throws is logged and never reaches the run. */
@@ -680,6 +968,8 @@ export class RunSupervisor {
   private record(run: Run, e: NormalizedEvent): TurnEnd | null {
     const runId = run.id
     appendEvent(this.db, runId, e)
+    // What a child the run has moved on from said: part of the log, but neither the current turn's nor its status.
+    if ((e.type === 'message' || e.type === 'tool.started') && e.historical) return null
     // Whatever the status: the run is recorded at the speed it really has, so a resume stops asking for fast mode.
     if (e.type === 'speed.standard' && !e.temporary) setRunFast(this.db, runId, false)
     // A user message the agent reports (a request live voice handed to Codex; Orbit stores the ones it sends itself)
@@ -715,8 +1005,9 @@ export class RunSupervisor {
           closePendingByProviderId(this.db, runId, e.providerRequestId)
           break
         case 'turn.completed':
-          // Only a live turn completes: a repeated turn.completed on an idle run spends no second model call.
-          return this.transition(run, 'idle', { hasOutput: this.finalSeen.has(runId) })
+          // Only a live turn completes: a repeated turn.completed on an idle run spends no second model call. A
+          // replayed end whose final answer was stored before it (hadFinal) has output like a live one.
+          return this.transition(run, 'idle', { hasOutput: this.finalSeen.has(runId) || e.hadFinal === true })
       }
     }
     return null

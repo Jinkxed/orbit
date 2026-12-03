@@ -1,0 +1,382 @@
+// @vitest-environment node
+import { chmodSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
+import { CODEX_INITIALIZE, codexServerSocket, ensureCodexServer, readCodexServerRecord, stopCodexServer } from '../../../src/main/providers/codex/server'
+import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
+import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
+import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
+import { killAll, shortOrbitHome } from '../../processes'
+
+const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
+const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
+const ENV = { FAKE_CODEX_VERSION: '1.0.0' }
+
+type Json = Record<string, unknown>
+
+let home = ''
+const started = new Set<number>()
+const adapters: CodexAdapter[] = []
+const controls: { rpc: JsonRpcClient; lines: WsLines }[] = []
+
+// One server for the file: each test scripts threads of its own on it, so no test waits on a server start.
+beforeAll(async () => {
+  chmodSync(FAKE, 0o755)
+  home = shortOrbitHome()
+  process.env['ORBIT_HOME'] = home
+  started.add((await ensureCodexServer({ bin: FAKE, args: ARGS, env: ENV })).pid)
+})
+
+afterEach(async () => {
+  for (const a of adapters.splice(0)) await a.dispose()
+  for (const c of controls.splice(0)) {
+    c.rpc.close(new Error('test over'))
+    c.lines.close()
+  }
+})
+
+afterAll(async () => {
+  await stopCodexServer()
+  await killAll(started)
+  started.clear()
+  rmSync(home, { recursive: true, force: true })
+  delete process.env['ORBIT_HOME']
+})
+
+/** The test's own connection to the fake server, which scripts its threads. */
+async function control(): Promise<(method: string, params: Json) => Promise<unknown>> {
+  const lines = await connectWsLines(codexServerSocket())
+  const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'fake codex')
+  controls.push({ rpc, lines })
+  await rpc.request('initialize', CODEX_INITIALIZE)
+  return (method, params) => rpc.request(method, params)
+}
+
+const user = (id: string, text = 'go') => ({ type: 'userMessage', id, clientId: null, content: [{ type: 'text', text, text_elements: [] }] })
+const cmd = (id: string, status = 'completed') => ({ type: 'commandExecution', id, command: `/bin/zsh -lc 'sleep 25'`, status })
+const said = (id: string, text: string, phase: string | null) => ({
+  type: 'agentMessage', id, text, phase, moderation: null, memoryCitation: null, delivery: null, questions: null,
+})
+const turn = (id: string, status: string, items: unknown[]) => ({
+  id, rootTurnId: null, items, itemsView: 'full', status, error: null, startedAt: 1, completedAt: status === 'inProgress' ? null : 2, durationMs: null,
+})
+const idle = { type: 'idle' }
+const active = (flags: string[] = []) => ({ type: 'active', activeFlags: flags })
+
+const cfg = (runId: string, nativeRef: string): RunConfig & { nativeRef: string } => ({
+  runId, nativeRef, folder: '/tmp/orbit-test-folder', model: 'gpt-6.1-terra', permissionProfile: 'auto',
+})
+
+/** The file's one server outlives each adapter's quit: no watcher starts, and the server is not stopped. */
+const KEEP_SERVER = { watch: async () => true, busyThreads: async () => null, stopServer: async () => {}, leave: () => {} }
+
+/** The Codex item ids among events, and the turn ids of their turn.started, as storedItemIds reads them from the store. */
+const itemIds = (events: readonly NormalizedEvent[]): string[] =>
+  events.flatMap((e) => {
+    const { itemId, turnId } = e as { itemId?: string; turnId?: string }
+    return itemId ? [itemId] : e.type === 'turn.started' && turnId ? [turnId] : []
+  })
+
+/** The text of the last user message among events, as lastUserTurn reads it from the store. */
+const lastUser = (events: readonly NormalizedEvent[]): string | null =>
+  events.findLast((e): e is Extract<NormalizedEvent, { type: 'message' }> => e.type === 'message' && e.role === 'user')?.text ?? null
+
+/**
+ * An adapter as a newly launched Orbit has one, reading each run's stored events from `stored`, and when its last user
+ * message was stored from `sentAt` (ISO; none given: unknown).
+ */
+function launch(stored: Record<string, NormalizedEvent[]> = {}, sentAt: Record<string, string> = {}) {
+  const adapter = new CodexAdapter({
+    binPath: FAKE,
+    env: ENV,
+    serverSteps: KEEP_SERVER,
+    storedItemIds: (runId) => itemIds(stored[runId] ?? []),
+    lastUserTurn: (runId) => ({ lastUserText: lastUser(stored[runId] ?? []), lastUserAt: sentAt[runId] ?? null }),
+  })
+  adapters.push(adapter)
+  const events: { runId: string; e: NormalizedEvent }[] = []
+  adapter.onEvent((runId, e) => {
+    if (e.type !== 'heartbeat') events.push({ runId, e })
+  })
+  const of = (runId: string) => events.filter((x) => x.runId === runId).map((x) => x.e)
+  return { adapter, events, of }
+}
+
+/** A turn.started as the adapter emits it, with the optional turnId the store keeps for the replay. */
+const turnStarted = (turnId: string) => ({ type: 'turn.started', turnId }) as NormalizedEvent
+
+const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
+
+describe('CodexAdapter.reattach', () => {
+  it('a turn that finished while Orbit was closed lands with its final message, each item once, and the run ends idle', async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: {
+        id: 't-done',
+        status: idle,
+        turns: [
+          turn('turn-0', 'completed', [user('u-0'), said('msg-0', 'Earlier answer', 'final_answer')]),
+          turn('turn-1', 'completed', [user('u-1'), cmd('exec-1'), said('msg-1', 'Running it', 'commentary'), said('msg-2', 'FINISHED', 'final_answer')]),
+        ],
+      },
+    })
+    // Orbit stored the first turn and saw the command start before it quit.
+    const stored: NormalizedEvent[] = [
+      { type: 'message', role: 'assistant', text: 'Earlier answer', final: true, itemId: 'msg-0' },
+      { type: 'turn.completed' },
+      { type: 'turn.started' },
+      { type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' },
+    ]
+    const first = launch({ 'run-1': stored })
+    await expect(first.adapter.reattach(cfg('run-1', 't-done'))).resolves.toBe('replayed')
+    expect(first.of('run-1')).toEqual([
+      { type: 'message', role: 'assistant', text: 'Running it', final: false, itemId: 'msg-1' },
+      { type: 'message', role: 'assistant', text: 'FINISHED', final: true, itemId: 'msg-2' },
+      { type: 'turn.completed' },
+    ])
+    expect(first.adapter.activeThreads()).toEqual([])
+    await first.adapter.dispose()
+
+    // Once stored, a later reattach emits none of those items again.
+    const second = launch({ 'run-1': [...stored, ...first.of('run-1')] })
+    await second.adapter.reattach(cfg('run-1', 't-done'))
+    expect(second.of('run-1').filter((e) => e.type === 'message')).toEqual([])
+  })
+
+  it('a turn still running is taken back and keeps streaming, the items that follow the resume after the replayed ones', async () => {
+    const fake = await control()
+    const note = (method: string, item: unknown) => ({ method, params: { threadId: 't-run', turnId: 'turn-1', item } })
+    await fake('fake/thread', {
+      thread: { id: 't-run', status: active(), turns: [turn('turn-1', 'inProgress', [user('item-1'), cmd('exec-1', 'inProgress')])] },
+      afterResume: [note('item/completed', cmd('exec-1')), note('item/started', cmd('exec-2', 'inProgress'))],
+    })
+    const { adapter, of } = launch()
+    await expect(adapter.reattach(cfg('run-2', 't-run'))).resolves.toBe('attached')
+    expect(adapter.activeThreads().map((t) => t.threadId)).toEqual(['t-run'])
+    await waitFor(() => of('run-2').length === 2)
+    expect(of('run-2').map((e) => (e as { itemId?: string }).itemId)).toEqual(['exec-1', 'exec-2'])
+
+    await fake('fake/emit', { threadId: 't-run', message: note('item/completed', said('msg-9', 'FINISHED', 'final_answer')) })
+    await fake('fake/emit', { threadId: 't-run', message: { method: 'turn/completed', params: { threadId: 't-run', turn: turn('turn-1', 'completed', []) } } })
+    await waitFor(() => of('run-2').some((e) => e.type === 'turn.completed'))
+    expect(of('run-2').slice(2)).toEqual([
+      { type: 'message', role: 'assistant', text: 'FINISHED', final: true, itemId: 'msg-9' },
+      { type: 'turn.completed' },
+    ])
+    expect(adapter.activeThreads()).toEqual([])
+  })
+
+  it("a running turn's last answer is emitted once: from the stream when it completes there, else from the snapshot at the turn's end", async () => {
+    const fake = await control()
+    const end = (threadId: string) => ({ method: 'turn/completed', params: { threadId, turn: turn('turn-1', 'completed', []) } })
+    for (const id of ['t-streamed', 't-done-before']) {
+      await fake('fake/thread', {
+        thread: { id, status: active(), turns: [turn('turn-1', 'inProgress', [user('u'), said('msg-3', 'DON', 'final_answer')])] },
+      })
+    }
+    const { adapter, of } = launch()
+    await adapter.reattach(cfg('run-s', 't-streamed'))
+    await adapter.reattach(cfg('run-d', 't-done-before'))
+    expect(of('run-s')).toEqual([])
+
+    const done = { method: 'item/completed', params: { threadId: 't-streamed', turnId: 'turn-1', item: said('msg-3', 'DONE', 'final_answer') } }
+    await fake('fake/emit', { threadId: 't-streamed', message: done })
+    await fake('fake/emit', { threadId: 't-streamed', message: end('t-streamed') })
+    await fake('fake/emit', { threadId: 't-done-before', message: end('t-done-before') })
+    await waitFor(() => of('run-s').length === 2 && of('run-d').length === 2)
+    expect(of('run-s')).toEqual([{ type: 'message', role: 'assistant', text: 'DONE', final: true, itemId: 'msg-3' }, { type: 'turn.completed' }])
+    expect(of('run-d')).toEqual([{ type: 'message', role: 'assistant', text: 'DON', final: true, itemId: 'msg-3' }, { type: 'turn.completed' }])
+  })
+
+  it('a replayed approval leaves one open card, across resends and launches, and the answer goes to the current request id', async () => {
+    const fake = await control()
+    const params = { threadId: 't-ask', turnId: 'turn-1', itemId: 'exec-2', command: `/bin/zsh -lc 'touch approved.txt'`, startedAtMs: 1 }
+    const { ids } = (await fake('fake/thread', {
+      thread: { id: 't-ask', status: active(['waitingOnApproval']), turns: [turn('turn-1', 'inProgress', [user('u')])] },
+      pending: [{ method: 'item/commandExecution/requestApproval', params }],
+    })) as { ids: number[] }
+    const opened = (of: (r: string) => NormalizedEvent[]) =>
+      of('run-3').filter((e): e is Extract<NormalizedEvent, { type: 'request.opened' }> => e.type === 'request.opened')
+
+    const first = launch()
+    await expect(first.adapter.reattach(cfg('run-3', 't-ask'))).resolves.toBe('attached')
+    await waitFor(() => opened(first.of).length === 1)
+    // The server sends it again on the same connection (a second resume does): still one card.
+    await fake('fake/redeliver', { threadId: 't-ask' })
+    await first.adapter.call('fake/echo', {})
+    expect(opened(first.of)).toHaveLength(1)
+    const key = opened(first.of)[0]!.providerRequestId
+    expect(key).toBe('t-ask:exec-2')
+    await first.adapter.dispose()
+
+    // The next launch takes it back under the same id, so the stored request keeps its one row.
+    const second = launch()
+    await second.adapter.reattach(cfg('run-3', 't-ask'))
+    await waitFor(() => opened(second.of).length === 1)
+    expect(opened(second.of)[0]!.providerRequestId).toBe(key)
+
+    // Delivered again under a new JSON-RPC id: the answer goes to that one.
+    await fake('fake/redeliver', { threadId: 't-ask', newIds: true })
+    await second.adapter.call('fake/echo', {})
+    expect(opened(second.of)).toHaveLength(1)
+    await second.adapter.answer('run-3', key, { kind: 'approval', decision: 'accept' })
+    await waitFor(() => second.of('run-3').some((e) => e.type === 'request.closed'))
+    expect(second.of('run-3').find((e) => e.type === 'request.closed')).toEqual({ type: 'request.closed', providerRequestId: key })
+    const responses = (await fake('fake/responses', {})) as { id: number; result: unknown }[]
+    expect(responses).toEqual([{ jsonrpc: '2.0', id: ids[0]! + 1, result: { decision: 'accept' } }])
+  })
+
+  it('nothing to take back: an unknown thread, or a turn the server lost (it reads interrupted) is left to reconcile', async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: { id: 't-lost', status: idle, turns: [turn('turn-1', 'interrupted', [user('u'), said('msg-1', 'half', 'commentary')])] },
+    })
+    const { adapter, of } = launch()
+    await expect(adapter.reattach(cfg('run-4', 't-lost'))).resolves.toBe('none')
+    expect(of('run-4')).toEqual([])
+    await expect(adapter.reattach(cfg('run-5', 't-empty'))).resolves.toBe('none')
+  })
+
+  it('needs the stored item ids to know what Orbit has: without a reader it refuses rather than replay blind', async () => {
+    const adapter = new CodexAdapter({ binPath: FAKE, env: ENV, serverSteps: KEEP_SERVER })
+    adapters.push(adapter)
+    await expect(adapter.reattach(cfg('run-6', 't-any'))).rejects.toThrow(/stored item ids/)
+    expect(readCodexServerRecord()).not.toBeNull()
+  })
+
+  it('a send Orbit stored but never delivered (it quit before the resume) is not answered by the turn before it: none, so reconcile decides', async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: { id: 't-undelivered', status: idle, turns: [turn('turn-0', 'completed', [user('u-0', 'first question'), said('msg-0', 'First answer', 'final_answer')])] },
+    })
+    const stored: NormalizedEvent[] = [
+      { type: 'message', role: 'user', text: 'first question', final: true },
+      { type: 'message', role: 'assistant', text: 'First answer', final: true, itemId: 'msg-0' },
+      { type: 'turn.completed' },
+      { type: 'message', role: 'user', text: 'second question', final: true },
+    ]
+    const { adapter, of } = launch({ 'run-u': stored })
+    await expect(adapter.reattach(cfg('run-u', 't-undelivered'))).resolves.toBe('none')
+    expect(of('run-u')).toEqual([])
+    await expect(adapter.send('run-u', { text: 'hi', images: [] })).rejects.toThrow(/No live Codex session/)
+
+    // Delivered (whitespace aside), the turn that answered it is replayed as usual.
+    await fake('fake/thread', {
+      thread: {
+        id: 't-delivered',
+        status: idle,
+        turns: [
+          turn('turn-0', 'completed', [user('u-0', 'first question'), said('msg-0', 'First answer', 'final_answer')]),
+          turn('turn-1', 'completed', [user('u-1', 'second\n  question '), said('msg-1', 'Second answer', 'final_answer')]),
+        ],
+      },
+    })
+    const next = launch({ 'run-d': stored })
+    await expect(next.adapter.reattach(cfg('run-d', 't-delivered'))).resolves.toBe('replayed')
+    expect(next.of('run-d')).toEqual([
+      turnStarted('turn-1'),
+      { type: 'message', role: 'assistant', text: 'Second answer', final: true, itemId: 'msg-1' },
+      { type: 'turn.completed' },
+    ])
+  })
+
+  it('the same text sent twice: a turn that ended before the second send is not its answer, one that ended after it is', async () => {
+    const fake = await control()
+    const second = Date.now()
+    const sentAt = new Date(second).toISOString()
+    const before = Math.floor(second / 1000) - 60
+    const firstTurn = { ...turn('turn-0', 'completed', [user('u-0', 'run the tests'), said('msg-0', 'All green', 'final_answer')]), startedAt: before - 5, completedAt: before }
+    await fake('fake/thread', { thread: { id: 't-twice', status: idle, turns: [firstTurn] } })
+    // Orbit stored the first turn whole, then the same text again, and quit before it reached the thread.
+    const stored: NormalizedEvent[] = [
+      { type: 'message', role: 'user', text: 'run the tests', final: true },
+      turnStarted('turn-0'),
+      { type: 'message', role: 'assistant', text: 'All green', final: true, itemId: 'msg-0' },
+      { type: 'turn.completed' },
+      { type: 'message', role: 'user', text: 'run the tests', final: true },
+    ]
+    const { adapter, of } = launch({ 'run-t': stored }, { 'run-t': sentAt })
+    await expect(adapter.reattach(cfg('run-t', 't-twice'))).resolves.toBe('none')
+    expect(of('run-t')).toEqual([])
+
+    // Delivered: the turn that answered it ended in the second it was sent, or later.
+    const secondTurn = {
+      ...turn('turn-1', 'completed', [user('u-1', 'run the tests'), said('msg-1', 'Still green', 'final_answer')]),
+      startedAt: Math.floor(second / 1000),
+      completedAt: Math.floor(second / 1000),
+    }
+    await fake('fake/thread', { thread: { id: 't-twice-sent', status: idle, turns: [firstTurn, secondTurn] } })
+    const next = launch({ 'run-s': stored }, { 'run-s': sentAt })
+    await expect(next.adapter.reattach(cfg('run-s', 't-twice-sent'))).resolves.toBe('replayed')
+    expect(next.of('run-s')).toEqual([
+      turnStarted('turn-1'),
+      { type: 'message', role: 'assistant', text: 'Still green', final: true, itemId: 'msg-1' },
+      { type: 'turn.completed' },
+    ])
+  })
+
+  it("a turn whose final answer Orbit stored but whose end it did not ends flagged as having had one, so the run keeps its output", async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: { id: 't-final', status: idle, turns: [turn('turn-1', 'completed', [user('u-1'), cmd('exec-1'), said('msg-2', 'FINISHED', 'final_answer')])] },
+    })
+    const stored: NormalizedEvent[] = [
+      { type: 'message', role: 'user', text: 'go', final: true },
+      turnStarted('turn-1'),
+      { type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' },
+      { type: 'message', role: 'assistant', text: 'FINISHED', final: true, itemId: 'msg-2' },
+    ]
+    const { adapter, of } = launch({ 'run-f': stored })
+    await expect(adapter.reattach(cfg('run-f', 't-final'))).resolves.toBe('replayed')
+    expect(of('run-f')).toEqual([{ type: 'turn.completed', hadFinal: true } as NormalizedEvent])
+  })
+
+  it('a reattach that finds nothing to take back lets the thread go: no later message reaches the run, and the thread is unsubscribed', async () => {
+    const fake = await control()
+    await fake('fake/thread', { thread: { id: 't-gone', status: idle, turns: [turn('turn-1', 'interrupted', [user('u')])] } })
+    const { adapter, of } = launch()
+    await expect(adapter.reattach(cfg('run-g', 't-gone'))).resolves.toBe('none')
+    await vi.waitFor(async () => expect(await fake('fake/clients', { threadId: 't-gone' })).toEqual({ clients: 0 }))
+    await fake('fake/emit', { threadId: 't-gone', message: { method: 'item/started', params: { threadId: 't-gone', turnId: 'turn-2', item: cmd('exec-9', 'inProgress') } } })
+    await adapter.call('fake/echo', {})
+    expect(of('run-g')).toEqual([])
+    await expect(adapter.send('run-g', { text: 'hi', images: [] })).rejects.toThrow(/No live Codex session/)
+  })
+
+  it('a turn whose start Orbit stored before it had items is not started twice by the replay', async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: {
+        id: 't-started',
+        status: active(),
+        turns: [turn('turn-0', 'completed', [user('u-0'), said('msg-0', 'Earlier answer', 'final_answer')]), turn('turn-1', 'inProgress', [user('u-1'), cmd('exec-1', 'inProgress')])],
+      },
+    })
+    const stored: NormalizedEvent[] = [
+      { type: 'message', role: 'assistant', text: 'Earlier answer', final: true, itemId: 'msg-0' },
+      { type: 'turn.completed' },
+      { type: 'message', role: 'user', text: 'go', final: true },
+      turnStarted('turn-1'),
+    ]
+    const { adapter, of } = launch({ 'run-h': stored })
+    await expect(adapter.reattach(cfg('run-h', 't-started'))).resolves.toBe('attached')
+    expect(of('run-h')).toEqual([{ type: 'tool.started', name: 'command', summary: `/bin/zsh -lc 'sleep 25'`, itemId: 'exec-1' }])
+  })
+
+  it('a request on a thread no run here holds is left unanswered, for the next client that resumes it', async () => {
+    const fake = await control()
+    const params = { threadId: 't-nobody', turnId: 'turn-1', itemId: 'exec-n', command: 'touch n', startedAtMs: 1 }
+    const { ids } = (await fake('fake/thread', {
+      thread: { id: 't-nobody', status: active(['waitingOnApproval']), turns: [] },
+      pending: [{ method: 'item/commandExecution/requestApproval', params }],
+    })) as { ids: number[] }
+    const { adapter, of } = launch()
+    await adapter.call('thread/resume', { threadId: 't-nobody', excludeTurns: true })
+    await adapter.call('fake/echo', {})
+    await new Promise((r) => setTimeout(r, 100))
+    const responses = (await fake('fake/responses', {})) as { id: number }[]
+    expect(responses.filter((r) => r.id === ids[0])).toEqual([])
+    expect(of('run-nobody')).toEqual([])
+  })
+})

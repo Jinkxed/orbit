@@ -374,8 +374,8 @@ describe('live voice sessions', () => {
     await waitFor(() => getRun(db, r.id)!.status === 'idle')
     const messages = listEventsForRun(db, r.id).filter((e) => e.type === 'message')
     expect(messages).toEqual([
-      { type: 'message', role: 'user', text: 'List the files in this folder', final: true },
-      { type: 'message', role: 'assistant', text: 'There are three files.', final: true },
+      { type: 'message', role: 'user', text: 'List the files in this folder', final: true, itemId: 'u1' },
+      { type: 'message', role: 'assistant', text: 'There are three files.', final: true, itemId: 'a1' },
     ])
     expect(getRun(db, r.id)!.hasOutput).toBe(true)
   })

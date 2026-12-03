@@ -27,11 +27,15 @@ export const REPLY_TIMEOUT_MS = 60_000
 export const FAILURES_TO_PAUSE = 3
 /** How often the queue is checked. */
 const POLL_MS = 10_000
+/** The longest a quit waits for For You's runs to stop before the adapters let go of theirs. */
+export const FOR_YOU_STOP_MS = 2000
 /** How many of the list's latest changes a fresh session is seeded with. */
 const RECENT_EVENTS = 20
 /** Every run id the runner makes starts with this, so other runs' events are ignored at once. */
 const RUN_PREFIX = 'for-you:'
 const newRunId = () => `${RUN_PREFIX}${randomUUID()}`
+/** A run of the For You session's, not one of Chad's. */
+export const isForYouRun = (runId: string): boolean => runId.startsWith(RUN_PREFIX)
 
 /** The For You session as recorded (for_you_session); the newest unretired row is the current one. */
 interface SessionRow {
@@ -93,6 +97,8 @@ export interface ForYouRunnerDeps {
   onChange(): void
   /** Batching paused or resumed (status() changed). */
   onStatus?(): void
+  /** The last job on the batch chain ended (activeCount() fell to 0). */
+  onIdle?(): void
   log?: (message: string) => void
 }
 
@@ -170,6 +176,11 @@ export class ForYouRunner {
     })
   }
 
+  /** 1 while a job (a batch, a Tell, a retire) waits or runs on the batch chain, else 0. */
+  activeCount(): number {
+    return this.last === null ? 0 : 1
+  }
+
   /** Why batching is paused, or null while it runs. */
   status(): { paused: string | null } {
     return { paused: this.paused }
@@ -185,14 +196,30 @@ export class ForYouRunner {
     void this.tick()
   }
 
-  /** Stops checking and listening; a turn still waiting fails. The adapters' own disposal ends their children. */
-  dispose(): void {
+  /**
+   * Stops checking and listening, and stops every run it holds (quit): For You's runs end with Orbit, and the adapters
+   * may keep their other runs going, so they are stopped here, before the adapters let go of theirs. A turn still
+   * waiting fails, and no session is retired. Resolves once every stop finished, or after `timeoutMs`, so a quit is
+   * never held for long; never rejects. A start or resume still on its way is stopped again when it comes back.
+   */
+  async dispose(timeoutMs = FOR_YOU_STOP_MS): Promise<void> {
     this.disposed = true
     if (this.timer) this.clear(this.timer)
     this.timer = null
     for (const off of this.unsubscribe) off()
     this.unsubscribe = []
     for (const c of [...this.collectors.values()]) c.done(new Error('For You has stopped'))
+    // Forgotten at once, so the failed turns' settle() finds nothing to retire.
+    const stops = [...this.runs].map(([runId, run]) => this.stopAtQuit(run.provider, runId))
+    this.runs.clear()
+    await withDeadline(Promise.all(stops), timeoutMs, `stopping For You's runs took over ${timeoutMs} ms`).catch((err: unknown) =>
+      this.log(`[orbit] ${errorMessage(err)}`),
+    )
+  }
+
+  /** Stops a run as Orbit quits; resolves once it stopped or failed to (a failure is logged). */
+  private stopAtQuit(provider: ForYouProvider, runId: string): Promise<void> {
+    return this.deps.adapters[provider].stop(runId).catch((err: unknown) => this.log(`[orbit] For You could not stop run ${runId}: ${errorMessage(err)}`))
   }
 
   /** The settings a batch goes out under, read now against the latest detection. */
@@ -252,7 +279,9 @@ export class ForYouRunner {
     const last = run.catch(() => undefined)
     this.last = last
     return run.finally(() => {
-      if (this.last === last) this.last = null
+      if (this.last !== last) return
+      this.last = null
+      this.deps.onIdle?.()
     })
   }
 
@@ -324,7 +353,7 @@ export class ForYouRunner {
   private config(runId: string, provider: ForYouProvider, model: string): RunConfig {
     mkdirSync(forYouHome(), { recursive: true })
     const { effort } = FOR_YOU_DEFAULTS[provider]
-    return { runId, folder: forYouHome(), model, ...(effort ? { effort } : {}), permissionProfile: 'auto', tools: 'none' }
+    return { runId, folder: forYouHome(), model, ...(effort ? { effort } : {}), permissionProfile: 'auto', tools: 'none', endsWithOrbit: true }
   }
 
   private stopped(): void {
@@ -406,7 +435,8 @@ export class ForYouRunner {
     return launching.then(
       () => {
         run.back = true
-        if (run.state === 'starting') run.state = 'live'
+        if (this.disposed) void this.stopAtQuit(run.provider, runId)
+        else if (run.state === 'starting') run.state = 'live'
         else void this.settle(runId)
       },
       (err: unknown) => {
@@ -547,7 +577,7 @@ export class ForYouRunner {
   }
 
   private onEvent(runId: string, e: NormalizedEvent): void {
-    if (!runId.startsWith(RUN_PREFIX)) return
+    if (!isForYouRun(runId)) return
     if (e.type === 'run.started') return this.known(runId, e.nativeRef)
     const c = this.collectors.get(runId)
     if (!c) {

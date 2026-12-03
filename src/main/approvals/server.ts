@@ -1,15 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, unlink } from 'node:fs/promises'
-import { connect, createServer, type Server, type Socket } from 'node:net'
-import { dirname } from 'node:path'
+import type { Server, Socket } from 'node:net'
 import { errorMessage } from '../../shared/errors'
 import { allowShown, type OutsideApproval, type OutsideApprovalAnswer, type OutsideApprovalResult } from '../../shared/outsideApproval'
 import type { Provider } from '../../shared/types'
-import { isMissing } from '../fsErrors'
+import { fitsUnixSocket } from '../paths'
+import { listenUnixSocket } from '../unixSocket'
 import { decisionOutput, describeRequest, type ForwardedNotify, type ForwardedRequest, MAX_REQUEST_BYTES, parseForwarded, parseNotify, passesThrough } from './protocol'
 
-/** macOS caps a Unix socket path at 104 bytes, the terminating NUL included. */
-const MAX_SOCKET_PATH = 103
 /** How often an open Claude request is checked against its session's record while any is open. */
 const CHECK_EVERY_MS = 2000
 /** A connection that has not sent its one request line within this long is closed. */
@@ -98,31 +95,19 @@ export class ApprovalServer {
    * Unix socket or another Orbit already answers there; a stale socket file left by a crash is replaced.
    */
   async listen(socketPath: string): Promise<boolean> {
-    if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH) {
+    if (!fitsUnixSocket(socketPath)) {
       this.log(`[orbit] approval socket path is too long for a Unix socket, approvals stay in their apps: ${socketPath}`)
       return false
     }
-    await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 })
-    await chmod(dirname(socketPath), 0o700)
-    if (await answering(socketPath)) {
+    const server = await listenUnixSocket(
+      socketPath,
+      (socket) => this.accept(socket),
+      (err) => this.log(`[orbit] approval socket: ${errorMessage(err)}`),
+    )
+    if (!server) {
       this.log(`[orbit] another Orbit answers approvals at ${socketPath}; this one does not`)
       return false
     }
-    try {
-      if ((await lstat(socketPath)).isSocket()) await unlink(socketPath)
-    } catch (err) {
-      if (!isMissing(err)) throw err
-    }
-    const server = createServer((socket) => this.accept(socket))
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(socketPath, () => {
-        server.off('error', reject)
-        resolve()
-      })
-    })
-    server.on('error', (err) => this.log(`[orbit] approval socket: ${errorMessage(err)}`))
-    await chmod(socketPath, 0o600)
     this.server = server
     return true
   }
@@ -308,16 +293,4 @@ export class ApprovalServer {
   private log(message: string): void {
     ;(this.deps.log ?? console.warn)(message)
   }
-}
-
-/** Whether something answers at `path` now (another Orbit's approval socket). */
-function answering(path: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = connect(path)
-    s.once('connect', () => {
-      s.destroy()
-      resolve(true)
-    })
-    s.once('error', () => resolve(false))
-  })
 }

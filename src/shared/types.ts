@@ -686,13 +686,25 @@ export type NormalizedEvent =
       recovered?: true
       /** On a run's first message when it started as a fork of this Claude session (a desktop session replied to from Orbit). */
       forkedFrom?: string
+      /** The Codex item it came from, so a reattach never emits an item Orbit already stored. */
+      itemId?: string
+      /** Said by a child the run has moved on from (an older keeper generation): stored, never applied to the run. */
+      historical?: true
     }
-  /** paths: the files a Write/Edit/MultiEdit/NotebookEdit call or a Codex fileChange item changes, absolute as the CLI reported them. */
-  | { type: 'tool.started'; name: string; summary: string; paths?: string[] }
+  /**
+   * paths: the files a Write/Edit/MultiEdit/NotebookEdit call or a Codex fileChange item changes, absolute as the CLI
+   * reported them. itemId: the Codex item it came from, as on a message. historical: as on a message.
+   */
+  | { type: 'tool.started'; name: string; summary: string; paths?: string[]; itemId?: string; historical?: true }
   | { type: 'request.opened'; providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }
   | { type: 'request.closed'; providerRequestId: string }
-  | { type: 'turn.started' }
-  | { type: 'turn.completed' }
+  /** turnId: the Codex turn it began, so a reattach knows which turns Orbit already stored. */
+  | { type: 'turn.started'; turnId?: string }
+  /**
+   * hadFinal: a completed turn whose final answer was stored before its end was seen (a Codex replay at reattach), so
+   * the run has output as if the final answer had come live in this turn.
+   */
+  | { type: 'turn.completed'; hadFinal?: true }
   | { type: 'run.failed'; message: string }
   /**
    * The run asked for fast mode and the CLI runs it at standard speed instead (usage credits off, an organization

@@ -7,14 +7,23 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import { RequestGoneError } from '../../src/main/providers/types'
+import { KEEPER_ANSWER_MS } from '../../src/main/keeper/trust'
+import {
+  CLAUDE_DISPOSE_MARGIN_MS,
+  CODEX_DISPOSE_MARGIN_MS,
+  CODEX_DISPOSE_MS,
+  OLD_WATCHER_STOP_MS,
+  QUIT_LET_GO_MS,
+  RequestGoneError,
+  WriterHeldError,
+} from '../../src/main/providers/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { createGoal, listGoals } from '../../src/main/store/goals'
 import {
-  appendEvent, createStepAndRun, getRun, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
+  appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
-import { RunSupervisor } from '../../src/main/supervisor'
+import { letRunsGo, QUITTING, RunSupervisor } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
 import { msg } from './helpers'
@@ -445,6 +454,18 @@ describe('RunSupervisor fix round 1', () => {
   })
 })
 
+describe('a refused resume', () => {
+  it('puts an ended run back exactly: same end time, its open requests still open', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Fix the login bug'))
+    db.prepare("UPDATE runs SET status = 'completed', error = 'earlier', ended_at = 1700000000000, native_ref = 'thread-1' WHERE id = ?").run(run.id)
+    db.prepare("INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES('p-1', ?, 'r-1', 'approval', 'null', 'open', 1)").run(run.id)
+    codex.sendError = new WriterHeldError('thread thread-1 already has an active writer')
+    await expect(sup.continueRun(run.id, msg('One more thing'))).rejects.toBeInstanceOf(WriterHeldError)
+    expect(db.prepare('SELECT status, error, ended_at FROM runs WHERE id = ?').get(run.id)).toEqual({ status: 'completed', error: 'earlier', ended_at: 1700000000000 })
+    expect(db.prepare("SELECT state FROM pending_requests WHERE id = 'p-1'").get()).toEqual({ state: 'open' })
+  })
+})
+
 describe('models', () => {
   it('catalog, defaults and picker order', () => {
     expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
@@ -858,5 +879,259 @@ describe('images', () => {
     expect(await sup.resolveDelivery(fresh.id, 'resend')).toEqual({ ok: true })
     expect(claude.callsOf('start').map((c) => [c.firstMessage, c.images])).toEqual([['Only these', [a, b]]])
     expect(userMessages(fresh.id).at(-1)).toEqual({ type: 'message', role: 'user', text: 'Only these', final: true, images: [a, b] })
+  })
+})
+
+describe('a replayed turn end', () => {
+  const outputSeenAt = (runId: string) => (db.prepare('SELECT output_seen_at AS at FROM runs WHERE id = ?').get(runId) as { at: number | null }).at
+
+  it('with hadFinal has output, and clears output_seen_at, like a live final answer', async () => {
+    const live = await sup.startRun(goalId, 'codex', msg('Live'))
+    const replayed = await sup.startRun(goalId, 'codex', msg('Replayed'))
+    const bare = await sup.startRun(goalId, 'codex', msg('No answer'))
+    // Each had output from an earlier turn, which Chad has seen.
+    for (const run of [live, replayed, bare]) db.prepare('UPDATE runs SET has_output = 1, output_seen_at = 1 WHERE id = ?').run(run.id)
+    db.prepare('UPDATE runs SET has_output = 0 WHERE id = ?').run(bare.id)
+    codex.emit(live.id, { type: 'message', role: 'assistant', text: 'Done.', final: true })
+    codex.emit(live.id, { type: 'turn.completed' })
+    // The final answer was stored by the last Orbit; only the turn's end arrives now.
+    codex.emit(replayed.id, { type: 'turn.completed', hadFinal: true })
+    codex.emit(bare.id, { type: 'turn.completed' })
+    expect(getRun(db, live.id)).toMatchObject({ status: 'idle', hasOutput: true })
+    expect(getRun(db, replayed.id)).toMatchObject({ status: 'idle', hasOutput: true })
+    expect(outputSeenAt(replayed.id)).toBe(outputSeenAt(live.id))
+    expect(outputSeenAt(replayed.id)).toBeNull()
+    expect(getRun(db, bare.id)).toMatchObject({ status: 'idle', hasOutput: false })
+    expect(outputSeenAt(bare.id)).toBe(1)
+  })
+})
+
+describe('an older keeper generation output', () => {
+  it('is stored as history only: the run keeps its status, no hook hears it, and the next turn gets no output from it', async () => {
+    const ended: string[] = []
+    const own = new FakeAdapter('claude')
+    const watched = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, { onTurnEnded: () => ended.push('ended') })
+    const run = await watched.startRun(goalId, 'claude', msg('Draft'))
+    own.emit(run.id, { type: 'turn.completed' })
+    ended.length = 0
+    own.emit(run.id, { type: 'message', role: 'assistant', text: 'Old answer.', final: true, historical: true })
+    own.emit(run.id, { type: 'tool.started', name: 'Bash', summary: 'ls', historical: true })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: false })
+    expect(listEventsForRun(db, run.id).slice(-2)).toEqual([
+      { type: 'message', role: 'assistant', text: 'Old answer.', final: true, historical: true },
+      { type: 'tool.started', name: 'Bash', summary: 'ls', historical: true },
+    ])
+    expect(ended).toEqual([])
+    own.emit(run.id, { type: 'turn.started' })
+    own.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: false })
+    expect(ended).toEqual(['ended'])
+  })
+})
+
+describe('events of a kept line, stored inside its commit', () => {
+  /** A supervisor whose broadcasts and hooks are recorded, each noting whether a transaction was still open. */
+  function watched() {
+    const own = new FakeAdapter('claude')
+    const told: string[] = []
+    const note = (what: string) => told.push(`${what}${db.isTransaction ? ' (in transaction)' : ''}`)
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => note('broadcast'), {
+      onTurnEnded: () => note('ended'),
+      onTurnCompleted: () => note('completed'),
+    })
+    return { own, told, s }
+  }
+  const finish = (own: FakeAdapter, runId: string) => {
+    own.emit(runId, { type: 'message', role: 'assistant', text: 'Done.', final: true })
+    own.emit(runId, { type: 'turn.completed' })
+  }
+
+  it('tell the broadcast and the hooks only once that commit is in', async () => {
+    const { own, told, s } = watched()
+    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    told.length = 0
+    keeperStateStore(db).commit(run.id, () => {
+      finish(own, run.id)
+      return { gen: 'g', n: 1 }
+    })
+    expect(told).toEqual(['broadcast', 'broadcast', 'ended', 'completed'])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
+  })
+
+  it('a broadcast that throws once that commit is in neither fails the commit nor skips the next event\'s broadcast', async () => {
+    const own = new FakeAdapter('claude')
+    const broadcasts: number[] = []
+    let broken = false
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {
+      if (!broken) return
+      broadcasts.push(broadcasts.length + 1)
+      throw new Error('renderer gone')
+    })
+    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    broken = true
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The adapter acks the line once this returns: a commit that is in must not throw.
+    expect(keeperStateStore(db).commit(run.id, () => (finish(own, run.id), { gen: 'g', n: 1 }))).toBeUndefined()
+    error.mockRestore()
+    expect(broadcasts).toEqual([1, 2])
+    expect(keeperStateStore(db).read(run.id)).toMatchObject({ handled: { g: 1 } })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
+  })
+
+  it('tell nothing when that commit rolls back, and leave the run as it was', async () => {
+    const { own, told, s } = watched()
+    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    told.length = 0
+    const before = listEventsForRun(db, run.id)
+    expect(() =>
+      keeperStateStore(db).commit(run.id, () => {
+        finish(own, run.id)
+        throw new Error('crashed')
+      }),
+    ).toThrow('crashed')
+    expect(told).toEqual([])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running' })
+    expect(listEventsForRun(db, run.id)).toEqual(before)
+  })
+})
+
+describe('a quit under way', () => {
+  it('refuses new starts, sends, continues, resends and voice holds with a clear error, and still lets an answer through', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Fix it'))
+    claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
+    sup.closeForQuit()
+    await expect(sup.startRun(goalId, 'claude', msg('Another'))).rejects.toThrow(QUITTING)
+    await expect(sup.continueRun(run.id, msg('More'))).rejects.toThrow(QUITTING)
+    await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow(QUITTING)
+    await expect(sup.holdForVoice(run.id, `fake-${run.id}`)).rejects.toThrow(QUITTING)
+    expect(claude.callsOf('start')).toHaveLength(1)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+    // Nothing was recorded for the refused calls.
+    expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'message' && e.event.role === 'user')).toHaveLength(1)
+    const [p] = listPendingForGoal(db, goalId)
+    expect(await sup.answer(p!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
+  })
+})
+
+describe('letRunsGo', () => {
+  /** An adapter whose dispose records its turn; `fail` rejects it, `hang` never settles. */
+  const adapter = (provider: 'claude' | 'codex', order: string[], how: 'ok' | 'fail' | 'hang' = 'ok') => ({
+    provider,
+    dispose: vi.fn(() => {
+      order.push(provider)
+      if (how === 'fail') return Promise.reject(new Error(`${provider} keeper gone`))
+      return how === 'hang' ? new Promise<void>(() => {}) : Promise.resolve()
+    }),
+  })
+
+  it('lets every adapter go at once: the second starts while the first is still letting go', async () => {
+    let releaseClaude!: () => void
+    const events: string[] = []
+    const claude = {
+      provider: 'claude' as const,
+      dispose: vi.fn(() => {
+        events.push('claude started')
+        return new Promise<void>((r) => (releaseClaude = r)).then(() => void events.push('claude done'))
+      }),
+    }
+    const codex = { provider: 'codex' as const, dispose: vi.fn(async () => void events.push('codex started')) }
+    const done = letRunsGo([claude, codex])
+    // Sequential would wait for claude before starting codex.
+    await vi.waitFor(() => expect(codex.dispose).toHaveBeenCalledTimes(1))
+    expect(events).toEqual(['claude started', 'codex started'])
+    releaseClaude()
+    await done
+    expect(events).toEqual(['claude started', 'codex started', 'claude done'])
+    expect(claude.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('one failing does not keep the other from letting go', async () => {
+    const order: string[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const claude = adapter('claude', order, 'fail')
+    const codex = adapter('codex', order)
+    await letRunsGo([claude, codex])
+    expect(order).toEqual(['claude', 'codex'])
+    expect(codex.dispose).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith('[orbit] letting claude runs go at quit failed: claude keeper gone')
+    warn.mockRestore()
+  })
+
+  it('Codex lets go only once `first` settles (the stop of the watcher a quit left); Claude at once; each by its own deadline', async () => {
+    let stopped!: () => void
+    const first = new Promise<void>((r) => (stopped = r))
+    const claude = adapter('claude', [])
+    const codex = adapter('codex', [])
+    const start = Date.now()
+    const done = letRunsGo([claude, codex], { claude: 5000, codex: 8000 }, first)
+    await new Promise((r) => setTimeout(r, 50))
+    // Claude's keepers are not the watcher's business: their wait for hello starts at once.
+    expect(claude.dispose).toHaveBeenCalledTimes(1)
+    expect(codex.dispose).not.toHaveBeenCalled()
+    stopped()
+    await done
+    expect(codex.dispose).toHaveBeenCalledTimes(1)
+    for (const [a, ms] of [[claude, 5000], [codex, 8000]] as const) {
+      const deadline = (a.dispose.mock.calls[0] as unknown as [number])[0]
+      expect(deadline).toBeGreaterThanOrEqual(start + ms)
+      expect(deadline).toBeLessThan(start + ms + 100)
+    }
+  })
+
+  it("by default gives Claude a new keeper's answer time and Codex that after its own steps, and waits for the longer", async () => {
+    const claude = adapter('claude', [])
+    const codex = adapter('codex', [])
+    const start = Date.now()
+    await letRunsGo([claude, codex])
+    const deadline = (a: typeof claude) => (a.dispose.mock.calls[0] as unknown as [number])[0] - start
+    expect(deadline(claude)).toBeGreaterThanOrEqual(KEEPER_ANSWER_MS + CLAUDE_DISPOSE_MARGIN_MS)
+    expect(deadline(claude)).toBeLessThan(KEEPER_ANSWER_MS + CLAUDE_DISPOSE_MARGIN_MS + 100)
+    // The old watcher's stop, Codex's steps before it starts the watcher, then a whole answer time and its margin.
+    const codexMs = OLD_WATCHER_STOP_MS + (CODEX_DISPOSE_MS - CODEX_DISPOSE_MARGIN_MS) + KEEPER_ANSWER_MS + CODEX_DISPOSE_MARGIN_MS
+    expect(deadline(codex)).toBeGreaterThanOrEqual(codexMs)
+    expect(deadline(codex)).toBeLessThan(codexMs + 100)
+    expect(QUIT_LET_GO_MS).toBe(Math.max(KEEPER_ANSWER_MS + CLAUDE_DISPOSE_MARGIN_MS, codexMs))
+  })
+
+  it('waits for a `first` that never settles at most OLD_WATCHER_STOP_MS, and still ends within the longer deadline', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let done = false
+      const codex = adapter('codex', [])
+      void letRunsGo([adapter('claude', [], 'hang'), codex], { claude: 5000, codex: 4000 }, new Promise(() => {})).then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(OLD_WATCHER_STOP_MS - 1)
+      expect(codex.dispose).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(codex.dispose).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5000 - OLD_WATCHER_STOP_MS - 1)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toBe(true)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives up waiting after its bound, so a quit is never held', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let done = false
+      const codex = adapter('codex', [])
+      void letRunsGo([adapter('claude', [], 'hang'), codex], { claude: 5000, codex: 3000 }).then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(codex.dispose).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toBe(true)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('letting runs go took over 5000 ms'))
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

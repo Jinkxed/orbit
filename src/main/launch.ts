@@ -1,4 +1,4 @@
-/** Launch decisions index.ts makes before anything opens, kept apart from Electron so tests can reach them. */
+/** Launch decisions app.ts makes before anything opens, kept apart from Electron so tests can reach them. */
 import { isRecord } from '../shared/guards'
 
 /** How long a dev launch keeps asking for the lock: electron-vite starts the new process as it stops the old one. */

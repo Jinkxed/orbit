@@ -5,6 +5,13 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    // index.js picks keeper mode or the app first (src/main/index.ts); the app is an entry of its own, out/main/app.js,
+    // so the paths it finds from __dirname (the preload, the renderer) stay relative to out/main.
+    build: {
+      rollupOptions: {
+        input: { index: resolve(__dirname, 'src/main/index.ts'), app: resolve(__dirname, 'src/main/app.ts') },
+      },
+    },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

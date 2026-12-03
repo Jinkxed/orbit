@@ -12,3 +12,33 @@ export function withDeadline<T>(promise: Promise<T>, ms: number, message: string
   })
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
 }
+
+/** Waits until `promise` settles or `ms` passed, whichever comes first. Never rejects; the timer is cleared either way. */
+export async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<void> {
+  await withDeadline(promise, ms, `waited ${ms} ms`).catch(() => {})
+}
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+export interface RetryOptions {
+  /** Epoch ms after which a failure is final. */
+  until: number
+  /** Whether a failure may pass if tried again. */
+  retryable: (err: unknown) => boolean | Promise<boolean>
+  everyMs: number
+}
+
+/**
+ * Calls `fn` until it resolves, again every `everyMs` while its failure is retryable and `until` has not passed; else
+ * rejects with its last failure.
+ */
+export async function retryUntil<T>(fn: () => Promise<T>, opts: RetryOptions): Promise<T> {
+  for (;;) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (Date.now() >= opts.until || !(await opts.retryable(err))) throw err
+      await sleep(opts.everyMs)
+    }
+  }
+}

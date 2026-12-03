@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import { childPath, findOnPath, isExecutable } from '../common'
 
 /**
@@ -24,8 +25,20 @@ export async function resolveClaudeBin(env: NodeJS.ProcessEnv = process.env): Pr
   return bin
 }
 
+/**
+ * Why `path` may not be the claude CLI Orbit runs, or null when it is an absolute path to an executable, whatever its
+ * name (a wrapper set as ORBIT_CLAUDE_BIN too). One rule for every claude Orbit starts: the adapter checks it before it
+ * spawns (so an ORBIT_CLAUDE_BIN that breaks it fails at once, with this reason) and a run keeper checks it again before
+ * it runs one (keeper.ts).
+ */
+export function claudeBinRefusal(path: string): string | null {
+  if (!isAbsolute(path)) return `Orbit runs the claude CLI by absolute path, not ${JSON.stringify(path)}. Set ORBIT_CLAUDE_BIN to one.`
+  return isExecutable(path) ? null : `claude not found at ${path}. Install Claude Code or set ORBIT_CLAUDE_BIN.`
+}
+
 export function assertClaudeBin(path: string): void {
-  if (!isExecutable(path)) throw new Error(`claude not found at ${path}. Install Claude Code or set ORBIT_CLAUDE_BIN.`)
+  const refused = claudeBinRefusal(path)
+  if (refused) throw new Error(refused)
 }
 
 /**

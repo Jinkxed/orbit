@@ -41,7 +41,7 @@ Anti-goals (failure even if it works):
 ## 3. What exists today (evidence)
 
 - Running sessions are modular: one `ProviderAdapter` (`src/main/providers/types.ts`) with start, send, resume, interrupt, answer, stop, onEvent, readHistory; the supervisor drives both providers through it.
-- Discovering outside sessions is not: `listClaudeSessions`, `listCodexSessions`, `readDesktopMetadata`, `listArchivedCodexIds` (`src/main/outside/list.ts`), per-provider deps and cursor caps in `src/main/outside/watcher.ts`, per-provider watched folders in `src/main/index.ts`, and provider branches in `src/main/outside/file.ts`.
+- Discovering outside sessions is not: `listClaudeSessions`, `listCodexSessions`, `readDesktopMetadata`, `listArchivedCodexIds` (`src/main/outside/list.ts`), per-provider deps and cursor caps in `src/main/outside/watcher.ts`, per-provider watched folders in `src/main/app.ts`, and provider branches in `src/main/outside/file.ts`.
 - Turn-ending signals, measured on Chad's machine 2026-11-30 (read only):
   - Claude desktop's per-session metadata (`~/Library/Application Support/Claude/claude-code-sessions/**.json`) carries `postTurnSummary` `{status_category: completed | review_ready | blocked, needs_action, status_detail, summarizes_uuid}` and `turnWrapUp` `{description, needsUser}` for the latest turn. 42 recent sessions: 22 with a wrap-up description, `blocked` with a `needs_action` sentence on several. Orbit's `DesktopMeta` (`src/main/outside/list.ts`) does not parse these fields yet; phase 0 adds that.
   - Claude transcripts and Codex rollouts: the final assistant message of each completed turn (`ProviderHistoryTurn.assistantFinal`).

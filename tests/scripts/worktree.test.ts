@@ -45,10 +45,20 @@ function commit(cwd: string, file: string) {
 }
 
 const script = (cwd: string, ...args: string[]) => scriptWith({}, cwd, ...args)
-const scriptWith = (env: NodeJS.ProcessEnv, cwd: string, ...args: string[]) => {
-  const r = spawnSync('node', [SCRIPT, ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...env } })
-  return { code: r.status, out: r.stdout + r.stderr }
-}
+/**
+ * Runs the script without blocking: a file of synchronous cases runs past a minute under load, and a worker that never
+ * yields that long misses Vitest's 60s RPC deadline ("Timeout calling onTaskUpdate") though every case passes.
+ */
+const scriptWith = (env: NodeJS.ProcessEnv, cwd: string, ...args: string[]) =>
+  new Promise<{ code: number | null; out: string }>((done, fail) => {
+    const child = spawn('node', [SCRIPT, ...args], { cwd, env: { ...process.env, ...env } })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d))
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d))
+    child.on('error', fail)
+    child.on('close', (code) => done({ code, out: stdout + stderr }))
+  })
 const branches = (root: string) => git(root, 'branch', '--format=%(refname:short)').split('\n')
 
 const PUBLIC_AUTHOR = 'Chad Upton <6853614+Jinkxed@users.noreply.github.com>'
@@ -69,12 +79,12 @@ const parents = (origin: string, rev: string) => bare(origin, 'rev-list', '--par
 const hasObject = (origin: string, sha: string) => spawnSync('git', ['--git-dir', origin, 'cat-file', '-e', sha]).status === 0
 
 describe('worktree ship', () => {
-  it('merges --no-ff into main, then removes the worktree and branch', () => {
+  it('merges --no-ff into main, then removes the worktree and branch', async () => {
     const root = repo()
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(git(root, 'log', '-1', '--format=%s')).toBe('Merge claude/feat: adds b')
@@ -84,7 +94,7 @@ describe('worktree ship', () => {
     expect(branches(root)).toEqual(['main'])
   })
 
-  it('refuses to publish on top of an origin that holds local history, and still finishes the ship', () => {
+  it('refuses to publish on top of an origin that holds local history, and still finishes the ship', async () => {
     const root = repo()
     const origin = bareOrigin(root)
     git(root, 'push', '-q', 'origin', 'main') // origin's main is the private history, as before the repo went public
@@ -92,7 +102,7 @@ describe('worktree ship', () => {
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('is part of local main')
@@ -101,13 +111,13 @@ describe('worktree ship', () => {
     expect(existsSync(path)).toBe(false)
   })
 
-  it('shell-quotes the retry command it prints when publishing fails', () => {
+  it('shell-quotes the retry command it prints when publishing fails', async () => {
     const root = repo()
     git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = script(path, 'ship', 'feat', `fix "Send" $(touch x) it's`)
+    const r = await script(path, 'ship', 'feat', `fix "Send" $(touch x) it's`)
 
     expect(r.out).toContain(`publish 'fix "Send" $(touch x) it'\\''s'`)
   })
@@ -122,53 +132,53 @@ describe('worktree ship', () => {
     return { stub, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
   }
 
-  it('releases a patch after publishing a ship that changes the app', () => {
+  it('releases a patch after publishing a ship that changes the app', async () => {
     const root = repo()
     bareOrigin(root)
     const release = releaseStub(root)
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(release.runs()).toEqual(['patch'])
   })
 
-  it('does not release a docs-only ship', () => {
+  it('does not release a docs-only ship', async () => {
     const root = repo()
     bareOrigin(root)
     const release = releaseStub(root)
     const path = worktree(root, 'docs')
     commit(path, 'NOTES.md')
 
-    const r = scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'docs', 'notes')
+    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'docs', 'notes')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('docs only: no release')
     expect(release.runs()).toEqual([])
   })
 
-  it('does not release when publishing failed', () => {
+  it('does not release when publishing failed', async () => {
     const root = repo()
     git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
     const release = releaseStub(root)
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+    await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
 
     expect(release.runs()).toEqual([])
   })
 
-  it('publishes the first ship to an empty origin as one root commit of main, never the local history', () => {
+  it('publishes the first ship to an empty origin as one root commit of main, never the local history', async () => {
     const root = repo()
     const origin = bareOrigin(root)
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
     const localOnly = git(path, 'rev-parse', 'HEAD')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('(its first commit): adds b')
@@ -182,19 +192,19 @@ describe('worktree ship', () => {
     expect(git(root, 'rev-parse', 'refs/remotes/origin/main')).toBe(bare(origin, 'rev-parse', 'main'))
   })
 
-  it("publishes each later ship as one commit on origin's main, by ORBIT_PUBLIC_AUTHOR when set", () => {
+  it("publishes each later ship as one commit on origin's main, by ORBIT_PUBLIC_AUTHOR when set", async () => {
     const root = repo()
     const origin = bareOrigin(root)
     const first = worktree(root, 'first')
     commit(first, 'b.txt')
-    expect(script(first, 'ship', 'first', 'adds b').code).toBe(0)
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
     const published = bare(origin, 'rev-parse', 'main')
     const second = worktree(root, 'second')
     commit(second, 'c.txt')
     commit(second, 'd.txt')
     const localOnly = git(second, 'rev-parse', 'HEAD~1')
 
-    const r = scriptWith({ ORBIT_PUBLIC_AUTHOR: 'Someone Else <se@example.com>' }, second, 'ship', 'second', 'adds c and d')
+    const r = await scriptWith({ ORBIT_PUBLIC_AUTHOR: 'Someone Else <se@example.com>' }, second, 'ship', 'second', 'adds c and d')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('published main to origin as')
@@ -206,19 +216,19 @@ describe('worktree ship', () => {
     expect(hasObject(origin, localOnly)).toBe(false)
   })
 
-  it("pushes nothing when the ship leaves main's tree as origin already has it", () => {
+  it("pushes nothing when the ship leaves main's tree as origin already has it", async () => {
     const root = repo()
     const origin = bareOrigin(root)
     const first = worktree(root, 'first')
     commit(first, 'b.txt')
-    expect(script(first, 'ship', 'first', 'adds b').code).toBe(0)
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
     const published = bare(origin, 'rev-parse', 'main')
     const undo = worktree(root, 'undo')
     commit(undo, 'tmp.txt')
     git(undo, 'rm', '-q', 'tmp.txt')
     git(undo, 'commit', '-q', '-m', 'remove tmp.txt')
 
-    const r = script(undo, 'ship', 'undo', 'adds and removes tmp')
+    const r = await script(undo, 'ship', 'undo', 'adds and removes tmp')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain("origin's main already has main's tree: nothing to publish")
@@ -226,26 +236,26 @@ describe('worktree ship', () => {
     expect(existsSync(undo)).toBe(false)
   })
 
-  it('refuses before merging when ORBIT_PUBLIC_AUTHOR is malformed', () => {
+  it('refuses before merging when ORBIT_PUBLIC_AUTHOR is malformed', async () => {
     const root = repo()
     bareOrigin(root)
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = scriptWith({ ORBIT_PUBLIC_AUTHOR: 'no email here' }, path, 'ship', 'feat', 'adds b')
+    const r = await scriptWith({ ORBIT_PUBLIC_AUTHOR: 'no email here' }, path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(1)
     expect(r.out).toContain('ORBIT_PUBLIC_AUTHOR must look like "Name <email>"')
     expect(git(root, 'log', '-1', '--format=%s')).toBe('init')
   })
 
-  it('still finishes the ship when the push to origin fails, and says so', () => {
+  it('still finishes the ship when the push to origin fails, and says so', async () => {
     const root = repo()
     git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain("publishing to origin failed: the next ship publishes this change too, or run `node scripts/worktree.mjs publish 'adds b'`")
@@ -254,7 +264,7 @@ describe('worktree ship', () => {
     expect(branches(root)).toEqual(['main'])
   })
 
-  it('stops a push that never answers (a prompt nobody sees, a dead network) and still finishes the ship', () => {
+  it('stops a push that never answers (a prompt nobody sees, a dead network) and still finishes the ship', async () => {
     const root = repo()
     // An origin that accepts the connection and then says nothing, as a hung remote does.
     const hang = join(root, 'hang.sh')
@@ -265,7 +275,7 @@ describe('worktree ship', () => {
     commit(path, 'b.txt')
 
     const started = Date.now()
-    const r = scriptWith({ WORKTREE_PUSH_TIMEOUT_MS: '2000' }, path, 'ship', 'feat', 'adds b')
+    const r = await scriptWith({ WORKTREE_PUSH_TIMEOUT_MS: '2000' }, path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
     expect(Date.now() - started).toBeLessThan(25_000)
@@ -276,13 +286,13 @@ describe('worktree ship', () => {
     expect(branches(root)).toEqual(['main'])
   })
 
-  it('refuses when main has moved, and leaves everything in place', () => {
+  it('refuses when main has moved, and leaves everything in place', async () => {
     const root = repo()
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
     commit(root, 'c.txt')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(1)
     expect(r.out).toContain('main has moved')
@@ -290,26 +300,26 @@ describe('worktree ship', () => {
     expect(existsSync(path)).toBe(true)
   })
 
-  it('refuses with uncommitted changes, before merging anything', () => {
+  it('refuses with uncommitted changes, before merging anything', async () => {
     const root = repo()
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
     writeFileSync(join(path, 'wip.txt'), 'wip\n')
 
-    const r = script(path, 'ship', 'feat', 'adds b')
+    const r = await script(path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(1)
     expect(r.out).toContain('?? wip.txt')
     expect(git(root, 'log', '-1', '--format=%s')).toBe('init')
   })
 
-  it('refuses while a process still runs inside the worktree, like a forgotten dev server', () => {
+  it('refuses while a process still runs inside the worktree, like a forgotten dev server', async () => {
     const root = repo()
     const path = worktree(root, 'feat')
     commit(path, 'b.txt')
     const server = spawn('sleep', ['30'], { cwd: path })
     try {
-      const r = script(root, 'ship', 'feat', 'adds b')
+      const r = await script(root, 'ship', 'feat', 'adds b')
 
       expect(r.code).toBe(1)
       expect(r.out).toContain(`in use by pid ${server.pid}`)
@@ -319,14 +329,14 @@ describe('worktree ship', () => {
     }
   })
 
-  it("refuses cleanly when the main checkout's uncommitted edits are in the way, and leaves them intact", () => {
+  it("refuses cleanly when the main checkout's uncommitted edits are in the way, and leaves them intact", async () => {
     const root = repo()
     const path = worktree(root, 'feat')
     writeFileSync(join(path, 'a.txt'), 'branch edit\n')
     git(path, 'commit', '-q', '-am', 'edit a')
     writeFileSync(join(root, 'a.txt'), "another session's edit\n")
 
-    const r = script(root, 'ship', 'feat', 'edits a')
+    const r = await script(root, 'ship', 'feat', 'edits a')
 
     expect(r.code).toBe(1)
     expect(r.out).toContain('git refused to merge')
@@ -335,11 +345,11 @@ describe('worktree ship', () => {
     expect(existsSync(path)).toBe(true)
   })
 
-  it('refuses a branch with nothing to ship', () => {
+  it('refuses a branch with nothing to ship', async () => {
     const root = repo()
     worktree(root, 'empty')
 
-    const r = script(root, 'ship', 'empty', 'nothing')
+    const r = await script(root, 'ship', 'empty', 'nothing')
 
     expect(r.code).toBe(1)
     expect(r.out).toContain('no commits beyond main')
@@ -347,7 +357,7 @@ describe('worktree ship', () => {
 })
 
 describe('worktree clean', () => {
-  it('removes merged worktrees and branches, and keeps fresh, unmerged and dirty ones', () => {
+  it('removes merged worktrees and branches, and keeps fresh, unmerged and dirty ones', async () => {
     const root = repo()
     const merged = worktree(root, 'merged')
     commit(merged, 'm.txt')
@@ -361,7 +371,7 @@ describe('worktree clean', () => {
     writeFileSync(join(dirty, 'wip.txt'), 'wip\n')
     git(root, 'branch', 'claude/stray', 'claude/merged') // a merged ref left behind with no worktree
 
-    const r = script(root, 'clean')
+    const r = await script(root, 'clean')
 
     expect(r.code).toBe(0)
     expect(existsSync(merged)).toBe(false)
@@ -372,7 +382,7 @@ describe('worktree clean', () => {
     expect(branches(root).sort()).toEqual(['claude/dirty', 'claude/fresh', 'claude/unmerged', 'main'])
   })
 
-  it('sweeps a merged worktree whose directory was deleted by hand, and keeps going past a failure', () => {
+  it('sweeps a merged worktree whose directory was deleted by hand, and keeps going past a failure', async () => {
     const root = repo()
     const gone = worktree(root, 'gone')
     commit(gone, 'g.txt')
@@ -384,7 +394,7 @@ describe('worktree clean', () => {
     git(root, 'merge', '-q', '--no-ff', 'claude/a-held', '-m', 'Merge claude/a-held')
     git(root, 'checkout', '-q', 'claude/a-held')
 
-    const r = script(root, 'clean')
+    const r = await script(root, 'clean')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('removed claude/gone')
@@ -394,7 +404,7 @@ describe('worktree clean', () => {
 })
 
 describe('worktree publish', () => {
-  it("fetches origin's main when this clone lacks it, and builds on it", () => {
+  it("fetches origin's main when this clone lacks it, and builds on it", async () => {
     const root = repo()
     const origin = bareOrigin(root)
     // Published from elsewhere (another machine's clone), so root has never seen that commit.
@@ -405,7 +415,7 @@ describe('worktree publish', () => {
     const theirs = bare(origin, 'rev-parse', 'main')
     expect(hasObject(join(root, '.git'), theirs)).toBe(false)
 
-    const r = script(root, 'publish', 'from root')
+    const r = await script(root, 'publish', 'from root')
 
     expect(r.code).toBe(0)
     expect(r.out).toContain('published main to origin as')

@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// The fake claude (fake-claude.mjs) as an executable, the claude CLI a keeper runs (any absolute path to an executable
+// passes its check). Its arguments are the ones the keeper built; the fake ignores them.
+import('./fake-claude.mjs')

@@ -2,13 +2,16 @@
  * `pnpm codex:tidy`: archives the Codex threads Orbit's own checks left in the Codex app (see codex-tidy/tidy.ts). Runs on
  * its own app-server through the bundled codex. `worktree.mjs ship` runs it after every merge.
  */
+import { spawn } from 'node:child_process'
 import { CodexAdapter } from '../src/main/providers/codex/adapter.ts'
 import { tidyCodexThreads } from './codex-tidy/tidy.ts'
 
 /** Under ship's own 120 s limit, so a hung app-server is stopped here rather than left running when ship gives up. */
 const GIVE_UP_MS = 90_000
 
-const codex = new CodexAdapter()
+// Its own app-server child, which ends with the script: never Orbit's long-lived server, which this would otherwise
+// start (and leave running) when Orbit is closed, or restart under a running Orbit after a codex update.
+const codex = new CodexAdapter({ spawn: (bin, args) => spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] }) })
 const giveUp = setTimeout(() => {
   console.error(`codex tidy: no answer from codex within ${GIVE_UP_MS / 1000} s, giving up`)
   codex.dispose()

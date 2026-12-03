@@ -329,22 +329,33 @@ describe('drivenNow', () => {
 })
 
 describe('drivenActiveCount', () => {
+  const ALL = ['claude', 'codex', 'gemini'] as const
+
   it('counts only runs Orbit drives through a starting or running turn', async () => {
-    expect(drivenActiveCount(db)).toBe(0)
+    expect(drivenActiveCount(db, ALL)).toBe(0)
     const a = loose({ provider: 'codex' })
     const b = loose({ provider: 'claude' })
     const c = loose({ provider: 'claude' })
     setRunStatus(db, a.id, 'running')
     setRunStatus(db, c.id, 'idle')
     // b stays starting: it counts.
-    expect(drivenActiveCount(db)).toBe(2)
+    expect(drivenActiveCount(db, ALL)).toBe(2)
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'sess-count', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
     const observed = await fileOutsideSession(db, id, null, { readHistory: async () => null })
     setRunStatus(db, observed.id, 'running')
-    expect(drivenActiveCount(db)).toBe(2)
+    expect(drivenActiveCount(db, ALL)).toBe(2)
     setRunStatus(db, a.id, 'completed')
     setRunStatus(db, b.id, 'interrupted', { error: 'x' })
-    expect(drivenActiveCount(db)).toBe(0)
+    expect(drivenActiveCount(db, ALL)).toBe(0)
+  })
+
+  it('counts only the providers asked for', () => {
+    setRunStatus(db, loose({ provider: 'gemini' }).id, 'running')
+    setRunStatus(db, loose({ provider: 'claude' }).id, 'running')
+    loose({ provider: 'codex' })
+    expect(drivenActiveCount(db, ['gemini'])).toBe(1)
+    expect(drivenActiveCount(db, ['claude', 'codex'])).toBe(2)
+    expect(drivenActiveCount(db, [])).toBe(0)
   })
 })
 

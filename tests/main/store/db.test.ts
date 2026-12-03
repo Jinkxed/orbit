@@ -2,9 +2,9 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath, goalHome, orbitHome } from '../../../src/main/paths'
-import { iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
+import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
 
 let root: string
 beforeEach(() => {
@@ -298,6 +298,27 @@ describe('paths', () => {
       }),
     ).toThrow('outer')
     expect(undone).toEqual(['inner'])
+  })
+
+  it('afterCommit hooks each run once the commit is in, and one that throws neither skips the rest nor fails the commit', () => {
+    const db = openDb(dbPath())
+    const put = db.prepare('INSERT INTO settings(key, value) VALUES(?, ?)')
+    const ran: string[] = []
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const result = transaction(db, () => {
+      put.run('a', '1')
+      afterCommit(db, () => {
+        ran.push('first')
+        throw new Error('observer broke')
+      })
+      afterCommit(db, () => ran.push(`second (in transaction: ${db.isTransaction})`))
+      return 'done'
+    })
+    expect(result).toBe('done')
+    expect(ran).toEqual(['first', 'second (in transaction: false)'])
+    expect((db.prepare("SELECT value FROM settings WHERE key = 'a'").get() as { value: string }).value).toBe('1')
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('observer broke'))
+    error.mockRestore()
   })
 
   it('iso converts epoch ms and keeps null', () => {

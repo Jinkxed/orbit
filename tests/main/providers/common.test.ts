@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { collectStderr, EventHub, findOnPath, HEARTBEAT_MS, withStderr } from '../../../src/main/providers/common'
+import { collectStderr, EventHub, findOnPath, HEARTBEAT_MS, readLastLines, TAIL_MAX_BYTES, withStderr } from '../../../src/main/providers/common'
 import type { NormalizedEvent } from '../../../src/main/providers/types'
 
 describe('findOnPath', () => {
@@ -123,5 +123,44 @@ describe('EventHub', () => {
     hub.forget('b')
     hub.heartbeat('b')
     expect(beats).toEqual(['a', 'b', 'a', 'b'])
+  })
+})
+
+describe('readLastLines', () => {
+  it('reads the last non-blank lines of a file, from a byte offset on, and none of a missing file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-tail-'))
+    try {
+      const path = join(dir, 'log')
+      writeFileSync(path, 'one\ntwo\n\n')
+      const from = statSync(path).size
+      writeFileSync(path, 'one\ntwo\n\nthree\n  \nfour\nfive')
+      expect(readLastLines(path)).toEqual(['one', 'two', 'three', 'four', 'five'])
+      expect(readLastLines(path, 2)).toEqual(['four', 'five'])
+      expect(readLastLines(path, 20, from)).toEqual(['three', 'four', 'five'])
+      expect(readLastLines(join(dir, 'missing'))).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads no more than its byte bound from the end, leaving out a line that bound cuts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-tail-'))
+    try {
+      const path = join(dir, 'log')
+      // Megabytes of older output, then the lines that matter.
+      writeFileSync(path, `${'x'.repeat(100)}\n`.repeat(20_000) + 'near the end\nlast\n')
+      expect(readLastLines(path, 2)).toEqual(['near the end', 'last'])
+      expect(readLastLines(path, 3)).toEqual([`${'x'.repeat(100)}`, 'near the end', 'last'])
+      // A bound inside a line: that line is cut, so it is left out.
+      expect(readLastLines(path, 20, 0, 30)).toEqual(['near the end', 'last'])
+      // A single line longer than the bound is never read whole.
+      writeFileSync(path, 'y'.repeat(TAIL_MAX_BYTES * 3))
+      expect(readLastLines(path)).toEqual([])
+      // A bound that falls exactly on a line start keeps that line.
+      writeFileSync(path, 'aaaa\nbbbb\n')
+      expect(readLastLines(path, 20, 0, 5)).toEqual(['bbbb'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

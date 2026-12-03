@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
+import { errorMessage } from '../../shared/errors'
 import schema from './schema.sql?raw'
 
 /** A stored epoch-ms time as ISO text; null stays null. */
@@ -33,29 +34,49 @@ export function stmt(db: DatabaseSync, sql: string): StatementSync {
   return s
 }
 
-/** Per database with an open transaction: what to undo in memory if it rolls back. */
-const rollbackHooks = new WeakMap<DatabaseSync, (() => void)[]>()
+/** Per database with an open transaction: what to undo in memory if it rolls back, and what to run once it commits. */
+const openTransactions = new WeakMap<DatabaseSync, { undo: (() => void)[]; then: (() => void)[] }>()
 
 /**
  * Runs fn in one transaction: committed when it returns, rolled back when it throws. A call inside another
  * transaction joins it, so store helpers can be atomic alone and still compose into a caller's transaction.
  */
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  if (rollbackHooks.has(db)) return fn()
-  const hooks: (() => void)[] = []
+  if (openTransactions.has(db)) return fn()
+  const hooks = { undo: [] as (() => void)[], then: [] as (() => void)[] }
   db.exec('BEGIN')
-  rollbackHooks.set(db, hooks)
+  openTransactions.set(db, hooks)
+  let result: T
   try {
-    const result = fn()
+    result = fn()
     db.exec('COMMIT')
-    return result
   } catch (err) {
     db.exec('ROLLBACK')
-    for (const undo of hooks) undo()
+    for (const undo of hooks.undo) undo()
     throw err
   } finally {
-    rollbackHooks.delete(db)
+    openTransactions.delete(db)
   }
+  // The writes are in whatever a hook does: each runs on its own, and one that throws is logged, never skipping the
+  // rest nor failing a transaction that committed.
+  for (const then of hooks.then) {
+    try {
+      then()
+    } catch (err) {
+      console.error(`[orbit] a hook after a commit failed: ${errorMessage(err)}`)
+    }
+  }
+  return result
+}
+
+/**
+ * Runs `then` once the outermost open transaction commits (never if it rolls back), or at once outside one: for what
+ * must only follow writes that are in, such as telling observers about them. A deferred `then` that throws is logged.
+ */
+export function afterCommit(db: DatabaseSync, then: () => void): void {
+  const open = openTransactions.get(db)
+  if (open) open.then.push(then)
+  else then()
 }
 
 /**
@@ -63,7 +84,7 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
  * writes cannot outlive them. Outside one there is nothing to roll back, and it does nothing.
  */
 export function onRollback(db: DatabaseSync, undo: () => void): void {
-  rollbackHooks.get(db)?.push(undo)
+  openTransactions.get(db)?.undo.push(undo)
 }
 
 /**
@@ -82,6 +103,8 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'parent_ref', decl: 'TEXT' },
   { column: 'waits_on_you_at', decl: 'INTEGER' },
   { column: 'fast', decl: 'INTEGER NOT NULL DEFAULT 0' },
+  { column: 'keeper_state', decl: 'TEXT' },
+  { column: 'keeper_lines', decl: 'TEXT' },
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [

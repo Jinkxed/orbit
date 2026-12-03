@@ -4,7 +4,8 @@
  * Codex Terra, decisions, handoff packet, file drift) and plan 3's steps 9 to 11 (second opinion, review, adopt, on
  * Claude Haiku and Codex Terra) and plan 4's steps 12 to 14 (recovery after a crash or quit, delivery uncertain,
  * search) and plan 5's steps 15 and 16 (sessions started outside Orbit: listed, filed on a click, dismissed,
- * archived, continued once quiet) with real Claude and Codex runs, and the For You plan's `for-you` step (one batch
+ * archived, continued once quiet) and the detached runs plan's step 17 (Claude and Codex turns survive a quit or a
+ * crash and are reattached at launch) with real Claude and Codex runs, and the For You plan's `for-you` step (one batch
  * of fixture turn endings through the For You runner on Claude Haiku and on Codex Terra, no app launched).
  * Screenshots land in docs/superpowers/plans/acceptance-shots/; results land in <ORBIT_HOME>/acceptance.json.
  *
@@ -38,11 +39,17 @@ import type { ChildLike } from '../src/main/providers/common.ts'
 import type { Provider } from '../src/shared/types.ts'
 import type { ForYouProvider } from '../src/shared/foryou.ts'
 import { quitButton } from '../src/main/quitGuard.ts'
+import { keeperGens, readKeeperMeta } from '../src/main/keeper/client.ts'
+import { codexWatcherLogPath, readCodexWatcherRecord } from '../src/main/keeper/codexWatch.ts'
+import { KEEPER_FILES, keeperDir } from '../src/main/keeper/protocol.ts'
+import { readCodexServerRecord } from '../src/main/providers/codex/server.ts'
 import { seedPreferredAgent } from './acceptance-home.ts'
 
 const REPO = resolve(import.meta.dirname, '..')
 const SHOTS = join(REPO, 'docs/superpowers/plans/acceptance-shots')
 const HOME = realpathSync(process.env['ORBIT_ACCEPT_HOME'] ?? mkdtempSync(join(tmpdir(), 'orbit-accept-')))
+// Orbit's own readers (keeper folders, the Codex server and watcher records) find its files through ORBIT_HOME.
+process.env['ORBIT_HOME'] = HOME
 const RESULTS = join(HOME, 'acceptance.json')
 const GOAL = 'Orbit smoke'
 const OTHER = 'Orbit second'
@@ -149,17 +156,35 @@ async function launch(extraEnv: Record<string, string> = {}): Promise<Launched> 
   return { app, page, pid }
 }
 
-/** Closes an app the driver launched. A quit mid-turn asks first (src/main/quitGuard.ts); the driver's quits are "Quit anyway". */
-async function closeApp(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ dialog }, response) => {
-    dialog.showMessageBox = (async () => ({ response, checkboxChecked: false })) as typeof dialog.showMessageBox
-  }, quitButton('quit'))
+/** One line per quit dialog shown (the stub closeApp installs writes them; a quit leaves no global to read). */
+const QUIT_DIALOG_LOG = join(HOME, 'quit-dialog.log')
+const quitDialogCalls = () => (existsSync(QUIT_DIALOG_LOG) ? readFileSync(QUIT_DIALOG_LOG, 'utf8').split('\n').filter((x) => x.trim()).length : 0)
+
+/**
+ * Closes an app the driver launched through app.close, the real quit path. A quit with background tasks running asks
+ * first (src/main/quitGuard.ts): the dialog is replaced by a stub that logs each call to QUIT_DIALOG_LOG and answers
+ * "Quit anyway", so a dialog that should not appear is caught without holding the quit. Returns how many it showed.
+ */
+async function closeApp(app: ElectronApplication): Promise<number> {
+  const before = quitDialogCalls()
+  await app.evaluate(
+    ({ dialog }, { response, file }) => {
+      const fs = process.getBuiltinModule('node:fs')
+      dialog.showMessageBox = (async (...a: unknown[]) => {
+        const opts = a.at(-1) as { message?: string }
+        fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), message: opts?.message ?? null })}\n`)
+        return { response, checkboxChecked: false }
+      }) as typeof dialog.showMessageBox
+    },
+    { response: quitButton('quit'), file: QUIT_DIALOG_LOG },
+  )
+  openApps.delete(app)
   await app.close()
+  return quitDialogCalls() - before
 }
 
 async function quit(l: Launched): Promise<void> {
   const kids = descendants(l.pid)
-  openApps.delete(l.app)
   await closeApp(l.app)
   // Children the app spawned (claude, codex) should go with it; anything left is ours to clean up.
   await sleep(1500)
@@ -201,7 +226,7 @@ function descendants(root: number): number[] {
 
 function args(pid: number): string {
   try {
-    return execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+    return execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).trim()
   } catch {
     return ''
   }
@@ -347,7 +372,9 @@ function record(step: string, status: Status, evidence: string[]): void {
 }
 
 async function createGoal(page: Page, title: string, icon?: string, color?: string): Promise<void> {
-  await page.getByRole('button', { name: 'New goal' }).click()
+  // The plus beside search opens the New menu (New Todo, New Goal).
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('menu', { name: 'New' }).getByRole('menuitem', { name: 'New Goal' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Title').fill(title)
   if (icon) await dialog.getByRole('radio', { name: icon, exact: true }).click()
@@ -1288,12 +1315,15 @@ const turnsSummary = (turns: ProviderTurn[] | null) =>
   turns ? JSON.stringify(turns.map((t) => ({ status: t.status, userText: (t.userText ?? '').slice(0, 60) }))) : 'null (no record)'
 
 /** Starts a run on the acceptance source from the goal's composer (a new run when the goal already has one). */
-async function startSource(page: Page, prompt: string): Promise<void> {
+const startSource = (page: Page, prompt: string): Promise<void> => startOn(page, SOURCE, SOURCE_MODEL, prompt)
+
+/** Starts a run on `provider` with `modelLabel` from the goal's composer (a new run when the goal already has one). */
+async function startOn(page: Page, provider: 'claude' | 'codex', modelLabel: string, prompt: string): Promise<void> {
   const newRun = page.getByRole('button', { name: 'New run', exact: true })
   if (await newRun.isVisible()) await newRun.click()
-  await pickModel(page, page, SOURCE_MODEL)
+  await pickModel(page, page, modelLabel)
   await page.getByLabel('Message').fill(prompt)
-  await page.getByRole('button', { name: new RegExp(`^start with ${SOURCE}$`, 'i') }).click()
+  await page.getByRole('button', { name: new RegExp(`^start with ${provider}$`, 'i') }).click()
 }
 
 /**
@@ -1359,6 +1389,10 @@ async function step12(): Promise<void> {
   const aRef = (await runsFor(l.page, g.id))[0]!.nativeRef
   const kids = crash(l)
   ev.push(`A. SIGKILL to Electron main ${l.pid} mid-turn (events: ${eventTypes(a.id)}); its descendants then: ${kids.map((p) => `${p} ${args(p).slice(0, 60)}`).join('; ')}`)
+  // The turn would run on under its keeper (Claude) or Orbit's app-server (Codex), which step 17 covers: here they are
+  // lost too, so the relaunch has nothing to take back and the recovery from the provider record is what runs.
+  const lostA = await loseTurnProcesses(a.id)
+  ev.push(`A. Lost what the turn lived in, by recorded pid: ${pidsLine(lostA)}`)
   await sleep(3000)
   const survivors = kids.filter(alive)
   ev.push(`A. Still alive 3s after the kill: ${survivors.length ? survivors.map((p) => `${p} ${args(p).slice(0, 60)}`).join('; ') : 'none'}`)
@@ -1402,6 +1436,9 @@ async function step12(): Promise<void> {
   ev.push(`B. Started a second run ${b.id} (${bRef}) with the same long instruction for quit.md; quitting cleanly mid-turn (events: ${eventTypes(b.id)})`)
   await quit(l)
   ev.push(`B. Stored run after the quit: ${JSON.stringify(runRow(b.id))}`)
+  // As in A: the quit lets the turn go on, so losing it is simulated, by recorded pid.
+  const lostB = await loseTurnProcesses(b.id)
+  ev.push(`B. Lost what the turn lived in, by recorded pid: ${pidsLine(lostB)}`)
   await sleep(45_000)
   const bTurnsBefore = bRef ? await providerTurns(SOURCE, bRef) : null
   ev.push(`B. Provider record 45s after the quit: ${turnsSummary(bTurnsBefore)}; quit.md exists: ${existsSync(join(g.homeFolder, 'quit.md'))}`)
@@ -1905,6 +1942,328 @@ async function step16(): Promise<void> {
   record('16', hidden && swept && (!blockShown || !enabledWhileBlocked) && added === 1 && carrying === 1 && runsInB === 1 ? 'PASS' : 'FAIL', ev)
 }
 
+// ---------- detached runs plan: step 17 ----------
+
+type Detached = 'claude' | 'codex'
+const DETACHED_GOAL: Record<Detached, string> = { claude: 'Detached Claude', codex: 'Detached Codex' }
+const DETACHED_MODEL: Record<Detached, string> = { claude: 'Haiku 5.5', codex: 'GPT-6.1 Terra' }
+/** A process step 17 saw the app start, checked at the end and stopped by this pid only if it is still running. */
+interface TrackedPid {
+  pid: number
+  what: string
+  /**
+   * What its command line must show (a pattern), or be exactly (a string), so a pid the system gave to another process
+   * is never touched.
+   */
+  cmd: RegExp | string
+}
+const tracked: TrackedPid[] = []
+function track(pid: number | null | undefined, what: string, cmd: RegExp | string): number | null {
+  if (!pid) return null
+  if (!tracked.some((t) => t.pid === pid)) tracked.push({ pid, what, cmd })
+  return pid
+}
+const isTracked = (t: TrackedPid): boolean => alive(t.pid) && (typeof t.cmd === 'string' ? args(t.pid) === t.cmd : t.cmd.test(args(t.pid)))
+
+/** The run's newest keeper generation (each child of a run has a keeper of its own), or null when it has none. */
+const newestGen = async (runId: string): Promise<string | null> => (await keeperGens(runId)).at(-1) ?? null
+const keeperMeta = async (runId: string) => {
+  const gen = await newestGen(runId)
+  return gen ? readKeeperMeta(runId, gen) : null
+}
+const keeperLog = async (runId: string): Promise<string> => {
+  const gen = await newestGen(runId)
+  const log = gen ? join(keeperDir(runId, gen), KEEPER_FILES.log) : null
+  return log && existsSync(log) ? readFileSync(log, 'utf8') : ''
+}
+const codexServerPid = () => readCodexServerRecord()?.pid ?? null
+const codexWatcherLog = () => (existsSync(codexWatcherLogPath()) ? readFileSync(codexWatcherLogPath(), 'utf8') : '')
+/** A claude keeper: Orbit's own binary (here Electron on the repo) in keeper mode (keeper/mode.ts). */
+const KEEPER_CMD = / --orbit-keeper claude /
+const CLAUDE_CMD = /claude/
+const CODEX_SERVER_CMD = /codex.* app-server .*--listen unix:/
+
+/** The recorded codex watcher, tracked by the exact command line it was started with. */
+function trackWatcher(): number | null {
+  const watcher = readCodexWatcherRecord()
+  return watcher ? track(watcher.pid, 'codex watcher', watcher.command) : null
+}
+
+/** Records the processes the run's turn lives in now: the keeper and its claude child, or Orbit's codex app-server. */
+async function trackTurn(p: Detached, runId: string): Promise<{ pid: number; what: string }[]> {
+  if (p === 'claude') {
+    const meta = await keeperMeta(runId)
+    const keeper = track(meta?.keeperPid, `claude keeper of ${runId}`, KEEPER_CMD)
+    const child = track(meta?.childPid, `claude child of ${runId}`, CLAUDE_CMD)
+    return [
+      ...(keeper ? [{ pid: keeper, what: 'keeper' }] : []),
+      ...(child ? [{ pid: child, what: 'claude child' }] : []),
+    ]
+  }
+  const server = track(codexServerPid(), 'codex app-server', CODEX_SERVER_CMD)
+  return server ? [{ pid: server, what: 'codex app-server' }] : []
+}
+
+/**
+ * Simulates losing what a run's turn lives in (a machine restart, a keeper killed): SIGKILLs the run's keeper and its
+ * claude child, or Orbit's codex app-server and the watcher, each by its recorded pid and only while its command line
+ * still matches, so the launch that follows has nothing to take back and settles the run from the provider's record.
+ */
+async function loseTurnProcesses(runId: string): Promise<{ pid: number; what: string }[]> {
+  const lost = await trackTurn(SOURCE, runId)
+  const watcher = SOURCE === 'codex' ? trackWatcher() : null
+  if (watcher) lost.push({ pid: watcher, what: 'codex watcher' })
+  for (const { pid } of lost) {
+    const t = tracked.find((x) => x.pid === pid)
+    if (!t || !isTracked(t)) continue
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      /* already gone */
+    }
+  }
+  return lost
+}
+
+const pidsLine = (pids: { pid: number; what: string }[]) =>
+  pids.map((x) => `${x.what} ${x.pid} ${alive(x.pid) ? 'alive' : 'gone'} (${args(x.pid).slice(0, 90) || 'no process'})`).join('; ')
+
+async function ensureGoal(page: Page, title: string): Promise<Goal> {
+  if (!(await goals(page)).some((g) => g.title === title)) await createGoal(page, title)
+  await openTab(page, title)
+  return goal(page, title)
+}
+
+/** Waits for the run of `goalId` started after `before` was read. */
+const newRunOf = (page: Page, goalId: string, before: Set<string>) =>
+  waitFor('new run', async () => (await runsFor(page, goalId)).find((r) => !before.has(r.id)))
+
+const openRequests = async (page: Page, goalId: string, runId: string) =>
+  ((await page.evaluate((id) => window.orbit.pending.list(id), goalId)) as { id: string; runId: string; state: string }[]).filter(
+    (p) => p.runId === runId && p.state === 'open',
+  )
+
+/** After relaunch: the run's outcome as Chad sees it, and whether it matches a turn that simply finished. */
+async function reattachedOutcome(page: Page, goalId: string, runId: string, tag: string, file: string, label: string, ev: string[]): Promise<boolean> {
+  // Claude may move the command to a background job (a hook blocks a foreground `sleep` chain): its first turn then
+  // ends idle with the job running, and the tagged answer comes in a follow-up turn once the job finishes.
+  await waitFor(
+    'the tagged final answer',
+    async () => {
+      const r = (await runsFor(page, goalId)).find((x) => x.id === runId)
+      return r && r.status !== 'starting' && r.status !== 'running' && finalAnswerText(runId)?.includes(tag) ? true : null
+    },
+    180_000,
+  ).catch(() => null)
+  const settled = await waitRunSettled(page, goalId, runId, 30_000)
+  const answer = finalAnswerText(runId)
+  const text = await runItemText(page, runId)
+  const recovered = eventsOf(runId).some((e) => (JSON.parse(e.payload) as { recovered?: boolean }).recovered === true)
+  const content = existsSync(file) ? readFileSync(file, 'utf8').trim() : '(missing)'
+  ev.push(`${label} After relaunch: status=${settled.status} error=${JSON.stringify(settled.error)}; final answer ${JSON.stringify(answer)}; ${file.split('/').pop()}=${JSON.stringify(content)}`)
+  ev.push(`${label} Run log text: ${JSON.stringify(text)}`)
+  ev.push(`${label} Events: ${eventTypes(runId)}; a recovered message stored: ${recovered}`)
+  await page.locator(`[id="run-${runId}"]`).scrollIntoViewIfNeeded().catch(() => {})
+  const ok =
+    settled.status === 'idle' && !!answer?.includes(tag) && text.includes(tag) && !/Interrupted/i.test(text) && !/Recovered/i.test(text) && !recovered
+  ev.push(`${label} Idle with the tagged answer, no "Interrupted" or "Recovered": ${ok}`)
+  return ok
+}
+
+const longTurn = (file: string, tag: string) =>
+  `Run this exact shell command: sleep 30 && echo done > ${file}\nAfter it finishes, reply with one short sentence that ends with the word ${tag}. Do nothing else.`
+
+/** A. A turn running a 30 s command survives a quit: the CLI finishes it while Orbit is closed, and the relaunch shows it. */
+async function survivesQuit(p: Detached, ev: string[]): Promise<boolean> {
+  const label = `A-${p}.`
+  const tag = `DETACHED-QUIT-${p.toUpperCase()}`
+  let l = await launch()
+  const g = await ensureGoal(l.page, DETACHED_GOAL[p])
+  const file = join(g.homeFolder, `quit-${p}.txt`)
+  const before = new Set((await runsFor(l.page, g.id)).map((r) => r.id))
+  await startOn(l.page, p, DETACHED_MODEL[p], longTurn(`quit-${p}.txt`, tag))
+  const run = await newRunOf(l.page, g.id, before)
+  await waitFor('tool started', async () => eventsOf(run.id).some((e) => e.type === 'tool.started'), 180_000)
+  const turn = await trackTurn(p, run.id)
+  ev.push(`${label} Started ${DETACHED_MODEL[p]} run ${run.id}; tool started (events: ${eventTypes(run.id)}); processes: ${pidsLine(turn)}`)
+  const dialogs = await closeApp(l.app)
+  ev.push(`${label} Quit through app.close: quit dialog calls ${dialogs}; stored run then ${JSON.stringify(runRow(run.id))}`)
+  const watcher = p === 'codex' ? trackWatcher() : null
+  const afterQuit = [...turn, ...(watcher ? [{ pid: watcher, what: 'codex watcher' }] : [])]
+  ev.push(`${label} Right after the quit: ${pidsLine(afterQuit)}`)
+  const survived = turn.length === (p === 'claude' ? 2 : 1) && turn.every((x) => alive(x.pid)) && (p === 'claude' || watcher !== null)
+  const wrote = await waitFor('file written while closed', async () => existsSync(file) || null, 60_000).then(() => true, () => false)
+  ev.push(`${label} ${file.split('/').pop()} appeared within 60 s while Orbit was closed: ${wrote}`)
+  // Once the turn ends nothing is left to keep: the keeper ends its idle child and exits, the watcher stops the server and exits.
+  const wound = await waitFor('detached processes to wind down', async () => !afterQuit.some((x) => alive(x.pid)) || null, 120_000).then(() => true, () => false)
+  ev.push(`${label} After the turn ended while closed, its processes wound down by themselves: ${wound} (${pidsLine(afterQuit)})`)
+  if (p === 'codex') ev.push(`${label} Watcher log: ${JSON.stringify(codexWatcherLog().trim().split('\n').slice(-4))}`)
+  else ev.push(`${label} Keeper log: ${JSON.stringify((await keeperLog(run.id)).trim().split('\n').slice(-3))}`)
+
+  l = await launch()
+  await openTab(l.page, DETACHED_GOAL[p])
+  const shown = await reattachedOutcome(l.page, g.id, run.id, tag, file, label, ev)
+  ev.push(`${label} Screenshot: ${await shot(l.page, `detached-17-${p}-quit-relaunched`)}`)
+  const relaunched = await trackTurn(p, run.id)
+  const dialogs2 = await closeApp(l.app)
+  ev.push(`${label} Quit again: quit dialog calls ${dialogs2}; processes then ${pidsLine(relaunched)}`)
+  const ok = dialogs === 0 && dialogs2 === 0 && survived && wrote && wound && shown
+  ev.push(`${label} ${ok ? 'PASS' : 'FAIL'}`)
+  return ok
+}
+
+/** B. A turn waiting on an approval at quit: a notification is logged, the relaunch shows one card, and answering it ends the turn. */
+async function approvalWhileClosed(p: Detached, ev: string[]): Promise<boolean> {
+  const label = `B-${p}.`
+  const tag = `DETACHED-APPROVED-${p.toUpperCase()}`
+  const env = { ORBIT_FORCE_PROMPTS: '1' }
+  // The watcher log is appended across cases: only what this case appends is read.
+  const watcherLogFrom = codexWatcherLog().length
+  let l = await launch(env)
+  const g = await ensureGoal(l.page, DETACHED_GOAL[p])
+  const name = `approved-${p}.txt`
+  const file = join(g.homeFolder, name)
+  const before = new Set((await runsFor(l.page, g.id)).map((r) => r.id))
+  await startOn(l.page, p, DETACHED_MODEL[p], `Run this exact shell command: echo approved > ${name}\nThen reply with one short sentence that ends with the word ${tag}. Do nothing else.`)
+  const run = await newRunOf(l.page, g.id, before)
+  const asked = await waitFor('approval', async () => ((await openRequests(l.page, g.id, run.id)).length ? true : null), 180_000).then(() => true, () => false)
+  const turn = await trackTurn(p, run.id)
+  ev.push(`${label} Started with ORBIT_FORCE_PROMPTS=1: run ${run.id}; approval open: ${asked}; processes: ${pidsLine(turn)}`)
+  ev.push(`${label} Screenshot before the quit: ${await shot(l.page, `detached-17-${p}-approval-open`)}`)
+  const dialogs = await closeApp(l.app)
+  const watcher = p === 'codex' ? trackWatcher() : null
+  const afterQuit = [...turn, ...(watcher ? [{ pid: watcher, what: 'codex watcher' }] : [])]
+  ev.push(`${label} Quit with the approval pending: quit dialog calls ${dialogs}; ${pidsLine(afterQuit)}`)
+  const logText = async () => (p === 'claude' ? keeperLog(run.id) : codexWatcherLog().slice(watcherLogFrom))
+  // Each log names the run or thread by id, never by title: the keeper's `notifying: run <id> needs you (request <id>)`,
+  // the watcher's `notifying for thread <id> (<method>)` for this run's thread (with none stored, nothing matches).
+  const thread = (runRow(run.id).nativeRef ?? '(no thread stored)').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const notifyLine = p === 'claude' ? new RegExp(`notifying: run ${run.id} needs you \\(request `) : new RegExp(`notifying for thread ${thread} \\(`)
+  const notified = await waitFor('notification logged', async () => notifyLine.test(await logText()) || null, 30_000).then(() => true, () => false)
+  const notifyLines = (await logText()).split('\n').filter((x) => notifyLine.test(x))
+  ev.push(`${label} Notification logged in ${p === 'claude' ? `keepers/${run.id}/keeper.log` : 'codex-watcher.log'}: ${notified} ${JSON.stringify(notifyLines)}`)
+  await sleep(3000)
+  const waiting = afterQuit.every((x) => alive(x.pid)) && !existsSync(file)
+  ev.push(`${label} 3 s later, still waiting (processes alive, nothing auto-answered, ${name} absent): ${waiting}`)
+
+  l = await launch(env)
+  await openTab(l.page, DETACHED_GOAL[p])
+  await waitFor('approval reopened', async () => ((await openRequests(l.page, g.id, run.id)).length ? true : null), 60_000).catch(() => null)
+  // Long enough for a replayed request to land twice if it were going to.
+  await sleep(4000)
+  const open = await openRequests(l.page, g.id, run.id)
+  const cards = await l.page.getByRole('group', { name: 'Needs you' }).count()
+  ev.push(`${label} After relaunch: open requests for the run ${open.length} ${JSON.stringify(open.map((x) => x.id))}; Needs you cards on screen ${cards}`)
+  ev.push(`${label} Screenshot with the card: ${await shot(l.page, `detached-17-${p}-approval-relaunched`)}`)
+  if (open[0]) await l.page.evaluate((id) => window.orbit.pending.answer(id, { kind: 'approval', decision: 'accept' }), open[0].id)
+  // Codex under a forced approval policy may ask again for a follow-up command; those are allowed and counted.
+  let more = 0
+  await waitFor(
+    'approved turn to end',
+    async () => {
+      for (const x of await openRequests(l.page, g.id, run.id)) {
+        more++
+        await l.page.evaluate((id) => window.orbit.pending.answer(id, { kind: 'approval', decision: 'accept' }), x.id)
+      }
+      const r = (await runsFor(l.page, g.id)).find((x) => x.id === run.id)
+      return r && r.status !== 'starting' && r.status !== 'running' ? r : null
+    },
+    180_000,
+  ).catch(() => null)
+  ev.push(`${label} Answered the card (accept) through window.orbit.pending.answer; later approvals allowed: ${more}`)
+  const shown = await reattachedOutcome(l.page, g.id, run.id, tag, file, label, ev)
+  ev.push(`${label} Screenshot after: ${await shot(l.page, `detached-17-${p}-approval-done`)}`)
+  const relaunched = await trackTurn(p, run.id)
+  const dialogs2 = await closeApp(l.app)
+  ev.push(`${label} Quit again: quit dialog calls ${dialogs2}; processes then ${pidsLine(relaunched)}`)
+  const ok = asked && dialogs === 0 && dialogs2 === 0 && notified && notifyLines.length === 1 && waiting && open.length === 1 && shown
+  ev.push(`${label} ${ok ? 'PASS' : 'FAIL'}`)
+  return ok
+}
+
+/** C. SIGKILL to Electron mid-turn: the turn runs on under its keeper and the relaunch takes it back while it still runs. */
+async function survivesCrash(ev: string[]): Promise<boolean> {
+  const p: Detached = 'claude'
+  const label = 'C-claude.'
+  const tag = 'DETACHED-CRASH-CLAUDE'
+  let l = await launch()
+  const g = await ensureGoal(l.page, DETACHED_GOAL[p])
+  const file = join(g.homeFolder, 'crash-claude.txt')
+  const before = new Set((await runsFor(l.page, g.id)).map((r) => r.id))
+  await startOn(l.page, p, DETACHED_MODEL[p], longTurn('crash-claude.txt', tag))
+  const run = await newRunOf(l.page, g.id, before)
+  await waitFor('tool started', async () => eventsOf(run.id).some((e) => e.type === 'tool.started'), 180_000)
+  const turn = await trackTurn(p, run.id)
+  // The keeper's subtree (claude, its tools and MCP servers) is meant to run on; the rest of the app's tree is not.
+  const kept = new Set(turn.flatMap((t) => [t.pid, ...descendants(t.pid)]))
+  const cmds = new Map(descendants(l.pid).map((x) => [x, args(x)]))
+  const kids = crash(l)
+  ev.push(`${label} SIGKILL to Electron main ${l.pid} mid-turn (events: ${eventTypes(run.id)}); its descendants then: ${kids.map((x) => `${x} ${args(x).slice(0, 60)}`).join('; ')}`)
+  for (const x of kids) {
+    const cmd = cmds.get(x)
+    if (!kept.has(x) && cmd) track(x, `descendant of crashed Electron ${l.pid}`, new RegExp(`^${cmd.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+  }
+  await sleep(3000)
+  const survived = turn.length === 2 && turn.every((x) => alive(x.pid)) && !existsSync(file)
+  ev.push(`${label} 3 s after the kill, the turn still runs (keeper and claude alive, file not yet written): ${survived} (${pidsLine(turn)})`)
+  ev.push(`${label} Stored run after the crash: ${JSON.stringify(runRow(run.id))}`)
+
+  l = await launch()
+  await openTab(l.page, DETACHED_GOAL[p])
+  // Taken back while the work still runs: the keeper and claude alive and the file not yet written. The run reads
+  // running, or idle when the turn ended by moving the command to a background job (the tagged answer follows).
+  const statusAfter = (await runsFor(l.page, g.id)).find((r) => r.id === run.id)?.status
+  const midTurn = turn.every((x) => alive(x.pid)) && !existsSync(file) && (statusAfter === 'running' || statusAfter === 'idle')
+  ev.push(`${label} Relaunched with the work still under way: ${midTurn} (run status ${statusAfter}; file written: ${existsSync(file)}; ${pidsLine(turn)})`)
+  const shown = await reattachedOutcome(l.page, g.id, run.id, tag, file, label, ev)
+  ev.push(`${label} Screenshot: ${await shot(l.page, 'detached-17-claude-crash-relaunched')}`)
+  const dialogs = await closeApp(l.app)
+  ev.push(`${label} Quit: quit dialog calls ${dialogs}; processes then ${pidsLine(turn)}`)
+  const ok = survived && midTurn && shown && dialogs === 0
+  ev.push(`${label} ${ok ? 'PASS' : 'FAIL'}`)
+  return ok
+}
+
+async function step17(): Promise<void> {
+  const ev: string[] = []
+  const cases: [string, () => Promise<boolean>][] = [
+    ['A-claude', () => survivesQuit('claude', ev)],
+    ['A-codex', () => survivesQuit('codex', ev)],
+    ['B-claude', () => approvalWhileClosed('claude', ev)],
+    ['B-codex', () => approvalWhileClosed('codex', ev)],
+    ['C-claude', () => survivesCrash(ev)],
+  ]
+  const outcomes: string[] = []
+  for (const [name, run] of cases) {
+    let ok = false
+    try {
+      ok = await run()
+    } catch (err) {
+      ev.push(`${name}. Threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`)
+    }
+    for (const app of openApps) {
+      openApps.delete(app)
+      await closeApp(app).catch(() => {})
+    }
+    outcomes.push(`${name} ${ok ? 'PASS' : 'FAIL'}`)
+  }
+  // Nothing outlives its purpose: every process the step saw is gone once the last quit let it go.
+  // Bounded past the keeper's own background-jobs recheck (JOBS_CHECK_MS, 60 s).
+  await waitFor('tracked processes to exit', async () => !tracked.some(isTracked) || null, 75_000).catch(() => null)
+  const left = tracked.filter(isTracked)
+  ev.push(`Processes checked at the end (${tracked.length}): ${tracked.map((t) => `${t.what} ${t.pid} ${isTracked(t) ? 'STILL RUNNING' : 'gone'}`).join('; ')}`)
+  for (const t of left) {
+    try {
+      process.kill(t.pid, 'SIGTERM')
+    } catch {
+      /* already gone */
+    }
+  }
+  if (left.length) ev.push(`Stopped leftovers by recorded pid: ${left.map((t) => `${t.what} ${t.pid}`).join('; ')}`)
+  ev.push(`Sub-cases: ${outcomes.join('; ')}`)
+  record('17', outcomes.every((o) => o.endsWith('PASS')) && left.length === 0 ? 'PASS' : 'FAIL', ev)
+}
+
 /** The archive log lines, also written to <ORBIT_HOME>/archive.log for the acceptance doc. */
 const archiveLog: string[] = []
 const archived = (line: string) => {
@@ -2218,7 +2577,7 @@ async function stepForYou(): Promise<void> {
 const STEPS: Record<string, () => Promise<void>> = {
   '1': step1, '2': step2, '3': step3, '4': step4, '5': step5, '6': step6, '7': step7, '8': step8,
   '9': step9, '10': step10, '11': step11, '12': step12, '13': step13, '14': step14, '15': step15, '16': step16,
-  'for-you': stepForYou,
+  '17': step17, 'for-you': stepForYou,
 }
 
 async function main(): Promise<void> {

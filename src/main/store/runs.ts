@@ -8,6 +8,7 @@ import { startedIn } from '../../shared/outside'
 import { isFinalAnswer } from '../../shared/runs'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus } from '../../shared/types'
+import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { dropCard, rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
@@ -378,6 +379,30 @@ export function listEventsForRun(
   return rows.map((r) => JSON.parse(r.payload) as NormalizedEvent)
 }
 
+/**
+ * The Codex item ids among the run's stored events, and the turn ids its turn.started events carry, from its last
+ * stored turn.started before the last event with an item id on (all of them when there is none): the items of the
+ * provider turn that holds the last item Orbit stored, and of any turn after it, with those turns' ids, which is all a
+ * reattach compares (CodexAdapter.reattach). Earlier turns are left out, so the read stays bounded by the latest turns,
+ * however long the run.
+ */
+export function storedItemIds(db: DatabaseSync, runId: string): string[] {
+  // Each item's id, and each turn.started's turn id, from the same window.
+  const rows = stmt(
+    db,
+    `SELECT DISTINCT id FROM (
+     SELECT COALESCE(json_extract(payload, '$.itemId'), CASE WHEN type = 'turn.started' THEN json_extract(payload, '$.turnId') END) AS id
+     FROM events
+     WHERE run_id = ?1 AND seq >= COALESCE((
+       SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'turn.started' AND seq < (
+         SELECT max(seq) FROM events WHERE run_id = ?1 AND json_extract(payload, '$.itemId') IS NOT NULL
+       )
+     ), 0)
+     ) WHERE id IS NOT NULL`,
+  ).all(runId) as { id: string }[]
+  return rows.map((r) => r.id)
+}
+
 /** A message Orbit sent into a session: its text as the session got it, and when (epoch ms). */
 export interface SentMessage {
   text: string
@@ -474,9 +499,12 @@ export function runsToReconcile(db: DatabaseSync, closedError: string, sinceMs: 
   ).map(toRun)
 }
 
-/** How many runs Orbit itself drives through a turn now; a filed outside session it only observes is left out. */
-export function drivenActiveCount(db: DatabaseSync): number {
-  return (stmt(db, `SELECT count(*) AS n FROM runs r WHERE ${DRIVEN_ACTIVE_SQL}`).get() as { n: number }).n
+/**
+ * How many runs of `providers` Orbit itself drives through a turn now; a filed outside session it only observes is
+ * left out.
+ */
+export function drivenActiveCount(db: DatabaseSync, providers: readonly Provider[]): number {
+  return (stmt(db, `SELECT count(*) AS n FROM runs r WHERE ${DRIVEN_ACTIVE_SQL} AND r.provider IN (${sqlList(providers)})`).get() as { n: number }).n
 }
 
 /** The run was checked against the provider's record after a restart; a later launch does not check it again. */
@@ -625,17 +653,39 @@ export function setRunStatus(
   })
 }
 
+/**
+ * Puts a run back exactly as it was before a move that reached nothing (a refused resume): status, error and end time,
+ * with no other effect (no request expires, as a move to an ended status would).
+ */
+export function restoreRun(db: DatabaseSync, runId: string, was: { status: RunStatus; error: string | null; endedAt: string | null }): void {
+  const ended = was.endedAt === null ? null : Date.parse(was.endedAt)
+  stmt(db, 'UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?').run(was.status, was.error, ended, runId)
+}
+
+/** Sets only the run's error: its status, end time and open requests stay as they are. */
+export function setRunError(db: DatabaseSync, runId: string, error: string | null): void {
+  stmt(db, 'UPDATE runs SET error = ? WHERE id = ?').run(error, runId)
+}
+
+/**
+ * Records a request the provider opened. A delivery of a request already open is a no-op: it keeps its row, state and
+ * time. One the provider asks again after its row was answered or expired opens that row again, as new: the provider
+ * asks again only when it never got an answer (an answer it did get closes the request there), so the turn waits on
+ * it. Nothing is ever sent to the provider here.
+ */
 export function openPending(
   db: DatabaseSync,
   runId: string,
   req: { providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown },
 ): PendingRequest {
   const id = randomUUID()
-  // A redelivered request keeps its original row and state.
   stmt(
     db,
-    'INSERT OR IGNORE INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,?,?)',
-  ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), 'open', Date.now())
+    `INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,'open',?)
+     ON CONFLICT(run_id, provider_request_id) DO UPDATE SET
+       state = 'open', answer = NULL, answered_at = NULL, kind = excluded.kind, prompt = excluded.prompt, created_at = excluded.created_at
+     WHERE pending_requests.state != 'open'`,
+  ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), Date.now())
   const row = stmt(db, 'SELECT * FROM pending_requests WHERE run_id = ? AND provider_request_id = ?')
     .get(runId, req.providerRequestId) as unknown as PendingRow
   return toPending(row)
@@ -674,6 +724,37 @@ export function listPendingForGoal(db: DatabaseSync, goalId: string): PendingReq
 export function listOpenPendingForRun(db: DatabaseSync, runId: string): PendingRequest[] {
   const rows = stmt(db, "SELECT * FROM pending_requests WHERE run_id = ? AND state = 'open' ORDER BY created_at, rowid").all(runId) as unknown as PendingRow[]
   return rows.map(toPending)
+}
+
+/**
+ * Where a kept Claude run's turn state is stored (the adapter's KeeperStateStore): its turn state in keeper_state, and
+ * each keeper generation's last line handled in keeper_lines, written in the same transaction as the events of the line
+ * they follow, so a crash keeps both or neither.
+ */
+export function keeperStateStore(db: DatabaseSync): {
+  read(runId: string): unknown
+  commit(runId: string, handle: () => { gen: string; n: number; turn?: unknown } | null): void
+  forget(runId: string, gen: string): void
+} {
+  return {
+    read: (runId) => {
+      const row = stmt(db, 'SELECT keeper_state, keeper_lines FROM runs WHERE id = ?').get(runId) as
+        | { keeper_state: string | null; keeper_lines: string | null }
+        | undefined
+      if (!row || (row.keeper_state === null && row.keeper_lines === null)) return null
+      return { ...parseJsonObject<object>(row.keeper_state), handled: parseJsonObject<object>(row.keeper_lines) ?? {} }
+    },
+    commit: (runId, handle) =>
+      transaction(db, () => {
+        const w = handle()
+        if (!w) return
+        if (w.turn) stmt(db, 'UPDATE runs SET keeper_state = ? WHERE id = ?').run(JSON.stringify(w.turn), runId)
+        stmt(db, `UPDATE runs SET keeper_lines = json_set(COALESCE(keeper_lines, '{}'), '$."' || ? || '"', ?) WHERE id = ?`).run(w.gen, w.n, runId)
+      }),
+    forget: (runId, gen) => {
+      stmt(db, `UPDATE runs SET keeper_lines = json_remove(keeper_lines, '$."' || ? || '"') WHERE id = ? AND keeper_lines IS NOT NULL`).run(gen, runId)
+    },
+  }
 }
 
 /** One request the provider no longer holds, so it can never be answered. */

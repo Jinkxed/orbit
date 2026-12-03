@@ -39,6 +39,18 @@ export function claudeSignalsDir(): string {
   return join(orbitHome(), 'signals', 'claude')
 }
 
+/** macOS caps a Unix socket path at 104 bytes, the terminating NUL included. */
+export const MAX_SOCKET_PATH = 103
+
+/** Whether `path` is short enough for a Unix socket. */
+export const fitsUnixSocket = (path: string): boolean => Buffer.byteLength(path) <= MAX_SOCKET_PATH
+
+/** `path`, once checked short enough for a Unix socket; throws naming `what` (e.g. "Keeper socket") when it is not. */
+export function unixSocketPath(path: string, what: string): string {
+  if (!fitsUnixSocket(path)) throw new Error(`${what} path is too long for a Unix socket: ${path}`)
+  return path
+}
+
 /**
  * The Unix socket Orbit's approval forwarder connects to, in an owner-only folder. Short on purpose: macOS caps a
  * socket path at 104 bytes.

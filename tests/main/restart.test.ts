@@ -1,20 +1,22 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { keeperDir, keeperSocket, newKeeperGen } from '../../src/main/keeper/protocol'
 import { dbPath } from '../../src/main/paths'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import type { ProviderAdapter } from '../../src/main/providers/types'
+import { ProcessAwayError, processAwayMessage, type ProviderAdapter, type RunConfig } from '../../src/main/providers/types'
 import type { Provider } from '../../src/shared/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { createGoal, listGoals } from '../../src/main/store/goals'
-import { appendEvent, getRun, listEventsForGoal, listPendingForGoal, openPending } from '../../src/main/store/runs'
-import { RunSupervisor } from '../../src/main/supervisor'
+import { appendEvent, getPending, getRun, keeperStateStore, lastUserTurn, listEventsForGoal, listPendingForGoal, openPending, storedItemIds } from '../../src/main/store/runs'
+import { QUITTING, RunSupervisor } from '../../src/main/supervisor'
 import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
 import { FakeAppServer, HOLD, loadFixture } from './providers/fakeAppServer'
 import { FakeClaude, loadClaudeFixture } from './providers/fakeClaude'
@@ -36,6 +38,16 @@ afterEach(() => {
 })
 
 const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
+/** Taken before any test fakes the timers. */
+const realSetTimeout = setTimeout
+/**
+ * Waits in real time, under fake timers, until `pred` holds: the launch check lists the keeper folders (real file I/O)
+ * before it reattaches or reads anything, so a test's fake clock starts counting only once that has answered.
+ */
+async function untilListed(pred: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !pred(); i++) await new Promise((r) => realSetTimeout(r, 5))
+  expect(pred()).toBe(true)
+}
 const turn2 = { turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }
 
 function codexWith(fixture: string, configure?: (s: FakeAppServer, index: number) => void) {
@@ -43,9 +55,13 @@ function codexWith(fixture: string, configure?: (s: FakeAppServer, index: number
   const adapter = new CodexAdapter({
     binPath: '/fake/codex',
     env: {},
+    // As Orbit wires it, so a launch check runs the real reattach.
+    storedItemIds: (runId) => storedItemIds(db, runId),
+    lastUserTurn: (runId) => lastUserTurn(db, runId),
     spawn: () => {
       const s = new FakeAppServer(loadFixture(fixture))
-      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
+      // Resumed with its turns, as reattach asks for them (none here).
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [] } }))
       configure?.(s, servers.length)
       servers.push(s)
       return s
@@ -101,7 +117,8 @@ describe('Codex request ids across a child restart', () => {
     const run = await sup.startRun(goalId, 'codex', msg('run the command'))
     await waitFor(() => listPendingForGoal(db, goalId).length === 1)
     const first = listPendingForGoal(db, goalId)[0]!
-    expect(first.providerRequestId).toMatch(/\.1:0$/)
+    // Named by thread and item, never by the JSON-RPC id both children use.
+    expect(first.providerRequestId).toMatch(/:exec-[0-9a-f-]+$/)
     expect(await sup.answer(first.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
 
@@ -112,7 +129,7 @@ describe('Codex request ids across a child restart', () => {
 
     await waitFor(() => listPendingForGoal(db, goalId).length === 2)
     const second = listPendingForGoal(db, goalId)[1]!
-    expect(second.providerRequestId).toMatch(/\.2:0$/)
+    expect(second.providerRequestId).toMatch(/:x$/)
     expect(second.state).toBe('open')
     expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'request.opened')).toHaveLength(2)
     expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('needs_you')
@@ -310,8 +327,13 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     vi.useFakeTimers()
     try {
       const { claude, sup } = relaunch()
-      claude.readHistory = () => new Promise(() => {})
+      let read = false
+      claude.readHistory = () => {
+        read = true
+        return new Promise(() => {})
+      }
       const done = sup.reconcileAfterRestart()
+      await untilListed(() => read)
       await vi.advanceTimersByTimeAsync(10_000)
       await done
     } finally {
@@ -347,7 +369,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
       }
       let settled = false
       const done = sup.reconcileAfterRestart().then(() => (settled = true))
-      await vi.advanceTimersByTimeAsync(0)
+      await untilListed(() => started.length === 2)
       expect(started.sort()).toEqual([`fake-${a.id}`, `fake-${b.id}`].sort())
       await vi.advanceTimersByTimeAsync(9_999)
       expect(settled).toBe(false)
@@ -497,13 +519,17 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('codex: a fresh start opens a new thread and stores its id, with no thread/resume', async () => {
-    const { adapter, servers } = codexWith('simple', (s) =>
-      s.handlers.set('thread/read', () => {
-        const id = s.sent('thread/read').at(-1)!['id']
+    const gone = (s: FakeAppServer, method: string) =>
+      s.handlers.set(method, () => {
+        const id = s.sent(method).at(-1)!['id']
         setImmediate(() => s.emitLine({ id, error: { code: -32600, message: 'thread not loaded: x' } }))
         return HOLD
-      }),
-    )
+      })
+    // The thread is gone: the launch's reattach cannot resume it, nor the reconcile read it.
+    const { adapter, servers } = codexWith('simple', (s) => {
+      gone(s, 'thread/read')
+      gone(s, 'thread/resume')
+    })
     const run = await supervise({}).startRun(goalId, 'codex', msg('Summarize the repo'))
     db.prepare("UPDATE runs SET native_ref = 'thr-gone' WHERE id = ?").run(run.id)
     const sup = supervise({ codex: adapter })
@@ -513,7 +539,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
     const server = servers.at(-1)!
-    expect(server.sent('thread/resume')).toEqual([])
+    // Only the launch's reattach tried the gone thread; the resend never resumes it.
+    expect(server.sent('thread/resume').map((m) => (m['params'] as { threadId: string }).threadId)).toEqual(['thr-gone'])
     expect(server.sent('thread/start')).toHaveLength(1)
     expect(server.sent('turn/start').map((m) => (m['params'] as { input: { text: string }[] }).input[0]!.text)).toEqual([
       'Summarize the repo',
@@ -543,5 +570,473 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect(args[0]).toContain('99999999-2222-4333-8444-555555555555')
     expect(args[0]).not.toContain('--resume')
     expect(getRun(db, run.id)!.nativeRef).toBe('99999999-2222-4333-8444-555555555555')
+  })
+})
+
+describe('Reattach at launch: runs whose process outlived the last Orbit', () => {
+  const soon = () => new Date(Date.now() + 1000).toISOString()
+  const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
+  const checkedAt = (runId: string) => (db.prepare('SELECT recovery_checked_at AS at FROM runs WHERE id = ?').get(runId) as { at: number | null }).at
+  type Reattach = NonNullable<FakeAdapter['reattach']>
+
+  /** A relaunch on the same database whose Claude adapter reattaches with `reattach`, its asks recorded. */
+  function relaunch(reattach: Reattach, configure?: (claude: FakeAdapter) => void) {
+    const claude = new FakeAdapter('claude')
+    const asked: (RunConfig & { nativeRef: string })[] = []
+    claude.reattach = (cfg, signal) => {
+      asked.push(cfg)
+      return reattach(cfg, signal)
+    }
+    configure?.(claude)
+    const hooks: string[] = []
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+      onTurnEnded: (r) => hooks.push(`ended:${r.id}`),
+      onTurnCompleted: (r) => hooks.push(`completed:${r.id}`),
+    })
+    return { claude, sup, hooks, asked }
+  }
+
+  /** Live stand-in keepers' sockets, closed after each test. */
+  const servers: Server[] = []
+  afterEach(() => {
+    for (const server of servers.splice(0)) server.close()
+  })
+
+  /**
+   * A keeper folder as a keeper leaves it, one generation; `keeperPid` null leaves out its meta (it died before its
+   * child started). A `live` keeper answers on its socket.
+   */
+  async function keeperFolder(runId: string, keeperPid: number | null, live = false): Promise<string> {
+    const gen = newKeeperGen()
+    const dir = keeperDir(runId, gen)
+    mkdirSync(dir, { recursive: true })
+    if (keeperPid !== null) {
+      const meta = { keeperPid, childPid: null, runId, sessionId: 's', startedAt: new Date().toISOString(), protocol: 2 }
+      writeFileSync(join(dir, 'meta.json'), JSON.stringify(meta))
+    }
+    if (live) {
+      mkdirSync(join(root, 'run'), { recursive: true })
+      const server = createServer((s) => s.end())
+      await new Promise<void>((r) => server.listen(keeperSocket(runId, gen), r))
+      servers.push(server)
+    }
+    return dir
+  }
+  /** Above macOS's highest pid, so no process ever has it. */
+  const DEAD_PID = 9_999_999
+
+  it('a reattached run stays active with no interrupted event and no recovery.record', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const before = eventsOf(run.id)
+    const { claude, sup, hooks, asked } = relaunch(async () => 'attached')
+    await sup.reconcileAfterRestart()
+
+    expect(asked).toEqual([expect.objectContaining({ runId: run.id, nativeRef: `fake-${run.id}`, title: 'Fix the login bug' })])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    expect(eventsOf(run.id)).toEqual(before)
+    expect(claude.callsOf('readHistory')).toEqual([])
+    expect(hooks).toEqual([])
+    expect(checkedAt(run.id)).toBeNull()
+  })
+
+  it('a replayed run ends idle with its final message unlabeled', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const { claude, sup, hooks } = relaunch(async (cfg) => {
+      claude.emit(cfg.runId, { type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true })
+      claude.emit(cfg.runId, { type: 'turn.completed' })
+      return 'replayed'
+    })
+    await sup.reconcileAfterRestart()
+
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null })
+    expect(eventsOf(run.id).slice(-2)).toEqual([
+      { type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true },
+      { type: 'turn.completed' },
+    ])
+    expect(eventsOf(run.id).some((e) => e.type === 'recovery.record' || (e.type === 'message' && e.recovered))).toBe(false)
+    expect(claude.callsOf('readHistory')).toEqual([])
+    expect(hooks).toEqual([`ended:${run.id}`, `completed:${run.id}`])
+  })
+
+  it('an idle keeper folder at launch is reattached, and one nothing takes back is cleaned once its keeper is gone', async () => {
+    const idle = await supervise({}).startRun(goalId, 'claude', msg('Idle with jobs'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(idle.id)
+    const refused = await supervise({}).startRun(goalId, 'claude', msg('Held by another Orbit'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(refused.id)
+    const lost = await supervise({}).startRun(goalId, 'claude', msg('Keeper died'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(lost.id)
+    const kept = await keeperFolder(idle.id, process.pid, true)
+    const held = await keeperFolder(refused.id, process.pid, true)
+    const dead = await keeperFolder(lost.id, DEAD_PID)
+    const noRun = await keeperFolder('aaaaaaaa-0000-4000-8000-000000000001', DEAD_PID)
+    const noMeta = await keeperFolder('aaaaaaaa-0000-4000-8000-000000000002', null)
+    const liveNoRun = await keeperFolder('aaaaaaaa-0000-4000-8000-000000000003', process.pid, true)
+    // A pid that runs, but not a keeper (the system gave it to another process): gone.
+    const reused = await keeperFolder('aaaaaaaa-0000-4000-8000-000000000004', process.pid)
+
+    const { sup, asked } = relaunch(async (cfg) => (cfg.runId === idle.id ? 'attached' : 'none'))
+    await sup.reconcileAfterRestart()
+
+    expect(asked.map((c) => c.runId).sort()).toEqual([idle.id, refused.id, lost.id].sort())
+    expect(asked.find((c) => c.runId === idle.id)).toMatchObject({ nativeRef: `fake-${idle.id}`, title: 'Idle with jobs' })
+    // The reattached folder is the adapter's; a live keeper nothing took back is left to end by itself.
+    expect([kept, held, liveNoRun].map(existsSync)).toEqual([true, true, true])
+    expect([dead, noRun, noMeta, reused].map(existsSync)).toEqual([false, false, false, false])
+    expect([idle, refused, lost].map((r) => getRun(db, r.id)!.status)).toEqual(['idle', 'idle', 'idle'])
+  })
+
+  it('a replay that leaves the run active with no turn end and no process is settled from its record', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const { claude, sup } = relaunch(
+      async (cfg) => {
+        // A keeper whose child never ran the turn (it never got the message): its replay ends no turn.
+        claude.emit(cfg.runId, { type: 'heartbeat' })
+        return 'replayed'
+      },
+      (c) => c.history.set(`fake-${run.id}`, { turns: [], lastActivityAt: null }),
+    )
+    await sup.reconcileAfterRestart()
+    expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Fix the login bug', resend: 'fresh' })
+  })
+
+  it('a run whose process still runs out of reach keeps its status, says so, is held, and is not reconciled', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const timedOut = await supervise({}).startRun(goalId, 'claude', msg('Fix the logout bug'))
+    const dir = await keeperFolder(run.id, process.pid, true)
+    const whys: (string | undefined)[] = []
+    vi.useFakeTimers()
+    let claude!: FakeAdapter
+    let sup!: RunSupervisor
+    let asked!: unknown[]
+    try {
+      ;({ claude, sup, asked } = relaunch((cfg) => (cfg.runId === timedOut.id ? new Promise(() => {}) : Promise.resolve('none'))))
+      Object.assign(claude, {
+        unreachable: async (runId: string, why?: string) => {
+          whys.push(why)
+          return `This session is still running in the background (keeper pid 42), and Orbit could not take it back: ${runId === run.id ? 'another client is attached' : why}.`
+        },
+      })
+      let settled = false
+      const done = sup.reconcileAfterRestart().then(() => (settled = true))
+      await untilListed(() => asked.length === 2)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await done
+      expect(settled).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(whys.sort()).toEqual([undefined, `Reattach timed out after 10000 ms`].sort())
+    expect(claude.callsOf('readHistory')).toEqual([])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: expect.stringContaining('still running in the background (keeper pid 42)') })
+    expect(getRun(db, timedOut.id)).toMatchObject({ status: 'running', error: expect.stringContaining('Reattach timed out') })
+    expect(eventsOf(run.id).some((e) => e.type === 'recovery.record' || e.type === 'delivery.uncertain')).toBe(false)
+    // Its keeper's folder stays for the next Orbit that can take it back.
+    expect(existsSync(dir)).toBe(true)
+  })
+
+  /**
+   * A relaunch where `run`'s keeper runs on, held by another Orbit, while `held.now`: reattach takes nothing and
+   * unreachable says so. Once not held, reattach is `free()`'s and unreachable finds nothing.
+   */
+  function heldRelaunch(run: { id: string }, free: Reattach, awayRecheckMs?: number) {
+    const held = { now: true }
+    const claude = new FakeAdapter('claude')
+    const asked: string[] = []
+    claude.reattach = (cfg, signal) => {
+      asked.push(cfg.runId)
+      return held.now ? Promise.resolve('none') : free(cfg, signal)
+    }
+    Object.assign(claude, {
+      unreachable: async (runId: string) =>
+        held.now && runId === run.id ? 'This session is still running in the background (keeper pid 42), and Orbit could not take it back: another client is attached.' : null,
+    })
+    const hooks: string[] = []
+    const sup = new RunSupervisor(
+      db,
+      { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') },
+      () => {},
+      { onTurnEnded: (r) => hooks.push(`ended:${r.id}`), onTurnCompleted: (r) => hooks.push(`completed:${r.id}`) },
+      awayRecheckMs === undefined ? {} : { awayRecheckMs },
+    )
+    return { claude, sup, held, asked, hooks }
+  }
+
+  it('a send, interrupt or answer on a run another Orbit holds is refused with a clear error, changing nothing', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const pending = openPending(db, run.id, { providerRequestId: 'req-1', kind: 'approval', prompt: { tool_name: 'Bash' } })
+    const { claude, sup, held } = heldRelaunch(run, async () => 'attached')
+    await sup.reconcileAfterRestart()
+    const before = { run: getRun(db, run.id), events: eventsOf(run.id) }
+    expect(before.run).toMatchObject({ status: 'running', error: expect.stringContaining('another client is attached') })
+
+    const away = /still running in the background in another Orbit; try again once it lets go/
+    await expect(sup.interrupt(run.id)).rejects.toThrow(away)
+    await expect(sup.answer(pending.id, { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(ProcessAwayError)
+    await expect(sup.continueRun(run.id, msg('One more thing'))).rejects.toThrow(away)
+    expect(getRun(db, run.id)).toEqual(before.run)
+    expect(eventsOf(run.id)).toEqual(before.events)
+    expect(getPending(db, pending.id)).toMatchObject({ state: 'open' })
+    expect(claude.calls.filter((c) => c.method !== 'readHistory')).toEqual([])
+
+    // Once the other Orbit lets go, the run is taken back first and the answer goes through.
+    held.now = false
+    expect(await sup.answer(pending.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
+    expect(claude.callsOf('answer')).toEqual([expect.objectContaining({ providerRequestId: 'req-1' })])
+    expect(getRun(db, run.id)!.error).toBeNull()
+  })
+
+  it('a send on a run another Orbit holds that no launch check found is refused recording nothing, and is checked again until taken back', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
+    // No launch check counted it away (its unreachable timed out at launch, say): only a resume would meet its keeper.
+    // The adapter still counts it as held (its unreachable answered once the check had given up).
+    const { claude, sup, held, asked } = heldRelaunch(run, async () => 'attached', 20)
+    claude.live.add(run.id)
+    const resume = claude.resume.bind(claude)
+    claude.resume = async (cfg) => {
+      if (held.now) throw new ProcessAwayError(processAwayMessage(42))
+      return resume(cfg)
+    }
+    const before = { run: getRun(db, run.id), events: eventsOf(run.id) }
+
+    await expect(sup.continueRun(run.id, msg('One more thing'))).rejects.toBeInstanceOf(ProcessAwayError)
+    // Nothing recorded; the run shows why, as one the launch check found away does.
+    expect(getRun(db, run.id)).toEqual({ ...before.run, error: expect.stringContaining('still running in the background (keeper pid 42)') })
+    expect(eventsOf(run.id)).toEqual(before.events)
+    expect(claude.callsOf('send')).toEqual([])
+
+    // Checked again with the runs another Orbit holds, until taken back.
+    const tries = asked.length
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(tries + 1), { timeout: 3000 })
+    held.now = false
+    await sup.recheckAway()
+    const settled = asked.length
+    await new Promise((r) => setTimeout(r, 80))
+    expect(asked.length).toBe(settled)
+    await sup.continueRun(run.id, msg('One more thing'))
+    expect(claude.callsOf('send')).toEqual([expect.objectContaining({ text: 'One more thing' })])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+  })
+
+  it('marking a held run away sets only its error: an ended run keeps its end time and its open requests', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    db.prepare("UPDATE runs SET status = 'completed', ended_at = 1700000000000 WHERE id = ?").run(run.id)
+    const pending = openPending(db, run.id, { providerRequestId: 'req-held', kind: 'approval', prompt: { tool_name: 'Bash' } })
+    const { claude, sup } = heldRelaunch(run, async () => 'attached')
+    claude.resume = async () => {
+      throw new ProcessAwayError(processAwayMessage(42))
+    }
+    await expect(sup.continueRun(run.id, msg('One more thing'))).rejects.toBeInstanceOf(ProcessAwayError)
+    const after = db.prepare('SELECT status, ended_at, error FROM runs WHERE id = ?').get(run.id) as { status: string; ended_at: number; error: string }
+    expect(after).toMatchObject({ status: 'completed', ended_at: 1700000000000 })
+    expect(after.error).toContain('still running in the background')
+    expect(getPending(db, pending.id)?.state).toBe('open')
+  })
+
+  it('a send or a voice hold that finds the run held by another Orbit shows why on the run and tells the board, until taken back', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
+    const why = 'This session is still running in the background (keeper pid 42), and Orbit could not take it back: another client is attached.'
+    for (const via of ['send', 'voice'] as const) {
+      db.prepare('UPDATE runs SET error = NULL WHERE id = ?').run(run.id)
+      const held = { now: true }
+      const claude = new FakeAdapter('claude')
+      claude.reattach = async () => (held.now ? 'none' : 'attached')
+      Object.assign(claude, { unreachable: async () => (held.now ? why : null) })
+      const resume = claude.resume.bind(claude)
+      claude.resume = async (cfg) => {
+        if (held.now) throw new ProcessAwayError(processAwayMessage(42))
+        return resume(cfg)
+      }
+      const told: string[] = []
+      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, (g) => told.push(`${g}: ${getRun(db, run.id)!.error ?? 'no error'}`), {}, { awayRecheckMs: 60_000 })
+      const refused = via === 'send' ? sup.continueRun(run.id, msg('One more thing')) : sup.holdForVoice(run.id, `fake-${run.id}`)
+      await expect(refused).rejects.toBeInstanceOf(ProcessAwayError)
+      const shown = getRun(db, run.id)!.error
+      expect(shown, via).toMatch(/still running in the background/)
+      expect(told, via).toContain(`${goalId}: ${shown}`)
+      expect(getRun(db, run.id)!.status, via).toBe('idle')
+      // Taken back at the next check: the error it showed goes.
+      held.now = false
+      await sup.recheckAway()
+      expect(getRun(db, run.id)!.error, via).toBeNull()
+      sup.closeForQuit()
+    }
+  })
+
+  it('a dead keeper folder nothing took back goes at launch with its handled-line cursor, so no later folder of that name replays as handled', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
+    const dir = await keeperFolder(run.id, DEAD_PID)
+    const gen = dir.split('/').at(-1)!
+    keeperStateStore(db).commit(run.id, () => ({ gen, n: 3 }))
+    const { sup } = relaunch(async () => 'none')
+    await sup.reconcileAfterRestart()
+    expect(existsSync(dir)).toBe(false)
+    expect((keeperStateStore(db).read(run.id) as { handled: Record<string, number> }).handled).toEqual({})
+  })
+
+  it('a run another Orbit holds is checked again on a timer, and settles once its keeper ended, replayed', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    let claude!: FakeAdapter
+    const relaunched = heldRelaunch(
+      run,
+      async (cfg) => {
+        claude.emit(cfg.runId, { type: 'message', role: 'assistant', text: 'Finished elsewhere.', final: true })
+        claude.emit(cfg.runId, { type: 'turn.completed' })
+        return 'replayed'
+      },
+      20,
+    )
+    claude = relaunched.claude
+    const { sup, held, asked, hooks } = relaunched
+    await sup.reconcileAfterRestart()
+    await new Promise((r) => setTimeout(r, 80))
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running' })
+    expect(asked.length).toBeGreaterThan(1)
+
+    held.now = false
+    await vi.waitFor(() => expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null }), { timeout: 3000 })
+    expect(eventsOf(run.id).slice(-2)).toEqual([
+      { type: 'message', role: 'assistant', text: 'Finished elsewhere.', final: true },
+      { type: 'turn.completed' },
+    ])
+    expect(hooks).toEqual([`ended:${run.id}`, `completed:${run.id}`])
+    // Settled: no longer checked.
+    const tries = asked.length
+    await new Promise((r) => setTimeout(r, 80))
+    expect(asked.length).toBe(tries)
+  })
+
+  /** A run another Orbit held, now free with nothing to replay, whose record read waits until `release`. */
+  async function settlingSlowly() {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const { claude, sup, held } = heldRelaunch(run, async () => 'none')
+    await sup.reconcileAfterRestart()
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const reading = { now: false }
+    claude.readHistory = async () => {
+      reading.now = true
+      await gate
+      return null
+    }
+    held.now = false
+    return { run, claude, sup, reading, release }
+  }
+
+  it('a send while a run another Orbit held is still being settled waits for it, and the settlement never ends the new turn', async () => {
+    const { run, claude, sup, reading, release } = await settlingSlowly()
+    const check = sup.recheckAway()
+    await vi.waitFor(() => expect(reading.now).toBe(true))
+    const sent = sup.continueRun(run.id, msg('One more thing'))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(claude.callsOf('send')).toEqual([])
+    release()
+    await check
+    await sent
+    expect(claude.callsOf('send')).toHaveLength(1)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    expect(eventsOf(run.id).at(-1)).toMatchObject({ type: 'message', role: 'user', text: 'One more thing' })
+  })
+
+  it('a quit that begins while a send waits on a run another Orbit held refuses the send, recording nothing', async () => {
+    const { run, claude, sup, reading, release } = await settlingSlowly()
+    const sent = sup.continueRun(run.id, msg('One more thing'))
+    await vi.waitFor(() => expect(reading.now).toBe(true))
+    sup.closeForQuit()
+    release()
+    await expect(sent).rejects.toThrow(QUITTING)
+    expect(claude.callsOf('send')).toEqual([])
+    expect(eventsOf(run.id).some((e) => e.type === 'message' && e.text === 'One more thing')).toBe(false)
+  })
+
+  it('a run another Orbit held whose keeper died with nothing to replay is settled from its record', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const { claude, sup, held } = heldRelaunch(run, async () => 'none', 20)
+    claude.history.set(`fake-${run.id}`, {
+      turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+      lastActivityAt: soon(),
+    })
+    await sup.reconcileAfterRestart()
+    expect(claude.callsOf('readHistory')).toEqual([])
+    held.now = false
+    await vi.waitFor(() => expect(getRun(db, run.id)).toMatchObject({ status: 'idle', error: null }), { timeout: 3000 })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+  })
+
+  it('a run that cannot reattach keeps today’s behaviour: reconciled from its record', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const failed = await supervise({}).startRun(goalId, 'claude', msg('Fix the logout bug'))
+    const { claude, sup, asked } = relaunch(
+      async (cfg) => {
+        if (cfg.runId === failed.id) throw new Error('keeper protocol 2')
+        return 'none'
+      },
+      (c) => {
+        c.history.set(`fake-${run.id}`, {
+          turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+          lastActivityAt: soon(),
+        })
+        c.history.set(`fake-${failed.id}`, {
+          turns: [{ userText: 'Fix the logout bug', status: 'in_progress', assistantFinal: null, endedAt: null }],
+          lastActivityAt: soon(),
+        })
+      },
+    )
+    await sup.reconcileAfterRestart()
+
+    expect(asked.map((c) => c.runId).sort()).toEqual([run.id, failed.id].sort())
+    expect(claude.callsOf('readHistory').map((c) => c.nativeRef).sort()).toEqual([`fake-${run.id}`, `fake-${failed.id}`].sort())
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+    expect(getRun(db, failed.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
+  })
+
+  it('a reattach timeout is aborted, so the adapter takes nothing back late, and falls back to reconcile', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    let signal: AbortSignal | undefined
+    vi.useFakeTimers()
+    try {
+      const { claude, sup } = relaunch(
+        (_cfg, s) => {
+          signal = s
+          return new Promise(() => {})
+        },
+        (c) =>
+          c.history.set(`fake-${run.id}`, {
+            turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+            lastActivityAt: soon(),
+          }),
+      )
+      let settled = false
+      const done = sup.reconcileAfterRestart().then(() => (settled = true))
+      await untilListed(() => signal !== undefined)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(settled).toBe(false)
+      expect(signal?.aborted).toBe(false)
+      expect(claude.callsOf('readHistory')).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+      await done
+      expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+  })
+
+  it('a run an earlier launch interrupted, taken back from its keeper, is not checked against its record again', async () => {
+    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    db.prepare('UPDATE runs SET status = ?, error = ? WHERE id = ?').run('interrupted', CLOSED_WHILE_ACTIVE, run.id)
+    await keeperFolder(run.id, process.pid, true)
+    const { claude, sup, asked } = relaunch(async () => 'attached')
+    await sup.reconcileAfterRestart()
+    expect(asked.map((c) => c.runId)).toEqual([run.id])
+    expect(claude.callsOf('readHistory')).toEqual([])
+    expect(checkedAt(run.id)).not.toBeNull()
   })
 })

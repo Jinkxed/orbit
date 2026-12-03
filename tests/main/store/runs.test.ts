@@ -8,8 +8,8 @@ import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { createGoal } from '../../../src/main/store/goals'
 import {
-  appendEvent, createStepAndRun, getRun, latestRunFolder, listEventsForGoal, listEventsForRun, listPendingForGoal, openPending, setRunStatus, touch,
-  TOUCH_EVERY_MS,
+  appendEvent, createStepAndRun, getRun, latestRunFolder, listEventsForGoal, listEventsForRun, listPendingForGoal, openPending, setRunStatus,
+  storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
 import type { RunStatus } from '../../../src/shared/types'
 
@@ -149,5 +149,52 @@ describe('latestRunFolder', () => {
   it('is null when only comparisons ran', () => {
     run('/orbit/comparisons/a', 'review')
     expect(latestRunFolder(db, goalId)).toBeNull()
+  })
+})
+
+describe('storedItemIds', () => {
+  const tool = (itemId: string) => ({ type: 'tool.started' as const, name: 'command', summary: 'ls', itemId })
+  const said = (itemId: string) => ({ type: 'message' as const, role: 'assistant' as const, text: 'ok', final: true, itemId })
+  /** In id order: the set is what counts, not the order SQLite returns it in. */
+  const ids = (runId: string) => storedItemIds(db, runId).sort()
+
+  it('reads the item ids from the turn of the last stored item on, each once, and none for a run without any', () => {
+    const run = newRun()
+    expect(ids(run)).toEqual([])
+    appendEvent(db, run, { type: 'message', role: 'user', text: 'go', final: true })
+    expect(ids(run)).toEqual([])
+    for (const e of [{ type: 'turn.started' as const }, tool('exec-0'), said('msg-0'), { type: 'turn.completed' as const }]) appendEvent(db, run, e)
+    expect(ids(run)).toEqual(['exec-0', 'msg-0'])
+    for (const e of [{ type: 'turn.started' as const }, tool('exec-1'), tool('exec-1'), said('msg-1')]) appendEvent(db, run, e)
+    expect(ids(run)).toEqual(['exec-1', 'msg-1'])
+  })
+
+  it('a turn.started after the last stored item does not narrow it: that turn has shown nothing yet', () => {
+    const run = newRun()
+    for (const e of [{ type: 'turn.started' as const }, tool('exec-0'), said('msg-0'), { type: 'turn.completed' as const }, { type: 'turn.started' as const }]) {
+      appendEvent(db, run, e)
+    }
+    expect(ids(run)).toEqual(['exec-0', 'msg-0'])
+  })
+
+  it('reads the turn ids of the turn.started events in the same window, and none from turn starts without one', () => {
+    const run = newRun()
+    for (const e of [{ type: 'turn.started' as const, turnId: 'turn-0' }, tool('exec-0'), { type: 'turn.completed' as const }]) appendEvent(db, run, e)
+    for (const e of [{ type: 'turn.started' as const, turnId: 'turn-1' }, tool('exec-1'), said('msg-1')]) appendEvent(db, run, e)
+    expect(ids(run)).toEqual(['exec-1', 'msg-1', 'turn-1'])
+    // A later turn that has shown nothing yet still names itself.
+    appendEvent(db, run, { type: 'turn.completed' })
+    appendEvent(db, run, { type: 'turn.started', turnId: 'turn-2' })
+    expect(ids(run)).toEqual(['exec-1', 'msg-1', 'turn-1', 'turn-2'])
+    const plain = newRun()
+    for (const e of [{ type: 'turn.started' as const }, tool('exec-9')]) appendEvent(db, plain, e)
+    expect(ids(plain)).toEqual(['exec-9'])
+  })
+
+  it('items stored with no turn.started before them are all read', () => {
+    const run = newRun()
+    appendEvent(db, run, tool('exec-0'))
+    appendEvent(db, run, said('msg-0'))
+    expect(ids(run)).toEqual(['exec-0', 'msg-0'])
   })
 })

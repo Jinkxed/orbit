@@ -4,10 +4,13 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
 import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
+import { shortOrbitHome } from '../processes'
+import { msg } from '../main/helpers'
 
 // Runs against the real `claude` CLI on Haiku. Never touches real projects:
-// each run lives in a fresh temp folder.
+// each run lives in a fresh temp folder, and its keeper under a temp ORBIT_HOME (short, for the keeper sockets).
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () => {
+  process.env['ORBIT_HOME'] = shortOrbitHome()
   const adapter = new ClaudeAdapter()
   const events = new Map<string, NormalizedEvent[]>()
   adapter.onEvent((runId, e) => {
@@ -26,9 +29,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
     permissionProfile: 'auto',
   })
 
-  afterAll(() => {
-    adapter.dispose()
-    prompting.dispose()
+  afterAll(async () => {
+    await Promise.all([adapter.dispose(), prompting.dispose()])
   })
 
   // --permission-mode default (ORBIT_FORCE_PROMPTS) so the first Write asks.
@@ -49,15 +51,15 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   it('acceptForSession on Bash covers the same command only', async () => {
     const id = 'live-session-bash'
     const run = (cmd: string) => `Run exactly this shell command with the Bash tool and nothing else: ${cmd}`
-    await prompting.start(config(id), run('touch one.txt'))
+    await prompting.start(config(id), msg(run('touch one.txt')))
     await waitFor(() => opened(id).length === 1)
     expect(opened(id)[0]!.prompt.input['command']).toBe('touch one.txt')
     await prompting.answer(id, opened(id)[0]!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })
     await waitFor(() => turnsDone(id, 1))
-    await prompting.send(id, run('touch one.txt'))
+    await prompting.send(id, msg(run('touch one.txt')))
     await waitFor(() => turnsDone(id, 2))
     expect(opened(id)).toHaveLength(1)
-    await prompting.send(id, run('touch two.txt'))
+    await prompting.send(id, msg(run('touch two.txt')))
     await waitFor(() => opened(id).length === 2 || ptypes(id).includes('run.failed'))
     console.log('live session-bash events:', ptypes(id).join(', '))
     expect(opened(id)[1]!.prompt.input['command']).toBe('touch two.txt')
@@ -69,15 +71,15 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   it('acceptForSession on Write covers the same path only', async () => {
     const id = 'live-session-write'
     const cfg = config(id)
-    await prompting.start(cfg, `Use the Write tool to create ${cfg.folder}/a.txt containing A1. Reply DONE.`)
+    await prompting.start(cfg, msg(`Use the Write tool to create ${cfg.folder}/a.txt containing A1. Reply DONE.`))
     await waitFor(() => opened(id).length === 1)
     await prompting.answer(id, opened(id)[0]!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })
     await waitFor(() => turnsDone(id, 1))
-    await prompting.send(id, `Use the Write tool to overwrite ${cfg.folder}/a.txt with A2 (do not read it first). Reply DONE.`)
+    await prompting.send(id, msg(`Use the Write tool to overwrite ${cfg.folder}/a.txt with A2 (do not read it first). Reply DONE.`))
     await waitFor(() => turnsDone(id, 2))
     expect(opened(id)).toHaveLength(1)
     expect(readFileSync(join(cfg.folder, 'a.txt'), 'utf8')).toContain('A2')
-    await prompting.send(id, `Use the Write tool to create ${cfg.folder}/b.txt containing B. Reply DONE.`)
+    await prompting.send(id, msg(`Use the Write tool to create ${cfg.folder}/b.txt containing B. Reply DONE.`))
     await waitFor(() => opened(id).length === 2 || ptypes(id).includes('run.failed'))
     console.log('live session-write events:', ptypes(id).join(', '))
     expect(opened(id)[1]!.prompt.input['file_path']).toBe(join(cfg.folder, 'b.txt'))
@@ -86,9 +88,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   })
 
   it('holds two turns in one process and writes the transcript', async () => {
-    const { nativeRef } = await adapter.start(config('live-plum'), 'Remember PLUM. Reply OK.')
+    const { nativeRef } = await adapter.start(config('live-plum'), msg('Remember PLUM. Reply OK.'))
     await waitFor(() => count('live-plum', 'turn.completed') === 1 || types('live-plum').includes('run.failed'))
-    await adapter.send('live-plum', 'What word?')
+    await adapter.send('live-plum', msg('What word?'))
     await waitFor(() => count('live-plum', 'turn.completed') === 2 || types('live-plum').includes('run.failed'))
 
     console.log('live claude events:', types('live-plum').join(', '))
@@ -108,14 +110,14 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   })
 
   it('interrupt stops the turn, drops its late events, and the next message runs', async () => {
-    await adapter.start(config('live-int'), 'Write a 600 word essay about orbits.')
+    await adapter.start(config('live-int'), msg('Write a 600 word essay about orbits.'))
     await waitFor(() => types('live-int').includes('turn.started'))
     await adapter.interrupt('live-int')
     const afterInterrupt = types('live-int').length
     await new Promise((r) => setTimeout(r, 3000))
     expect(types('live-int').slice(afterInterrupt)).toEqual([])
 
-    await adapter.send('live-int', 'Reply with exactly: AFTER-INTERRUPT')
+    await adapter.send('live-int', msg('Reply with exactly: AFTER-INTERRUPT'))
     await waitFor(() => types('live-int').includes('turn.completed') || types('live-int').includes('run.failed'))
     console.log('live interrupt events:', types('live-int').join(', '))
     expect(types('live-int')).not.toContain('run.failed')
@@ -125,7 +127,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   })
 
   it('AskUserQuestion reaches Orbit as a question under the auto profile', async () => {
-    await adapter.start(config('live-ask'), 'Ask me one multiple-choice question using AskUserQuestion, then stop')
+    await adapter.start(config('live-ask'), msg('Ask me one multiple-choice question using AskUserQuestion, then stop'))
     await waitFor(() => types('live-ask').includes('request.opened') || types('live-ask').includes('turn.completed'))
     const opened = of('live-ask').find((e) => e.type === 'request.opened')
     console.log('live AskUserQuestion under auto:', JSON.stringify(opened).slice(0, 300))

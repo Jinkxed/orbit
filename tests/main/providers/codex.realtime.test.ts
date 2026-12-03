@@ -99,9 +99,9 @@ describe('CodexAdapter live voice', () => {
     notify(server(), 'turn/completed', { threadId: THREAD, turn: { id: 'turn-d', status: 'completed', error: null } })
     await waitFor(() => events.some((x) => x.e.type === 'turn.completed'))
     expect(events.filter((x) => x.e.type !== 'heartbeat').map((x) => x.e)).toEqual([
-      { type: 'turn.started' },
-      { type: 'message', role: 'user', text: 'List the files in this folder and count the text files', final: true },
-      { type: 'message', role: 'assistant', text: 'There is one text file.', final: true },
+      { type: 'turn.started', turnId: 'turn-d' },
+      { type: 'message', role: 'user', text: 'List the files in this folder and count the text files', final: true, itemId: 'u1' },
+      { type: 'message', role: 'assistant', text: 'There is one text file.', final: true, itemId: 'a1' },
       { type: 'turn.completed' },
     ])
   })

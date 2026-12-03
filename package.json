@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:live": "ORBIT_LIVE=1 vitest run --passWithNoTests --config vitest.live.config.ts",
     "acceptance": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/acceptance.ts",
+    "keeper:packaged-check": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/keeper-packaged-check.ts",
     "acceptance:voice": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/voice-acceptance.ts",
     "bakeoff": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/bakeoff.ts",
     "move-data-root": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/move-data-root.ts",
@@ -32,7 +33,8 @@
     "lucide-react": "^0.563.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.27.0"
+    "react-router-dom": "^6.27.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.6.3",
@@ -40,6 +42,7 @@
     "@types/node": "^22.10.0",
     "@types/react": "18.3.28",
     "@types/react-dom": "^18.3.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "^45.5.0",
     "electron-builder": "26.18.0",

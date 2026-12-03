@@ -1,0 +1,1124 @@
+// @vitest-environment node
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { connect, createServer, type Server, type Socket } from 'node:net'
+import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { attachKept, KeptChild, markReleased, releasedAs, sourceKeeperLaunch } from '../../../src/main/keeper/client'
+import { startClaudeKeeper } from '../../../src/main/keeper/keeper'
+import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
+import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperExit, type KeeperMeta } from '../../../src/main/keeper/protocol'
+import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
+import { ProcessAwayError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
+import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
+import { fakeJobs } from '../../fakeJobs'
+import { alive, killAll, shortOrbitHome } from '../../processes'
+import { msg } from '../helpers'
+
+const ROOT = resolve(__dirname, '../../..')
+/** The fake claude as the executable a keeper runs as its claude CLI. */
+const FAKE_BIN = join(ROOT, 'tests/fixtures/keeper/claude')
+/** The keeper run from its TypeScript source, as the keeper tests run it. */
+const LAUNCH = sourceKeeperLaunch()
+const TITLE = 'Fix login'
+
+type Json = Record<string, unknown>
+
+let home: string
+let priorHome: string | undefined
+/** Every process a test started, killed in afterEach if still alive. */
+let pids: number[]
+/** Kept children to let go of after each test, and the in-process keepers' exits still pending. */
+let kept: KeptChild[]
+let exits: Promise<number>[]
+
+beforeEach(() => {
+  priorHome = process.env['ORBIT_HOME']
+  home = shortOrbitHome()
+  process.env['ORBIT_HOME'] = home
+  pids = []
+  kept = []
+  exits = []
+})
+
+afterEach(async () => {
+  for (const c of kept) await c.detach()
+  await killAll(pids)
+  await Promise.race([Promise.all(exits), new Promise((r) => setTimeout(r, 3000))])
+  if (priorHome === undefined) delete process.env['ORBIT_HOME']
+  else process.env['ORBIT_HOME'] = priorHome
+  rmSync(home, { recursive: true, force: true })
+})
+
+const waitFor = (fn: () => void, timeout = 8000) => vi.waitFor(fn, { timeout, interval: 20 })
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** The generations of a run's keepers with a folder, oldest first. */
+const gensOf = (runId: string): string[] => {
+  try {
+    return readdirSync(join(home, 'keepers', runId)).sort()
+  } catch {
+    return []
+  }
+}
+/** The folder of the run's newest keeper. */
+const dirOf = (runId: string): string => keeperDir(runId, gensOf(runId).at(-1)!)
+const readMeta = (runId: string): KeeperMeta => JSON.parse(readFileSync(join(dirOf(runId), KEEPER_FILES.meta), 'utf8')) as KeeperMeta
+const readExit = (runId: string): KeeperExit => JSON.parse(readFileSync(join(dirOf(runId), KEEPER_FILES.exit), 'utf8')) as KeeperExit
+/** The numbers of the lines the newest keeper's buffer.jsonl holds unacked. */
+const bufferNs = (runId: string): number[] => parseKeeperBuffer(readFileSync(join(dirOf(runId), KEEPER_FILES.buffer), 'utf8')).map((l) => l.n)
+
+function connectTo(path: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(path)
+    socket.once('connect', () => {
+      socket.off('error', reject)
+      resolve(socket)
+    })
+    socket.once('error', reject)
+  })
+}
+
+/** Each run's own folder, by which the keeper seam finds the run a child is for. */
+const runOfFolder = new Map<string, string>()
+
+function newRun(): RunConfig {
+  const runId = randomUUID()
+  const folder = join(home, 'w', runId.slice(0, 8))
+  mkdirSync(folder, { recursive: true })
+  runOfFolder.set(folder, runId)
+  return { runId, folder, model: 'claude-haiku-5-5', permissionProfile: 'auto', title: TITLE }
+}
+
+/** The session id a child was started with: its own, or the one it resumes. */
+const sessionOf = (args: string[]): string => args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1]!
+/** The typed launch spawnKept would have given the keeper for these args: the speed they say, the rest a stand-in. */
+const childOf = (args: string[]): KeptClaudeChild => ({
+  model: args[args.indexOf('--model') + 1]!,
+  fast: (JSON.parse(args[args.indexOf('--settings') + 1]!) as { fastMode: boolean }).fastMode,
+  permissionProfile: 'auto',
+  resume: args.includes('--resume'),
+})
+
+interface Rig {
+  /** A new adapter, as a newly launched Orbit has; its events are recorded under the same index. */
+  make(opts?: Partial<ClaudeAdapterOptions>): ClaudeAdapter
+  events: { runId: string; e: NormalizedEvent }[][]
+  /** Every kept child the adapters spawned, with the args they were given. */
+  spawned: { runId: string; child: KeptChild; args: string[] }[]
+  notes: string[][]
+  /** Background jobs the keepers' and the adapters' readers report. */
+  jobs: { keeper: number; adapter: Map<string, number> }
+  /** Each run's newest keeper exit (in-process keepers exit by calling deps.exit). */
+  keeperExit(runId: string): Promise<number>
+  /** The turn state store every adapter of the rig shares, as each Orbit launch shares the database. */
+  store: KeeperStateStore
+}
+
+/**
+ * Adapters whose `spawn` seam starts a keeper in this process (its child a real fake-claude process) and returns the
+ * kept child, so notifications and the jobs readers are injected. Acks of line
+ * `dropAcksFrom` and later never leave; a new keeper starts `connectDelayMs` late, its folder made at once with
+ * `makeFolder`, as spawnKept makes it.
+ */
+function rig(opts: { dropAcksFrom?: number; connectDelayMs?: number; makeFolder?: boolean } = {}): Rig {
+  const events: Rig['events'] = []
+  const spawned: Rig['spawned'] = []
+  const notes: string[][] = []
+  const jobs: Rig['jobs'] = { keeper: 0, adapter: new Map() }
+  const keeperExits = new Map<string, Promise<number>>()
+  const store = memoryKeeperState()
+  const spawn = (_bin: string, args: string[], cwd: string): KeptChild => {
+    const runId = runOfFolder.get(cwd)!
+    const gen = newKeeperGen()
+    // As spawnKept makes it, before the keeper is up.
+    if (opts.makeFolder) mkdirSync(keeperDir(runId, gen), { recursive: true, mode: 0o700 })
+    const child = new KeptChild(runId, gen, async () => {
+      let exit!: (code: number) => void
+      const exited = new Promise<number>((r) => (exit = r))
+      exits.push(exited)
+      keeperExits.set(runId, exited)
+      if (opts.connectDelayMs) await sleep(opts.connectDelayMs)
+      await startClaudeKeeper(
+        { runId, gen, sessionId: sessionOf(args), title: TITLE, bin: FAKE_BIN, child: childOf(args), cwd, jobsCheckMs: 60_000 },
+        { notify: (title, body) => notes.push([title, body]), pendingJobs: async () => fakeJobs(jobs.keeper), firstClientMs: 60_000, exit, log: () => {} },
+      )
+      // The child record spawnKept writes, with the launch the adapter gave (the fake child runs in its place).
+      writeFileSync(join(keeperDir(runId, gen), KEEPER_FILES.child), JSON.stringify(childOf(args)), { mode: 0o600 })
+      pids.push(JSON.parse(readFileSync(join(keeperDir(runId, gen), KEEPER_FILES.meta), 'utf8')).childPid as number)
+      return connectTo(keeperSocket(runId, gen))
+    })
+    if (opts.dropAcksFrom !== undefined) {
+      // As if Orbit died before its acks left: they are flushed later, and never were.
+      const ack = child.ack.bind(child)
+      child.ack = (n) => (n < opts.dropAcksFrom! ? ack(n) : undefined)
+    }
+    kept.push(child)
+    spawned.push({ runId, child, args })
+    return child
+  }
+  const make = (extra: Partial<ClaudeAdapterOptions> = {}) => {
+    const adapter = new ClaudeAdapter({
+      binPath: '/fake/claude',
+      env: {},
+      spawn,
+      pendingJobs: async (ref) => fakeJobs(jobs.adapter.get(ref) ?? 0),
+      keeperState: store,
+      ...extra,
+    })
+    const list: Rig['events'][number] = []
+    events.push(list)
+    adapter.onEvent((runId, e) => list.push({ runId, e }))
+    return adapter
+  }
+  return { make, events, spawned, notes, jobs, keeperExit: (runId) => keeperExits.get(runId)!, store }
+}
+
+const kinds = (list: { e: NormalizedEvent }[]) => list.map((x) => x.e.type).filter((t) => t !== 'heartbeat')
+const messages = (list: { e: NormalizedEvent }[]) =>
+  list.flatMap((x) => (x.e.type === 'message' ? [{ text: x.e.text, final: x.e.final }] : []))
+
+/** The kept child an adapter drives for a run, to write the fake's own control lines to it. */
+function keptOf(adapter: ClaudeAdapter, runId: string): KeptChild {
+  const sessions = (adapter as unknown as { sessions: Map<string, { proc: { child: KeptChild } | null }> }).sessions
+  return sessions.get(runId)!.proc!.child
+}
+const fakeLine = (m: Json) => `${JSON.stringify({ type: 'fake', ...m })}\n`
+
+describe('claude adapter through a keeper', () => {
+  it('detaches mid-turn, the turn goes on, and the next Orbit receives the rest exactly once with its held text', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('tick 20'))
+    // The echo is flushed once the first tick arrives; that tick's text is then held, not yet said.
+    await waitFor(() => expect(messages(r.events[0]!).map((m) => m.text)).toContain('echo: tick 20'))
+    await a.dispose()
+    const saidByA = messages(r.events[0]!).length
+    // The turn keeps producing output with no client attached.
+    await sleep(250)
+    const childPid = readMeta(run.runId).childPid!
+    expect(alive(childPid)).toBe(true)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const all = [...messages(r.events[0]!), ...messages(r.events[1]!)]
+    expect(all).toEqual([
+      { text: 'echo: tick 20', final: false },
+      ...Array.from({ length: 19 }, (_, i) => ({ text: `tick ${i + 1}`, final: false })),
+      { text: 'ticked 20', final: true },
+    ])
+    // The text A held when it let go is said by B, which restored it from the keeper.
+    expect(saidByA).toBeLessThan(all.length - 1)
+    expect([...kinds(r.events[0]!), ...kinds(r.events[1]!)].filter((t) => t === 'turn.completed')).toHaveLength(1)
+    expect(r.spawned).toHaveLength(1)
+    // Everything B handled is acked.
+    await waitFor(() => expect(bufferNs(run.runId)).toEqual([]))
+  })
+
+  it('completes a reattached turn with the text held before the detach when the result has none', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: '' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['message', 'turn.completed']))
+    expect(messages(r.events[1]!)).toEqual([{ text: 'echo: hold', final: true }])
+    expect(messages(r.events[0]!)).toEqual([])
+  })
+
+  it('lines handled but neither acked nor in any state the keeper kept before a crash replay without a duplicate event', async () => {
+    const r = rig({ dropAcksFrom: 3 })
+    r.jobs.keeper = 1 // keeps the idle child alive with no client
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('quiet'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started', 'message', 'turn.completed']))
+    // Orbit dies: lines 3 to 5 (the turn's text, a status line that changes no turn state, and the result) were handled,
+    // their events stored, but no ack or keeper state for them ever left. Line 1 answered the initialize request; line 2
+    // began the turn.
+    await waitFor(() => expect((r.store.read(run.runId) as KeptState | null)?.handled[r.spawned[0]!.child.gen]).toBe(5))
+    // The ack of line 2 leaves on a later event-loop turn than the stored state; detach resolves true only once the
+    // keeper read every byte A sent (acks reach buffer.jsonl as they are read), so the buffer is final after it.
+    expect(await r.spawned[0]!.child.detach()).toBe(true)
+    expect(bufferNs(run.runId)).toEqual([3, 4, 5])
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    // Replayed to B once, which drops them as already stored and acks them.
+    await waitFor(() => expect(bufferNs(run.runId)).toEqual([]))
+    expect(kinds(r.events[1]!)).toEqual([])
+    expect(messages(r.events[0]!)).toEqual([{ text: 'echo: quiet', final: true }])
+    // The run is idle in B too: the next message is a new turn of the kept child.
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['turn.started', 'message', 'turn.completed']))
+    expect(messages(r.events[1]!)).toEqual([{ text: 'echo: again', final: true }])
+  })
+
+  it('a replayed request opens again only while the child still waits on it', async () => {
+    const r = rig({ dropAcksFrom: 1 })
+    r.jobs.keeper = 1 // keeps the idle child alive with no client
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('ask'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('request.opened'))
+    // Answered in A, and the child has the answer; A dies before acking anything, so the request line replays.
+    await a.answer(run.runId, 'req-1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    await r.spawned[0]!.child.detach()
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    // The replayed lines come before the next turn's: once its request opened, req-1 would have opened first.
+    await b.send(run.runId, msg('ask'))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['turn.started', 'request.opened']))
+    expect(r.events[1]![1]!.e).toMatchObject({ providerRequestId: 'req-2' })
+
+    // Answered in B, but the answer never reaches the child: after B dies, C shows the request again.
+    const kept = keptOf(b, run.runId)
+    const write = kept.stdin.write.bind(kept.stdin)
+    kept.stdin.write = ((chunk: string, ...rest: never[]) => (String(chunk).includes('control_response') ? true : write(chunk, ...rest))) as typeof kept.stdin.write
+    await b.answer(run.runId, 'req-2', { kind: 'approval', decision: 'accept' })
+    await kept.detach()
+    const c = r.make()
+    expect(await c.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[2]!)).toEqual(['request.opened']))
+    expect(r.events[2]![0]!.e).toMatchObject({ providerRequestId: 'req-2' })
+  })
+
+  it('a request cancelled while detached closes after reattach', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('askcancel 300'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('request.opened'))
+    await a.dispose()
+    // The cancel comes while no client is attached.
+    await waitFor(() => expect(bufferNs(run.runId).length).toBeGreaterThan(0))
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['request.closed']))
+    expect(r.events[1]![0]!.e).toMatchObject({ providerRequestId: 'req-1' })
+  })
+
+  it('an approval opened while detached notifies once and is answerable after reattach', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('ask 300'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    await waitFor(() => expect(r.notes).toEqual([['Orbit', `${TITLE} needs you`]]))
+    expect(kinds(r.events[0]!)).not.toContain('request.opened')
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['request.opened']))
+    const opened = r.events[1]![0]!.e as Extract<NormalizedEvent, { type: 'request.opened' }>
+    expect(opened).toMatchObject({ providerRequestId: 'req-1', kind: 'approval' })
+    await b.answer(run.runId, 'req-1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['request.opened', 'request.closed', 'message', 'turn.completed']))
+    expect(messages(r.events[1]!)).toEqual([{ text: 'answered', final: true }])
+    expect(r.notes).toHaveLength(1)
+  })
+
+  it('a keeper that finished while detached replays as a completed turn, released at the exit time', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('tick 3'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    // Idle with no client and no jobs: the keeper ends the child, which exits, and so does the keeper.
+    await r.keeperExit(run.runId)
+    const exit = readExit(run.runId)
+    const { childPid } = readMeta(run.runId)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('replayed')
+    expect(kinds(r.events[1]!).slice(-2)).toEqual(['message', 'turn.completed'])
+    expect(messages(r.events[1]!).at(-1)).toEqual({ text: 'ticked 3', final: true })
+    expect([...kinds(r.events[0]!), ...kinds(r.events[1]!)].filter((t) => t === 'turn.completed')).toHaveLength(1)
+    expect(b.hold(run.runId)).toEqual({ live: false, goneAt: Date.parse(exit.at) })
+    expect(b.ownPids(Date.parse(exit.at) + 1000).has(childPid!)).toBe(true)
+    // Replayed once: the folder is gone (the run's own folder right after, removed asynchronously), so the next launch
+    // has nothing to replay.
+    await waitFor(() => expect(existsSync(join(home, 'keepers', run.runId))).toBe(false))
+    expect(await r.make().reattach({ ...run, nativeRef })).toBe('none')
+
+    // The next message resumes in a new child.
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.started'))
+    expect(r.spawned).toHaveLength(2)
+    expect(r.spawned[1]!.args.slice(-2)).toEqual(['--resume', nativeRef])
+  })
+
+  it('a reattached live child is among ownPids, and interrupt and stop reach it', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await sleep(100)
+    await a.dispose()
+    const { childPid } = readMeta(run.runId)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    expect(b.ownPids().has(childPid!)).toBe(true)
+    expect(b.hold(run.runId)).toEqual({ live: true, goneAt: null })
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await b.interrupt(run.runId)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+    // The interrupted turn's late result is dropped: handled (its turn state stored as no longer dropping), no event.
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result' }))
+    await waitFor(() => expect(r.store.read(run.runId)).toMatchObject({ busy: false, dropping: false }))
+    expect(kinds(r.events[1]!)).toEqual([])
+
+    await b.stop(run.runId)
+    await waitFor(() => expect(alive(childPid!)).toBe(false))
+    await r.keeperExit(run.runId)
+    expect(kinds(r.events[1]!)).not.toContain('run.failed')
+    await waitFor(() => expect(existsSync(join(home, 'keepers', run.runId))).toBe(false))
+  })
+
+  it('dispose stops an idle child and detaches a busy one, one with an open request, and one with jobs running', async () => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const a = r.make()
+    const idle = newRun()
+    const busy = newRun()
+    const asking = newRun()
+    const jobs = newRun()
+    await a.start(idle, msg('hi'))
+    const refs = new Map<string, string>()
+    for (const [run, text] of [[busy, 'hold'], [asking, 'ask'], [jobs, 'hi']] as const) refs.set(run.runId, (await a.start(run, msg(text))).nativeRef)
+    r.jobs.adapter.set(refs.get(jobs.runId)!, 1)
+    const done = (runId: string) => r.events[0]!.filter((x) => x.runId === runId).map((x) => x.e.type)
+    await waitFor(() => {
+      expect(done(idle.runId)).toContain('turn.completed')
+      expect(done(busy.runId)).toContain('turn.started')
+      expect(done(asking.runId)).toContain('request.opened')
+      expect(done(jobs.runId)).toContain('turn.completed')
+    })
+    const pid = new Map([idle, busy, asking, jobs].map((run) => [run.runId, readMeta(run.runId).childPid!]))
+    await a.dispose()
+
+    await waitFor(() => expect(alive(pid.get(idle.runId)!)).toBe(false))
+    // The stopped child's keeper folder goes with it; the others stay for reattach.
+    await waitFor(() => expect(existsSync(join(home, 'keepers', idle.runId))).toBe(false))
+    for (const run of [busy, asking, jobs]) expect(alive(pid.get(run.runId)!)).toBe(true)
+    // Detached keepers take a new client.
+    const b = r.make()
+    for (const run of [busy, asking, jobs]) expect(await b.reattach({ ...run, nativeRef: refs.get(run.runId)! })).toBe('attached')
+    expect(kinds(r.events[0]!)).not.toContain('run.failed')
+  }, 20_000)
+
+  it('a later send on a reattached idle run with jobs running uses the kept child, not a second --resume', async () => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hi'))
+    r.jobs.adapter.set(nativeRef, 1)
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    await a.dispose()
+    const { childPid } = readMeta(run.runId)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['turn.started', 'message', 'turn.completed']))
+    expect(messages(r.events[1]!)).toEqual([{ text: 'echo: again', final: true }])
+    expect(r.spawned).toHaveLength(1)
+    expect(readMeta(run.runId).childPid).toBe(childPid)
+  })
+
+  it('a reattached child keeps the speed it launched at: a speed change pending at the quit relaunches it once its turn ends', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    // Fast mode turned on mid-turn: the child runs on at standard speed until its turn ends, and Orbit quits first.
+    a.setFast(run.runId, true)
+    await a.dispose()
+
+    // The run's config now asks for fast; its kept child launched without it.
+    const b = r.make({ staleGraceMs: 50 })
+    expect(await b.reattach({ ...run, fast: true, nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const childPid = readMeta(run.runId).childPid!
+    await waitFor(() => expect(alive(childPid)).toBe(false))
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(r.spawned).toHaveLength(2))
+    expect(r.spawned[0]!.args).toContain(JSON.stringify({ fastMode: false }))
+    expect(r.spawned[1]!.args).toContain(JSON.stringify({ fastMode: true }))
+  }, 20_000)
+
+  it('reattach is none for a run with no keeper', async () => {
+    const run = newRun()
+    expect(await rig().make().reattach({ ...run, nativeRef: randomUUID() })).toBe('none')
+  })
+
+  it('a reattach aborted before its keeper answers takes nothing: no session, no events, and the keeper is free for the next', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('tick 20'))
+    await waitFor(() => expect(messages(r.events[0]!).map((m) => m.text)).toContain('echo: tick 20'))
+    await a.dispose()
+
+    const late = r.make()
+    const abort = new AbortController()
+    const attempt = late.reattach({ ...run, nativeRef }, abort.signal)
+    abort.abort(new Error('reattach timed out'))
+    expect(await attempt).toBe('none')
+    await sleep(250)
+    expect(r.events[1]).toEqual([])
+    expect(late.hold(run.runId).live).toBe(false)
+    expect(alive(readMeta(run.runId).childPid!)).toBe(true)
+
+    // One client at a time: the aborted attempt let go of the keeper, so the next Orbit takes the run back.
+    const next = r.make()
+    expect(await next.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[2]!)).toContain('turn.completed'))
+  })
+})
+
+describe('claude adapter: letting go and taking back at the edges', () => {
+  it('a quit right after the start waits for the first message to reach the keeper', async () => {
+    const r = rig({ connectDelayMs: 300 })
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    // The keeper is not up yet: dispose waits for it to take the initialize request and the message.
+    await a.dispose()
+    const probe = await attachKept(run.runId, gensOf(run.runId).at(-1)!)
+    expect(probe.hello?.busy).toBe(true)
+    await probe.detach()
+    expect(releasedAs(run.runId, gensOf(run.runId).at(-1)!)).toBeNull()
+    // A handled nothing, so B gets the whole turn so far, then its end.
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['turn.started']))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['turn.started', 'message', 'turn.completed']))
+    expect(messages(r.events[1]!)).toEqual([{ text: 'done', final: true }])
+  })
+
+  it('a quit right after a send waits, up to its deadline, for a keeper slower than 2 s to answer: the turn runs, nothing is marked', async () => {
+    // Past the old fixed 2 s wait: a keeper still in its launcher check then would have refused once Orbit was gone.
+    const r = rig({ connectDelayMs: 2600 })
+    const run = newRun()
+    const a = r.make()
+    await a.start(run, msg('hold'))
+    const at = Date.now()
+    await a.dispose()
+    expect(Date.now() - at).toBeGreaterThanOrEqual(2400)
+    const gen = gensOf(run.runId).at(-1)!
+    expect(releasedAs(run.runId, gen)).toBeNull()
+    const probe = await attachKept(run.runId, gen)
+    expect(probe.hello?.busy).toBe(true)
+    await probe.detach()
+  }, 15_000)
+
+  it('a keeper that never answers by the quit deadline is marked undelivered, so the next launch settles its run as delivery uncertain', async () => {
+    const store = memoryKeeperState()
+    const run = newRun()
+    let gen = ''
+    const a = new ClaudeAdapter({
+      binPath: '/fake/claude',
+      env: {},
+      keeperState: store,
+      pendingJobs: async () => [],
+      spawn: () => {
+        gen = newKeeperGen()
+        mkdirSync(keeperDir(run.runId, gen), { recursive: true, mode: 0o700 })
+        return new KeptChild(run.runId, gen, () => new Promise<Socket>(() => {}))
+      },
+    })
+    const { nativeRef } = await a.start(run, msg('hold'))
+    const at = Date.now()
+    await a.dispose(Date.now() + 800)
+    // Bounded by the deadline it was given, less its margin, and never silent.
+    expect(Date.now() - at).toBeLessThan(800)
+    expect(releasedAs(run.runId, gen)).toBe('undelivered')
+    const next = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
+    expect(await next.reattach({ ...run, nativeRef })).toBe('none')
+    expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
+  })
+
+  it('a quit that cannot reach the keeper by its deadline marks the delivery uncertain, and reattach takes nothing back', async () => {
+    const r = rig({ connectDelayMs: 3000, makeFolder: true })
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await a.dispose(Date.now() + 1500)
+    expect(releasedAs(run.runId, gensOf(run.runId).at(-1)!)).toBe('undelivered')
+    // The keeper comes up late; the connection Orbit gave up on is closed unused, so its child never gets the message.
+    await waitFor(() => expect(gensOf(run.runId).length === 1 && existsSync(join(dirOf(run.runId), KEEPER_FILES.meta))).toBe(true))
+    const childPid = readMeta(run.runId).childPid!
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('none')
+    expect(r.events[1]).toEqual([])
+    await waitFor(() => expect(alive(childPid)).toBe(false))
+    expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
+  }, 15_000)
+
+  it('a first send still queued for the keeper is not stored as a turn running until the keeper takes it', async () => {
+    const r = rig({ connectDelayMs: 500 })
+    const run = newRun()
+    const a = r.make()
+    await a.start(run, msg('hold'))
+    expect(r.store.read(run.runId)).toMatchObject({ busy: false })
+    await waitFor(() => expect(r.store.read(run.runId)).toMatchObject({ busy: true }))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+  })
+
+  it('a crash before the keeper took the first send replays as no turn at all (delivery uncertain), not a failure', async () => {
+    const store = memoryKeeperState()
+    const run = newRun()
+    let gen = ''
+    // Orbit crashes with the start still queued: its keeper never answers this Orbit.
+    const crashed = new ClaudeAdapter({
+      binPath: '/fake/claude',
+      env: {},
+      keeperState: store,
+      pendingJobs: async () => [],
+      spawn: () => {
+        gen = newKeeperGen()
+        mkdirSync(keeperDir(run.runId, gen), { recursive: true, mode: 0o700 })
+        return new KeptChild(run.runId, gen, () => new Promise<Socket>(() => {}))
+      },
+    })
+    const { nativeRef } = await crashed.start(run, msg('hold'))
+    // The keeper acted as detached with a child that never had a message, ended it, and exited, leaving no lines.
+    const dir = keeperDir(run.runId, gen)
+    writeFileSync(join(dir, KEEPER_FILES.meta), JSON.stringify({ keeperPid: 999_999_999, childPid: 999_999_998, runId: run.runId, sessionId: nativeRef, startedAt: new Date().toISOString(), protocol: 2 }))
+    writeFileSync(join(dir, KEEPER_FILES.buffer), '')
+    writeFileSync(join(dir, KEEPER_FILES.exit), JSON.stringify({ code: 0, signal: null, at: new Date().toISOString() }))
+
+    const next = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
+    const events: NormalizedEvent[] = []
+    next.onEvent((_runId, e) => events.push(e))
+    expect(await next.reattach({ ...run, nativeRef })).toBe('replayed')
+    // Nothing ended the turn and nothing holds it: the supervisor settles the run from its record (delivery uncertain).
+    expect(events.map((e) => e.type)).not.toContain('run.failed')
+    expect(next.hold(run.runId).live).toBe(false)
+  })
+
+  it('stop then resume runs the new child under a keeper of its own, and the old one removes only its own folder', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    await a.start(run, msg('hi'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    const nativeRef = (r.events[0]!.find((x) => x.e.type === 'run.started')!.e as { nativeRef: string }).nativeRef
+    // As the supervisor continues a run: resume, then send, at once after the stop.
+    await a.stop(run.runId)
+    await a.resume({ ...run, nativeRef })
+    await a.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[0]!).filter((t) => t === 'turn.completed')).toHaveLength(2))
+    expect(messages(r.events[0]!).at(-1)).toEqual({ text: 'echo: again', final: true })
+    expect(r.spawned).toHaveLength(2)
+    const [first, second] = r.spawned.map((x) => x.child.gen)
+    expect(first).not.toBe(second)
+    // The stopped keeper's folder goes; the live one's stays.
+    await waitFor(() => expect(gensOf(run.runId)).toEqual([second]))
+    expect(kinds(r.events[0]!)).not.toContain('run.failed')
+  })
+
+  it('a live keeper another client holds is unreachable: held by Orbit, its child Orbit’s, and resume takes it back once free', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    const { childPid, keeperPid } = readMeta(run.runId)
+    // Another Orbit (a second build) holds the keeper.
+    const other = await attachKept(run.runId, gensOf(run.runId).at(-1)!)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('none')
+    const message = await b.unreachable(run.runId)
+    expect(message).toContain(`still running in the background (keeper pid ${keeperPid})`)
+    expect(message).toMatch(/another client/)
+    expect(b.hold(run.runId).live).toBe(true)
+    expect(b.ownPids().has(childPid!)).toBe(true)
+    await expect(b.resume({ ...run, nativeRef })).rejects.toThrow(/still running in the background/)
+    expect(r.spawned).toHaveLength(1)
+
+    await other.detach()
+    await b.resume({ ...run, nativeRef })
+    expect(r.spawned).toHaveLength(1)
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['message', 'turn.completed']))
+    expect(await b.unreachable(run.runId)).toBeNull()
+  })
+})
+
+/** Another Orbit's child finishes its turn and exits, with nothing of it acked. */
+function endElsewhere(other: KeptChild): void {
+  other.stdin.write(fakeLine({ do: 'result', text: 'finished elsewhere' }))
+  other.stdin.write(fakeLine({ do: 'exit', code: 0 }))
+}
+
+describe('claude adapter: a run held by another Orbit', () => {
+  /** A run whose keeper another Orbit (a second build) holds, as a newly launched Orbit `b` finds it. */
+  async function heldElsewhere(text = 'hold') {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg(text))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain(text.startsWith('ask') ? 'request.opened' : 'turn.started'))
+    await a.dispose()
+    const meta = readMeta(run.runId)
+    const other = await attachKept(run.runId, gensOf(run.runId).at(-1)!)
+    kept.push(other)
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('none')
+    expect(await b.unreachable(run.runId)).toContain('still running in the background')
+    return { r, run, nativeRef, meta, other, b }
+  }
+
+  // An interrupt or an answer on such a run is refused before it reaches the adapter: the supervisor's takeBack
+  // (restart.test.ts, 'a send, interrupt or answer on a run another Orbit holds is refused').
+  it('refuses a resume with a clear error naming the keeper, starting nothing and sending nothing to the child', async () => {
+    const { r, run, nativeRef, meta, other, b } = await heldElsewhere('ask')
+    const sent: string[] = []
+    other.on('out', (_n: number, line: string) => sent.push(line))
+    await expect(b.resume({ ...run, nativeRef })).rejects.toThrow(`This session is still running in the background in another Orbit (keeper pid ${meta.keeperPid}); try again once it lets go.`)
+    await expect(b.resume({ ...run, nativeRef })).rejects.toBeInstanceOf(ProcessAwayError)
+    await sleep(150)
+    // The child got nothing: no answered result came back to the holder, and no second child started.
+    expect(sent.filter((l) => l.includes('control_response') || l.includes('"result"'))).toEqual([])
+    expect(r.events[1]).toEqual([])
+    expect(r.spawned).toHaveLength(1)
+    expect(alive(meta.childPid!)).toBe(true)
+
+    // Once the other Orbit lets go, the same answer goes through.
+    await other.detach()
+    await b.resume({ ...run, nativeRef: readMeta(run.runId).sessionId })
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['request.opened']))
+    await b.answer(run.runId, 'req-1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+  })
+
+  it('a reattach that takes the run back resolves once its open requests are back, so an answer right after reaches the child', async () => {
+    const { r, run, nativeRef, other, b } = await heldElsewhere('ask')
+    await other.detach()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await b.answer(run.runId, 'req-1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => expect(messages(r.events[1]!).at(-1)).toEqual({ text: 'answered', final: true }))
+  })
+
+  it('a keeper that ended while held elsewhere is no longer held, and resume handles its lines before a new child starts', async () => {
+    const { r, run, nativeRef, meta, other, b } = await heldElsewhere()
+    // The other Orbit's child finishes its turn and exits; that Orbit never acked the lines (it crashed, say).
+    other.stdin.write(fakeLine({ do: 'result', text: 'finished elsewhere' }))
+    other.stdin.write(fakeLine({ do: 'exit', code: 0 }))
+    await r.keeperExit(run.runId)
+    expect(await b.unreachable(run.runId)).toBeNull()
+    expect(b.hold(run.runId).live).toBe(false)
+    expect(b.ownPids(Date.now() + RECENT_PID_MS + 1000).has(meta.childPid!)).toBe(false)
+
+    await b.resume({ ...run, nativeRef })
+    expect(r.spawned).toHaveLength(2)
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(messages(r.events[1]!).at(-1)).toEqual({ text: 'echo: again', final: true }))
+    expect(messages(r.events[1]!)[0]).toEqual({ text: 'finished elsewhere', final: true })
+    expect(kinds(r.events[1]!).slice(0, 2)).toEqual(['message', 'turn.completed'])
+    // The ended generation's folder went with its replay: nothing of it is left to replay again.
+    expect(gensOf(run.runId)).toEqual([r.spawned[1]!.child.gen])
+  })
+
+  it('a resume of a run whose keeper ended out of reach replays it even when only resume, not unreachable, sees it gone', async () => {
+    const { r, run, nativeRef, other, b } = await heldElsewhere()
+    other.stdin.write(fakeLine({ do: 'result', text: 'finished elsewhere' }))
+    other.stdin.write(fakeLine({ do: 'exit', code: 0 }))
+    await r.keeperExit(run.runId)
+    await b.resume({ ...run, nativeRef })
+    expect(messages(r.events[1]!)).toEqual([{ text: 'finished elsewhere', final: true }])
+    expect(r.spawned).toHaveLength(2)
+  })
+
+  /**
+   * Two generations of a run's keepers: the first ended while another Orbit held it, its last lines nobody acked; the
+   * second started without them (by an Orbit that never saw the first) and outlived its Orbit.
+   */
+  async function olderGenLeft(finish: (other: KeptChild) => Promise<void> | void = endElsewhere) {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    const first = gensOf(run.runId).at(-1)!
+    const other = await attachKept(run.runId, first)
+    await finish(other)
+    await r.keeperExit(run.runId)
+    // An Orbit that never saw the first generation (its folder out of sight) starts the second.
+    const hidden = join(home, 'hidden-gen')
+    renameSync(keeperDir(run.runId, first), hidden)
+    const x = r.make()
+    await x.resume({ ...run, nativeRef })
+    r.jobs.adapter.set(nativeRef, 1)
+    await x.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await x.dispose()
+    renameSync(hidden, keeperDir(run.runId, first))
+    expect(gensOf(run.runId)).toHaveLength(2)
+    return { r, run, nativeRef, first }
+  }
+
+  it('a reattach never discards an older generation with lines no Orbit handled: they are handled, and the newest is taken back', async () => {
+    const { r, run, nativeRef } = await olderGenLeft()
+    const c = r.make()
+    expect(await c.reattach({ ...run, nativeRef })).toBe('attached')
+    expect(messages(r.events[2]!)).toEqual([{ text: 'finished elsewhere', final: true }])
+    // The newest generation's own cursor stands: its handled lines do not come again.
+    await sleep(150)
+    expect(messages(r.events[2]!)).toHaveLength(1)
+    await waitFor(() => expect(gensOf(run.runId)).toEqual([r.spawned[1]!.child.gen]))
+  })
+
+  it('an older generation is stored as history only: its turn start and end, its requests and its result never reach the run', async () => {
+    const { r, run, nativeRef } = await olderGenLeft(async (other) => {
+      // The other Orbit's child asks for an approval, then its turn ends; none of it reached an Orbit.
+      const asked = new Promise<void>((resolve) => other.on('out', (_n: number, line: string) => line.includes('can_use_tool') && resolve()))
+      other.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'ask' } })}\n`)
+      await asked
+      endElsewhere(other)
+    })
+    const c = r.make()
+    expect(await c.reattach({ ...run, nativeRef })).toBe('attached')
+    await sleep(150)
+    expect(r.events[2]!.map((x) => x.e).filter((e) => e.type !== 'heartbeat')).toEqual([
+      { type: 'message', role: 'assistant', text: 'finished elsewhere', final: true, historical: true },
+    ])
+  })
+
+  it('an older generation line handled before a crash is not handled again by the next Orbit', async () => {
+    const { r, run, nativeRef } = await olderGenLeft()
+    // An Orbit that dies right after the first older line's events commit, before that generation's folder goes.
+    const crashing: KeeperStateStore = {
+      read: (runId) => r.store.read(runId),
+      forget: (runId, gen) => r.store.forget(runId, gen),
+      commit: (runId, handle) => {
+        r.store.commit(runId, handle)
+        throw new Error('crashed')
+      },
+    }
+    const seen: NormalizedEvent[] = []
+    const c = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: crashing })
+    c.onEvent((_runId, e) => seen.push(e))
+    await expect(c.reattach({ ...run, nativeRef })).rejects.toThrow('crashed')
+    expect(seen.filter((e) => e.type === 'message')).toHaveLength(1)
+    expect(gensOf(run.runId)).toHaveLength(2)
+
+    const d = r.make()
+    expect(await d.reattach({ ...run, nativeRef })).toBe('attached')
+    await sleep(150)
+    expect(messages(r.events[2]!)).toEqual([])
+    await waitFor(() => expect(gensOf(run.runId)).toEqual([r.spawned[1]!.child.gen]))
+  })
+
+  it('a reattach drops an older generation Orbit stopped itself, without handling what it said after the stop', async () => {
+    const { r, run, nativeRef, first } = await olderGenLeft()
+    // As stopProc marks it.
+    markReleased(run.runId, first, 'stopped')
+    const c = r.make()
+    expect(await c.reattach({ ...run, nativeRef })).toBe('attached')
+    await sleep(150)
+    expect(messages(r.events[2]!)).toEqual([])
+    await waitFor(() => expect(gensOf(run.runId)).toEqual([r.spawned[1]!.child.gen]))
+  })
+
+  it('a reattach never takes back nor replays a newest generation Orbit stopped itself: what it said after the stop is dropped', async () => {
+    const r = rig()
+    r.jobs.keeper = 1 // keeps the idle child alive with no client
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hi'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    const gen = r.spawned[0]!.child.gen
+    // Orbit stopped the child (marked as stopProc marks it), and died before the child's exit reached it. The child
+    // began a turn after the stop, then died mid-turn; none of it was handled.
+    markReleased(run.runId, gen, 'stopped')
+    await r.spawned[0]!.child.detach()
+    const other = await attachKept(run.runId, gen)
+    kept.push(other)
+    other.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'hold' } })}\n`)
+    other.stdin.write(fakeLine({ do: 'exit', code: 1 }))
+    await r.keeperExit(run.runId)
+    expect(r.store.read(run.runId)).toMatchObject({ handled: { [gen]: expect.any(Number) } })
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('none')
+    await sleep(100)
+    expect(r.events[1]).toEqual([])
+    expect(b.hold(run.runId).live).toBe(false)
+    // Discarded with its handled-line cursor, so nothing of it replays later.
+    await waitFor(() => expect(existsSync(join(home, 'keepers', run.runId))).toBe(false))
+    expect((r.store.read(run.runId) as KeptState).handled).toEqual({})
+  })
+
+  it('a newest generation Orbit stopped whose keeper still runs is never held elsewhere: a resume starts a new one beside it', async () => {
+    const r = rig()
+    r.jobs.keeper = 1 // keeps the stopped child, still exiting, alive with no client
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hi'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    const gen = r.spawned[0]!.child.gen
+    // Orbit stopped the child (marked as stopProc marks it) and quit before the child finished exiting.
+    markReleased(run.runId, gen, 'stopped')
+    await r.spawned[0]!.child.detach()
+    const { childPid } = readMeta(run.runId)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('none')
+    expect(await b.unreachable(run.runId)).toBeNull()
+    expect(b.hold(run.runId).live).toBe(false)
+    expect(b.ownPids(Date.now() + RECENT_PID_MS + 1000).has(childPid!)).toBe(false)
+    await b.resume({ ...run, nativeRef })
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(messages(r.events[1]!).at(-1)).toEqual({ text: 'echo: again', final: true }))
+    expect(r.spawned).toHaveLength(2)
+    expect(r.spawned[1]!.child.gen).not.toBe(gen)
+  })
+
+  it('stopping a kept child marks its keeper as stopped by Orbit', async () => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    await a.start(run, msg('hi'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    const gen = r.spawned[0]!.child.gen
+    await a.stop(run.runId)
+    // Marked before the child is told to stop, so a crash right after leaves the mark.
+    expect(releasedAs(run.runId, gen)).toBe('stopped')
+  })
+})
+
+describe('claude adapter: a reattach that waits for its open requests', () => {
+  /**
+   * A stand-in keeper at a new generation of the run: it says hello, busy, with `open` requests its child waits on, then
+   * sends only what the test sends, so their lines never come on their own.
+   */
+  async function waitingKeeper(runId: string, open: string[]) {
+    const gen = newKeeperGen()
+    mkdirSync(keeperDir(runId, gen), { recursive: true, mode: 0o700 })
+    mkdirSync(join(home, 'run'), { recursive: true, mode: 0o700 })
+    const clients: Socket[] = []
+    const server: Server = createServer((socket) => {
+      socket.on('error', () => {})
+      clients.push(socket)
+      socket.write(`${JSON.stringify({ t: 'hello', protocol: KEEPER_PROTOCOL, childPid: null, busy: true, exited: null, open })}\n`)
+    })
+    await new Promise<void>((r) => server.listen(keeperSocket(runId, gen), r))
+    const close = () => {
+      for (const c of clients) c.destroy()
+      server.close()
+    }
+    return { clients, close, send: (m: Json) => clients.at(-1)!.write(`${JSON.stringify(m)}\n`) }
+  }
+  /** Waits in real time (immediates are never faked) until `pred` holds. */
+  async function until(pred: () => boolean): Promise<void> {
+    for (let i = 0; i < 2000 && !pred(); i++) await new Promise((r) => setImmediate(r))
+    expect(pred()).toBe(true)
+  }
+
+  it('an attempt aborted while it waits lets the keeper go at once and emits nothing more into the run', async () => {
+    const run = newRun()
+    const k = await waitingKeeper(run.runId, ['req-1'])
+    const r = rig()
+    const b = r.make()
+    const abort = new AbortController()
+    let result: string | null = null
+    const attempt = b.reattach({ ...run, nativeRef: randomUUID() }, abort.signal).then((x) => (result = x))
+    await waitFor(() => expect(b.hold(run.runId).live).toBe(true))
+    abort.abort(new Error('Reattach timed out'))
+    await waitFor(() => expect(result).toBe('none'), 1000)
+    await attempt
+    expect(b.hold(run.runId).live).toBe(false)
+    // What the keeper sends now stays its own, for the next Orbit.
+    k.send({ t: 'out', n: 1, line: JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] } }) })
+    await sleep(100)
+    expect(kinds(r.events[0]!)).toEqual([])
+    await waitFor(() => expect(k.clients[0]!.readableEnded || k.clients[0]!.destroyed).toBe(true))
+    k.close()
+  })
+
+  it('waits for the open requests clearly less than the reattach deadline', async () => {
+    const run = newRun()
+    const k = await waitingKeeper(run.runId, ['req-1'])
+    const b = rig().make()
+    // The wait is measured from the attempt's start on the clock, so the clock is faked with the timers.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let result: string | null = null
+      const attempt = b.reattach({ ...run, nativeRef: randomUUID() }).then((x) => (result = x))
+      await until(() => b.hold(run.runId).live)
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(result).toBeNull()
+      // The supervisor gives a reattach 10 s; the request lines' wait ends at half that.
+      await vi.advanceTimersByTimeAsync(1)
+      expect(result).toBe('attached')
+      await attempt
+    } finally {
+      vi.useRealTimers()
+      k.close()
+    }
+  })
+
+  it('a reattach given a deadline ends its wait for the open requests before that deadline, not a fixed time after its start', async () => {
+    const run = newRun()
+    const k = await waitingKeeper(run.runId, ['req-1'])
+    const b = rig().make()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let result: string | null = null
+      const attempt = b.reattach({ ...run, nativeRef: randomUUID() }, undefined, Date.now() + 1000).then((x) => (result = x))
+      await until(() => b.hold(run.runId).live)
+      expect(result).toBeNull()
+      await vi.advanceTimersByTimeAsync(999)
+      expect(result).toBe('attached')
+      await attempt
+    } finally {
+      vi.useRealTimers()
+      k.close()
+    }
+  })
+
+  it('the wait for the open requests is the requestsBackMs option when no deadline is given', async () => {
+    const run = newRun()
+    const k = await waitingKeeper(run.runId, ['req-1'])
+    const b = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, requestsBackMs: 100 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let result: string | null = null
+      const attempt = b.reattach({ ...run, nativeRef: randomUUID() }).then((x) => (result = x))
+      await until(() => b.hold(run.runId).live)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(result).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(result).toBe('attached')
+      await attempt
+    } finally {
+      vi.useRealTimers()
+      k.close()
+    }
+  })
+})
+
+describe('claude adapter default spawn', () => {
+  it('starts the child under a detached keeper from /, its config on stdin and in no file, and stop ends both', async () => {
+    // A stand-in for the claude binary: the fake, whatever arguments it is given.
+    const bin = FAKE_BIN
+    const adapter = new ClaudeAdapter({
+      binPath: bin,
+      env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') },
+      keeperLaunch: LAUNCH,
+      pendingJobs: async () => [],
+    })
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((_runId, e) => events.push(e))
+    const run = newRun()
+    await adapter.start(run, msg('hi'))
+    await waitFor(() => expect(events.map((e) => e.type).filter((t) => t !== 'heartbeat')).toEqual(['run.started', 'turn.started', 'message', 'turn.completed']), 20_000)
+    const meta = readMeta(run.runId)
+    pids.push(meta.keeperPid, meta.childPid!)
+    expect(adapter.ownPids().has(meta.childPid!)).toBe(true)
+
+    // The config went on the keeper's stdin: never on the command line ps shows (the title may be the instruction's
+    // text), nor in a file. Its folder is named there; the child record is 0600 in a 0700 folder.
+    const { stdout: command } = await promisify(execFile)('ps', ['-ww', '-o', 'command=', '-p', String(meta.keeperPid)])
+    expect(command).toContain(dirOf(run.runId))
+    expect(command).not.toContain(TITLE)
+    const childPath = join(dirOf(run.runId), KEEPER_FILES.child)
+    expect(statSync(childPath).mode & 0o777).toBe(0o600)
+    expect(statSync(dirOf(run.runId)).mode & 0o777).toBe(0o700)
+    expect(JSON.parse(readFileSync(childPath, 'utf8'))).toEqual({ model: run.model, fast: false, permissionProfile: 'auto', resume: false })
+    for (const f of readdirSync(dirOf(run.runId)).filter((n) => statSync(join(dirOf(run.runId), n)).isFile())) {
+      expect(readFileSync(join(dirOf(run.runId), f), 'utf8'), f).not.toContain(TITLE)
+    }
+    // The config reached the keeper: its child runs in the run's folder.
+    const { stdout: childCwd } = await promisify(execFile)('lsof', ['-a', '-p', String(meta.childPid), '-d', 'cwd', '-Fn'])
+    expect(childCwd.split('\n')).toContain(`n${realpathSync(run.folder)}`)
+    const { stdout: cwd } = await promisify(execFile)('lsof', ['-a', '-p', String(meta.keeperPid), '-d', 'cwd', '-Fn'])
+    expect(cwd.split('\n')).toContain('n/')
+
+    await adapter.stop(run.runId)
+    await waitFor(() => expect(alive(meta.keeperPid)).toBe(false))
+    expect(alive(meta.childPid!)).toBe(false)
+    expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
+  }, 30_000)
+
+  it('a run the keeper would refuse fails at its start, with the reason, before any keeper starts', async () => {
+    const adapter = (binPath = FAKE_BIN) => new ClaudeAdapter({ binPath, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    for (const [run, binPath, reason] of [
+      [{ ...newRun(), model: 'claude\nopus' }, FAKE_BIN, /Claude model "claude\\nopus" is not one argument/],
+      [{ ...newRun(), model: '--dangerously-skip-permissions' }, FAKE_BIN, /starts with "-"/],
+      [{ ...newRun(), forkFrom: '-sess-abc' }, FAKE_BIN, /Cannot fork Claude session "-sess-abc"/],
+      [newRun(), 'claude', /by absolute path/],
+      // A config a keeper would refuse for its size fails here, with the limit.
+      [{ ...newRun(), model: 'm'.repeat(70_000) }, FAKE_BIN, /bytes, over the \d+ a keeper reads/],
+    ] as const) {
+      await expect(adapter(binPath).start(run, msg('hi'))).rejects.toThrow(reason)
+      expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
+    }
+    // ORBIT_CLAUDE_BIN is held to the same rule as it is looked up: an absolute executable, whatever its name.
+    await expect(resolveClaudeBin({ ORBIT_CLAUDE_BIN: 'claude' })).rejects.toThrow(/by absolute path/)
+    await expect(resolveClaudeBin({ ORBIT_CLAUDE_BIN: '/bin/sh' })).resolves.toBe('/bin/sh')
+    await expect(resolveClaudeBin({ ORBIT_CLAUDE_BIN: FAKE_BIN })).resolves.toBe(FAKE_BIN)
+  })
+
+  it('forks a session whose id is not a UUID under a keeper, as a plain child does; a long title is cut, not refused', async () => {
+    const adapter = new ClaudeAdapter({ binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const run = { ...newRun(), forkFrom: 'sess-abc', title: 'T'.repeat(100_000) }
+    await adapter.start(run, msg('hi'))
+    expect(JSON.parse(readFileSync(join(dirOf(run.runId), KEEPER_FILES.child), 'utf8'))).toMatchObject({ forkFrom: 'sess-abc', resume: false })
+    await waitFor(() => expect(existsSync(join(dirOf(run.runId), KEEPER_FILES.meta))).toBe(true), 20_000)
+    await adapter.stop(run.runId)
+  }, 30_000)
+
+  it('runs a run that ends with Orbit (For You) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {
+    const bin = FAKE_BIN
+    const adapter = new ClaudeAdapter({ binPath: bin, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((_runId, e) => events.push(e))
+    // For You's run ids are not plain ids, which no keeper folder could take.
+    const run: RunConfig = { ...newRun(), runId: `for-you:${randomUUID()}`, endsWithOrbit: true }
+    const { nativeRef } = await adapter.start(run, msg('hi'))
+    await waitFor(() => expect(events.map((e) => e.type).filter((t) => t !== 'heartbeat')).toEqual(['run.started', 'turn.started', 'message', 'turn.completed']), 20_000)
+    const [pid] = adapter.ownPids()
+    pids.push(pid!)
+    expect(existsSync(join(home, 'keepers'))).toBe(false)
+    await adapter.dispose()
+    await waitFor(() => expect(alive(pid!)).toBe(false))
+
+    await adapter.resume({ ...run, nativeRef })
+    const [again] = adapter.ownPids()
+    pids.push(again!)
+    expect(again).not.toBe(pid)
+    expect(existsSync(join(home, 'keepers'))).toBe(false)
+    await adapter.dispose()
+    await waitFor(() => expect(alive(again!)).toBe(false))
+  }, 30_000)
+})

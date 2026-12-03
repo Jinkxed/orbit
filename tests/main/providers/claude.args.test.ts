@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildClaudeArgs } from '../../../src/main/providers/claude/adapter'
+import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { claudeChildEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
 
@@ -49,6 +49,23 @@ describe('buildClaudeArgs fork', () => {
   it('refuses a fork source that is not a plain session id, and a fork of itself', () => {
     expect(() => buildClaudeArgs(cfg({ forkFrom: '../escape' }), { resume: false }, {})).toThrow(/fork/)
     expect(() => buildClaudeArgs(cfg({ forkFrom: 'sess-1' }), { resume: false }, {})).toThrow(/fork/)
+    expect(() => buildClaudeArgs(cfg({ forkFrom: '-sess-0' }), { resume: false }, {})).toThrow(/fork/)
+  })
+
+  it('forks from any plain session id, UUID or not', () => {
+    expect(buildClaudeArgs(cfg({ forkFrom: 'sess-0' }), { resume: false }, {}).slice(-5)).toEqual(['--resume', 'sess-0', '--fork-session', '--session-id', 'sess-1'])
+  })
+})
+
+describe('buildClaudeArgs values', () => {
+  it("refuses a model, effort or session id starting with '-': each is an argv value, never a flag", () => {
+    for (const [over, reason] of [
+      [{ model: '--dangerously-skip-permissions' }, /starts with "-"/],
+      [{ effort: '-x' }, /starts with "-"/],
+      [{ nativeRef: '-sess' }, /not a session id/],
+    ] as const) {
+      for (const resume of [false, true]) expect(() => buildClaudeArgs(cfg(over), { resume }, {}), JSON.stringify(over)).toThrow(reason)
+    }
   })
 })
 

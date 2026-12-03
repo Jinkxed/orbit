@@ -33,6 +33,10 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
   a real project.
 - `pnpm package:local` builds `dist/mac-arm64/Orbit.app`, ad hoc signed, to check packaging without a certificate.
   Check it with `ORBIT_SMOKE=1 dist/mac-arm64/Orbit.app/Contents/MacOS/Orbit` (a temp data folder, never Chad's).
+- Never launch Orbit through LaunchServices in a check (`open -a`, `open -b com.jinkxed.orbit`, `open orbit://...`):
+  `open` ignores `ORBIT_HOME`, can pick any registered Orbit.app, and that copy then starts on Chad's real data root,
+  rewrites his Claude and Codex approval hooks and takes the `orbit://` scheme (it happened on 2026-12-03). A check
+  that must exercise LaunchServices copies the app and gives the copy its own bundle id first.
 
 ## Releases
 

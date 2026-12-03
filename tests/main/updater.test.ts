@@ -147,6 +147,7 @@ describe('Updater', () => {
       ask: async () => 'hide',
       hide: () => {},
       quit: () => {},
+      prepare: async () => {},
       quitDropped: () => updater.cancelRestart(),
     })
     updater.start()
@@ -155,6 +156,9 @@ describe('Updater', () => {
     expect(guard.holds()).toBe(true)
     await settle()
     turns = 0
+    // The later quit is prepared (its runs let go) like any other, then goes through.
+    expect(guard.holds()).toBe(true)
+    await settle()
     expect(guard.holds()).toBe(false)
     expect(updater.installOnQuit()).toBe(false)
     expect(fake.installs).toBe(0)
@@ -167,6 +171,7 @@ describe('Updater', () => {
       ask: () => new Promise((resolve) => (answer = resolve)),
       hide: () => {},
       quit: () => {},
+      prepare: async () => {},
       quitDropped: () => updater.cancelRestart(),
     })
     updater.start()
@@ -177,12 +182,69 @@ describe('Updater', () => {
     guard.activated()
     answer('quit')
     await settle()
+    // Quit anyway's quit is prepared first; coming back meanwhile still drops nothing.
+    expect(guard.holds()).toBe(true)
+    guard.activated()
+    await settle()
     expect(guard.holds()).toBe(false)
     expect(updater.installOnQuit()).toBe(true)
     expect(fake.installs).toBe(1)
   })
 
-  it('stays open, says why and stands the quit guard down when the install throws; the update stays ready', () => {
+  it('Restart to update lets the runs go first: the install starts only once the quit was prepared', async () => {
+    const steps: string[] = []
+    let letGo: () => void = () => {}
+    const guard = new QuitGuard({
+      activeTurns: () => 0,
+      ask: async () => 'hide',
+      hide: () => {},
+      quit: () => steps.push('quit'),
+      prepare: () => new Promise<void>((resolve) => (letGo = resolve)).then(() => void steps.push('let go')),
+      quitDropped: () => updater.cancelRestart(),
+    })
+    fake.quitAndInstall = () => void steps.push('install')
+    updater.start()
+    downloaded('0.2.0')
+    updater.install()
+    // before-quit: held while the runs are let go, so installOnQuit is not reached yet.
+    expect(guard.holds()).toBe(true)
+    expect(steps).toEqual([])
+    letGo()
+    await settle()
+    expect(guard.holds()).toBe(false)
+    expect(updater.installOnQuit()).toBe(true)
+    expect(steps).toEqual(['let go', 'quit', 'install'])
+  })
+
+  it('an install that fails once the quit was prepared says why and stands nothing down: the quit Orbit then makes goes through', async () => {
+    const guard = new QuitGuard({
+      activeTurns: () => 0,
+      ask: async () => 'hide',
+      hide: () => {},
+      quit: () => {},
+      prepare: async () => {},
+      quitDropped: () => updater.cancelRestart(),
+    })
+    fake.quitAndInstall = () => {
+      throw new Error('Squirrel is not ready')
+    }
+    updater.start()
+    downloaded('0.2.0')
+    updater.install()
+    expect(guard.holds()).toBe(true)
+    await settle()
+    expect(guard.holds()).toBe(false)
+    expect(updater.installOnQuit()).toBe(true)
+    expect(failed).toEqual(['Squirrel is not ready'])
+    expect(abandoned).toBe(0)
+    // Orbit quits once it said why (onInstallFailed): the runs were let go, so the guard is past the quit and lets it
+    // through, as a plain quit.
+    expect(guard.quitting).toBe(true)
+    expect(guard.holds()).toBe(false)
+    expect(updater.installOnQuit()).toBe(false)
+  })
+
+  it('says why when the install throws, without standing the quit guard down (its quit was prepared); the update stays ready', () => {
     updater.start()
     downloaded('0.2.0')
     fake.quitAndInstall = () => {
@@ -191,7 +253,7 @@ describe('Updater', () => {
     updater.install()
     expect(updater.installOnQuit()).toBe(true)
     expect(failed).toEqual(['Squirrel is not ready'])
-    expect(abandoned).toBe(1)
+    expect(abandoned).toBe(0)
     expect(log).toHaveBeenCalledWith('[orbit] restart into the update failed: Squirrel is not ready')
     expect(updater.ready()).toBe('0.2.0')
     expect(ready).toEqual(['0.2.0'])
@@ -228,14 +290,14 @@ describe('Updater', () => {
     expect(fake.checks).toBe(2)
   })
 
-  it('says why and stands the quit guard down when the install fails after it started', () => {
+  it('says why when the install fails after it started, without standing the quit guard down', () => {
     updater.start()
     downloaded('0.2.0')
     updater.install()
     expect(updater.installOnQuit()).toBe(true)
     fake.emit('error', new Error('Code signature did not pass validation'))
     expect(failed).toEqual(['Code signature did not pass validation'])
-    expect(abandoned).toBe(1)
+    expect(abandoned).toBe(0)
     expect(ready).toEqual(['0.2.0', null])
     expect(updater.installOnQuit()).toBe(false)
     expect(fake.installs).toBe(1)

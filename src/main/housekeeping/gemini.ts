@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
+import { isUuid } from '../../shared/guards'
 import { GEMINI_FASTEST } from '../../shared/models'
 import { pidAlive } from '../outside/liveness'
 import { orbitHome } from '../paths'
@@ -49,15 +50,13 @@ export const geminiPrompt = (task: HousekeepingTask, input: string): string =>
   `${TASKS[task].prompt(input)}\n\nReply with only one JSON object matching this JSON Schema, with no other text and no code fence:\n` +
   JSON.stringify(TASKS[task].schema)
 
-/** agy names conversations by UUID; anything else is never used in a path. */
-const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 /**
  * Removes a call's saved conversation (every ACP session is saved, about 0.5 MB): `agy conversations clean` deletes its
  * record, and its transcript folder under brain/, which clean leaves, is removed here.
  */
 export async function forgetConversation(bin: string, id: string, brainDir = geminiBrainDir()): Promise<void> {
-  if (!CONVERSATION_ID.test(id)) throw new Error(`not an agy conversation id: ${id}`)
+  // agy names conversations by UUID; anything else is never used in a path.
+  if (!isUuid(id)) throw new Error(`not an agy conversation id: ${id}`)
   // Only agy's own answer for this id (exit 1) means it is gone already: never saved, or removed. Any other failure
   // rejects, so the conversation stays pending for the next sweep.
   const missing = `conversation "${id}" not found`
@@ -261,7 +260,7 @@ function converse(task: HousekeepingTask, child: ChildLike, cwd: string, prompt:
   }
   let sessionId: string | null = null
   const noteSession = (id: unknown) => {
-    if (sessionId !== null || typeof id !== 'string' || !CONVERSATION_ID.test(id)) return
+    if (sessionId !== null || !isUuid(id)) return
     sessionId = id
     opened(id)
   }

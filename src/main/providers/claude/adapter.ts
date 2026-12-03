@@ -1,16 +1,42 @@
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { basename } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from '../../../shared/toolTarget'
 import { errorMessage } from '../../../shared/errors'
+import { isRecord } from '../../../shared/guards'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
 import { collectStderr, EventHub, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, type UserMessage } from '../../../shared/attachments'
 import { loadAttachments } from '../../attachments'
-import { RequestGoneError } from '../types'
-import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
-import { pendingClaudeJobs, readClaudeHistory, SESSION_ID_RE } from './history'
-import { assertClaudeBin, claudeChildEnv, resolveClaudeBin } from './binary'
+import { isMissing } from '../../fsErrors'
+import { parseJsonObject } from '../../jsonl'
+import {
+  attachKept,
+  discardKeeperGen,
+  keeperAlive,
+  KeeperRefusedError,
+  keeperGens,
+  KeptChild,
+  markReleased,
+  readDeadKeeper,
+  readKeptChild,
+  readKeeperMeta,
+  releasedAs,
+  removeKeeperGen,
+  spawnKept,
+  type DeadKeeper,
+} from '../../keeper/client'
+import type { KeeperLaunch } from '../../keeper/mode'
+import type { KeeperExit, KeptLine } from '../../keeper/protocol'
+import { waitAtMost } from '../../timeout'
+import { CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError } from '../types'
+import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig } from '../types'
+import { buildClaudeArgs, keptChildOf } from './args'
+import { pendingClaudeJobs, readClaudeHistory } from './history'
+import { claudeChildEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
 import { fastUnavailable, findModel } from '../../../shared/models'
 import {
@@ -30,13 +56,24 @@ export interface ClaudeAdapterOptions {
   /** Defaults to ORBIT_CLAUDE_BIN, then the first `claude` on Orbit's PATH. */
   binPath?: string
   env?: NodeJS.ProcessEnv
+  /**
+   * Default: each child under its own run keeper (spawnKept), so it outlives Orbit; a run that ends with Orbit
+   * (cfg.endsWithOrbit, For You's) as a plain child. Tests supply their own.
+   */
   spawn?: (bin: string, args: string[], cwd: string) => ChildLike
+  /** How a run keeper is started. Default: Orbit's own binary on the built keeper; tests run it from its source. */
+  keeperLaunch?: KeeperLaunch
   /** Orbit picks the Claude session id; tests pin it. */
   newSessionId?: () => string
   /** The installed Claude Code version; default: `claude --version`, read again when the install changes. */
   cliVersion?: () => Promise<string | null>
   /** How long to wait for the CLI to acknowledge a control request. */
   controlTimeoutMs?: number
+  /**
+   * The longest a reattach waits, from its start, for the lines of the requests its keeper says are open. Default
+   * REQUESTS_BACK_MS.
+   */
+  requestsBackMs?: number
   /** How long an idle child (no turn, no open request, no background job) lives without activity before it is stopped. */
   idleTimeoutMs?: number
   /** The quiet a child at a stale speed gets before it is stopped. Default: STALE_GRACE_MS. */
@@ -48,6 +85,43 @@ export interface ClaudeAdapterOptions {
   pendingJobs?: (nativeRef: string) => Promise<BackgroundJob[]>
   /** How often a quiet child with jobs running (or a released one) is checked again. Default: JOBS_CHECK_MS. */
   jobsCheckMs?: number
+  /**
+   * Where each kept run's turn state and handled-line cursor (KeptState) are stored, in the same commit as the events a
+   * line produced, so a reattach after any crash handles each line once. Orbit passes its database's
+   * (store/runs.ts keeperStateStore); the default keeps them in memory, which a new adapter does not see.
+   */
+  keeperState?: KeeperStateStore
+}
+
+/** Where a kept run's turn state is stored (ClaudeAdapterOptions.keeperState). */
+export interface KeeperStateStore {
+  /** What was last stored for the run (a KeptState as JSON-safe data), or null. */
+  read(runId: string): unknown
+  /**
+   * Runs `handle`, which emits a kept line's events (or none), and stores what it returns in the same commit: a
+   * generation's last line handled, with the turn state when that changed. Null stores nothing.
+   */
+  commit(runId: string, handle: () => KeptWrite | null): void
+  /** Drops a generation's last line handled, once its folder went. */
+  forget(runId: string, gen: string): void
+}
+
+/** A KeeperStateStore in memory: what a new adapter, as a new Orbit, does not see. */
+export function memoryKeeperState(): KeeperStateStore {
+  const states = new Map<string, { turn: KeptTurn | null; handled: Record<string, number> }>()
+  return {
+    read: (runId) => {
+      const s = states.get(runId)
+      return s ? { ...s.turn, handled: { ...s.handled } } : null
+    },
+    commit: (runId, handle) => {
+      const w = handle()
+      if (!w) return
+      const s = states.get(runId)
+      states.set(runId, { turn: w.turn ?? s?.turn ?? null, handled: { ...s?.handled, [w.gen]: w.n } })
+    },
+    forget: (runId, gen) => void delete states.get(runId)?.handled[gen],
+  }
 }
 
 /** A stopped child's pid stays Orbit's this long (ownPids), while its registry record may outlive it. */
@@ -62,6 +136,13 @@ const LOGIN_RE = /not logged in|please run \/login/i
 const QUESTION_TOOL = 'AskUserQuestion'
 const CONTROL_TIMEOUT_MS = 10_000
 const IDLE_TIMEOUT_MS = 10 * 60_000
+/**
+ * The longest a reattach waits, from its start, for the lines of the requests its keeper says are open: clearly inside
+ * the supervisor's reattach deadline (HISTORY_READ_TIMEOUT_MS), as a bound for a reattach given no deadline.
+ */
+const REQUESTS_BACK_MS = HISTORY_READ_TIMEOUT_MS / 2
+/** How long before a reattach's deadline its wait for the open requests ends, so the attempt still ends in time. */
+const REQUESTS_BACK_MARGIN_MS = 500
 
 /** What a run asked for fast mode hears when Claude Code runs it at standard speed. */
 export const FAST_DECLINED =
@@ -84,52 +165,6 @@ export const FAST_COOLDOWN = `${FAST_PAUSED} fast mode hit its rate limit and tu
 /** The key of the notification Claude Code sends each turn a fast request is retried at standard speed for want of usage credits. */
 const FAST_OVERAGE_KEY = 'fast-mode-overage-rejected'
 
-export function buildClaudeArgs(
-  cfg: RunConfig,
-  opts: { resume: boolean },
-  env: NodeJS.ProcessEnv = process.env,
-): string[] {
-  if (!cfg.nativeRef) throw new Error('buildClaudeArgs needs a session id in cfg.nativeRef')
-  const fork = !opts.resume && cfg.forkFrom !== undefined
-  if (fork && (!SESSION_ID_RE.test(cfg.forkFrom!) || cfg.forkFrom === cfg.nativeRef)) {
-    throw new Error(`Cannot fork Claude session ${JSON.stringify(cfg.forkFrom)} into ${cfg.nativeRef}`)
-  }
-  const toolless = cfg.tools === 'none'
-  const mode = toolless
-    ? 'manual'
-    : env['ORBIT_FORCE_PROMPTS'] === '1'
-      ? 'default'
-      : cfg.permissionProfile === 'full'
-        ? 'bypassPermissions'
-        : 'auto'
-  return [
-    '-p',
-    '--input-format',
-    'stream-json',
-    '--output-format',
-    'stream-json',
-    '--verbose',
-    '--model',
-    cfg.model,
-    '--permission-prompts',
-    'host',
-    '--permission-prompt-tool',
-    'stdio',
-    '--permission-mode',
-    mode,
-    ...(cfg.effort ? ['--effort', cfg.effort] : []),
-    // Always explicit, so a fastMode saved by /fast in a terminal session never makes an Orbit run fast (and costly).
-    // Per launch: --settings fast mode applies to this session only and is not saved (code.claude.com/docs/en/fast-mode).
-    '--settings',
-    JSON.stringify({ fastMode: cfg.fast === true }),
-    // No tools: an empty string disables the built-ins (`claude --help`: --tools ""); safe mode drops hooks, MCP
-    // servers, plugins and CLAUDE.md (not --bare, which drops OAuth); strict config loads no MCP server file.
-    ...(toolless ? ['--tools', '', '--safe-mode', '--strict-mcp-config'] : []),
-    // A fork resumes the original into a new session under the id Orbit picked; once started, it resumes as itself.
-    ...(opts.resume ? ['--resume', cfg.nativeRef] : fork ? ['--resume', cfg.forkFrom!, '--fork-session', '--session-id', cfg.nativeRef] : ['--session-id', cfg.nativeRef]),
-  ]
-}
-
 interface Control {
   resolve: () => void
   reject: (err: Error) => void
@@ -145,8 +180,61 @@ interface Proc {
   answered: Set<string>
   controls: Map<string, Control>
   stderrTail: string[]
+  /** A kept child's keeper generation; null for a plain child. */
+  gen: string | null
+  /** A kept child's last stdout line handled (the keeper numbers them from 1); 0 for none. */
+  handledN: number
+  /** The turn state last stored for this kept child; null before its first. */
+  storedTurn: KeptTurn | null
+  /** Orbit let go of this kept child (dispose at quit): nothing more it says is this Orbit's, and its folder stays. */
+  detached: boolean
+  /**
+   * The requests a reattached keeper says its child still waits on (hello.open): a replayed request line already
+   * handled opens again only when listed here, since one not listed was answered and the child has the answer.
+   */
+  reopen: Set<string>
+  /**
+   * A write made an idle kept child busy, and the keeper has not taken it in yet: the stored turn state stays idle
+   * until it has ('delivered'), so a crash before that settles as delivery uncertain, never as a turn that died.
+   */
+  busyUndelivered: boolean
   /** The fastMode it launched with: a child at another speed than its session asks is stopped once safe (speedStale). */
   fast: boolean
+}
+
+/** A kept run's turn state, as of the last line handled of its keeper `gen`. */
+export interface KeptTurn {
+  gen: string
+  busy: boolean
+  heldText: string | null
+  dropping: boolean
+  speedNotice: string | null
+}
+
+/**
+ * What is stored for a kept run (KeeperStateStore): its turn state, and each keeper generation's last stdout line
+ * handled (`handled[gen] ?? 0`), stored in the same commit as that line's events, so a reattach after any crash drops
+ * the replayed lines of a generation at or below it. A line that stored no event and changed nothing stores nothing:
+ * replayed, it does nothing again. A reattach starts from the turn state of the generation it takes back.
+ */
+export interface KeptState extends KeptTurn {
+  handled: Record<string, number>
+}
+
+/** What one commit stores (KeeperStateStore.commit): line `n` of keeper `gen` handled, and the turn state when it changed. */
+export interface KeptWrite {
+  gen: string
+  n: number
+  turn?: KeptTurn
+}
+
+/** The last failed attempt to take a run back from its keeper. */
+interface AttachFailure {
+  gen: string
+  /** Why, as the run's error shows it. */
+  error: string
+  /** The keeper answered and refused (KeeperRefusedError), so it runs: the check right after need not ask it again. */
+  refused: boolean
 }
 
 interface Session {
@@ -188,9 +276,27 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** The claude binary: opts.binPath, else looked up once (resolveClaudeBin) and again after a failed lookup. */
   private bin = retryingLookup(() => (this.opts.binPath ? Promise.resolve(this.opts.binPath) : resolveClaudeBin(this.env)))
   private controlSeq = 0
+  private readonly keeperState: KeeperStateStore
+  /**
+   * Runs whose keeper runs on out of this Orbit's reach (unreachable), with that keeper's child pid: Orbit still holds
+   * their sessions (hold) and counts their children as its own (ownPids).
+   */
+  private unreachableRuns = new Map<string, number | null>()
+  /** The last failed attempt to take each run back from its keeper, until one succeeds. */
+  private attachFailed = new Map<string, AttachFailure>()
+  /** The run whose older generation is being handled (replayOlder): only its output is emitted, marked historical. */
+  private replayingOlder: string | null = null
+  /** How many events were emitted so far: a kept line that emitted none (and changed nothing) need not be stored. */
+  private emitted = 0
+  /**
+   * Keepers this launch started that have not said hello yet: until one has, it has not passed its launcher check
+   * (keeper/trust.ts), which it fails once Orbit is gone, so a quit waits for them (dispose).
+   */
+  private unconfirmed = new Set<KeptChild>()
 
   constructor(private opts: ClaudeAdapterOptions = {}) {
     this.env = opts.env ?? process.env
+    this.keeperState = opts.keeperState ?? memoryKeeperState()
     this.cliVersion = opts.cliVersion ?? claudeVersionReader({ bin: () => this.bin.get(), run: (bin) => runClaudeVersion(bin, this.env) })
   }
 
@@ -261,8 +367,21 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.write(session, line)
   }
 
+  /**
+   * A keeper of the run's that Orbit did not stop is taken back first (reattach), or what it left handled once it
+   * ended, so a child started next is never a second one beside it, nor leaves that generation behind. While that
+   * keeper runs and another client holds it, rejects with ProcessAwayError, changing nothing. A run that ends with
+   * Orbit never has a keeper.
+   */
   async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
     if (this.sessions.get(cfg.runId)?.proc) return // idempotent: the live process stands
+    const gen = cfg.endsWithOrbit ? undefined : await this.newestUnstoppedGen(cfg.runId)
+    if (gen) {
+      await this.reattach(cfg)
+      if (this.sessions.get(cfg.runId)?.proc) return
+      const away = await this.aliveKeeper(cfg.runId, gen)
+      if (away) throw new ProcessAwayError(processAwayMessage(away.keeperPid))
+    }
     const existing = this.sessions.get(cfg.runId)
     if (existing) return this.respawn(existing)
     await this.exiting.get(cfg.runId)
@@ -274,6 +393,262 @@ export class ClaudeAdapter implements ProviderAdapter {
     const session = this.newSession(this.fastSlowed(cfg, fastGap))
     this.spawnProc(session, true, bin)
     this.sessions.set(cfg.runId, session)
+  }
+
+  /**
+   * At launch: takes back the run's child from its keeper when it still runs ('attached'), or replays what a keeper
+   * whose child exited while Orbit was closed left ('replayed'). Either way the lines no Orbit acked go through the
+   * normal stdout handling, from the turn state the last Orbit stored. 'none' when the run has no keeper, or one that
+   * cannot be taken back (another client holds it, another protocol, or it died before its child). An attempt
+   * `signal` aborted while it waited on the keeper takes nothing: a live keeper is let go again for the next Orbit, and
+   * a dead one's files are left to the reconcile. The wait for a live keeper's open requests ends by `deadline` (when
+   * the caller gives up, epoch ms) less a margin, and at most requestsBackMs after the attempt began.
+   */
+  async reattach(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, deadline = Infinity): Promise<ReattachResult> {
+    if (this.sessions.get(cfg.runId)?.proc) return 'attached'
+    const requestsBy = Math.min(Date.now() + (this.opts.requestsBackMs ?? REQUESTS_BACK_MS), deadline - REQUESTS_BACK_MARGIN_MS)
+    // A refusal an earlier attempt met proves nothing about the keeper now.
+    const failed = this.attachFailed.get(cfg.runId)
+    if (failed) failed.refused = false
+    const gens = await keeperGens(cfg.runId)
+    const gen = gens.at(-1)
+    if (!gen) return 'none'
+    for (const old of gens.slice(0, -1)) {
+      if (signal?.aborted) return 'none'
+      await this.settleOlderGen(cfg, old)
+    }
+    const released = releasedAs(cfg.runId, gen)
+    // The last Orbit let go before its first writes reached the keeper: the child never had the run's message, so it
+    // is stopped and the run settled from its record (delivery uncertain), never read as a turn that ended.
+    if (released === 'undelivered') {
+      if (!signal?.aborted) await this.abandonUndelivered(cfg.runId, gen)
+      return 'none'
+    }
+    // Orbit stopped this child itself, and what it said after the stop was dropped on purpose: nothing of it is taken
+    // back or replayed, and its folder goes once its keeper is gone.
+    if (released === 'stopped') {
+      if (!signal?.aborted) void this.discardGen(cfg.runId, gen)
+      return 'none'
+    }
+    try {
+      return await this.attachLive(cfg, gen, requestsBy, signal)
+    } catch (err) {
+      // A keeper that refused runs, so it left nothing to replay.
+      const refused = err instanceof KeeperRefusedError
+      const dead = refused ? null : await readDeadKeeper(cfg.runId, gen)
+      if (signal?.aborted) return 'none'
+      if (dead?.exited) return this.replay(cfg, gen, { ...dead, exited: dead.exited })
+      this.attachFailed.set(cfg.runId, { gen, error: errorMessage(err), refused })
+      if (refused || dead) console.warn(`[orbit] cannot reattach claude run ${cfg.runId}: ${errorMessage(err)}`)
+      return 'none'
+    }
+  }
+
+  /**
+   * Takes back the run's child from its live keeper `gen`, waiting for its open requests until `requestsBy` (epoch ms);
+   * rejects when that keeper cannot be reached or refuses.
+   */
+  private async attachLive(cfg: RunConfig & { nativeRef: string }, gen: string, requestsBy: number, signal?: AbortSignal): Promise<ReattachResult> {
+    // The speed its child launched at, which a change Chad made before the quit may differ from (read first: once
+    // attached, the child is wired before the next macrotask).
+    const fast = await this.keptFast(cfg, gen)
+    const child = await attachKept(cfg.runId, gen)
+    if (signal?.aborted) {
+      void child.detach()
+      return 'none'
+    }
+    // Wired before the next macrotask, when the keeper's replayed lines are delivered.
+    const existing = this.sessions.get(cfg.runId)
+    if (existing?.proc) {
+      // A child started for the run while the keeper answered; it holds the session now.
+      void child.detach()
+      return 'attached'
+    }
+    const session = existing ?? this.newSession(cfg)
+    this.sessions.set(cfg.runId, session)
+    this.unreachableRuns.delete(cfg.runId)
+    this.attachFailed.delete(cfg.runId)
+    // The keeper knows whether a turn runs; the stored state may predate the lines it replays.
+    const kept = { ...this.storedState(cfg.runId, gen), busy: child.hello?.busy ?? false }
+    const open = child.hello?.open ?? []
+    const restored = this.untilRequestsBack(child, open, requestsBy, signal)
+    const proc = this.wire(session, child, 'claude', kept, open, fast)
+    // At another speed than the run asks: stopped once that is safe, as after setFast.
+    if (speedStale(session, proc)) {
+      this.clearIdle(session)
+      this.armIdle(session, 0)
+    }
+    // An answer that follows (the takeBack before it) finds the requests its child still waits on.
+    await restored
+    if (signal?.aborted) {
+      // Given up on while it waited: the supervisor settles the run itself, so nothing the keeper sends from now on
+      // reaches it, and the keeper is let go for the next Orbit.
+      if (session.proc === proc) this.letGo(cfg.runId, session, proc)
+      void child.detach()
+      return 'none'
+    }
+    return 'attached'
+  }
+
+  /** The fastMode keeper `gen`'s child launched with; the run's own when its config cannot say. */
+  private async keptFast(cfg: RunConfig, gen: string): Promise<boolean> {
+    const child = await readKeptChild(cfg.runId, gen).catch((err: unknown) => {
+      console.warn(`[orbit] could not read the config of claude run ${cfg.runId}'s keeper: ${errorMessage(err)}`)
+      return null
+    })
+    if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's speed; taking the run's`)
+    return child?.fast ?? cfg.fast === true
+  }
+
+  /**
+   * Resolves once the keeper replayed the line of each request in `open` (hello.open), so each is handled (wire's 'out'
+   * listener comes first), or once the child closes or errs, `signal` aborts, or `by` (epoch ms) came.
+   */
+  private untilRequestsBack(child: KeptChild, open: readonly string[], by: number, signal?: AbortSignal): Promise<void> {
+    const waiting = new Set(open)
+    if (waiting.size === 0 || signal?.aborted || by <= Date.now()) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        child.off('out', onOut).off('close', done).off('error', done)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const onOut = (_n: number, line: string) => {
+        const m = parseJsonObject<StreamMessage>(line)
+        if (m && isCanUseTool(m)) waiting.delete(requestIdOf(m))
+        if (waiting.size === 0) done()
+      }
+      const timer = setTimeout(done, by - Date.now())
+      child.on('out', onOut).on('close', done).on('error', done)
+      signal?.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  /**
+   * An older generation of the run's keepers, met behind the newest at a reattach. Its folder goes once its keeper is
+   * gone. Before that, the lines in it above its stored cursor are handled, unless Orbit stopped that child itself
+   * (released 'stopped': what it said after the stop was dropped on purpose): its keeper ended out of this Orbit's
+   * reach and a newer child started without them. They are handled as lines of a child the run has moved on from:
+   * only their output is emitted, as history (replayOlder), and the run's turn state (the newest generation's) stays.
+   * A keeper still running is left alone.
+   */
+  private async settleOlderGen(cfg: RunConfig & { nativeRef: string }, gen: string): Promise<void> {
+    const runId = cfg.runId
+    if (releasedAs(runId, gen) === 'stopped') return void this.discardGen(runId, gen)
+    if (await keeperAlive(runId, gen)) return
+    const handled = readKeptState(this.keeperState.read(runId)).handled[gen] ?? 0
+    const lines = ((await readDeadKeeper(runId, gen))?.lines ?? []).filter((l) => l.n > handled)
+    if (lines.length > 0 && !this.sessions.get(runId)?.proc) this.replayOlder(cfg, gen, lines)
+    // Known gone: removed without asking its keeper again.
+    this.dropKeeperGen(runId, gen)
+  }
+
+  /**
+   * An older generation's unhandled lines (settleOlderGen). Its messages and tool calls are emitted marked historical;
+   * its turn starts and ends, failures and requests are not (a request of a child that is gone can never be answered).
+   * Each line's events are stored with that generation's last line handled; the run's turn state is not touched.
+   */
+  private replayOlder(cfg: RunConfig & { nativeRef: string }, gen: string, lines: readonly KeptLine[]): void {
+    const runId = cfg.runId
+    const session = this.sessions.get(runId) ?? this.newSession(cfg)
+    this.sessions.set(runId, session)
+    const proc = this.wire(session, exitedChild(), 'claude', freshState(gen))
+    this.replayingOlder = runId
+    try {
+      for (const { n, line } of lines) {
+        const m = parseJsonObject<StreamMessage>(line)
+        this.keeperState.commit(runId, () => {
+          const emitted = this.emitted
+          if (m) this.onMessage(session, proc, m)
+          return this.emitted === emitted ? null : { gen, n }
+        })
+      }
+    } finally {
+      this.replayingOlder = null
+      // Its end is not the run's: nothing follows it, and the session waits for the newer child.
+      Object.assign(proc, { gone: true, stopped: true })
+      session.proc = null
+      this.clearIdle(session)
+    }
+  }
+
+  /** Stops a keeper whose child never received the run's first writes (released 'undelivered'), and drops its folder. */
+  private async abandonUndelivered(runId: string, gen: string): Promise<void> {
+    try {
+      const child = await attachKept(runId, gen)
+      child.kill('SIGTERM')
+      await child.detach()
+    } catch {
+      // Gone already, or held by another client: either way there is nothing to take back.
+    }
+    this.dropKeeperGen(runId, gen)
+  }
+
+  /** Removes keeper `gen`'s folder, known gone, with its handled-line cursor (removeKeeperGen). A failure is logged. */
+  private dropKeeperGen(runId: string, gen: string): void {
+    try {
+      removeKeeperGen(runId, gen, (g) => this.keeperState.forget(runId, g))
+    } catch (err) {
+      console.warn(`[orbit] could not remove the keeper folder of run ${runId}: ${errorMessage(err)}`)
+    }
+  }
+
+  /**
+   * Removes keeper `gen`'s folder with its handled-line cursor once that keeper is gone (discardKeeperGen); one still
+   * running, or still shutting down, is left alone. Never rejects: a failure is logged.
+   */
+  private async discardGen(runId: string, gen: string): Promise<void> {
+    try {
+      await discardKeeperGen(runId, gen, (g) => this.keeperState.forget(runId, g))
+    } catch (err) {
+      console.warn(`[orbit] could not check or remove the keeper folder of run ${runId}/${gen}: ${errorMessage(err)}`)
+    }
+  }
+
+  /**
+   * After a reattach that took nothing back: when the run's newest keeper still runs (another client holds it, it
+   * speaks another protocol, or it did not answer in time), why, naming the keeper, and the run counts as held by Orbit
+   * from then on (hold, ownPids), so nothing reads its session as continued elsewhere. Null when no keeper of the run
+   * runs, or only one Orbit stopped itself (newestUnstoppedGen); what a keeper that ended left is handled at the next
+   * resume (its folder stays).
+   */
+  async unreachable(runId: string, why?: string): Promise<string | null> {
+    if (this.sessions.get(runId)?.proc) return null
+    const gen = await this.newestUnstoppedGen(runId)
+    const away = gen ? await this.aliveKeeper(runId, gen) : null
+    if (!gen || !away) {
+      this.unreachableRuns.delete(runId)
+      return null
+    }
+    if (this.sessions.get(runId)?.proc) return null
+    if (why) this.attachFailed.set(runId, { gen, error: why, refused: false })
+    this.unreachableRuns.set(runId, away.childPid)
+    const error = this.attachFailed.get(runId)?.error
+    return `This session is still running in the background${away.keeperPid ? ` (keeper pid ${away.keeperPid})` : ''}, and Orbit could not take it back${error ? `: ${error}` : ''}.`
+  }
+
+  /**
+   * The run's newest keeper generation, unless Orbit stopped that child itself (released 'stopped'): a keeper Orbit
+   * stopped is never another Orbit's, even while its child is still exiting, so nothing waits on it, and a resume starts
+   * a new generation beside it (each generation has its own socket).
+   */
+  private async newestUnstoppedGen(runId: string): Promise<string | undefined> {
+    const gen = (await keeperGens(runId)).at(-1)
+    return gen && releasedAs(runId, gen) !== 'stopped' ? gen : undefined
+  }
+
+  /**
+   * The pids keeper `gen` of the run recorded, when it still runs; null when it does not. A refusal by that keeper in
+   * the attempt just made proves it runs, so it is not asked again (once).
+   */
+  private async aliveKeeper(runId: string, gen: string): Promise<{ keeperPid: number | null; childPid: number | null } | null> {
+    const failed = this.attachFailed.get(runId)
+    const refused = failed?.gen === gen && failed.refused
+    if (failed) failed.refused = false
+    if (!refused && !(await keeperAlive(runId, gen))) return null
+    const meta = await readKeeperMeta(runId, gen)
+    return { keeperPid: meta?.keeperPid ?? null, childPid: meta?.childPid ?? null }
   }
 
   /**
@@ -301,6 +676,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     session.dropping = true
     session.heldText = null
     proc.requests.clear()
+    this.storeState(session, proc)
     // Best effort once written: the local turn is already abandoned and the supervisor must
     // still mark the run interrupted, so a missing or failed ack is logged, not thrown.
     try {
@@ -322,9 +698,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }
 
-  /** Whether a child of Orbit's holds the run's session now, and when the last one ended (epoch ms; null: none ended). */
+  /**
+   * Whether a child of Orbit's holds the run's session now (a keeper out of this Orbit's reach counts: unreachable),
+   * and when the last one ended (epoch ms; null: none ended).
+   */
   hold(runId: string): AdapterHold {
-    return { live: !!this.sessions.get(runId)?.proc, goneAt: this.released.get(runId) ?? null }
+    return { live: !!this.sessions.get(runId)?.proc || this.unreachableRuns.has(runId), goneAt: this.released.get(runId) ?? null }
   }
 
   /**
@@ -334,7 +713,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   ownPids(now = Date.now()): Set<number> {
     for (const [pid, at] of this.recentPids) if (now - at > RECENT_PID_MS) this.recentPids.delete(pid)
     const live = [...this.sessions.values()].flatMap((s) => (s.proc?.child.pid ? [s.proc.child.pid] : []))
-    return new Set([...live, ...this.recentPids.keys()])
+    const away = [...this.unreachableRuns.values()].flatMap((pid) => (pid ? [pid] : []))
+    return new Set([...live, ...away, ...this.recentPids.keys()])
   }
 
   /**
@@ -377,9 +757,71 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.close(runId)
   }
 
-  /** Closes every child on app quit. Runs are not failed: their sessions resume later. */
-  dispose(): void {
-    for (const runId of [...this.sessions.keys()]) this.close(runId)
+  /**
+   * On app quit. A kept child that is mid-turn, waiting on an answer, or running background jobs is let go and keeps
+   * running under its keeper, for reattach to take back at launch; every other child is stopped. Runs are not failed:
+   * their sessions resume later. Every keeper this launch started is waited for until it said hello (its launcher
+   * check passed, so it runs on once Orbit is gone, and its queued writes went), up to CLAUDE_DISPOSE_MARGIN_MS before
+   * `deadline` (letRunsGo passes it; QUIT_MS.claude from now by default); a let-go one that did not is marked
+   * undelivered (detach). Resolves once each kept child is let go or told to stop.
+   */
+  async dispose(deadline = Date.now() + QUIT_MS.claude): Promise<void> {
+    const by = deadline - CLAUDE_DISPOSE_MARGIN_MS
+    const pending: Promise<void>[] = []
+    for (const [runId, session] of [...this.sessions]) {
+      const proc = session.proc
+      if (!proc || !(proc.child instanceof KeptChild)) this.close(runId)
+      else if (this.mustOutlive(session, proc)) pending.push(this.detach(runId, session, proc, proc.child, by))
+      else pending.push(this.disposeIdle(runId, session, proc, proc.child, by))
+    }
+    // The rest (one stopped since it started, its stop still queued for it) too, so none is left to refuse.
+    pending.push(waitAtMost(Promise.allSettled([...this.unconfirmed].map((c) => c.ready)), Math.max(0, by - Date.now())))
+    await Promise.all(pending)
+  }
+
+  /** A child whose turn, open request or background jobs would end with it. Jobs known to run, without a read. */
+  private mustOutlive(session: Session, proc: Proc): boolean {
+    return session.busy || proc.requests.size > 0 || session.jobsPending
+  }
+
+  /** An idle kept child at quit: let go while its record shows background jobs running (stopping it ends them). */
+  private async disposeIdle(runId: string, session: Session, proc: Proc, child: KeptChild, by: number): Promise<void> {
+    let jobs: BackgroundJob[] = []
+    try {
+      jobs = await this.pendingJobs(session.cfg.nativeRef)
+    } catch (err) {
+      console.warn(`[orbit] reading background jobs of run ${runId} failed; stopping its idle claude: ${errorMessage(err)}`)
+    }
+    if (this.sessions.get(runId) !== session || session.proc !== proc) return
+    if (jobs.length > 0 || this.mustOutlive(session, proc)) return this.detach(runId, session, proc, child, by)
+    this.close(runId)
+  }
+
+  /**
+   * Lets go of a kept child: it runs on under its keeper, and nothing more it says is this Orbit's. Waits, until `by`
+   * (epoch ms), for its keeper to answer and what was written to reach it; what never will (a quit right after the
+   * start, before the keeper passed its launcher check and answered) is marked on the keeper's folder, so the next
+   * launch treats the run's delivery as uncertain.
+   */
+  private async detach(runId: string, session: Session, proc: Proc, child: KeptChild, by: number): Promise<void> {
+    this.letGo(runId, session, proc)
+    if (await child.detach(Math.max(0, by - Date.now()))) return
+    try {
+      markReleased(runId, child.gen, 'undelivered')
+    } catch (err) {
+      console.warn(`[orbit] could not mark the undelivered start of claude run ${runId}: ${errorMessage(err)}`)
+    }
+  }
+
+  /** Orbit lets go of a kept child: the run's session goes, and nothing more the child says is this Orbit's. */
+  private letGo(runId: string, session: Session, proc: Proc): void {
+    this.sessions.delete(runId)
+    this.hub.forget(runId)
+    this.clearIdle(session)
+    session.proc = null
+    proc.stopped = true
+    proc.detached = true
+    this.rejectControls(proc, new Error('Orbit let go of claude'))
   }
 
   private close(runId: string): void {
@@ -406,6 +848,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     session.proc = null
     this.noteReleased(session, proc)
     proc.stopped = true
+    if (proc.child instanceof KeptChild) {
+      try {
+        markReleased(session.cfg.runId, proc.child.gen, 'stopped')
+      } catch (err) {
+        // Nothing to mark once its folder is gone.
+        if (!isMissing(err)) console.warn(`[orbit] could not mark the stopped keeper of run ${session.cfg.runId}: ${errorMessage(err)}`)
+      }
+    }
     this.rejectControls(proc, new Error('claude stopped'))
     proc.child.stdin.end()
     proc.child.kill()
@@ -509,10 +959,51 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private spawnProc(session: Session, resume: boolean, bin: string): void {
-    const args = buildClaudeArgs(session.cfg, { resume }, this.env)
+    const { cfg } = session
+    // A kept child's command line is its keeper's to build; spawnKept checks its values by the same rule first.
+    const args = () => buildClaudeArgs(cfg, { resume }, this.env)
     const child = this.opts.spawn
-      ? this.opts.spawn(bin, args, session.cfg.folder)
-      : defaultSpawn(bin, args, session.cfg.folder, this.env)
+      ? this.opts.spawn(bin, args(), cfg.folder)
+      : cfg.endsWithOrbit
+        ? spawnChild(bin, args(), { cwd: cfg.folder, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(this.env) })
+        : this.spawnUnderKeeper(cfg, bin, resume)
+    if (child instanceof KeptChild) {
+      this.unconfirmed.add(child)
+      child.ready.then(
+        () => this.unconfirmed.delete(child),
+        () => this.unconfirmed.delete(child),
+      )
+    }
+    this.wire(session, child, `claude at ${bin}`)
+    writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
+  }
+
+  /**
+   * A child under a run keeper of its own, detached from Orbit, so its turn survives Orbit quitting. The keeper gets the
+   * run's typed fields and builds the command line itself (buildClaudeArgs, with the env it passes the child). A run
+   * the keeper would refuse (a bin, session or child its rule rejects, or a config over its size limit) throws here,
+   * from spawnKept, before it starts.
+   */
+  private spawnUnderKeeper(cfg: Session['cfg'], bin: string, resume: boolean): KeptChild {
+    return spawnKept({
+      runId: cfg.runId,
+      sessionId: cfg.nativeRef,
+      title: cfg.title ?? basename(cfg.folder),
+      bin,
+      child: keptChildOf(cfg, resume),
+      cwd: cfg.folder,
+      jobsCheckMs: this.opts.jobsCheckMs ?? JOBS_CHECK_MS,
+      env: claudeChildEnv(this.env),
+      ...(this.opts.keeperLaunch ? { launch: this.opts.keeperLaunch } : {}),
+    })
+  }
+
+  /**
+   * Makes the child the session's process: with a new turn state, or with the one stored for its keeper (reattach,
+   * replay; `reopen` the requests its child still waits on), at the speed it launched at (`fast`). A kept child's lines
+   * are read numbered (onKeptLine) so each is handled once and acked; its stdout carries the same lines and is drained.
+   */
+  private wire(session: Session, child: ChildLike, name: string, kept?: KeptState, reopen: readonly string[] = [], fast = session.cfg.fast === true): Proc {
     const proc: Proc = {
       child,
       gone: false,
@@ -521,21 +1012,126 @@ export class ClaudeAdapter implements ProviderAdapter {
       answered: new Set(),
       controls: new Map(),
       stderrTail: collectStderr(child.stderr),
-      fast: session.cfg.fast === true,
+      gen: kept?.gen ?? (child instanceof KeptChild ? child.gen : null),
+      handledN: kept ? (kept.handled[kept.gen] ?? 0) : 0,
+      storedTurn: null,
+      detached: false,
+      reopen: new Set(reopen),
+      busyUndelivered: false,
+      fast,
     }
-    Object.assign(session, { proc, busy: false, dropping: false, heldText: null, authFailed: false, jobsSeenAt: 0, jobsPending: false, releasing: false })
+    const turn = kept ? { busy: kept.busy, dropping: kept.dropping, heldText: kept.heldText, speedNotice: kept.speedNotice } : { busy: false, dropping: false, heldText: null }
+    Object.assign(session, { proc, ...turn, authFailed: false, jobsSeenAt: 0, jobsPending: false, releasing: false })
     this.released.delete(session.cfg.runId)
 
     // Writes after the child died surface through 'close', not as unhandled stream errors.
     child.stdin.on('error', () => {})
-    child.on('error', (err) => this.onProcGone(session, proc, `claude at ${bin} failed: ${err.message}`))
+    child.on('error', (err) => this.onProcGone(session, proc, `${name} failed: ${err.message}`))
     // 'close' (not 'exit') fires after stderr drained, so the tail holds the crash output.
-    child.on('close', (code, signal) =>
-      this.onProcGone(session, proc, `claude exited (${signal ? `signal ${signal}` : `code ${code}`})`),
-    )
-    readMessages(child.stdout, (m) => this.onMessage(session, proc, m))
-    writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
+    // A kept child's 'close' comes only once this client took its exit after every line before it (a detached one
+    // takes neither), so its keeper's folder has nothing left to replay.
+    child.on('close', (code, signal) => {
+      this.onProcGone(session, proc, `claude exited (${signal ? `signal ${signal}` : `code ${code}`})`)
+      if (child instanceof KeptChild && !proc.detached) this.removeKeeper(session.cfg.runId, proc)
+    })
+    if (child instanceof KeptChild) {
+      child.stdout.resume()
+      child.on('out', (n: number, line: string) => {
+        if (proc.detached) return
+        this.onKeptLine(session, proc, n, line)
+        child.ack(n)
+      })
+      child.on('delivered', () => {
+        if (!proc.busyUndelivered) return
+        proc.busyUndelivered = false
+        this.storeState(session, proc)
+      })
+    } else {
+      readMessages(child.stdout, (m) => this.onMessage(session, proc, m))
+    }
     this.touchIdle(session)
+    return proc
+  }
+
+  /**
+   * A kept child's stdout line n, handled once. A line at or below the last one handled (by this Orbit, or the one
+   * whose state was stored) was handled before and is only acked, except a request the keeper says its child still
+   * waits on, which opens again here (the supervisor shows a request it already shows once). The line's events and
+   * the state after it are stored in one commit, so a crash can neither lose nor repeat them.
+   */
+  private onKeptLine(session: Session, proc: Proc, n: number, line: string): void {
+    if (session.proc !== proc) return
+    const m = parseJsonObject<StreamMessage>(line)
+    const seen = n <= proc.handledN
+    if (seen && !(m && isCanUseTool(m) && proc.reopen.has(requestIdOf(m)))) return
+    this.commitKept(session, proc, () => {
+      if (m) this.onMessage(session, proc, m)
+      proc.handledN = Math.max(proc.handledN, n)
+      // A control request opens a request or answers the child: a replay would do either again.
+      return m?.type === 'control_request'
+    })
+  }
+
+  /** Stores the session's turn state for its keeper when a write or an interrupt changed it, for a reattach to start from. */
+  private storeState(session: Session, proc: Proc): void {
+    if (proc.gen === null || session.proc !== proc) return
+    this.commitKept(session, proc)
+  }
+
+  /**
+   * Runs `handle` and stores, in the same commit, the child's last line handled with its turn state when that changed,
+   * or when `handle` did what a replay would do again: emitted an event, or says so (true).
+   */
+  private commitKept(session: Session, proc: Proc, handle: () => boolean = () => false): void {
+    const out: { write: KeptWrite | null } = { write: null }
+    this.keeperState.commit(session.cfg.runId, () => {
+      const emitted = this.emitted
+      const replayable = handle() || this.emitted !== emitted
+      const turn: KeptTurn = {
+        gen: proc.gen!,
+        busy: session.busy && !proc.busyUndelivered,
+        heldText: session.heldText,
+        dropping: session.dropping,
+        speedNotice: session.speedNotice,
+      }
+      const changed = !sameTurn(turn, proc.storedTurn)
+      out.write = replayable || changed ? { gen: turn.gen, n: proc.handledN, ...(changed ? { turn } : {}) } : null
+      return out.write
+    })
+    if (out.write?.turn) proc.storedTurn = out.write.turn
+  }
+
+  /** What is stored for the run, with the turn state of keeper `gen`; a new turn state when none was stored for it. */
+  private storedState(runId: string, gen: string): KeptState {
+    const s = readKeptState(this.keeperState.read(runId))
+    return s.gen === gen ? s : { ...freshState(gen), handled: s.handled }
+  }
+
+  /**
+   * A keeper whose child exited while Orbit was closed: the lines no Orbit handled are handled as they would have been
+   * live, then the child's exit, as of when it happened. The folder goes, so nothing replays twice.
+   */
+  private replay(cfg: RunConfig & { nativeRef: string }, gen: string, dead: DeadKeeper & { exited: KeeperExit }): ReattachResult {
+    const existing = this.sessions.get(cfg.runId)
+    if (existing?.proc) return 'attached'
+    const session = existing ?? this.newSession(cfg)
+    this.sessions.set(cfg.runId, session)
+    this.unreachableRuns.delete(cfg.runId)
+    const proc = this.wire(session, exitedChild(), 'claude', this.storedState(cfg.runId, gen))
+    for (const { n, line } of dead.lines) this.onKeptLine(session, proc, n, line)
+    proc.stderrTail.push(...dead.stderrTail)
+    const { code, signal, at } = dead.exited
+    this.onProcGone(session, proc, `claude exited (${signal ? `signal ${signal}` : `code ${code}`})`)
+    const exitedAt = Date.parse(at)
+    this.released.set(cfg.runId, exitedAt)
+    if (dead.meta?.childPid) this.recentPids.set(dead.meta.childPid, exitedAt)
+    this.removeKeeper(cfg.runId, proc)
+    return 'replayed'
+  }
+
+  /** A kept child exited and every line it wrote was handled: its own keeper's folder has nothing left to replay. */
+  private removeKeeper(runId: string, proc: Proc): void {
+    if (proc.gen !== null) this.dropKeeperGen(runId, proc.gen)
   }
 
   /**
@@ -551,9 +1147,13 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private write(session: Session, msg: unknown): void {
+    const proc = session.proc!
+    const wasBusy = session.busy
     session.busy = true
     this.touchIdle(session)
-    writeMessage(session.proc!.child.stdin, msg)
+    writeMessage(proc.child.stdin, msg)
+    if (!wasBusy && proc.child instanceof KeptChild && !proc.child.delivered) proc.busyUndelivered = true
+    this.storeState(session, proc)
   }
 
   private control(proc: Proc, request: { subtype: string }): Promise<void> {
@@ -660,8 +1260,11 @@ export class ClaudeAdapter implements ProviderAdapter {
         return
       }
       case 'control_cancel_request': {
+        // Closed even when this child never opened it: a request cancelled while Orbit was away was opened by the
+        // last Orbit, and its card would otherwise stay (the supervisor's close is a no-op for an id it does not have).
         const id = String(m['request_id'])
-        if (proc.requests.delete(id)) this.emit(runId, { type: 'request.closed', providerRequestId: id })
+        proc.requests.delete(id)
+        this.emit(runId, { type: 'request.closed', providerRequestId: id })
         return
       }
       case 'control_response': {
@@ -749,6 +1352,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private emit(runId: string, e: NormalizedEvent): void {
+    if (this.replayingOlder === runId) {
+      if (e.type !== 'message' && e.type !== 'tool.started') return
+      e = { ...e, historical: true }
+    }
+    this.emitted++
     this.hub.emit(runId, e)
   }
 }
@@ -838,7 +1446,38 @@ function writtenPaths(name: string, input: Record<string, unknown> | undefined):
   return path ? { paths: [path] } : {}
 }
 
-function defaultSpawn(bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildLike {
-  assertClaudeBin(bin)
-  return spawnChild(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(env) })
+const isCanUseTool = (m: StreamMessage): boolean =>
+  m.type === 'control_request' && isRecord(m['request']) && m['request']['subtype'] === 'can_use_tool'
+
+/** A control request's id, as the CLI wrote it. */
+const requestIdOf = (m: StreamMessage): string => String((m as { request_id?: unknown }).request_id)
+
+/** A new turn state of keeper `gen`, nothing handled. */
+const freshState = (gen: string): KeptState => ({ gen, busy: false, heldText: null, dropping: false, speedNotice: null, handled: {} })
+
+const sameTurn = (a: KeptTurn, b: KeptTurn | null): boolean =>
+  b !== null && a.gen === b.gen && a.busy === b.busy && a.heldText === b.heldText && a.dropping === b.dropping && a.speedNotice === b.speedNotice
+
+/** A stored state as KeptState; a missing or malformed one reads as a new turn state of no keeper, nothing handled. */
+function readKeptState(state: unknown): KeptState {
+  const s = isRecord(state) ? state : {}
+  const text = (v: unknown) => (typeof v === 'string' ? v : null)
+  return {
+    gen: text(s['gen']) ?? '',
+    busy: s['busy'] === true,
+    heldText: text(s['heldText']),
+    dropping: s['dropping'] === true,
+    speedNotice: text(s['speedNotice']),
+    handled: isRecord(s['handled']) ? Object.fromEntries(Object.entries(s['handled']).filter((e): e is [string, number] => Number.isInteger(e[1]))) : {},
+  }
+}
+
+/** The stand-in for a replayed keeper's child, which has exited: it says nothing, and what is written to it goes nowhere. */
+function exitedChild(): ChildLike {
+  const ended = () => {
+    const stream = new PassThrough()
+    stream.end()
+    return stream
+  }
+  return Object.assign(new EventEmitter(), { stdin: ended(), stdout: ended(), stderr: ended(), kill: () => false })
 }

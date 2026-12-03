@@ -19,9 +19,15 @@ export interface UpdaterDeps {
   onReady(version: string | null): void
   /** Quits Orbit the way Cmd+Q does, through the quit guard (app.quit). */
   quit(): void
-  /** The restart into the update failed: Orbit stays open and says why. */
+  /**
+   * The install failed. It starts only once the quit guard prepared the quit (the runs let go, new starts refused), so
+   * Orbit cannot carry on: it says why, then quits.
+   */
   onInstallFailed(message: string): void
-  /** A restart Chad asked for will not happen after all: the quit guard stands down (QuitGuard.standDown). */
+  /**
+   * A restart Chad asked for will not happen after all, before its install started: the quit guard stands down
+   * (QuitGuard.standDown).
+   */
   onRestartAbandoned(): void
   log(message: string): void
 }
@@ -85,9 +91,9 @@ export class Updater {
   }
 
   /**
-   * A quit the quit guard let through: true when it is held for the install Chad asked for. The install closes the
-   * windows and quits again itself, and that quit, like any other, is false. An install that throws also holds the
-   * quit: Orbit stays open and says why.
+   * A quit the quit guard let through (prepared): true when it is held for the install Chad asked for. The install closes
+   * the windows and quits again itself, and that quit, like any other, is false. An install that throws also holds the
+   * quit, while Orbit says why before it quits (onInstallFailed).
    */
   installOnQuit(): boolean {
     if (this.restart !== 'asked' || this.version === null) return false
@@ -102,13 +108,14 @@ export class Updater {
   }
 
   /**
-   * The restart into the update will not happen: the request goes and the quit guard stands down. Chad hears why only
-   * when the install had started; a restart still waiting for idle just does not happen.
+   * The restart into the update will not happen: the request goes. An install that had started failed after its quit was
+   * prepared, so Chad hears why and Orbit quits (onInstallFailed); a restart still waiting on the quit guard just does
+   * not happen, and the guard stands down.
    */
   private abandon(message: string, installing: boolean): void {
     this.restart = 'none'
     if (installing) this.deps.onInstallFailed(message)
-    this.deps.onRestartAbandoned()
+    else this.deps.onRestartAbandoned()
   }
 
   dispose(): void {

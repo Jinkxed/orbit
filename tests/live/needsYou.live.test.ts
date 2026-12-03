@@ -2,13 +2,15 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { shortOrbitHome } from '../processes'
 
 // Real Claude turns through Orbit's supervisor, judged by real Haiku housekeeping, in a temp ORBIT_HOME (kept and
 // printed, so the built app can be opened on it). A run whose turn ends asking two questions in plain text puts its
 // goal in Needs you; a run that ends with finished work stays out.
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question written as text (live)', () => {
   it('a goal run that asks in text needs you; a finished goal-less run does not', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'orbit-needsyou-live-'))
+    // Short, for the keeper sockets under it.
+    const home = shortOrbitHome()
     process.env['ORBIT_HOME'] = home
     const { openDb } = await import('../../src/main/store/db')
     const { dbPath } = await import('../../src/main/paths')
@@ -24,7 +26,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     const db = openDb(dbPath())
     setSetting(db, 'housekeeping.backend', 'claude')
     const jobs = new HousekeeperJobs(db, housekeeperFromSettings(db, () => null), () => {})
-    const sup = new RunSupervisor(db, { claude: new ClaudeAdapter(), codex: new CodexAdapter() }, () => {}, jobs)
+    const claude = new ClaudeAdapter()
+    const sup = new RunSupervisor(db, { claude, codex: new CodexAdapter() }, () => {}, jobs)
     const goal = createGoal(db, { title: 'Quarterly report', icon: 'target', color: 'fg-data-blue' })
     const folder = mkdtempSync(join(tmpdir(), 'orbit-needsyou-work-'))
     const opts = { folder, model: 'claude-haiku-5-5' }
@@ -54,10 +57,11 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
 
     const g = listGoals(db).find((x) => x.id === goal.id)!
     const loose = listLooseRuns(db).find((l) => l.run.id === done.id)!
-    console.log(`live needs-you (ORBIT_HOME ${home}):`, JSON.stringify({ goal: [g.status, g.summary], done: loose.needsYou }))
+    console.log(`live needs-you (ORBIT_HOME ${home}):`, JSON.stringify({ goal: [g.status, g.summary], done: loose.waitingReason ?? null }))
     expect(getRun(db, ask.id)!.waitsOnYou).toBe(true)
     expect(g.status).toBe('needs_you')
-    expect(loose.needsYou).toBe(false)
+    expect(loose.waitingReason).toBeUndefined()
     jobs.dispose()
+    await claude.dispose()
   }, 240_000)
 })

@@ -156,6 +156,17 @@ describe('ShellRuns', () => {
     expect(run.stdout).toBe('0::\n')
   })
 
+  it('counts the commands still running across sessions, finished ones aside', async () => {
+    expect(runs.activeCount()).toBe(0)
+    const a = runs.start('run:r1', dir, 'sleep 30')
+    runs.start('run:r2', dir, 'sleep 30')
+    await ended('run:r1', runs.start('run:r1', dir, 'true').id)
+    expect(runs.activeCount()).toBe(2)
+    runs.stop('run:r1', a.id)
+    await ended('run:r1', a.id)
+    expect(runs.activeCount()).toBe(1)
+  })
+
   it('Stop on one command leaves the others running', async () => {
     const a = runs.start('run:r1', dir, 'sleep 30')
     const b = runs.start('run:r1', dir, 'sleep 30')
@@ -205,7 +216,8 @@ describe('ShellRuns', () => {
     const earlier = { ...later, id: 'held-1', command: 'echo earlier', stdout: 'earlier\n' }
     runs.restore('run:r1', [earlier])
     expect(runs.list('run:r1').map((r) => r.command)).toEqual(['echo earlier', 'echo later'])
-    await vi.waitFor(() => expect(broadcasts.at(-1)?.shells.map((r) => r.id)).toEqual(['held-1', later.id]))
+    // Broadcasts are throttled (OUTPUT_BROADCAST_MS), so under a loaded full run this can take past waitFor's 1 s default.
+    await vi.waitFor(() => expect(broadcasts.at(-1)?.shells.map((r) => r.id)).toEqual(['held-1', later.id]), { timeout: 5000, interval: 20 })
   })
 
   it('a refused send keeps its commands, unless the session recorded them first', async () => {

@@ -1,5 +1,7 @@
-import { accessSync, constants, statSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { accessSync, closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { isMissing } from '../fsErrors'
 import type { Readable, Writable } from 'node:stream'
 import type { NormalizedEvent } from './types'
 
@@ -42,6 +44,53 @@ export function collectStderr(stream: Readable, max = STDERR_TAIL): string[] {
     partial = ''
   })
   return tail
+}
+
+/** The most of a file readLastLines reads, from its end: a tail is for a failure message, however big the log grew. */
+export const TAIL_MAX_BYTES = 64 * 1024
+const TAIL_CHUNK_BYTES = 8 * 1024
+
+/**
+ * The last `max` non-blank lines of the file at `path`, of what it holds from byte `from` on (a process's log, for a
+ * failure message). Read backward in chunks until it has them, and never more than `maxBytes` from the end: a line cut
+ * at that bound is left out. None when the file is missing.
+ */
+export function readLastLines(path: string, max = STDERR_TAIL, from = 0, maxBytes = TAIL_MAX_BYTES): string[] {
+  let fd: number
+  try {
+    fd = openSync(path, 'r')
+  } catch (err) {
+    if (isMissing(err)) return []
+    throw err
+  }
+  try {
+    const end = fstatSync(fd).size
+    const floor = Math.max(from, end - maxBytes)
+    let start = end
+    let buf = Buffer.alloc(0)
+    const lines = () => buf.toString('utf8').split('\n').filter((l) => l.trim())
+    // One line more than asked for, so the first one kept is whole (a chunk boundary may cut the one before it).
+    while (start > floor && lines().length <= max) {
+      const next = Math.max(floor, start - TAIL_CHUNK_BYTES)
+      const chunk = Buffer.alloc(start - next)
+      readSync(fd, chunk, 0, chunk.length, next)
+      buf = Buffer.concat([chunk, buf])
+      start = next
+    }
+    // A first line that starts before what was read is partial: dropped, unless the read began at `from` or a newline.
+    const raw = buf.toString('utf8').split('\n')
+    if (start > from && !isLineStart(fd, start)) raw.shift()
+    return raw.filter((l) => l.trim()).slice(-max)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Whether byte `at` of the file begins a line (the byte before it is a newline). */
+function isLineStart(fd: number, at: number): boolean {
+  const before = Buffer.alloc(1)
+  readSync(fd, before, 0, 1, at - 1)
+  return before[0] === 0x0a
 }
 
 /** A failure reason with the stderr tail appended, when there is one. */

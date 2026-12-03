@@ -25,6 +25,12 @@ function fixtureThreadId(name: string): string {
   return ((resp['result'] as Json)['thread'] as Json)['id'] as string
 }
 
+/** The provider request id of a fixture's first server request: its thread and item. */
+function fixtureRequestKey(name: string): string {
+  const req = loadFixture(name).find((l) => typeof l['method'] === 'string' && l['id'] !== undefined)!
+  return `${fixtureThreadId(name)}:${(req['params'] as Json)['itemId'] as string}`
+}
+
 function setup(
   fixture: string,
   opts: ConstructorParameters<typeof FakeAppServer>[1] = {},
@@ -36,7 +42,6 @@ function setup(
   const adapter = new CodexAdapter({
     binPath: '/fake/codex',
     env: {},
-    instanceId: 'i',
     ...extra,
     spawn: (_bin, a) => {
       args.push(a)
@@ -64,7 +69,8 @@ describe('CodexAdapter', () => {
     expect(types()).toEqual(['run.started', 'turn.started', 'message', 'turn.completed'])
     expect(events[0]).toEqual({ runId: 'run-1', e: { type: 'run.started', nativeRef } })
     const final = events.find((x) => x.e.type === 'message')!.e
-    expect(final).toEqual({ type: 'message', role: 'assistant', text: 'ORBIT-CODEX-OK', final: true })
+    expect(final).toMatchObject({ type: 'message', role: 'assistant', text: 'ORBIT-CODEX-OK', final: true })
+    expect((final as { itemId?: string }).itemId).toMatch(/^msg_/)
 
     const init = server().sent('initialize')[0]!['params'] as Json
     expect((init['clientInfo'] as Json)['name']).toBe('orbit')
@@ -110,7 +116,7 @@ describe('CodexAdapter', () => {
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
     const opened = events.find((x) => x.e.type === 'request.opened')!
     expect(opened.runId).toBe('run-1')
-    expect(opened.e).toMatchObject({ type: 'request.opened', providerRequestId: 'ci.1:0', kind: 'approval' })
+    expect(opened.e).toMatchObject({ type: 'request.opened', providerRequestId: fixtureRequestKey('approval'), kind: 'approval' })
     const prompt = (opened.e as { prompt: Json }).prompt
     expect(prompt['method']).toBe('item/commandExecution/requestApproval')
     expect(String((prompt['params'] as Json)['command'])).toContain('ORBIT-APPROVAL-OK')
@@ -123,15 +129,15 @@ describe('CodexAdapter', () => {
     await adapter.start(cfg(), msg('run the command'))
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
 
-    await adapter.answer('run-1', 'ci.1:0', { kind: 'approval', decision: 'accept' })
-    await adapter.answer('run-1', 'ci.1:0', { kind: 'approval', decision: 'accept' })
+    await adapter.answer('run-1', fixtureRequestKey('approval'), { kind: 'approval', decision: 'accept' })
+    await adapter.answer('run-1', fixtureRequestKey('approval'), { kind: 'approval', decision: 'accept' })
     await waitFor(() => types().includes('turn.completed'))
 
     const responses = server().responsesTo(0)
     expect(responses).toHaveLength(1)
     expect(responses[0]).toEqual({ jsonrpc: '2.0', id: 0, result: { decision: 'accept' } })
     // The server's serverRequest/resolved closes the request.
-    expect(events.some((x) => x.e.type === 'request.closed' && x.e.providerRequestId === 'ci.1:0')).toBe(true)
+    expect(events.some((x) => x.e.type === 'request.closed' && x.e.providerRequestId === fixtureRequestKey('approval'))).toBe(true)
     const finalMsg = events.filter((x) => x.e.type === 'message').at(-1)!.e
     expect(finalMsg).toMatchObject({ text: 'DONE', final: true })
     const commentary = events.find((x) => x.e.type === 'message')!.e
@@ -248,7 +254,7 @@ describe('CodexAdapter', () => {
     })
     const { nativeRef } = await adapter.start(cfg(), msg('run the command'))
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
-    await adapter.answer('run-1', 'ci.1:0', { kind: 'approval', decision: 'accept' })
+    await adapter.answer('run-1', fixtureRequestKey('approval'), { kind: 'approval', decision: 'accept' })
     expect(servers[0]!.responsesTo(0)).toHaveLength(1)
 
     const closed = new Promise((r) => servers[0]!.once('close', r))
@@ -257,28 +263,26 @@ describe('CodexAdapter', () => {
     await adapter.resume({ ...cfg(), nativeRef })
     await waitFor(() => events.filter((x) => x.e.type === 'request.opened').length === 2)
     const ids = events.filter((x) => x.e.type === 'request.opened').map((x) => (x.e as { providerRequestId: string }).providerRequestId)
-    // Same JSON-RPC id 0 on both children, distinct provider request ids.
-    expect(ids).toEqual(['ci.1:0', 'ci.2:0'])
-    await adapter.answer('run-1', 'ci.2:0', { kind: 'approval', decision: 'decline' })
-    await adapter.answer('run-1', 'ci.2:0', { kind: 'approval', decision: 'decline' })
+    // Same JSON-RPC id 0 on both children, distinct provider request ids: each names its item.
+    expect(ids).toEqual([fixtureRequestKey('approval'), `${nativeRef}:x`])
+    await adapter.answer('run-1', `${nativeRef}:x`, { kind: 'approval', decision: 'decline' })
+    await adapter.answer('run-1', `${nativeRef}:x`, { kind: 'approval', decision: 'decline' })
     expect(servers[1]!.responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }])
   })
 
-  it('never repeats a request id across Orbit launches: a resumed run stores its ids beside the old ones', async () => {
-    // Each launch's app-server numbers its requests from 0 again; the same id after a relaunch was taken for the old
-    // answered request (pending_requests is unique per run and id), so its approval never showed and the turn hung.
+  it('names a request by its thread and item, never the JSON-RPC id: the same item keeps its id in every launch', async () => {
+    // Each app-server numbers its requests from 0 again, and sends a pending one again after a resume: the bare id would
+    // take a new request for an old, answered one, or open a second card for the same one.
     const firstId = async () => {
-      // No fixed instanceId: each adapter draws its own, as each Orbit launch does.
-      const { adapter, events, waitFor } = setup('approval', {}, undefined, { instanceId: undefined })
+      const { adapter, events, waitFor } = setup('approval')
       await adapter.start(cfg(), msg('run the command'))
       await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
       adapter.dispose()
       return (events.find((x) => x.e.type === 'request.opened')!.e as { providerRequestId: string }).providerRequestId
     }
     const [before, after] = [await firstId(), await firstId()]
-    expect(before).toMatch(/:0$/)
-    expect(after).toMatch(/:0$/)
-    expect(after).not.toBe(before)
+    expect(before).toBe(fixtureRequestKey('approval'))
+    expect(after).toBe(before)
   })
 
   it('question request becomes request.opened kind question and answers in the protocol shape', async () => {
@@ -287,12 +291,12 @@ describe('CodexAdapter', () => {
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
     const opened = events.find((x) => x.e.type === 'request.opened')!.e as { providerRequestId: string; kind: string; prompt: Json }
     expect(opened.kind).toBe('question')
-    expect(opened.providerRequestId).toBe('ci.1:0')
+    expect(opened.providerRequestId).toBe(fixtureRequestKey('question'))
     expect(opened.prompt['method']).toBe('item/tool/requestUserInput')
     const q = ((opened.prompt['params'] as Json)['questions'] as Json[])[0]!
     expect(q['id']).toBe('color')
 
-    await adapter.answer('run-1', 'ci.1:0', { kind: 'question', answers: { color: 'Green' } })
+    await adapter.answer('run-1', fixtureRequestKey('question'), { kind: 'question', answers: { color: 'Green' } })
     expect(server().responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { answers: { color: { answers: ['Green'] } } } }])
     await waitFor(() => types().includes('turn.completed'))
   })
@@ -301,7 +305,7 @@ describe('CodexAdapter', () => {
     const { adapter, server, events, waitFor } = setup('question')
     await adapter.start(cfg(), msg('ask me'))
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
-    await expect(adapter.answer('run-1', 'ci.1:0', { kind: 'approval', decision: 'accept' })).rejects.toThrow(/needs answers/)
+    await expect(adapter.answer('run-1', fixtureRequestKey('question'), { kind: 'approval', decision: 'accept' })).rejects.toThrow(/needs answers/)
     expect(server().responsesTo(0)).toHaveLength(0)
   })
 
@@ -708,7 +712,7 @@ describe('CodexAdapter final review', () => {
       },
     })
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
-    await adapter.answer('run-1', 'ci.1:5', { kind: 'question', answers: { name: 'typed by hand' } })
+    await adapter.answer('run-1', `${fixtureThreadId('simple')}:q`, { kind: 'question', answers: { name: 'typed by hand' } })
     expect(server().responsesTo(5)).toEqual([{ jsonrpc: '2.0', id: 5, result: { answers: { name: { answers: ['typed by hand'] } } } }])
   })
 })

@@ -10,6 +10,7 @@ import { openDb } from '../../src/main/store/db'
 import { createGoal, listGoals } from '../../src/main/store/goals'
 import { listPendingForGoal } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
+import { RequestGoneError } from '../../src/main/providers/types'
 import { msg } from './helpers'
 
 let root: string
@@ -36,6 +37,7 @@ afterEach(() => {
 })
 
 const status = () => listGoals(db).find((g) => g.id === goalId)!.status
+const createdAt = (id: string) => (db.prepare('SELECT created_at AS at FROM pending_requests WHERE id = ?').get(id) as { at: number }).at
 
 describe('pending requests', () => {
   it('request.opened sets goal needs_you and broadcasts', async () => {
@@ -53,18 +55,44 @@ describe('pending requests', () => {
     expect(listPendingForGoal(db, goalId)[0]).toMatchObject({ kind: 'approval', state: 'open', providerRequestId: '7' })
   })
 
-  it('redelivered request.opened with same providerRequestId does not create a second row', async () => {
+  it('redelivered request.opened with same providerRequestId does not create a second row, nor touch an open one', async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Edit it'))
     const opened = { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: { tool_name: 'Bash' } } as const
     claude.emit(run.id, opened)
+    const [first] = listPendingForGoal(db, goalId)
+    const at = createdAt(first!.id)
+    await new Promise((r) => setTimeout(r, 5))
     claude.emit(run.id, opened)
-    expect(listPendingForGoal(db, goalId)).toHaveLength(1)
+    expect(listPendingForGoal(db, goalId)).toEqual([first])
+    expect(createdAt(first!.id)).toBe(at)
+  })
+
+  it('a request the provider asks again after its answer or expiry opens again, as new, and sends nothing', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Edit it'))
+    const opened = { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: { tool_name: 'Bash' } } as const
+    claude.emit(run.id, opened)
     const [p] = listPendingForGoal(db, goalId)
+    const at = createdAt(p!.id)
     await sup.answer(p!.id, { kind: 'approval', decision: 'accept' })
-    // A redelivery after the answer must not reopen the row either.
-    claude.emit(run.id, opened)
-    expect(listPendingForGoal(db, goalId)).toHaveLength(1)
     expect(listPendingForGoal(db, goalId)[0]!.state).toBe('answered')
+    await new Promise((r) => setTimeout(r, 5))
+    // The answer never reached the provider (Orbit quit as it went), so it asks again: the turn waits on it.
+    claude.emit(run.id, opened)
+    const [again] = listPendingForGoal(db, goalId)
+    expect(again).toMatchObject({ id: p!.id, state: 'open' })
+    expect(createdAt(p!.id)).toBeGreaterThan(at)
+    expect(status()).toBe('needs_you')
+    expect(claude.callsOf('answer')).toHaveLength(1)
+    expect(await sup.answer(p!.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
+    expect(claude.callsOf('answer').at(-1)).toMatchObject({ providerRequestId: 'r1', answer: { decision: 'decline' } })
+
+    // An expired one too (the provider closed it, then asks again).
+    claude.answerError = new RequestGoneError('gone')
+    claude.emit(run.id, opened)
+    expect(await sup.answer(p!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'expired' })
+    claude.answerError = undefined
+    claude.emit(run.id, opened)
+    expect(listPendingForGoal(db, goalId)).toEqual([expect.objectContaining({ id: p!.id, state: 'open' })])
   })
 
   it('second answer returns {ok:false, reason:already_answered} and sends nothing', async () => {

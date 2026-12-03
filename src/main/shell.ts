@@ -263,6 +263,13 @@ export class ShellRuns {
     this.changed = throttleByKey((key) => changed(key, this.list(key)), OUTPUT_BROADCAST_MS)
   }
 
+  /** How many commands are running now, across every session (the quit guard counts them). */
+  activeCount(): number {
+    let n = 0
+    for (const lives of this.bySession.values()) for (const l of lives) if (l.run.running) n++
+    return n
+  }
+
   /** Every command kept for the session, oldest first, running ones included. */
   list(key: string): ShellRun[] {
     return (this.bySession.get(key) ?? []).map(snapshot)

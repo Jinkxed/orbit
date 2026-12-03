@@ -1,5 +1,5 @@
 import { EventHub } from './common'
-import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from './types'
+import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig } from './types'
 import { withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
 import type { Provider } from '../../shared/types'
 
@@ -32,6 +32,8 @@ export class FakeAdapter implements ProviderAdapter {
   readonly history = new Map<string, (Omit<ProviderHistory, 'precision'> & Partial<Pick<ProviderHistory, 'precision'>>) | null>()
   /** When set, readHistory() rejects with this error. */
   historyError?: Error
+  /** Set to give the fake a reattach; absent, like an adapter whose processes end with Orbit. */
+  reattach?: (cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal) => Promise<ReattachResult>
   /** Runs inside interrupt(), before it resolves. */
   onInterrupt?: (runId: string) => void
   /** Run ids that currently hold a live session. */

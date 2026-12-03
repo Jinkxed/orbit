@@ -1,20 +1,36 @@
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { randomBytes } from 'node:crypto'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
+import { readCodexServerRecord, stopCodexServer } from '../../src/main/providers/codex/server'
 import type { ThreadListResponse } from '../../src/main/providers/codex/protocol/v2/ThreadListResponse'
 import type { NormalizedEvent } from '../../src/main/providers/types'
 
-// Runs against the real bundled codex app-server. Never touches real projects:
-// the run lives in a fresh temp folder and its thread is archived at the end.
+// Runs against the real bundled codex app-server, on its own socket in a short temp ORBIT_HOME (never Chad's Orbit
+// server), stopped at the end. Never touches real projects: the run lives in a fresh temp folder and its thread is
+// archived at the end.
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () => {
   const adapter = new CodexAdapter()
   const threads: string[] = []
+  const home = `/tmp/ob-${randomBytes(4).toString('hex')}`
+  const before = process.env['ORBIT_HOME']
+
+  beforeAll(() => {
+    process.env['ORBIT_HOME'] = home
+  })
 
   afterAll(async () => {
     for (const threadId of threads) await adapter.call('thread/archive', { threadId })
-    adapter.dispose()
+    await adapter.dispose()
+    // Closing the connection leaves the server running; this test started it, so it stops it.
+    const server = readCodexServerRecord()
+    await stopCodexServer()
+    if (server) console.log(`stopped the codex app-server this test started (pid ${server.pid})`)
+    rmSync(home, { recursive: true, force: true })
+    if (before === undefined) delete process.env['ORBIT_HOME']
+    else process.env['ORBIT_HOME'] = before
   })
 
   it('runs a turn on gpt-6.1-terra and lists the thread', async () => {
@@ -26,7 +42,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () =>
 
     const { nativeRef } = await adapter.start(
       { runId: 'live-1', folder, model: 'gpt-6.1-terra', permissionProfile: 'auto' },
-      'Reply with exactly: ORBIT-CODEX-OK',
+      { text: 'Reply with exactly: ORBIT-CODEX-OK', images: [] },
     )
     threads.push(nativeRef)
     await vi.waitFor(

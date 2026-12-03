@@ -1,5 +1,6 @@
 import type { UserMessage } from '../../shared/attachments'
 import type { BackgroundJob, NormalizedEvent, PermissionProfile, Provider, RequestAnswer } from '../../shared/types'
+import { KEEPER_ANSWER_MS } from '../keeper/trust'
 
 export type { NormalizedEvent, Provider, RequestAnswer }
 
@@ -23,7 +24,20 @@ export interface RunConfig {
   forkFrom?: string
   /** 'none' runs with no tools at all (the For You session); absent means the provider's normal tools. */
   tools?: 'none'
+  /** The run's name, for the notification a turn posts when it needs Chad while Orbit is closed. */
+  title?: string
+  /**
+   * The run ends with Orbit (a For You run): its process is never kept past a quit, and a quit never waits on its turn.
+   * Absent: the run's turn outlives Orbit where its adapter can keep it.
+   */
+  endsWithOrbit?: true
 }
+
+/**
+ * What reattaching a run at launch found: its process still running and taken back ('attached'), its process ended
+ * while Orbit was closed and its output replayed ('replayed'), or nothing to take back ('none').
+ */
+export type ReattachResult = 'attached' | 'replayed' | 'none'
 
 /** One user turn as the provider recorded it. */
 export interface ProviderHistoryTurn {
@@ -39,6 +53,39 @@ export interface ProviderHistoryTurn {
 /** A provider's own record of a session, oldest turn first. */
 /** The longest a provider history read may take at launch before the run is left interrupted (retried next launch). */
 export const HISTORY_READ_TIMEOUT_MS = 10_000
+
+/** How long before a quit's deadline Claude's waits for its keepers end, so what never arrived is still marked. */
+export const CLAUDE_DISPOSE_MARGIN_MS = 250
+/**
+ * How long before the end of its time at a quit (the quit's deadline, or CODEX_DISPOSE_MS) Codex's waits end, so the
+ * server is still stopped or the watcher started inside it.
+ */
+export const CODEX_DISPOSE_MARGIN_MS = 750
+/**
+ * The most a quit gives Codex's connection, voice stops and server check, ahead of its watcher's time to answer
+ * (QUIT_MS): a slow app-server or a voice stop gains nothing from more.
+ */
+export const CODEX_DISPOSE_MS = 5000
+/**
+ * The longest a quit's Codex letting go waits for the launch's stop of the watcher a quit left (letRunsGo's `first`),
+ * which takes about 165 ms in practice.
+ */
+export const OLD_WATCHER_STOP_MS = 2000
+
+/**
+ * Each adapter's time at a quit to let go of its runs (supervisor.ts letRunsGo, its dispose), so a keeper or watcher
+ * started just before the quit passes its launcher check while Orbit still runs: the longest a new one may take to
+ * answer (trust.ts KEEPER_ANSWER_MS) and the adapter's margin. Claude's keepers get it at once; Codex's watcher gets it
+ * after the wait for the old watcher's stop and Codex's own steps before it starts the watcher (the connection, the
+ * voice stops, the server check), which end CODEX_DISPOSE_MARGIN_MS before CODEX_DISPOSE_MS has passed.
+ */
+export const QUIT_MS = {
+  claude: KEEPER_ANSWER_MS + CLAUDE_DISPOSE_MARGIN_MS,
+  codex: OLD_WATCHER_STOP_MS + (CODEX_DISPOSE_MS - CODEX_DISPOSE_MARGIN_MS) + KEEPER_ANSWER_MS + CODEX_DISPOSE_MARGIN_MS,
+} as const
+
+/** The longest a quit waits for the adapters to let go of their runs: the longer of their times (QUIT_MS). */
+export const QUIT_LET_GO_MS = Math.max(QUIT_MS.claude, QUIT_MS.codex)
 
 export interface ProviderHistory {
   turns: ProviderHistoryTurn[]
@@ -119,6 +166,21 @@ export interface ProviderAdapter {
    */
   releaseWhenIdle?(runId: string): void
   /**
+   * At launch, takes back a run whose process outlived the last Orbit: the run's events continue from where Orbit
+   * left off, each once. Absent: the adapter's processes end with Orbit, and the run is reconciled from its record.
+   * Once `signal` aborts (the attempt's deadline passed, and the run is reconciled instead), the adapter undoes what it
+   * registered for the run and resolves 'none': a late attach never adds a session or an event to the run. `deadline`
+   * (epoch ms) is when that abort comes, so what the adapter waits on can end before it.
+   */
+  reattach?(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, deadline?: number): Promise<ReattachResult>
+  /**
+   * After a reattach took nothing back (or failed, or timed out, then `why`): whether the run's process still runs out
+   * of this Orbit's reach, and if so why, naming it (the error the run shows). The adapter then counts the run as held
+   * (hold, ownPids), so nothing reads its session as continued elsewhere, and a resume tries to take it back instead of
+   * starting a second process. Null when no process of the run's runs. Absent: the adapter cannot tell.
+   */
+  unreachable?(runId: string, why?: string): Promise<string | null>
+  /**
    * Chad changed the run's speed mid-session: the session's next messages run at it as soon as the CLI can (Codex: the
    * next turn; Claude: once its child can be relaunched without cutting a turn or job short). A no-op when no session
    * is live: the next launch reads the run's speed. Absent: speed is fixed for the session.
@@ -141,6 +203,20 @@ export class RequestGoneError extends Error {
 
 /** How the Codex app-server refuses a thread another process (the Codex app) holds open. */
 export const WRITER_HELD_RE = /already has an active writer/
+
+/**
+ * The run's process runs on out of this Orbit's reach (another Orbit, a second build on the same data, holds its
+ * keeper): nothing was sent to it, and the run and its requests are left as they were. The single-instance lock
+ * (./launch instanceLock) keeps a second Orbit off the real data root, but a launch on an ORBIT_HOME takes no lock, so
+ * two Orbits (a worktree build and a check, say) can still share one data root and its keepers: this stays.
+ */
+export class ProcessAwayError extends Error {
+  override readonly name = 'ProcessAwayError'
+}
+
+/** What a send, interrupt or answer on a run held by another Orbit says (ProcessAwayError), naming its keeper when known. */
+export const processAwayMessage = (keeperPid?: number | null): string =>
+  `This session is still running in the background in another Orbit${keeperPid ? ` (keeper pid ${keeperPid})` : ''}; try again once it lets go.`
 
 /**
  * The provider refused to resume or write to a session another process holds open (the Codex app has the thread).

@@ -134,6 +134,7 @@ let detected: DetectedAgents | null
 let runner: ForYouRunner | null
 let changes: number
 let statuses: number
+let idles: number
 let window: boolean
 
 beforeEach(() => {
@@ -151,6 +152,7 @@ beforeEach(() => {
   runner = null
   changes = 0
   statuses = 0
+  idles = 0
   window = true
 })
 afterEach(() => {
@@ -168,6 +170,7 @@ function start(): ForYouRunner {
     hasWindow: () => window,
     onChange: () => void changes++,
     onStatus: () => void statuses++,
+    onIdle: () => void idles++,
     log: () => {},
   })
   runner.start()
@@ -831,6 +834,92 @@ describe('ForYouRunner', () => {
     expect(codex.stops).toEqual([codex.starts[0]!.cfg.runId])
     expect(retired()).toEqual(['codex-thread-1'])
     expect(codex.archived).toEqual(['codex-thread-1'])
+  })
+
+  it('counts the batch in flight, and says when none is left', async () => {
+    claude.auto = null
+    start()
+    expect(runner!.activeCount()).toBe(0)
+    queue(10)
+    await tick(15_000)
+    expect(runner!.activeCount()).toBe(1)
+    expect(idles).toBe(0)
+    claude.reply()
+    await tick(0)
+    expect(runner!.activeCount()).toBe(0)
+    expect(idles).toBe(1)
+  })
+
+  it('dispose stops the batch in flight itself, without retiring its session', async () => {
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(15_000)
+    const runId = claude.starts[0]!.cfg.runId
+    runner!.dispose()
+    expect(claude.stops).toEqual([runId])
+    await tick(0)
+    expect(claude.stops).toEqual([runId])
+    expect(retired()).toEqual([])
+    expect(sessions()).toEqual([{ provider: 'claude', model: 'claude-haiku-5-5', native_ref: 'claude-thread-1' }])
+  })
+
+  it('dispose stops the session held between batches', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.stops).toEqual([])
+    runner!.dispose()
+    expect(codex.stops).toEqual([codex.starts[0]!.cfg.runId])
+    expect(retired()).toEqual([])
+  })
+
+  it('a start still on its way at dispose is stopped again when it comes back', async () => {
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => (finish = resolve))
+    claude.startGate = () => gate
+    queue(10)
+    start()
+    await tick(15_000)
+    const runId = claude.starts[0]!.cfg.runId
+    runner!.dispose()
+    expect(claude.stops).toEqual([runId])
+    finish()
+    await tick(0)
+    expect(claude.stops).toEqual([runId, runId])
+    expect(retired()).toEqual([])
+  })
+
+  it('dispose resolves once its stops finished, and gives up after its bound so a quit is never held', async () => {
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(15_000)
+    let release!: () => void
+    claude.stopGate = new Promise<void>((r) => (release = r))
+    let done = false
+    const disposing = runner!.dispose(2000).then(() => (done = true))
+    await tick(0)
+    expect(claude.stops).toHaveLength(1)
+    expect(done).toBe(false)
+    release()
+    await tick(0)
+    expect(done).toBe(true)
+    await disposing
+
+    // A stop that never settles is waited on only up to the bound.
+    claude.stopGate = new Promise<void>(() => {})
+    runner = null
+    queue(10)
+    start()
+    await tick(15_000)
+    let bounded = false
+    void runner!.dispose(2000).then(() => (bounded = true))
+    await tick(1999)
+    expect(bounded).toBe(false)
+    await tick(1)
+    expect(bounded).toBe(true)
   })
 
   it('dispose stops the timer', async () => {

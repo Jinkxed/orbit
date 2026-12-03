@@ -5,10 +5,14 @@ import { deferred } from '../deferred'
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
-/** A guard over a settable turn count whose dialog answers when `answer` or `fail` is called. */
+/**
+ * A guard over a settable turn count whose dialog answers when `answer` or `fail` is called, and whose quit preparation
+ * (letting runs go) ends when `letGo` or `failLetGo` is called.
+ */
 function setup(active = 2) {
   let turns = active
   let dialog = deferred<QuitChoice>()
+  const prep = deferred()
   const deps = {
     activeTurns: () => turns,
     ask: vi.fn(() => {
@@ -17,12 +21,21 @@ function setup(active = 2) {
     }),
     hide: vi.fn(),
     quit: vi.fn(),
+    prepare: vi.fn(() => prep.promise),
     quitDropped: vi.fn(),
   }
   return {
     guard: new QuitGuard(deps),
     deps,
     setTurns: (n: number) => (turns = n),
+    letGo: async () => {
+      prep.resolve()
+      await settle()
+    },
+    failLetGo: async () => {
+      prep.reject(new Error('let go failed'))
+      await settle()
+    },
     answer: async (c: QuitChoice) => {
       dialog.resolve(c)
       await settle()
@@ -35,10 +48,38 @@ function setup(active = 2) {
 }
 
 describe('QuitGuard', () => {
-  it('lets a quit through when no turn runs, without asking', () => {
-    const { guard, deps } = setup(0)
-    expect(guard.holds()).toBe(false)
-    expect(deps.ask).not.toHaveBeenCalled()
+  it('with no turn running, prepares the quit without asking, holds it meanwhile, then quits and lets the teardown through', async () => {
+    const t = setup(0)
+    expect(t.guard.quitting).toBe(false)
+    expect(t.guard.holds()).toBe(true)
+    expect(t.deps.ask).not.toHaveBeenCalled()
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+    expect(t.guard.quitting).toBe(true)
+    expect(t.deps.quit).not.toHaveBeenCalled()
+    await t.letGo()
+    expect(t.deps.quit).toHaveBeenCalledTimes(1)
+    expect(t.guard.holds()).toBe(false)
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('a second quit while the quit is prepared is held, preparing nothing twice', async () => {
+    const t = setup(0)
+    t.guard.holds()
+    expect(t.guard.holds()).toBe(true)
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+    await t.letGo()
+    expect(t.deps.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('a preparation that fails still quits, and says why', async () => {
+    const t = setup(0)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    t.guard.holds()
+    await t.failLetGo()
+    expect(t.deps.quit).toHaveBeenCalledTimes(1)
+    expect(t.guard.holds()).toBe(false)
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('let go failed'))
+    error.mockRestore()
   })
 
   it('holds a quit while turns run and asks with the count', () => {
@@ -54,12 +95,17 @@ describe('QuitGuard', () => {
     expect(deps.ask).toHaveBeenCalledTimes(1)
   })
 
-  it('quit anyway quits, and the quit it starts passes the guard', async () => {
+  it('quit anyway quits, and the quit it starts is prepared without asking again', async () => {
     const t = setup()
     t.guard.holds()
     await t.answer('quit')
     expect(t.deps.quit).toHaveBeenCalledTimes(1)
     expect(t.deps.hide).not.toHaveBeenCalled()
+    expect(t.guard.holds()).toBe(true)
+    expect(t.deps.ask).toHaveBeenCalledTimes(1)
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+    await t.letGo()
+    expect(t.deps.quit).toHaveBeenCalledTimes(2)
     expect(t.guard.holds()).toBe(false)
   })
 
@@ -101,7 +147,8 @@ describe('QuitGuard', () => {
     t.setTurns(0)
     t.guard.turnEnded()
     expect(t.deps.quit).toHaveBeenCalledTimes(1)
-    expect(t.guard.holds()).toBe(false)
+    expect(t.guard.holds()).toBe(true)
+    expect(t.deps.ask).toHaveBeenCalledTimes(1)
   })
 
   it('quit when idle quits at once when the turns ended while the dialog was open', async () => {
@@ -135,14 +182,38 @@ describe('QuitGuard', () => {
     expect(t.deps.quit).toHaveBeenCalledTimes(1)
   })
 
-  it('standing down after quit anyway (the restart it was for failed): the next quit asks again', async () => {
+  it('standing down after quit anyway, before its quit lands (the restart it was for failed): the next quit asks again', async () => {
     const t = setup(2)
     t.guard.holds()
     await t.answer('quit')
-    expect(t.guard.holds()).toBe(false)
     t.guard.standDown()
     expect(t.guard.holds()).toBe(true)
     expect(t.deps.ask).toHaveBeenCalledTimes(2)
+    expect(t.deps.prepare).not.toHaveBeenCalled()
+  })
+
+  it.each(['while it is prepared', 'once it was'] as const)('a quit going ahead cannot stand down %s: its runs were let go, so it goes through', async (when) => {
+    const t = setup(0)
+    t.guard.holds()
+    if (when === 'once it was') await t.letGo()
+    t.guard.standDown()
+    expect(t.guard.quitting).toBe(true)
+    if (when === 'while it is prepared') {
+      expect(t.guard.holds()).toBe(true)
+      await t.letGo()
+    }
+    expect(t.deps.quit).toHaveBeenCalledTimes(1)
+    expect(t.guard.holds()).toBe(false)
+    expect(t.deps.ask).not.toHaveBeenCalled()
+  })
+
+  it('coming back to Orbit while the quit is prepared drops nothing: the quit, and a restart it is for, go ahead', async () => {
+    const t = setup(0)
+    t.guard.holds()
+    t.guard.activated()
+    expect(t.deps.quitDropped).not.toHaveBeenCalled()
+    await t.letGo()
+    expect(t.deps.quit).toHaveBeenCalledTimes(1)
   })
 
   it('standing down drops a pending quit when idle: turns ending no longer quit Orbit', async () => {
@@ -190,11 +261,25 @@ describe('QuitGuard', () => {
     expect(t.deps.quit).not.toHaveBeenCalled()
   })
 
-  it('a system shutdown is never held', () => {
+  it('a system shutdown is never held: the quit is prepared at once, and its end quits no second time', async () => {
     const t = setup(4)
     t.guard.allow()
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+    expect(t.guard.quitting).toBe(true)
     expect(t.guard.holds()).toBe(false)
     expect(t.deps.ask).not.toHaveBeenCalled()
+    await t.letGo()
+    expect(t.deps.quit).not.toHaveBeenCalled()
+  })
+
+  it('a system shutdown while the quit is prepared: the teardown is no longer held, and the preparation quits no second time', async () => {
+    const t = setup(0)
+    t.guard.holds()
+    t.guard.allow()
+    expect(t.deps.prepare).toHaveBeenCalledTimes(1)
+    expect(t.guard.holds()).toBe(false)
+    await t.letGo()
+    expect(t.deps.quit).not.toHaveBeenCalled()
   })
 
   it('a dialog that fails hides rather than quitting', async () => {
@@ -219,8 +304,9 @@ describe('quit dialog', () => {
     expect(quitChoiceAt(99)).toBe('hide')
   })
 
-  it('names the turn count', () => {
-    expect(quitDialog(1).message).toBe('1 turn is still running')
-    expect(quitDialog(3).message).toBe('3 turns are still running')
+  it('names the background task count and says Claude and Codex sessions keep running', () => {
+    expect(quitDialog(1).message).toBe('1 background task is still running')
+    expect(quitDialog(3).message).toBe('3 background tasks are still running')
+    expect(quitDialog(3).detail).toBe('Quitting now stops them. Claude and Codex sessions keep running.')
   })
 })

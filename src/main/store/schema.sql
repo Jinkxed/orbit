@@ -60,7 +60,13 @@ CREATE TABLE IF NOT EXISTS runs (
   -- When the run's latest completed turn ended (ms), once housekeeping judged it to end on a question or choice
   -- written as text (no question card records it); null when not, and once any later turn ends. It stops counting
   -- once Chad starts a later step in the goal (RUN_WAITS_ON_YOU_SQL).
-  waits_on_you_at INTEGER
+  waits_on_you_at INTEGER,
+  -- A kept Claude run's turn state (JSON: gen, busy, heldText, dropping, speedNotice), written whenever it changes, with
+  -- the events of the line that changed it. Null for other runs.
+  keeper_state TEXT,
+  -- Each keeper generation's last stdout line handled (JSON: gen to line number), written with that line's events, so a
+  -- reattach handles each kept line once. Null for other runs.
+  keeper_lines TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (

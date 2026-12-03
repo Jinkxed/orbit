@@ -1,18 +1,32 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import { spawn as spawnChild } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
 import { isPdf, textWithoutPdfLines, withPdfLines, type UserMessage } from '../../../shared/attachments'
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
-import { HISTORY_READ_TIMEOUT_MS, RequestGoneError, WRITER_HELD_RE, WriterHeldError } from '../types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, RequestAnswer, RunConfig } from '../types'
+import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, WRITER_HELD_RE, WriterHeldError } from '../types'
+import type { NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StoredTurn } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutTurnOpen } from './rollout'
-import { withDeadline } from '../../timeout'
+import { errorMessage } from '../../../shared/errors'
+import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
+import {
+  CODEX_INITIALIZE,
+  codexServerBusyThreads,
+  codexServerLogSince,
+  codexServerLogSize,
+  connectCodexServer,
+  ensureCodexServer,
+  NO_THREAD_RE,
+  stopCodexServer,
+} from './server'
+import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './watcher'
+import type { WsLines } from './wsLines'
+import { waitAtMost, withDeadline } from '../../timeout'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { delegationInput, unwrapDelegation } from './delegation'
-import type { InitializeParams } from './protocol/InitializeParams'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { ThreadQueueAddParams } from './protocol/v2/ThreadQueueAddParams'
 import type { ThreadQueueAddResponse } from './protocol/v2/ThreadQueueAddResponse'
@@ -36,6 +50,7 @@ import type { ThreadForkParams } from './protocol/v2/ThreadForkParams'
 import type { ThreadForkResponse } from './protocol/v2/ThreadForkResponse'
 import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
+import type { ThreadUnsubscribeParams } from './protocol/v2/ThreadUnsubscribeParams'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
 import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
 import type { ToolRequestUserInputResponse } from './protocol/v2/ToolRequestUserInputResponse'
@@ -50,17 +65,72 @@ export interface CodexAdapterOptions {
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
   binPath?: string
   env?: NodeJS.ProcessEnv
+  /**
+   * Talks to this child's stdio instead of Orbit's app-server socket (tests and scripts that bring their own
+   * app-server). Without it the adapter connects to the server ensureCodexServer keeps, and never spawns one on stdio.
+   */
   spawn?: (bin: string, args: string[]) => ChildLike
   /** How long the handshake, thread and turn-start calls may go unanswered. */
   callTimeoutMs?: number
   /** How long a thread/read for recovery may go unanswered. */
   historyTimeoutMs?: number
-  /** Tags this adapter's provider request ids; defaults to a random token, so ids never repeat across Orbit launches. */
-  instanceId?: string
+  /**
+   * The Codex item ids Orbit stored for the run, from the turn of the last one on (the store's storedItemIds), plus the
+   * turn id of each turn.started stored there, which reattach skips, so it emits each item and turn start once.
+   * Required for reattach.
+   */
+  storedItemIds?: (runId: string) => readonly string[]
+  /**
+   * The run's last stored user message and when Orbit stored it (the store's lastUserTurn). Reattach replays a finished
+   * turn only when it carries that message and did not end before it was stored, so a send Orbit stored but never
+   * delivered is reconciled instead of read as answered, even when it repeats the text of the turn before it. Required
+   * for reattach.
+   */
+  lastUserTurn?: (runId: string) => Pick<StoredTurn, 'lastUserText' | 'lastUserAt'>
+  /**
+   * What the adapter does with Orbit's own app-server around it: the watcher started with each turn, and at quit the
+   * server stopped when it has no turn running, else left to the watcher. Default: the real watcher and server; with
+   * `spawn` and no steps given, nothing, since that child ends with its connection.
+   */
+  serverSteps?: CodexServerSteps
+}
+
+/** What the adapter does with Orbit's own app-server and its watcher (keeper/codexWatch.ts). */
+export interface CodexServerSteps {
+  /**
+   * Starts the watcher unless it runs already; `titles` names the run of each thread busy or starting now. Resolves
+   * true once a watcher runs that passed its launcher check (watcher.ts ensureCodexWatcher), false when none could start.
+   */
+  watch(titles: Record<string, string>): Promise<boolean>
+  /** The server's loaded threads with a turn running; null when it cannot say. */
+  busyThreads(): Promise<string[] | null>
+  stopServer(): Promise<void>
+  /** Orbit is quitting: its presence file goes, so the watcher acts for it once no other Orbit is left. */
+  leave(): void
+}
+
+const SERVER_STEPS: CodexServerSteps = {
+  watch: (titles) => ensureCodexWatcher(titles),
+  busyThreads: codexServerBusyThreads,
+  stopServer: async () => void (await stopCodexServer()),
+  leave: clearOrbitPresence,
+}
+
+/** A run's name in the watcher's notification when it has none of its own. */
+const UNTITLED = 'a Codex session'
+
+/** A Codex run with a turn running, as a quit leaves it to the watcher. */
+export interface ActiveThread {
+  runId: string
+  threadId: string
+  title: string
 }
 
 /** The service tier for a speed: 'priority' (the tier model/list names Fast), else 'default'. */
 const codexTier = (fast: boolean): string => (fast ? 'priority' : 'default')
+
+/** The tier a resumed or reattached thread is asked for (resumeParams): its run's, or null when it names none. */
+const resumedTier = (cfg: RunConfig): string | null => (cfg.fast !== undefined ? codexTier(cfg.fast) : null)
 
 /** How Codex warns that it omits a service tier it cannot use ("Configured service tier `x` is not advertised..."). */
 const TIER_DROPPED_RE = /service tier .*priority.* (?:not advertised|will be omitted)/i
@@ -80,28 +150,15 @@ export function codexPermissions(profile: PermissionProfile, env: NodeJS.Process
   return { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write' }
 }
 
-const APPROVAL_METHODS = new Set([
-  'item/commandExecution/requestApproval',
-  'item/fileChange/requestApproval',
-  'item/permissions/requestApproval',
-])
-const QUESTION_METHOD = 'item/tool/requestUserInput'
 const QUESTION_FEATURE = 'default_mode_request_user_input'
 /** Lets the model ask multiple-choice questions (item/tool/requestUserInput) outside plan mode. */
 export const CODEX_APP_SERVER_ARGS = ['app-server', '--enable', QUESTION_FEATURE]
 const BASE_APP_SERVER_ARGS = ['app-server']
 /** A build that does not know the feature (or --enable) fails the handshake with one of these in its output. */
 const FLAG_REJECTED_RE = new RegExp(`${QUESTION_FEATURE}|--enable|unknown feature`, 'i')
+export { CODEX_CLIENT_NAME, CODEX_INITIALIZE } from './server'
+
 /** Calls that must answer promptly; a hung app-server fails the run instead of leaving it working forever. */
-/** Orbit's app-server client name; the app-server records it as the originator of threads Orbit creates. */
-export const CODEX_CLIENT_NAME = 'orbit'
-
-/** The initialize params every Orbit app-server connection sends (runs and housekeeping alike). */
-export const CODEX_INITIALIZE: InitializeParams = {
-  clientInfo: { name: CODEX_CLIENT_NAME, title: 'Orbit', version: '0.1.0' },
-  capabilities: { experimentalApi: true, requestAttestation: false },
-}
-
 const TIMED_METHODS = new Set([
   'initialize',
   'account/read',
@@ -116,29 +173,52 @@ const TIMED_METHODS = new Set([
   'thread/name/set',
 ])
 const CALL_TIMEOUT_MS = 30_000
-/** How the app-server rejects a thread/read for a thread with no record ("thread not loaded") or a bad id. */
-const NO_THREAD_RE = /^(thread not loaded|invalid thread id)\b/
 /** How thread/archive refuses a thread whose rollout is gone: already archived (archiving moves it), or removed. */
 const NO_ROLLOUT_RE = /^no rollout found for thread id\b/
 /** How long to wait for a dying child's stderr before deciding why its handshake failed. */
 const EXIT_GRACE_MS = 2000
+/** The longest a quit waits for each live voice session's stop to be answered before it closes the connection. */
+const DISPOSE_STOP_MS = 2000
+/**
+ * The longest a quit waits for a server still being started or connected to, before it decides what becomes of it:
+ * one that does not answer by then cannot say what it runs, so it is left to the watcher, which stops it once it is up
+ * and idle.
+ */
+const DISPOSE_CONNECT_MS = 3000
 export const NOT_SIGNED_IN = 'codex is not signed in. Open the ChatGPT app and sign in.'
 
 interface Session {
   runId: string
   threadId: string
+  /** The run's name, for the watcher's notification when a quit leaves its turn running. */
+  title: string
+  /** The run ends with Orbit (cfg.endsWithOrbit): a quit never leaves its turn to the watcher. */
+  endsWithOrbit: boolean
   activeTurnId: string | null
+  /** turn/start calls sent and not answered yet: the thread may have a turn running Orbit does not know of. */
+  starting: number
   /** Turns that already finished, so a late turn/start response cannot revive one. */
   finishedTurns: Set<string>
   /** Turns Orbit interrupted; their late events are dropped. */
   interruptedTurns: Set<string>
   /** Live voice (thread/realtime) was started on the thread and has not been stopped or closed. */
   realtime: boolean
+  /** While reattach replays the thread's turns: what the thread sent meanwhile, handled once the replay is out. */
+  held: (() => void)[] | null
+  /** A reattached run's item ids already stored or emitted, so the stream after the resume repeats none. */
+  seen: Set<string> | null
+  /**
+   * A reattached running turn's last answer, which may still have been streaming: emitted from its item/completed,
+   * or as the snapshot had it once the next item starts or the turn ends.
+   */
+  heldAnswer: AgentMessageItem | null
   /** A speed Chad picked mid-session, sent with the next turn (and kept by the thread for later ones); null: none. */
   nextTier: string | null
   /** The tier Orbit asked this thread for; null when it named none (a thread another app started keeps its own). */
   tier: string | null
 }
+
+type AgentMessageItem = Extract<ThreadItem, { type: 'agentMessage' }>
 
 /**
  * What live voice on a run's thread reports (the thread/realtime/* notifications): the answer SDP for the WebRTC offer,
@@ -170,27 +250,37 @@ interface OpenRequest {
   params: Record<string, unknown>
 }
 
+/**
+ * What a connection talks over: Orbit's app-server socket, or a child's stdio (the `spawn` option). Either one calls
+ * its `gone` callback once, with the failure message, when it ends.
+ */
+interface Link {
+  stdin: Writable
+  stdout: Readable
+  /** Settles once the server is started and connected to, or failed to be (a child's stdio: at once). */
+  connecting: Promise<void>
+  /** A child's last stderr lines, filling live; the socket's failure messages carry the server's output themselves. */
+  stderrTail: string[]
+  /** Settles once the link ended and its output drained. */
+  closed: Promise<void>
+  /** Ends Orbit's side: kills a child; closes the socket, and Orbit's app-server keeps running. */
+  close(): void
+}
+
 interface Connection {
-  /** Which child of this adapter this is, counting from 1. */
+  /** Which connection of this adapter this is, counting from 1. */
   gen: number
-  /**
-   * Server request ids restart at 0 in every child, so provider request ids carry the adapter's instance and this
-   * generation: a resumed run's request ids are stored (pending_requests is unique per run and id), and a repeat
-   * after a relaunch would be taken for the old, answered request and never shown.
-   */
-  tag: string
-  child: ChildLike
+  /** The provider request id of each server request this connection got, by its JSON-RPC id (serverRequest/resolved names only that). */
+  requestKeys: Map<string, string>
+  link: Link
   rpc: JsonRpcClient
   ready: Promise<void>
   gone: boolean
-  /** Spawned with --enable default_mode_request_user_input. */
+  /** The app-server runs with --enable default_mode_request_user_input. */
   questionFlag: boolean
-  stderrTail: string[]
-  /** Settles once the child exited and its stdio drained. */
-  closed: Promise<void>
   /**
-   * Per thread, the thread/realtime/stop calls sent on this child that it has not yet answered with a requested close.
-   * A stop that timed out stays counted, since the child may still answer it; a child that died answers none.
+   * Per thread, the thread/realtime/stop calls sent on this connection not yet answered with a requested close. A
+   * stop that timed out stays counted, since the server may still answer it; a connection that ended answers none.
    */
   stopsSent: Map<string, number>
 }
@@ -228,20 +318,22 @@ export function uuidV7(now = Date.now()): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-/** The provider request id for a server request: unique across child restarts and Orbit launches, unlike the JSON-RPC id. */
-const providerRequestIdFor = (conn: Connection, id: RequestId): string => `c${conn.tag}:${String(id)}`
-
 export function timeoutMessage(method: string, ms: number): string {
   const span = ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`
   return `codex app-server did not respond to ${method} within ${span}`
 }
 
-/** Drives `codex app-server` over JSON-RPC: one long-lived child per Orbit process. */
+/** Drives `codex app-server` over JSON-RPC: one connection at a time to Orbit's app-server, which outlives it. */
 export class CodexAdapter implements ProviderAdapter {
   readonly provider = 'codex' as const
   private conn: Connection | null = null
   private sessions = new Map<string, Session>()
   private threadToRun = new Map<string, string>()
+  /**
+   * Threads a reattach let go of at its deadline (the run is reconciled instead): what they send this connection is
+   * dropped unanswered, a request left for the next client, until a session takes the thread again.
+   */
+  private abandoned = new Set<string>()
   /** Each run's thread/resume still out, so a second resume (live voice holding the thread) waits on it. */
   private resuming = new Map<string, Promise<void>>()
   private requests = new Map<string, OpenRequest>()
@@ -256,12 +348,15 @@ export class CodexAdapter implements ProviderAdapter {
   private connGen = 0
   /** Cleared when this codex build rejects the flag; questions then work only in plan mode. */
   private questionFlag = true
+  /**
+   * turn/start calls not answered yet: a quit meanwhile may leave a turn running that no session shows. Not derived
+   * from the sessions' `starting`: stop and a dropped connection remove a session while its turn/start is still out.
+   */
+  private turnStarts = 0
   private env: NodeJS.ProcessEnv
-  private instanceId: string
 
   constructor(private opts: CodexAdapterOptions = {}) {
     this.env = opts.env ?? process.env
-    this.instanceId = opts.instanceId ?? randomUUID().slice(0, 8)
   }
 
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {
@@ -275,8 +370,8 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * Which app-server child is up, or null when none is. Each child gets a new number, so what one reported (its voice
-   * list) is known stale once this changes.
+   * Which app-server connection is up, or null when none is. Each connection gets a new number, so what one reported
+   * (its voice list) is known stale once this changes.
    */
   get connectionGen(): number | null {
     return this.conn && !this.conn.gone ? this.conn.gen : null
@@ -309,12 +404,16 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async stopRealtime(runId: string): Promise<void> {
     const session = this.sessions.get(runId)
-    // A session exists only while the child that holds its thread is up (clearSessions runs when it goes).
+    // A session exists only while the connection that holds its thread is up (clearSessions runs when it goes).
     const conn = this.conn
     if (!session || !conn || conn.gone) return
+    await this.sendRealtimeStop(conn, session)
+  }
+
+  private async sendRealtimeStop(conn: Connection, session: Session, ms?: number): Promise<void> {
     session.realtime = false
     conn.stopsSent.set(session.threadId, (conn.stopsSent.get(session.threadId) ?? 0) + 1)
-    await this.request(conn.rpc, 'thread/realtime/stop', { threadId: session.threadId } satisfies ThreadRealtimeStopParams)
+    await this.request(conn.rpc, 'thread/realtime/stop', { threadId: session.threadId } satisfies ThreadRealtimeStopParams, ms)
   }
 
   /** Raw protocol call, also used for housekeeping (thread/list, thread/archive, model/list). */
@@ -384,7 +483,7 @@ export class CodexAdapter implements ProviderAdapter {
           threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
         } satisfies ThreadForkParams)
       : await this.call<ThreadStartResponse>('thread/start', { cwd: cfg.folder, model: cfg.model, ...settings } satisfies ThreadStartParams)
-    const session = this.addSession(cfg.runId, res.thread.id, codexTier(cfg.fast === true))
+    const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
     await this.startTurn(session, userInput(firstMessage), cfg.effort)
@@ -450,20 +549,182 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private async resumeThread(cfg: RunConfig & { nativeRef: string }): Promise<void> {
-    const params: ThreadResumeParams = {
+    // A thread a reattach let go of is taken again: what it sends right behind the answer is this run's.
+    this.abandoned.delete(cfg.nativeRef)
+    const res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+    this.checkTier(cfg, res.serviceTier)
+    // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
+    if (!this.sessions.has(cfg.runId)) this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
+  }
+
+  private async resumeParams(cfg: RunConfig & { nativeRef: string }, excludeTurns: boolean): Promise<ThreadResumeParams> {
+    const tier = resumedTier(cfg)
+    return {
       threadId: cfg.nativeRef,
       cwd: cfg.folder,
       model: cfg.model,
-      excludeTurns: true,
+      excludeTurns,
       // Orbit's own runs name their tier (cfg.fast set); a thread another app started (a Codex app session replied to
       // from Orbit) keeps the tier it has, that app's choice, not Orbit's.
-      ...(cfg.fast !== undefined ? { serviceTier: codexTier(cfg.fast) } : {}),
+      ...(tier !== null ? { serviceTier: tier } : {}),
       ...(await this.permissions(cfg)),
     }
-    const res = await this.call<ThreadResumeResponse>('thread/resume', params)
-    this.checkTier(cfg, res.serviceTier)
-    // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
-    if (!this.sessions.has(cfg.runId)) this.addSession(cfg.runId, cfg.nativeRef, cfg.fast !== undefined ? codexTier(cfg.fast) : null)
+  }
+
+  /**
+   * At launch, takes back a run whose turn went on in Orbit's app-server while Orbit was closed: resumes its thread with
+   * its turns, and emits as ordinary events the items of its latest turns that Orbit has not stored (by item id), with
+   * turn.completed for a turn that already ended, so one that finished meanwhile lands with its final message. A turn
+   * still running becomes the run's active turn again, and what the thread streams after the resume follows the
+   * replayed items. 'none' for a thread the server does not know, or whose last turn reads interrupted (the server that
+   * ran it is gone): those are reconciled from the record instead. A run already live here is 'attached' as it is.
+   * Once `signal` aborts, the run's session goes, what its thread sent meanwhile is dropped, and a resume answered late
+   * unsubscribes from the thread: 'none'.
+   */
+  async reattach(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<ReattachResult> {
+    const { storedItemIds: readStored, lastUserTurn: readLastUser } = this.opts
+    if (!readStored || !readLastUser) {
+      throw new Error(
+        "Codex reattach needs the run's stored item ids and last user message (the storedItemIds and lastUserTurn options) to emit each item once, for the send it answers",
+      )
+    }
+    if (this.sessions.has(cfg.runId)) return 'attached'
+    const stored = new Set(readStored(cfg.runId))
+    const sent = readLastUser(cfg.runId)
+    // Registered before the resume, so what the thread sends right behind its answer (a pending request sent again,
+    // the running turn's next items) is routed, and held until the replay is out.
+    const session = this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
+    session.held = []
+    const abandon = () => {
+      if (this.dropSession(session)) this.abandoned.add(session.threadId)
+    }
+    signal?.addEventListener('abort', abandon, { once: true })
+    let res: ThreadResumeResponse
+    try {
+      res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, false))
+    } catch (err) {
+      this.dropSession(session)
+      if (err instanceof JsonRpcError && NO_THREAD_RE.test(err.message)) return 'none'
+      throw err
+    } finally {
+      signal?.removeEventListener('abort', abandon)
+    }
+    if (signal?.aborted) {
+      // The resume subscribed this connection to the thread, which no run here takes now.
+      if (this.abandoned.has(cfg.nativeRef)) this.unsubscribe(cfg.nativeRef)
+      return 'none'
+    }
+    const result = this.replay(session, res.thread.turns, stored, sent)
+    if (result === 'none') {
+      // Reconciled instead: the thread is let go as at the deadline, what it sent meanwhile dropped.
+      if (this.dropSession(session)) {
+        this.abandoned.add(session.threadId)
+        this.unsubscribe(session.threadId)
+      }
+      return 'none'
+    }
+    const held = session.held
+    session.held = null
+    for (const handle of held) handle()
+    return result
+  }
+
+  /** Ends Orbit's subscription to a thread no run here takes, best effort. */
+  private unsubscribe(threadId: string): void {
+    const params: ThreadUnsubscribeParams = { threadId }
+    this.call('thread/unsubscribe', params).catch((err: unknown) =>
+      console.warn(`[orbit] could not unsubscribe from codex thread ${threadId}: ${errorMessage(err)}`),
+    )
+  }
+
+  /**
+   * Emits the turns Orbit has not fully stored: from the turn it last stored an item or the start of (with none stored,
+   * Orbit quit before its last turn showed anything, so that turn), the starts and items it lacks, and each turn's end
+   * it did not see. 'none' when a finished last turn does not carry `sent`, Orbit's last stored user message, or
+   * ended before Orbit stored it: Orbit stores a message before it resumes and sends it, so one it quit in between
+   * never reached the thread, and the turn before it (which may carry the same text, sent twice) must not read as its
+   * answer.
+   */
+  private replay(session: Session, turns: Turn[], stored: Set<string>, sent: Pick<StoredTurn, 'lastUserText' | 'lastUserAt'>): ReattachResult {
+    const latest = turns.at(-1)
+    if (!latest || latest.status === 'interrupted') return 'none'
+    const text = sent.lastUserText
+    if (latest.status !== 'inProgress' && text !== null && (!carries(latest, text, stored) || endedBefore(latest, sent.lastUserAt))) return 'none'
+    const found = turns.findLastIndex((t) => stored.has(t.id) || t.items.some((item) => stored.has(item.id)))
+    session.seen = new Set(stored)
+    for (const [i, turn] of turns.slice(found < 0 ? turns.length - 1 : found).entries()) {
+      // A turn after the one Orbit last stored anything of: Orbit saw none of it.
+      const unseen = i > 0
+      if (unseen) this.emit(session.runId, turnStarted(turn.id))
+      const running = turn.status === 'inProgress'
+      const items = turn.items.filter((item) => !stored.has(item.id))
+      if (running && items.at(-1)?.type === 'agentMessage') session.heldAnswer = items.pop() as AgentMessageItem
+      let emitted = false
+      for (const item of items) {
+        session.seen.add(item.id)
+        if (running && item.type === 'fileChange') this.fileChangePaths.set(`${session.threadId}:${item.id}`, item.changes.map((c) => c.path))
+        const e = item.type === 'agentMessage' ? answerEvent(item) : startedEvent(item)
+        if (e) this.emit(session.runId, e)
+        emitted ||= e !== null
+      }
+      if (running) {
+        this.setActiveTurn(session, turn.id)
+        continue
+      }
+      session.finishedTurns.add(turn.id)
+      // The run is active, so its last turn's end was not stored; an earlier turn whose every item was stored had its end stored too.
+      if (unseen || emitted || turn === latest) this.emit(session.runId, turnEndEvent(turn, finalStored(turn, stored)))
+    }
+    return latest.status === 'inProgress' ? 'attached' : 'replayed'
+  }
+
+  /** Makes `turnId` the session's running turn, with the watcher started for it unless the run ends with Orbit. */
+  private setActiveTurn(s: Session, turnId: string): void {
+    if (s.activeTurnId === turnId) return
+    s.activeTurnId = turnId
+    if (!s.endsWithOrbit) void this.watch(this.watchTitles())
+  }
+
+  /**
+   * Starts the watcher unless it runs; true once one runs that passed its launcher check. One that cannot start costs
+   * only its notifications and the idle server's stop: the turns run on, and the next launch reattaches them.
+   */
+  private async watch(titles: Record<string, string>): Promise<boolean> {
+    try {
+      return (await this.serverSteps()?.watch(titles)) === true
+    } catch (err) {
+      console.warn(`[orbit] could not start the codex watcher: ${errorMessage(err)}`)
+      return false
+    }
+  }
+
+  /**
+   * The run title of each thread with a turn running or starting, for the watcher's notifications (only those, so the
+   * titles file never grows); runs that end with Orbit are never watched.
+   */
+  private watchTitles(): Record<string, string> {
+    const watched = [...this.sessions.values()].filter((s) => !s.endsWithOrbit && (s.activeTurnId !== null || s.starting > 0))
+    return Object.fromEntries(watched.map((s) => [s.threadId, s.title]))
+  }
+
+  private serverSteps(): CodexServerSteps | null {
+    return this.opts.serverSteps ?? (this.opts.spawn ? null : SERVER_STEPS)
+  }
+
+  /** Whether a reattached run has not had this item yet (and marks it had); always true for any other run. */
+  private firstTime(s: Session, itemId: string): boolean {
+    if (!s.seen) return true
+    if (s.seen.has(itemId)) return false
+    s.seen.add(itemId)
+    return true
+  }
+
+  /** Emits a reattached turn's held last answer, as the snapshot had it, unless it is the item `itemId` completing now. */
+  private flushHeldAnswer(s: Session, itemId?: string): void {
+    const held = s.heldAnswer
+    if (!held || held.id === itemId) return
+    s.heldAnswer = null
+    if (this.firstTime(s, held.id)) this.emit(s.runId, answerEvent(held))
   }
 
   /**
@@ -524,6 +785,7 @@ export class CodexAdapter implements ProviderAdapter {
   async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
     const key = `${runId}:${providerRequestId}`
     if (this.answered.has(key)) return // a repeat answer is a no-op: the CLI got exactly one
+    // The request as last delivered: the answer goes to the JSON-RPC id it came with that time.
     const req = this.requests.get(key)
     if (!req || req.conn.gone) throw new RequestGoneError(`No open Codex request ${providerRequestId} for run ${runId}`)
     const result = buildResponse(req, answer)
@@ -536,37 +798,125 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) return
     await this.interrupt(runId)
-    this.dropRequests(runId)
-    this.sessions.delete(runId)
-    this.threadToRun.delete(session.threadId)
+    this.dropSession(session)
   }
 
-  /** Kill the app-server child on quit. Runs are not failed: the threads live on for resume. */
-  dispose(): void {
+  /** The runs with a turn running here, with their threads and names; a run that ends with Orbit is never one. */
+  activeThreads(): ActiveThread[] {
+    return [...this.sessions.values()]
+      .filter((s) => s.activeTurnId !== null && !s.endsWithOrbit)
+      .map(({ runId, threadId, title }) => ({ runId, threadId, title }))
+  }
+
+  /**
+   * On quit. Live voice is stopped and Orbit's connection closed (the server may run on, and its realtime sessions with
+   * it), Orbit's presence file goes, and the server is stopped only when it says none of its loaded threads has a turn
+   * running and Orbit knows of none starting: a turn Orbit does not track (a resume still out, a thread let go at a
+   * reattach deadline, another Orbit's) keeps it running under the watcher, as does a server that cannot say. A server
+   * still being started or connected to is waited for first, at most DISPOSE_CONNECT_MS, so the decision is about the
+   * server it starts when that one answers in time. Every wait (the connection, the voice stops, the server check) ends
+   * by one deadline, CODEX_DISPOSE_MARGIN_MS before the quit's own deadline (letRunsGo passes it; QUIT_MS.codex from
+   * now by default) or CODEX_DISPOSE_MS from now, whichever comes first: a server check that cannot answer by then
+   * counts as a server that cannot say. A server left to the watcher waits, until CODEX_DISPOSE_MARGIN_MS before the
+   * quit's own deadline, for the watcher to confirm it passed its launcher check (which it fails once Orbit is gone);
+   * one that does not is logged, and the server runs on for the next launch to take its turns back and watch them. Runs
+   * are not failed: their threads live on for the next launch to reattach or resume.
+   */
+  async dispose(deadline = Date.now() + QUIT_MS.codex): Promise<void> {
+    const by = Math.min(deadline, Date.now() + CODEX_DISPOSE_MS) - CODEX_DISPOSE_MARGIN_MS
+    const left = (most: number) => Math.max(0, Math.min(most, by - Date.now()))
+    const steps = this.serverSteps()
     const conn = this.conn
-    if (!conn) return
+    if (conn && steps) {
+      await waitAtMost(conn.link.connecting, left(DISPOSE_CONNECT_MS))
+    }
+    const titles = this.watchTitles()
+    const startingHere = this.activeThreads().length > 0 || this.turnStarts > 0
+    if (this.conn) {
+      const live = this.conn
+      const voiced = live.gone ? [] : [...this.sessions.values()].filter((s) => s.realtime)
+      const ms = left(DISPOSE_STOP_MS)
+      if (voiced.length && ms > 0) await Promise.allSettled(voiced.map((s) => this.sendRealtimeStop(live, s, ms)))
+      if (this.conn) this.drop(this.conn)
+    }
+    if (!steps) return
+    try {
+      steps.leave()
+    } catch (err) {
+      console.warn(`[orbit] could not remove Orbit's codex presence record: ${errorMessage(err)}`)
+    }
+    const busy = startingHere ? null : await this.busyBy(steps, left(Infinity))
+    if (busy?.length === 0) return steps.stopServer()
+    const ms = Math.max(0, deadline - CODEX_DISPOSE_MARGIN_MS - Date.now())
+    const confirmed = await withDeadline(this.watch(titles), ms, 'timed out').catch(() => false)
+    if (!confirmed) console.warn(`[orbit] the codex watcher did not confirm it runs within the quit's ${ms} ms; the app-server runs on, and the next launch takes its turns back`)
+  }
+
+  /**
+   * At the end of a smoke check, which runs no turn: waits for a server still being started or connected to, at most
+   * DISPOSE_CONNECT_MS, closes the connection and stops Orbit's server, so nothing it started outlives the check. It
+   * never starts the watcher.
+   */
+  async closeForSmoke(): Promise<void> {
+    if (this.conn) await waitAtMost(this.conn.link.connecting, DISPOSE_CONNECT_MS)
+    if (this.conn) this.drop(this.conn)
+    await this.serverSteps()?.stopServer()
+  }
+
+  /** The server's busy threads (CodexServerSteps.busyThreads) as known within `ms`; null when it cannot say by then. */
+  private async busyBy(steps: CodexServerSteps, ms: number): Promise<string[] | null> {
+    if (ms <= 0) return null
+    try {
+      return await withDeadline(steps.busyThreads(), ms, `the codex app-server check did not answer within ${ms} ms`)
+    } catch (err) {
+      console.warn(`[orbit] ${errorMessage(err)}; leaving the server to the codex watcher`)
+      return null
+    }
+  }
+
+  /** Ends a connection: a child is killed, a socket closed. Its runs' sessions go with it, without failing them. */
+  private drop(conn: Connection): void {
     conn.gone = true
-    conn.rpc.close(new Error('codex app-server stopped'))
+    conn.rpc.close(new Error('codex app-server connection closed'))
+    conn.link.close()
+    if (this.conn !== conn) return
     this.conn = null
     this.clearSessions()
-    conn.child.kill()
   }
 
-  private addSession(runId: string, threadId: string, tier: string | null): Session {
+  private addSession(cfg: RunConfig, threadId: string, tier: string | null): Session {
+    const { runId } = cfg
     const session: Session = {
       runId,
       threadId,
+      title: cfg.title ?? UNTITLED,
+      endsWithOrbit: cfg.endsWithOrbit === true,
       activeTurnId: null,
+      starting: 0,
       finishedTurns: new Set(),
       interruptedTurns: new Set(),
       realtime: false,
+      held: null,
+      seen: null,
+      heldAnswer: null,
       nextTier: null,
       tier,
     }
     this.hub.forget(runId)
     this.sessions.set(runId, session)
     this.threadToRun.set(threadId, runId)
+    this.abandoned.delete(threadId)
     return session
+  }
+
+  /** Drops the run's session (and its open requests) if it is still this one; true when it was. */
+  private dropSession(session: Session): boolean {
+    if (this.sessions.get(session.runId) !== session) return false
+    this.sessions.delete(session.runId)
+    this.threadToRun.delete(session.threadId)
+    this.dropRequests(session.runId)
+    this.hub.forget(session.runId)
+    return true
   }
 
   private async startTurn(session: Session, input: UserInput[], effort?: string): Promise<void> {
@@ -575,6 +925,8 @@ export class CodexAdapter implements ProviderAdapter {
     // Asked from now: Codex may warn that it drops the tier before turn/start answers (the warning handler reads it).
     const before = session.tier
     if (tier) session.tier = tier
+    this.turnStarts++
+    session.starting++
     let turn: TurnStartResponse['turn']
     try {
       ;({ turn } = await this.call<TurnStartResponse>('turn/start', params))
@@ -582,10 +934,13 @@ export class CodexAdapter implements ProviderAdapter {
       // Not sent: the thread keeps its tier, and the change waits for the next turn.
       if (session.tier === tier) session.tier = before
       throw err
+    } finally {
+      this.turnStarts--
+      session.starting--
     }
     if (session.nextTier === tier) session.nextTier = null
     // Notifications can outrun this response; never revive a turn that already ended.
-    if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) session.activeTurnId = turn.id
+    if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
   }
 
   private dropRequests(runId: string): void {
@@ -629,8 +984,8 @@ export class CodexAdapter implements ProviderAdapter {
     try {
       await conn.ready
     } catch (err) {
-      // A failed handshake (signed out, bad binary) is retried on the next call with a fresh child.
-      if (this.conn === conn) this.dispose()
+      // A failed handshake (signed out, bad binary) is retried on the next call with a fresh connection.
+      if (this.conn === conn) this.drop(conn)
       if (conn.questionFlag && (await this.rejectedQuestionFlag(conn, err))) {
         if (this.questionFlag) {
           this.questionFlag = false
@@ -647,45 +1002,35 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** Whether a handshake failed because this codex build does not accept the question feature flag. */
   private async rejectedQuestionFlag(conn: Connection, err: unknown): Promise<boolean> {
-    const mentions = () => FLAG_REJECTED_RE.test(`${(err as Error)?.message ?? ''}\n${conn.stderrTail.join('\n')}`)
+    const mentions = () => FLAG_REJECTED_RE.test(`${(err as Error)?.message ?? ''}\n${conn.link.stderrTail.join('\n')}`)
     if (mentions()) return true
     // The child is exiting: its stderr (the reason) may still be draining.
     if (!conn.rpc.closed) return false
-    await Promise.race([conn.closed, new Promise((r) => setTimeout(r, EXIT_GRACE_MS))])
+    await waitAtMost(conn.link.closed, EXIT_GRACE_MS)
     return mentions()
   }
 
+  /** A connection to Orbit's app-server socket (started first when none runs), or to a child's stdio. */
   private spawnConnection(): Connection {
     const bin = this.opts.binPath ?? codexBinPath(this.env)
     const questionFlag = this.questionFlag
     const args = questionFlag ? CODEX_APP_SERVER_ARGS : BASE_APP_SERVER_ARGS
-    const child = this.opts.spawn ? this.opts.spawn(bin, args) : defaultSpawn(bin, args, this.env)
-    const rpc = new JsonRpcClient(child.stdout, child.stdin, 'codex app-server')
-    let markClosed = () => {}
+    const gone = (message: string) => this.onChildGone(conn, message)
+    const link = this.opts.spawn ? childLink(this.opts.spawn(bin, args), bin, gone) : serverLink(bin, args, this.env, gone)
+    const rpc = new JsonRpcClient(link.stdout, link.stdin, 'codex app-server')
     const gen = ++this.connGen
     const conn: Connection = {
       gen,
-      tag: `${this.instanceId}.${gen}`,
-      child,
+      requestKeys: new Map(),
+      link,
       rpc,
       ready: Promise.resolve(),
       gone: false,
       questionFlag,
-      stderrTail: collectStderr(child.stderr),
-      closed: new Promise<void>((r) => (markClosed = r)),
       stopsSent: new Map(),
     }
-    child.on('error', (err) => {
-      markClosed()
-      this.onChildGone(conn, `codex app-server at ${bin} failed: ${err.message}`)
-    })
-    // 'close' (not 'exit') fires after stderr drained, so the tail holds the crash output.
-    child.on('close', (code, signal) => {
-      markClosed()
-      this.onChildGone(conn, `codex app-server exited (${signal ? `signal ${signal}` : `code ${code}`})`)
-    })
-    rpc.onNotification = (method, params) => this.onNotification(conn, { method, params } as ServerNotification)
-    rpc.onServerRequest = (id, method, params) => this.onServerRequest(conn, { id, method, params } as ServerRequest)
+    rpc.onNotification = (method, params) => this.dispatch(params, () => this.onNotification(conn, { method, params } as ServerNotification))
+    rpc.onServerRequest = (id, method, params) => this.dispatch(params, () => this.onServerRequest(conn, { id, method, params } as ServerRequest))
     conn.ready = (async () => {
       await this.request(rpc, 'initialize', CODEX_INITIALIZE)
       rpc.notify('initialized')
@@ -696,13 +1041,13 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * The child died: a run mid-turn or waiting on a request fails with the stderr tail. An idle run's session is
-   * dropped silently, like Claude's: its next continue resumes the thread in a fresh child.
+   * The connection ended (the child died, or the socket closed): a run mid-turn or waiting on a request fails with
+   * `message`, which carries the app-server's last output. An idle run's session is dropped silently, like Claude's:
+   * its next continue resumes the thread on a fresh connection.
    */
-  private onChildGone(conn: Connection, reason: string): void {
+  private onChildGone(conn: Connection, message: string): void {
     if (conn.gone) return
     conn.gone = true
-    const message = withStderr(reason, conn.stderrTail.slice(-STDERR_TAIL))
     conn.rpc.close(new Error(message))
     if (this.conn !== conn) return
     this.conn = null
@@ -717,9 +1062,20 @@ export class CodexAdapter implements ProviderAdapter {
   private clearSessions(): void {
     this.sessions.clear()
     this.threadToRun.clear()
+    this.abandoned.clear()
     this.requests.clear()
     this.fileChangePaths.clear()
     this.hub.forget()
+  }
+
+  /** Handles a message from the app-server now, or once the replay of a reattach on the thread it names is out. */
+  private dispatch(params: unknown, handle: () => void): void {
+    const threadId = (params as { threadId?: unknown } | undefined)?.threadId
+    if (typeof threadId === 'string' && this.abandoned.has(threadId)) return
+    const runId = typeof threadId === 'string' ? this.threadToRun.get(threadId) : undefined
+    const held = runId ? this.sessions.get(runId)?.held : null
+    if (held) held.push(handle)
+    else handle()
   }
 
   /** The session for a thread-scoped message, or null when unknown or from an interrupted turn. */
@@ -748,8 +1104,8 @@ export class CodexAdapter implements ProviderAdapter {
       case 'turn/started': {
         const s = this.route(n.params.threadId, n.params.turn.id)
         if (!s) return
-        if (!s.finishedTurns.has(n.params.turn.id)) s.activeTurnId = n.params.turn.id
-        this.emit(s.runId, { type: 'turn.started' })
+        if (!s.finishedTurns.has(n.params.turn.id)) this.setActiveTurn(s, n.params.turn.id)
+        this.emit(s.runId, turnStarted(n.params.turn.id))
         return
       }
       case 'turn/completed': {
@@ -759,28 +1115,18 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(threadId, turn.id)
         if (!s) return
         if (s.activeTurnId === turn.id) s.activeTurnId = null
-        if (turn.status === 'failed') {
-          this.emit(s.runId, { type: 'run.failed', message: turn.error?.message ?? 'Codex turn failed' })
-        } else {
-          this.emit(s.runId, { type: 'turn.completed' })
-        }
+        this.flushHeldAnswer(s)
+        this.emit(s.runId, turnEndEvent(turn))
         return
       }
       case 'item/started': {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
-        // A request the live voice handed to Codex: the run shows Chad's words as his message. Orbit stores the user
-        // messages it sends itself, so only a delegation is emitted.
-        const delegated = n.params.item.type === 'userMessage' ? delegationInput(userMessageText(n.params.item)) : null
-        if (delegated !== null) {
-          this.emit(s.runId, { type: 'message', role: 'user', text: delegated, final: true })
-          return
-        }
-        if (n.params.item.type === 'fileChange') {
-          this.fileChangePaths.set(`${n.params.threadId}:${n.params.item.id}`, n.params.item.changes.map((c) => c.path))
-        }
-        const tool = toolSummary(n.params.item)
-        if (tool) this.emit(s.runId, { type: 'tool.started', ...tool })
+        const { item } = n.params
+        if (item.type === 'fileChange') this.fileChangePaths.set(`${n.params.threadId}:${item.id}`, item.changes.map((c) => c.path))
+        this.flushHeldAnswer(s)
+        const e = startedEvent(item)
+        if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
         else this.heartbeat(s)
         return
       }
@@ -790,21 +1136,22 @@ export class CodexAdapter implements ProviderAdapter {
         const item = n.params.item
         if (item.type === 'fileChange') this.fileChangePaths.delete(`${n.params.threadId}:${item.id}`)
         if (item.type === 'agentMessage') {
-          // phase is null for models that do not classify; treat that as a real answer.
-          const final = item.phase !== 'commentary' && item.phase !== 'partial_answer'
-          this.emit(s.runId, { type: 'message', role: 'assistant', text: item.text, final })
+          this.flushHeldAnswer(s, item.id)
+          if (s.heldAnswer?.id === item.id) s.heldAnswer = null
+          if (this.firstTime(s, item.id)) this.emit(s.runId, answerEvent(item))
         } else {
           this.heartbeat(s)
         }
         return
       }
       case 'serverRequest/resolved': {
-        const s = this.route(n.params.threadId, null)
-        if (!s) return
-        const providerRequestId = providerRequestIdFor(conn, n.params.requestId)
-        this.requests.delete(`${s.runId}:${providerRequestId}`)
+        const providerRequestId = conn.requestKeys.get(String(n.params.requestId))
+        conn.requestKeys.delete(String(n.params.requestId))
         // The server closed it, so it never asks again; the adapter's answered set still makes a repeat a no-op.
         conn.rpc.forget(n.params.requestId)
+        const s = this.route(n.params.threadId, null)
+        if (!s || providerRequestId === undefined) return
+        this.requests.delete(`${s.runId}:${providerRequestId}`)
         this.emit(s.runId, { type: 'request.closed', providerRequestId })
         return
       }
@@ -852,14 +1199,20 @@ export class CodexAdapter implements ProviderAdapter {
     }
     const params = req.params as unknown as Record<string, unknown>
     const threadId = String(params['threadId'])
+    // No run here takes it: left unanswered, so nothing answers it in Chad's place. The server sends it again to the
+    // next client that resumes the thread.
     const s = this.route(threadId, typeof params['turnId'] === 'string' ? params['turnId'] : null)
-    if (!s) {
-      rpc.respondError(req.id, -32000, `No Orbit run for thread ${threadId}`)
-      return
-    }
-    const providerRequestId = providerRequestIdFor(conn, req.id)
-    // A redelivered request overwrites its own entry; request.opened is idempotent downstream.
-    this.requests.set(`${s.runId}:${providerRequestId}`, { runId: s.runId, conn, rpcId: req.id, method: req.method, params })
+    if (!s) return
+    const providerRequestId = requestKey(params)
+    conn.requestKeys.set(String(req.id), providerRequestId)
+    const key = `${s.runId}:${providerRequestId}`
+    const repeat = this.requests.has(key)
+    // Sent again (after every resume, even twice on one connection): the one card stays, and its answer goes to the
+    // id it came with this time.
+    this.requests.set(key, { runId: s.runId, conn, rpcId: req.id, method: req.method, params })
+    if (repeat) return
+    // Asked again after Orbit answered it: that answer never reached the server, so it can be answered anew.
+    this.answered.delete(key)
     this.emit(s.runId, {
       type: 'request.opened',
       providerRequestId,
@@ -940,6 +1293,65 @@ function historyTurn(turn: Turn): ProviderHistoryTurn {
   }
 }
 
+/** What an item shows when it starts: a request live voice handed to Codex as Chad's message, a tool as tool.started. */
+function startedEvent(item: ThreadItem): NormalizedEvent | null {
+  // Orbit stores the user messages it sends itself, so only a delegation is emitted, with Chad's words.
+  if (item.type === 'userMessage') {
+    const delegated = delegationInput(userMessageText(item))
+    return delegated === null ? null : { type: 'message', role: 'user', text: delegated, final: true, itemId: item.id }
+  }
+  const tool = toolSummary(item)
+  return tool ? { type: 'tool.started', ...tool, itemId: item.id } : null
+}
+
+/** An answer that is not commentary; phase is null for models that do not classify, which counts as a real answer. */
+const isFinalAnswer = (item: AgentMessageItem): boolean => item.phase !== 'commentary' && item.phase !== 'partial_answer'
+
+/** A finished answer. */
+const answerEvent = (item: AgentMessageItem): NormalizedEvent => ({ type: 'message', role: 'assistant', text: item.text, final: isFinalAnswer(item), itemId: item.id })
+
+/**
+ * A turn's end. `hadFinal` marks a completed turn whose final answer Orbit stored before it saw the end (a replay), so
+ * the run is known to have its output though no final message comes with this end.
+ */
+const turnEndEvent = (turn: Turn, hadFinal = false): NormalizedEvent =>
+  turn.status === 'failed'
+    ? { type: 'run.failed', message: turn.error?.message ?? 'Codex turn failed' }
+    : { type: 'turn.completed', ...(hadFinal ? { hadFinal: true } : {}) }
+
+/** A turn's start, with its id so a replay can tell one Orbit stored (the turnId field of turn.started). */
+const turnStarted = (turnId: string): NormalizedEvent => ({ type: 'turn.started', turnId })
+
+/** Whether the turn's final answer (its last answer that is not commentary) is among the item ids Orbit stored. */
+function finalStored(turn: Turn, stored: Set<string>): boolean {
+  const final = turn.items.findLast((item): item is AgentMessageItem => item.type === 'agentMessage' && isFinalAnswer(item))
+  return final !== undefined && stored.has(final.id)
+}
+
+const normalizeText = (s: string): string => s.replace(/\s+/g, ' ').trim()
+
+/**
+ * Whether the turn ended before `at` (ISO), when Orbit stored a message: then it answered an earlier send. Codex keeps
+ * turn times in whole seconds, so a turn that ended in the send's own second counts as not before it.
+ */
+function endedBefore(turn: Turn, at: string | null): boolean {
+  if (turn.completedAt === null || at === null) return false
+  return turn.completedAt < Math.floor(Date.parse(at) / 1000)
+}
+
+/**
+ * Whether the turn carries `sent`, Orbit's last stored user message: its last user message is that text after
+ * whitespace normalization (as recovery compares them), or a live voice delegation Orbit has not stored, which the
+ * replay emits as the run's last user message itself.
+ */
+function carries(turn: Turn, sent: string, stored: Set<string>): boolean {
+  const last = turn.items.findLast((item) => item.type === 'userMessage')
+  if (!last) return false
+  const text = userMessageText(last)
+  if (delegationInput(text) !== null && !stored.has(last.id)) return true
+  return normalizeText(unwrapDelegation(text)) === normalizeText(sent)
+}
+
 function toolSummary(item: ThreadItem): { name: string; summary: string; paths?: string[] } | null {
   switch (item.type) {
     case 'commandExecution':
@@ -957,7 +1369,74 @@ function toolSummary(item: ThreadItem): { name: string; summary: string; paths?:
   }
 }
 
-function defaultSpawn(bin: string, args: string[], env: NodeJS.ProcessEnv): ChildLike {
+/** A child's stdio as a link. 'close' (not 'exit') fires after stderr drained, so the tail holds the crash output. */
+function childLink(child: ChildLike, bin: string, gone: (message: string) => void): Link {
+  const stderrTail = collectStderr(child.stderr)
+  let markClosed = () => {}
+  const closed = new Promise<void>((r) => (markClosed = r))
+  const end = (reason: string) => {
+    markClosed()
+    gone(withStderr(reason, stderrTail.slice(-STDERR_TAIL)))
+  }
+  child.on('error', (err) => end(`codex app-server at ${bin} failed: ${err.message}`))
+  child.on('close', (code, signal) => end(`codex app-server exited (${signal ? `signal ${signal}` : `code ${code}`})`))
+  return { stdin: child.stdin, stdout: child.stdout, connecting: Promise.resolve(), stderrTail, closed, close: () => void child.kill() }
+}
+
+/**
+ * Orbit's app-server socket as a link: ensures the server, then connects. Its streams exist at once, so the handshake
+ * can be written before the socket is up. A server that cannot start or answer ends the link with that error; the
+ * socket closing ends it with what the server logged since this connection opened. Nothing starts before the link is
+ * returned, so `gone` never runs before its caller holds the link, even for a step that fails at once.
+ */
+function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (message: string) => void): Link {
   assertCodexBin(bin)
-  return spawnChild(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } })
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  let lines: WsLines | null = null
+  let closing = false
+  let markClosed = () => {}
+  const closed = new Promise<void>((r) => (markClosed = r))
+  let markConnected = () => {}
+  const connecting = new Promise<void>((r) => (markConnected = r))
+  const end = (message: string) => {
+    // The message first, so calls still waiting reject with it rather than with the output having closed.
+    gone(message)
+    stdin.unpipe()
+    stdout.end()
+    markClosed()
+  }
+  void Promise.resolve().then(async () => {
+    let logFrom: number
+    try {
+      // Recorded before the server is ensured, so a watcher deciding to stop it meanwhile sees Orbit is back.
+      writeOrbitPresence()
+      const server = await ensureCodexServer({ bin, args, env })
+      logFrom = codexServerLogSize()
+      lines = await connectCodexServer(server.sock)
+    } catch (err) {
+      return end((err as Error).message)
+    } finally {
+      markConnected()
+    }
+    if (closing) lines.close()
+    // A write after the socket closed fails here; the close itself ends the link below.
+    lines.stdin.on('error', () => {})
+    stdin.pipe(lines.stdin)
+    lines.stdout.pipe(stdout, { end: false })
+    const [{ error }] = await Promise.all([lines.closed, once(lines.stdout, 'end')])
+    const reason = error ? `codex app-server connection failed: ${error.message}` : 'codex app-server closed the connection'
+    end(withStderr(reason, codexServerLogSince(logFrom)))
+  })
+  return {
+    stdin,
+    stdout,
+    connecting,
+    stderrTail: [],
+    closed,
+    close: () => {
+      closing = true
+      lines?.close()
+    },
+  }
 }

@@ -10,6 +10,8 @@ files:
   - out/**/*
   - package.json
   - '!**/*.map'
+# Run keepers run as a background-only bundle of their own nested in Orbit.app, made here before signing.
+afterPack: ./scripts/after-pack.mjs
 # The speech helper is a native executable: it runs from Contents/Resources/bin, never from inside app.asar.
 extraResources:
   - from: resources/bin/orbit-speech

@@ -1,0 +1,162 @@
+/**
+ * Processes Orbit starts to outlive it (a run keeper, the Codex app-server, the Codex watcher), and stopping them again
+ * by a recorded pid. Electron-free: the keeper process imports this.
+ */
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { closeSync, fchmodSync, openSync } from 'node:fs'
+import { pidAlive } from './outside/liveness'
+import { sleep } from './timeout'
+
+/** How long a stopped process may take to exit after each signal. */
+const STOP_TIMEOUT_MS = 5000
+const POLL_MS = 50
+
+export interface SpawnDetachedOptions {
+  /** Where its stdout and stderr go (0600): appended to, or started afresh with `truncateLog`. */
+  logPath: string
+  env: NodeJS.ProcessEnv
+  truncateLog?: boolean
+  /**
+   * Written to its stdin, which is then closed: a pipe only this process and it hold, so what goes there (a keeper's
+   * config) is never on a command line or in a file. Without it, its stdin is empty.
+   */
+  input?: string
+}
+
+/**
+ * Starts `command` in its own process group, from /, with its output in a log file, and lets go of it (unref), so it
+ * runs on when this process exits and never pins a folder. Its stdin is `input` or empty; once written, the pipe holds
+ * it for the process to read even after this one exits. `pid` is undefined when it did not start; its 'error' says why.
+ */
+export function spawnDetached(command: string, args: string[], opts: SpawnDetachedOptions): ChildProcess {
+  const logFd = openSync(opts.logPath, opts.truncateLog ? 'w' : 'a', 0o600)
+  let child: ChildProcess
+  try {
+    // The mode applies only to a file this creates; one left looser by anything else is tightened.
+    fchmodSync(logFd, 0o600)
+    child = spawn(command, args, { detached: true, cwd: '/', stdio: [opts.input === undefined ? 'ignore' : 'pipe', logFd, logFd], env: opts.env })
+  } finally {
+    closeSync(logFd)
+  }
+  if (child.stdin) {
+    // A process that exits before it reads makes the write fail (EPIPE); that surfaces as its exit, not here.
+    child.stdin.on('error', () => {})
+    child.stdin.end(opts.input)
+  }
+  child.unref()
+  return child
+}
+
+/** What `ps` reports of a running process: when it started (epoch ms, to the second) and its whole command line. */
+export interface ProcessInfo {
+  startedAt: number
+  command: string
+}
+
+/** Which process a recorded pid must be: one whose command line holds every needle, or one the function accepts. */
+export type ProcessMatch = string | readonly string[] | ((info: ProcessInfo) => boolean)
+
+/** `ps -o lstart=` prints a fixed-width date ("Wed Dec  2 18:09:01 2026") ahead of the command. */
+const LSTART_WIDTH = 24
+/**
+ * How far a process's start may be from the time recorded for it: `ps` gives whole seconds, and the time is taken
+ * just after the spawn (or, for Orbit itself, from its uptime). Measured 2026-12-02 on Chad's Mac with Electron 45's own
+ * binary running a main script that compares `Date.now() - process.uptime() * 1000` with `ps -o lstart=`: Node's clock
+ * starts 75 to 83 ms after the spawn on launches one at a time, 160 to 193 ms with eight launching at once, so with the
+ * whole-second `ps` time the two differed by 0.21 to 1.07 s. A launch from a cold disk cache (which needs root to force,
+ * so was not measured) only adds Electron's own load time ahead of Node's clock; 5 s leaves room for it.
+ */
+const START_SLACK_MS = 5000
+
+/** The start time and full command line of `pid`, or null when it does not run (or `ps` cannot say). */
+export function processInfo(pid: number): Promise<ProcessInfo | null> {
+  return pidAlive(pid) ? readPs(pid) : Promise.resolve(null)
+}
+
+/** What `ps` says of `pid`, or null when it says nothing (the process is gone, or `ps` failed). */
+function readPs(pid: number): Promise<ProcessInfo | null> {
+  return new Promise((resolve) =>
+    execFile(
+      'ps',
+      ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)],
+      // The C locale, so the start time reads as one Date.parse understands.
+      { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } },
+      (err, out) => {
+        const startedAt = Date.parse(out.slice(0, LSTART_WIDTH))
+        resolve(err || Number.isNaN(startedAt) ? null : { startedAt, command: out.slice(LSTART_WIDTH).trim() })
+      },
+    ),
+  )
+}
+
+/**
+ * How long lsof may take to say what a process runs before it is killed and the answer is null. A keeper's launcher
+ * check (trust.ts) runs it twice at most, so the whole check fits in a quit's wait for its keepers (QUIT_LET_GO_MS).
+ */
+export const LSOF_TIMEOUT_MS = 4000
+
+/**
+ * The executable `pid` runs, as the kernel has it (lsof's first text entry), or null when it does not run (or lsof
+ * cannot say in `timeoutMs`). Not ps's command, which is argv[0] and so whatever the process's starter chose. lsof
+ * never blocks on a kernel call (-b) and prints no warnings (-w); it still names the executable (checked 2026-12-03).
+ * Tests give another `lsof`.
+ */
+export function processExecutable(pid: number, opts: { lsof?: string; timeoutMs?: number } = {}): Promise<string | null> {
+  const { lsof = '/usr/sbin/lsof', timeoutMs = LSOF_TIMEOUT_MS } = opts
+  return new Promise((resolve) =>
+    execFile(lsof, ['-b', '-w', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, out) => {
+      const name = out.split('\n').find((l) => l.startsWith('n'))
+      resolve(err || !name ? null : name.slice(1))
+    }),
+  )
+}
+
+/** Whether `info` is the process started at `at` (epoch ms) with exactly the command line `command`, when given. */
+export function sameProcess(info: ProcessInfo, at: number, command?: string): boolean {
+  return Math.abs(info.startedAt - at) <= START_SLACK_MS && (command === undefined || info.command === command)
+}
+
+/**
+ * Whether `pid` runs now as the process started at `startedAt` (epoch ms), with exactly the command line `command` when
+ * given (sameProcess): false when it does not run or is another process, null when it runs and `ps` cannot say.
+ */
+export async function isProcess(pid: number, startedAt: number, command?: string): Promise<boolean | null> {
+  if (!pidAlive(pid)) return false
+  const info = await readPs(pid)
+  if (info) return sameProcess(info, startedAt, command)
+  return pidAlive(pid) ? null : false
+}
+
+/**
+ * Whether `pid` runs now as the process `match` describes, so a pid the system has given to another process since it
+ * was recorded is never taken for Orbit's, or stopped.
+ */
+export async function processMatches(pid: number, match: ProcessMatch): Promise<boolean> {
+  const info = await processInfo(pid)
+  if (!info) return false
+  if (typeof match === 'function') return match(info)
+  return (typeof match === 'string' ? [match] : match).every((n) => info.command.includes(n))
+}
+
+/** Whether `pid` runs now with a command line holding every one of `needles` (processMatches). */
+export const commandLineMatches = (pid: number, needles: string | readonly string[]): Promise<boolean> => processMatches(pid, needles)
+
+/**
+ * Stops `pid` when it is the process `match` describes (processMatches): SIGTERM, then SIGKILL when it has not exited
+ * in time. Resolves once it is gone, or at once when it is not that process.
+ */
+export async function stopPid(pid: number, match: ProcessMatch): Promise<void> {
+  if (!(await processMatches(pid, match))) return
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    try {
+      process.kill(pid, signal)
+    } catch {
+      return // already gone
+    }
+    const until = Date.now() + STOP_TIMEOUT_MS
+    while (Date.now() < until) {
+      if (!pidAlive(pid)) return
+      await sleep(POLL_MS)
+    }
+  }
+}
