@@ -12,6 +12,7 @@ import { describePending } from '../../shared/pendingPrompt'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
 import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
+import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/status'
@@ -581,6 +582,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       folder: o.folder,
       ...(o.worktree ? { worktree: clone(o.worktree) } : {}),
       ...(o.tickets?.length ? { tickets: clone(o.tickets) } : {}),
+      ...(o.git ? { git: clone(o.git) } : {}),
       status: working
         ? { text: 'Working', tone: 'tertiary' }
         : o.needsYou
@@ -1381,6 +1383,20 @@ export function withAgentPreview(seed: FixtureSeed, name: string | null): Fixtur
 export function sampleSeed(now = Date.now()): FixtureSeed {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
   const valeTree = { name: 'collector', path: '~/work/vale/.claude/worktrees/collector' }
+  const cardTree = { name: 'card-check', path: '~/work/research/.claude/worktrees/card-check' }
+  /** Where a session folder's code stands in git, as main's probe stores it. */
+  const gitAt = (over: Pick<GitProgress, 'branch' | 'state'> & Partial<GitProgress>): GitProgress => ({
+    head: '4b067c7',
+    changed: 0,
+    ahead: 0,
+    base: 'main',
+    gone: false,
+    ...over,
+  })
+  // One per folder, as the probe reads them: every state, a removed worktree that merged, and a detached HEAD.
+  const researchGit = gitAt({ branch: 'onboarding-flows', state: 'uncommitted', changed: 2, ahead: 1 })
+  const pricingGit = gitAt({ branch: 'tier-comparison-rebuild-from-workbook', state: 'merged' })
+  const orbitGit = gitAt({ branch: 'main', state: 'clean' })
   const g = (id: string, title: string, icon: string, color: string, tabPosition: number, extra: Partial<Goal> = {}): Goal => ({
     id,
     title,
@@ -1598,36 +1614,46 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     outside: [
       o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
       o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
-      o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }),
+      { ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }), git: pricingGit },
       // Working sessions show their latest step where an idle card shows its age: a tool call, or a line of text.
       {
         ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
         step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null },
+        git: researchGit,
       },
-      o('o5', 'codex', '~/work/research', 'Pull the public pricing pages into a table', 200),
-      o('o6', 'claude', '~/work/research', 'Which of these flows asks for a credit card first?', 260),
+      // A detached HEAD: the chip shows the short sha in the branch's place.
+      { ...o('o5', 'codex', '~/work/pricing-pages', 'Pull the public pricing pages into a table', 200), git: gitAt({ branch: null, head: 'e7d41b0', state: 'clean' }) },
+      // o6 ran in a worktree since shipped and removed, so its chip keeps the last state, merged, dimmed.
+      {
+        ...o('o6', 'claude', cardTree.path, 'Which of these flows asks for a credit card first?', 260),
+        worktree: cardTree,
+        git: gitAt({ branch: 'claude/card-check', head: 'c51a8e3', state: 'merged', gone: true }),
+      },
       o('o7', 'claude', null, 'Quick question about date math', 60 * 30),
       {
         ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
         step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null },
         tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
+        git: pricingGit,
       },
-      { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions' },
+      { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions', git: orbitGit },
       side(
         { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.' } },
         'Orbit: collapsible Previous work',
+        { git: orbitGit },
       ),
-      side(o('o11', 'claude', '~/work/orbit', 'Add the approval hook', 8), 'Orbit: approval signal', { needsYou: true, waitingReason: 'text' }),
-      side(o('o12', 'claude', '~/work/orbit', 'Fix the due date editor', 50), 'Orbit: todo due dates', { seenAt: ago(5) }),
+      side(o('o11', 'claude', '~/work/orbit', 'Add the approval hook', 8), 'Orbit: approval signal', { needsYou: true, waitingReason: 'text', git: orbitGit }),
+      side(o('o12', 'claude', '~/work/orbit', 'Fix the due date editor', 50), 'Orbit: todo due dates', { seenAt: ago(5), git: orbitGit }),
       // o13 stands for a session whose turn ended while a codex review it started runs in the background; its side
       // session o14 waits on a background test run too, so the card reads In background with both jobs. It runs in a
-      // worktree, so its card shows the branch mark.
+      // worktree on a branch with commits not yet on main, so its card shows the git chip.
       // It also created the plan's Linear tickets, some finished, so its title leads with their progress chip.
       {
         ...o('o13', 'claude', valeTree.path, 'Run the review gate on the collector branch', 6),
         title: 'Vale: review gate',
         jobs: [FIXTURE_JOBS[1]!],
         worktree: valeTree,
+        git: gitAt({ branch: 'claude/collector', head: '9d2e5f1', state: 'committed', ahead: 4 }),
         tickets: [
           linearTicket('INT-2548', 'Move migrations to Kysely', 'completed', 'Done', 'Atlas community edition cannot migrate views, so the vale schema moves to Kysely migrations.'),
           linearTicket('INT-2549', 'Port the nine vale views', 'completed', 'Done', 'Nine views in the vale schema need hand-written up and down migrations.'),
@@ -1638,7 +1664,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       },
       { ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4), title: 'Vale: integration suite', parentId: 'o13', jobs: [FIXTURE_JOBS[0]!] },
       // o15 sits in Chad's "Orbit UI" group with o9 (see board below).
-      { ...o('o15', 'claude', '~/work/orbit', 'Pin and group cards on the board', 30), title: 'Orbit: card tools' },
+      { ...o('o15', 'claude', '~/work/orbit', 'Pin and group cards on the board', 30), title: 'Orbit: card tools', git: orbitGit },
     ],
     // Chad grouped the two Orbit sessions and pinned the pricing table session.
     board: {

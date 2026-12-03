@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { formatAgo } from '../../shared/status'
@@ -20,9 +20,20 @@ import { HOST, HostBadge, WorktreeBadge } from './brands'
 import { folderName } from './folders'
 import { COLUMN_LOOK, placementLook } from '../goal/look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
+import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
 import { StepLine } from '../thread/StepLine'
 import { stepLine } from '../thread/toolViews'
+
+/** The parts as one run of text, a middle dot between each, empty parts left out. */
+function dotted(parts: ReactNode[]): ReactNode {
+  return parts.filter(Boolean).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && ' · '}
+      {part}
+    </Fragment>
+  ))
+}
 
 /** A card active this recently shows its title on a band of its column's color. */
 export const FRESH_MS = 60 * 60_000
@@ -142,6 +153,7 @@ export function SessionCard({
   // While its turn runs live, the card says what it is doing (its own step, else a working side session's) for its age.
   const live = liveStep({ column, lastSeenWorking, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : ageText(at, now, lastSeenWorking)
+  const status = [placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
 
@@ -202,15 +214,15 @@ export function SessionCard({
       {waitingOn && <WaitingLine row={waitingOn} />}
       <div className={styles.foot}>
         <ReasonTag reason={reason} />
-        <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta} title={row.folder ?? undefined}>
+        {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
+        <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
-          {[row.folder ? folderName(row.folder) : null, placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')}
-          {live && (
-            <>
-              {row.folder && <span aria-hidden>·</span>}
-              <CardStep {...live} />
-            </>
-          )}
+          {dotted([
+            row.folder && <span title={row.folder}>{folderName(row.folder)}</span>,
+            row.git && <GitChip git={row.git} density="card" />,
+            status,
+            live && <CardStep {...live} />,
+          ])}
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />

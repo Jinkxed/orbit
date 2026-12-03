@@ -5,6 +5,12 @@
   border-radius: var(--border-radius-rounded);
 }
 
+/* An inline trigger is as wide as its words and sits in the line's text. */
+.inline {
+  display: inline-flex;
+  width: auto;
+}
+
 .trigger:focus-visible {
   outline: var(--border-width-thick) solid var(--fg-accent-blue);
   outline-offset: var(--border-width-thick);

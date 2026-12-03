@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acceptMessage } from '../../src/main/attachments'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
 import { fileOutsideSession, looseRunRows } from '../../src/main/outside/file'
+import { writeGitProgress } from '../../src/main/store/gitProgress'
 import { recordTickets } from '../../src/main/store/tickets'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
 import { dbPath } from '../../src/main/paths'
@@ -296,6 +297,20 @@ describe('sessionThread', () => {
     expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('INT-1'), linearTicket('INT-2')])
     const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-1', 'INT-2'])
+  })
+
+  it("carries its folder's stored git progress, as an outside session and once filed as a run", async () => {
+    const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000fd')
+    expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('git')
+    writeGitProgress(
+      db,
+      folder,
+      { branch: null, headSha: 'abcdef0123456789abcdef0123456789abcdef01', state: 'clean', changed: 0, ahead: 0, base: 'main', commonDir: `${folder}/.git`, toplevel: folder },
+    )
+    const progress = { branch: null, head: 'abcdef0', state: 'clean', changed: 0, ahead: 0, base: 'main', gone: false }
+    expect((await sessionThread(deps, { type: 'outside', id })).git).toEqual(progress)
+    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).git).toEqual(progress)
   })
 
   it('names the folders macOS kept a run Orbit drives from, and none for a session Orbit only observes', async () => {

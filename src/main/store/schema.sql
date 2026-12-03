@@ -299,6 +299,27 @@ CREATE TABLE IF NOT EXISTS ticket_scans (
   PRIMARY KEY (provider, native_ref, path)
 );
 
+-- Where each session folder's code stands in git, as Orbit last read it from the folder's own repository (never a
+-- fetch), keyed by the absolute folder. head_sha is HEAD's full sha (null before a first commit); state is a GitState;
+-- changed counts the files the working tree changed and ahead the commits the base branch lacks; base is that branch's
+-- name (null when the repository has none Orbit could tell); common_dir is the repository's common git dir, where a
+-- removed worktree's last commit is checked once; toplevel is the root of the worktree the folder read in, so a folder
+-- read in another root (its worktree's .git went first, mid-removal) counts as gone rather than taking the outer
+-- repository's state. gone is 1 once the folder no longer exists or is found mid-removal: the row then keeps the last
+-- state read (merged once that check finds it) until the folder reads in its own root again.
+CREATE TABLE IF NOT EXISTS git_progress (
+  folder TEXT PRIMARY KEY,
+  branch TEXT,
+  head_sha TEXT,
+  state TEXT NOT NULL,
+  changed INTEGER NOT NULL,
+  ahead INTEGER NOT NULL,
+  base TEXT,
+  common_dir TEXT NOT NULL,
+  toplevel TEXT NOT NULL,
+  gone INTEGER NOT NULL DEFAULT 0
+);
+
 -- A session's own name, once Chad renamed it in Orbit or Orbit read a title from its provider app. It comes before
 -- every other title rule wherever the session shows. sync tracks a rename Orbit is pushing to the app: null when in
 -- step (or Orbit-only), 'queued' until the session's process is next open, 'sending' while posted, 'failed' with

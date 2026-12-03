@@ -83,6 +83,8 @@ export interface WatcherDeps {
   onChange: () => void
   /** A session's Linear tickets changed (a new one, or a state). */
   onTicketsChange?: () => void
+  /** A scan pass finished (every minute, on focus, and when a watched session folder changed). Must not block. */
+  onScanned?: () => void
   /**
    * The names Orbit shows for these sessions changed because their app named them ('changed'), or the app now shows
    * the rename Orbit pushed ('landed'). Called at most once per scan, with every such session, before onChange.
@@ -389,6 +391,7 @@ export class SessionWatcher {
       .finally(() => (this.judging = null))
     // The Linear tickets sessions created, read forward from where each record was last read for them.
     if (!this.disposed && (await scanSessionTickets(this.db, sources, { log: this.log }))) this.deps.onTicketsChange?.()
+    if (!this.disposed) this.deps.onScanned?.()
     return created
   }
 

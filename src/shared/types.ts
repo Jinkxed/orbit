@@ -1,4 +1,5 @@
 import type { ShellRun } from './shell'
+import type { GitProgress } from './git'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -205,6 +206,8 @@ export interface OutsideRow {
   folder: string | null
   /** The git worktree it was started in (its root folder relative to home like `folder`); absent when none. */
   worktree?: Worktree
+  /** Where the folder's code stands in git (branch and state); absent until read, and for a folder in no repository. */
+  git?: GitProgress
   /** ISO time of the session's latest activity. */
   lastActivityAt: string
   /** The goal suggested for it: 'folder' for a folder match, 'generated' when housekeeping suggested it. */

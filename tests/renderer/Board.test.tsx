@@ -323,11 +323,11 @@ describe('Board tracks outside sessions', () => {
     )
     const card = (name: string) => screen.getByRole('listitem', { name })
     // A file's name, not its path; a command in Codex's words; a line of text as it is. No age beside it.
-    expect(card('Vale development')).toHaveTextContent('vale·Edit collector.ts')
+    expect(card('Vale development')).toHaveTextContent('vale · Edit collector.ts')
     expect(card('Vale development')).not.toHaveTextContent('2m ago')
     expect(within(card('Vale development')).getByTitle('Edit collector.ts')).toBeInTheDocument()
-    expect(card('Seat counts')).toHaveTextContent('vale·Ran pnpm test --run')
-    expect(card('Thinking aloud')).toHaveTextContent('vale·Checking the empty state next.')
+    expect(card('Seat counts')).toHaveTextContent('vale · Ran pnpm test --run')
+    expect(card('Thinking aloud')).toHaveTextContent('vale · Checking the empty state next.')
     // Stale: it says when it was last seen working. Finished: its age, whatever step a late read left.
     expect(card('Quiet ask')).toHaveTextContent('last seen working 45m ago')
     expect(card('Quiet ask')).not.toHaveTextContent('Read a.ts')
@@ -335,7 +335,7 @@ describe('Board tracks outside sessions', () => {
     expect(card('Finished ask')).not.toHaveTextContent('Read b.ts')
     // A card working through a side session says that session's step, and so does the side session's own row.
     const parent = card('Build the feature')
-    expect(parent).toHaveTextContent('vale·Search foldPrevious')
+    expect(parent).toHaveTextContent('vale · Search foldPrevious')
     fireEvent.click(within(parent).getByRole('button', { name: '1 side session' }))
     const row = within(within(parent).getByRole('list', { name: 'Side sessions' })).getByRole('listitem')
     expect(row).toHaveTextContent('Collapse previousSearch foldPrevious')
@@ -355,7 +355,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const parent = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Build the feature' })
-    expect(parent).toHaveTextContent('vale·Search foldPrevious')
+    expect(parent).toHaveTextContent('vale · Search foldPrevious')
     expect(parent).not.toHaveTextContent('Read a.ts')
   })
 
@@ -398,7 +398,7 @@ describe('Board tracks outside sessions', () => {
     expect(card('Blank step')).toHaveTextContent('vale · 2m ago')
     expect(card('Empty step')).toHaveTextContent('vale · 2m ago')
     // A blank step of its own gives way to its working side session's.
-    expect(card('Build the feature')).toHaveTextContent('vale·Search foldPrevious')
+    expect(card('Build the feature')).toHaveTextContent('vale · Search foldPrevious')
   })
 
   it('a card whose turn ended while background jobs run keeps its jobs line, not a step a late read left', () => {

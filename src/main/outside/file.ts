@@ -4,6 +4,7 @@ import { errorMessage } from '../../shared/errors'
 import { LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
 import { runDisplayTitle } from '../../shared/runs'
 import { needsYouReason } from '../../shared/status'
+import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
@@ -15,6 +16,7 @@ import { dropCard } from '../store/board'
 import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
+import { gitProgressByFolder } from '../store/gitProgress'
 import { getGoalMeta } from '../store/goals'
 import { createStepAndRun, getRun, listLooseRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
@@ -108,6 +110,7 @@ export function outsideRows(
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
+  const git = gitProgressByFolder(db)
   return listExternalSessions(db, 'new').map((s) => {
     const { url, resume } = openWays(sources, s)
     return {
@@ -132,6 +135,7 @@ export function outsideRows(
       parentId: (s.parentRef && rowByRef.get(sessionRefKey(s.provider, s.parentRef))) || null,
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
+      ...gitField(s.folder ? git.get(s.folder) : undefined),
     }
   })
 }
@@ -152,6 +156,7 @@ export function looseRunRows(
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
+  const git = gitProgressByFolder(db)
   return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, originMessage, eventStep: event }) => {
     const step = run.outside?.step ?? eventStep(event)
     const { url, resume } = runOpenWays(sources, run)
@@ -185,6 +190,7 @@ export function looseRunRows(
       ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      ...gitField(run.folder ? git.get(run.folder) : undefined),
     }
   })
 }
@@ -198,6 +204,9 @@ function eventStep(json: string | null): SessionStep | null {
 
 /** A row's or thread's `tickets` field: present only when the session created any. */
 export const ticketsField = (tickets: LinearTicket[] | undefined): { tickets?: LinearTicket[] } => (tickets?.length ? { tickets } : {})
+
+/** A row's or thread's `git` field: present only once its folder was read in a repository. */
+export const gitField = (git: GitProgress | null | undefined): { git?: GitProgress } => (git ? { git } : {})
 
 /**
  * Files an outside session under goalId, the only way one reaches a goal; with goalId null it becomes a goal-less run

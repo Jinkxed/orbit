@@ -11,6 +11,7 @@ import type { OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
 import { ACCENT_ICON, DoneCheck } from '../board/status'
 import { folderName } from '../board/folders'
+import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
@@ -501,6 +502,12 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
             {' · '}
             {folderName(data.folder)}
           </span>
+        )}
+        {data.git && (
+          <>
+            {' · '}
+            <GitChip git={data.git} density="header" />
+          </>
         )}
       </Text>
       {command && <ResumeCommand command={command} lead="Resume it in a terminal:" />}

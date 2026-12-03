@@ -14,6 +14,7 @@ import type { Provider } from '../../../src/shared/types'
 import { textLine } from '../../../src/shared/text'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setSuggestion, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
+import { writeGitProgress } from '../../../src/main/store/gitProgress'
 import { createGoal } from '../../../src/main/store/goals'
 import { appendEvent, createStepAndRun, listEventsForGoal, listForGoal, setRunStatus } from '../../../src/main/store/runs'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
@@ -364,6 +365,20 @@ describe('outsideRows', () => {
     expect(rows.get(tree)!.worktree).toEqual({ name: 'fix-login', path: '~/code/app/.claude/worktrees/fix-login' })
     expect(rows.get(plain)!).not.toHaveProperty('worktree')
     expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.worktree).toEqual({ name: '46f4', path: '~/.codex/worktrees/46f4/app' })
+  })
+
+  it("carries its folder's stored git progress, keyed by the absolute folder; none for a folder never read", async () => {
+    const wt = '/Users/placeholder/code/app/.claude/worktrees/fix-login'
+    const reading = { branch: 'fix-login', headSha: 'abcdef0123456789abcdef0123456789abcdef01', changed: 0, ahead: 2, base: 'main', commonDir: '/Users/placeholder/code/app/.git', toplevel: wt }
+    writeGitProgress(db, wt, { ...reading, state: 'committed' })
+    const tracked = upsertExternalSession(db, session({ folder: wt })).id
+    const plain = upsertExternalSession(db, session()).id
+    const run = await fileOutsideSession(db, upsertExternalSession(db, session({ folder: wt })).id, null, { readHistory: async () => null })
+    const progress = { branch: 'fix-login', head: 'abcdef0', state: 'committed', changed: 0, ahead: 2, base: 'main', gone: false }
+    const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
+    expect(rows.get(tracked)!.git).toEqual(progress)
+    expect(rows.get(plain)!).not.toHaveProperty('git')
+    expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.git).toEqual(progress)
   })
 
   it("names a child's parent by its row id while the parent is tracked; a dismissed parent is none", () => {

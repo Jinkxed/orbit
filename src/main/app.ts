@@ -23,6 +23,8 @@ import { RenamePush } from './rename/push'
 import { applyApprovalHook, approvalHookPaths, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
 import { applyTicketStates, openTicketIds } from './store/tickets'
 import { TicketRefresher } from './tickets/refresh'
+import { GitProgressPoller } from './git/progress'
+import { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from './store/gitProgress'
 import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
 import { USER_SETTINGS, userMcpAllowRules } from './housekeeping/claude'
 import { PendingConversations, sweepConversations } from './housekeeping/gemini'
@@ -106,6 +108,7 @@ let jobs: HousekeeperJobs | undefined
 let housekeepers: HousekeeperSource | undefined
 let watcher: SessionWatcher | undefined
 let ticketRefresher: TicketRefresher | undefined
+let gitProgress: GitProgressPoller | undefined
 let liveness: ClaudeLiveness | undefined
 /** Ends this process's window as a poster of replies into live sessions (on quit). */
 let closeReplies: (() => void) | undefined
@@ -326,8 +329,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     watches?.refresh()
   }, GOAL_BROADCAST_MS)
   const broadcastGoal = (goalId: string | null): void => (goalId === null ? throttledSessions() : throttledGoal(goalId))
-  // A session's Linear tickets changed: the board lists reload on 'outside', a run's open thread view on 'sessions'.
-  const broadcastTickets = (): void => {
+  // What rows carry from beside their sessions changed (Linear tickets, git progress): the board lists reload on
+  // 'outside', a run's open thread view on 'sessions'.
+  const broadcastRowData = (): void => {
     broadcast({ kind: 'outside' })
     throttledSessions()
   }
@@ -485,6 +489,16 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // ORBIT_OUTSIDE_WATCH=0 leaves the watcher off, so a launch that is not about outside sessions never lists the
     // machine's real ones.
     if (!quitGuard.quitting && process.env['ORBIT_OUTSIDE_WATCH'] !== '0') {
+      // Where each recent session folder's code stands in git, read after a scan pass off the scan's path, each folder
+      // only once it is due (local git only: never a fetch, never a ref written).
+      gitProgress = new GitProgressPoller(broadcastRowData, {
+        folders: (since) => gitProbeFolders(db, since),
+        stored: (folder) => storedGit(db, folder),
+        write: (folder, reading) => writeGitProgress(db, folder, reading),
+        markGone: (folder, merged) => markGitGone(db, folder, merged),
+        forget: (folder) => forgetGitProgress(db, folder),
+        prune: (listed) => pruneGitProgress(db, listed),
+      })
       watcher = new SessionWatcher(db, {
         // Filed sessions Orbit only observes are refreshed from their records through these (read only).
         sources,
@@ -497,7 +511,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         },
         onRunChange: broadcastGoal,
         // Both lists carry tickets; 'sessions' also reloads a run's open thread view.
-        onTicketsChange: broadcastTickets,
+        onTicketsChange: broadcastRowData,
+        // Fire and forget: the scan never waits on git.
+        onScanned: () => {
+          gitProgress?.refreshNow().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
+        },
         // Session rename, app to Orbit: the sessions a scan found named by their app (or whose Orbit rename landed there)
         // re-read in every view that shows them, each view told once per scan; onChange, called after, already covers
         // the board's outside list. A landed rename stops waiting for its confirmation.
@@ -515,7 +533,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       watcher.start()
       // Open Linear tickets' states, re-read every ten minutes through the housekeeping lookup (read only, Claude's own
       // Linear connector); nothing runs while housekeeping is off.
-      ticketRefresher = new TicketRefresher(housekeeper, broadcastTickets, {
+      ticketRefresher = new TicketRefresher(housekeeper, broadcastRowData, {
         openIds: (limit) => openTicketIds(db, limit),
         apply: (asked, states, at) => applyTicketStates(db, asked, states, at),
         limit: (fn) => housekeeperJobs.limited(fn),
@@ -617,6 +635,7 @@ app.on('before-quit', (event) => {
   const cleanup = housekeepers?.dispose() ?? Promise.resolve()
   watcher?.dispose()
   ticketRefresher?.dispose()
+  gitProgress?.dispose()
   liveness?.stop()
   closeReplies?.()
   watches?.closeAll()

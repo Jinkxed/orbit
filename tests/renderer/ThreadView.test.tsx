@@ -219,6 +219,23 @@ describe('ThreadView', () => {
     expect((await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!.querySelector('[data-worktree]')).toBeNull()
   })
 
+  it('a session whose folder git has read shows the git chip on the meta line after the folder', async () => {
+    const git = { branch: 'fix-login', head: 'a1b2c3d', state: 'committed' as const, changed: 0, ahead: 2, base: 'main', gone: false }
+    show(thread({ worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' }, git }))
+    const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
+    const chip = header.querySelector('[data-git="committed"]')!
+    expect(chip.querySelector('[data-git-face]')!.textContent).toBe('fix-login · committed')
+    // Status · folder · chip, all on the status line (a paragraph, the chip inline in it); the title row keeps its
+    // worktree badge.
+    const meta = chip.parentElement!
+    expect(meta.tagName).toBe('P')
+    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed$/)
+    expect(header.querySelector('[data-worktree="fix-login"]')).not.toBeNull()
+    expect(header.querySelector('h1')!.parentElement!.contains(chip)).toBe(false)
+    fireEvent.mouseEnter(chip)
+    expect([...screen.getByRole('tooltip').children].map((line) => line.textContent)).toEqual(['Branch fix-login', '2 commits not on main'])
+  })
+
   it('a session that created tickets leads its title with the ticket chip, whose items open the ticket', async () => {
     const tickets = (['INT-1', 'INT-2'] as const).map((id) => ({
       id,

@@ -20,7 +20,7 @@ import { acceptMessage, discardAttachments, savedBytes, sendOrDiscard } from './
 import { inboxText, sameReply } from './outside/deliver'
 import type { FolderChecks } from './folderGrant'
 import { withDeadline } from './timeout'
-import { fileOutsideSession, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
+import { fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
@@ -29,6 +29,7 @@ import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
 import { getRun, listOpenPendingForRun, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
+import { gitProgressOf } from './store/gitProgress'
 import { ticketsForSession } from './store/tickets'
 import type { ShellRuns } from './shell'
 import { assertFolder, type RunSupervisor } from './supervisor'
@@ -629,6 +630,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     // The jobs its record showed, observed or between Orbit's turns; none while a turn runs in Orbit.
     tasks: sessionTasks(record, openTurn(run, now), isActive(run.status), run.outside, now),
     ...ticketsField(run.nativeRef ? ticketsForSession(db, run.provider, run.nativeRef) : undefined),
+    ...gitField(run.folder ? gitProgressOf(db, run.folder) : null),
     ...(blocked.length > 0 ? { blockedFolders: blocked } : {}),
   }
 }
@@ -671,6 +673,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef): Promis
     shellsKey,
     tasks: sessionTasks(record, s.lastTurn, false, { jobs: s.jobs, recordActivityAt: iso(s.recordActivityAt) }, now),
     ...ticketsField(ticketsForSession(deps.db, s.provider, s.nativeRef)),
+    ...gitField(s.folder ? gitProgressOf(deps.db, s.folder) : null),
   }
 }
 

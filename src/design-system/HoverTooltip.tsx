@@ -19,8 +19,8 @@ import { createPortal } from 'react-dom'
 import styles from './HoverTooltip.module.css'
 import { cx, useRefs } from './internal'
 
-export interface HoverTooltipProps extends Omit<HTMLAttributes<HTMLDivElement>, 'content'> {
-  /** What the tooltip says. Without it the wrapper is a plain `div` with nothing to show. */
+export interface HoverTooltipProps extends Omit<HTMLAttributes<HTMLElement>, 'content'> {
+  /** What the tooltip says. Without it the wrapper is a plain `div` (a `span` when inline) with nothing to show. */
   content: ReactNode
   /** The trigger: anything, a control of its own included. */
   children: ReactNode
@@ -31,6 +31,11 @@ export interface HoverTooltipProps extends Omit<HTMLAttributes<HTMLDivElement>, 
   focusable?: boolean
   /** How long the pointer rests before it opens. Focus opens it at once. */
   hoverDelayMs?: number
+  /**
+   * The trigger flows inside a line of text: a `span` as wide as its words, rather than a `div` as wide as its parent.
+   * For a trigger that sits among words, such as a chip in a sentence.
+   */
+  inline?: boolean
 }
 
 /** Room between the trigger and the tooltip, and between the tooltip and the window's edge. */
@@ -257,34 +262,35 @@ export const TooltipButton = forwardRef<HTMLButtonElement, TooltipButtonProps>(f
  * never cuts it off: under its trigger, or above it when the window has no room below, and kept inside the window
  * sideways. Escape, scrolling and resizing close it; it never takes focus.
  */
-export const HoverTooltip = forwardRef<HTMLDivElement, HoverTooltipProps>(function HoverTooltip(
-  { content, children, focusable = true, hoverDelayMs = 0, role, className, 'aria-label': label, 'aria-labelledby': labelledBy, ...props },
+export const HoverTooltip = forwardRef<HTMLElement, HoverTooltipProps>(function HoverTooltip(
+  { content, children, focusable = true, hoverDelayMs = 0, inline = false, role, className, 'aria-label': label, 'aria-labelledby': labelledBy, ...props },
   ref,
 ) {
   // Armed while empty: a clipped label measures itself on entry, and its words then show on this same hover.
-  const { trigger, tooltip, shown, close } = useHoverTooltip<HTMLDivElement>(content, { hoverDelayMs, armWhenEmpty: true })
+  const { trigger, tooltip, shown, close } = useHoverTooltip<HTMLElement>(content, { hoverDelayMs, armWhenEmpty: true })
   const refs = useRefs(trigger.ref, ref)
+  const Trigger = inline ? 'span' : 'div'
 
   // A name needs a role to be valid ARIA.
   const named = (r: string | undefined) => (r ? { 'aria-label': label, 'aria-labelledby': labelledBy } : {})
 
   if (!shown) {
     return (
-      <div {...props} {...named(role)} ref={refs} role={role} className={className} onMouseEnter={trigger.onMouseEnter} onMouseLeave={trigger.onMouseLeave}>
+      <Trigger {...props} {...named(role)} ref={refs} role={role} className={className} onMouseEnter={trigger.onMouseEnter} onMouseLeave={trigger.onMouseLeave}>
         {children}
-      </div>
+      </Trigger>
     )
   }
 
   const triggerRole = role ?? (focusable ? 'group' : undefined)
   return (
-    <div
+    <Trigger
       {...props}
       {...named(triggerRole)}
       {...trigger}
       ref={refs}
       role={triggerRole}
-      className={cx(styles.trigger, className)}
+      className={cx(styles.trigger, inline && styles.inline, className)}
       tabIndex={focusable ? 0 : undefined}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return
@@ -295,6 +301,6 @@ export const HoverTooltip = forwardRef<HTMLDivElement, HoverTooltipProps>(functi
     >
       {children}
       {tooltip}
-    </div>
+    </Trigger>
   )
 })

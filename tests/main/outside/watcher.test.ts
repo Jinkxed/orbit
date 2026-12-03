@@ -906,6 +906,48 @@ describe('SessionWatcher tickets', () => {
     expect(ticketScans(db, 'claude', s.nativeRef).map((x) => x.path)).toEqual([record])
     expect(ticketChanges).toHaveLength(0)
   })
+
+  /**
+   * A watcher listing `s` whose ticket read records 'tickets' in `order` (the read asks the source for the session's
+   * record path), running `during` inside that read.
+   */
+  function scannedWatcher(s: OutsideSession, order: string[], during: (w: SessionWatcher) => void = () => {}) {
+    const record = join(root, 'scanned.jsonl')
+    writeFileSync(record, createdLines('INT-2550'))
+    const deps = watcherDeps({
+      listClaude: async () => [s],
+      listCodex: async () => [],
+      housekeeper: () => null,
+      onChange: () => order.push('change'),
+      onScanned: () => order.push('scanned'),
+      now: () => NOW,
+      log: () => {},
+    })
+    let w!: SessionWatcher
+    const recordPath = async (ref: string) => (order.push('tickets'), during(w), ref === s.nativeRef ? record : null)
+    w = new SessionWatcher(db, { ...deps, sources: deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath } : src)) })
+    return w
+  }
+
+  it('tells onScanned once per scan pass, after the ticket read, whether or not anything changed', async () => {
+    const order: string[] = []
+    const w = scannedWatcher(claude(), order)
+    await w.scan()
+    expect(order).toEqual(['change', 'tickets', 'scanned'])
+    order.length = 0
+    // Read through already: no ticket read, nothing changed, and onScanned is still told.
+    await w.scan()
+    expect(order).toEqual(['scanned'])
+  })
+
+  it('tells onScanned nothing once disposed, even when disposed during the pass', async () => {
+    const order: string[] = []
+    const w = scannedWatcher(claude(), order, (watcher) => watcher.dispose())
+    await w.scan()
+    expect(order).toEqual(['change', 'tickets'])
+    await w.scan()
+    expect(order).toEqual(['change', 'tickets'])
+  })
 })
 
 describe('SessionWatcher waiting checks', () => {

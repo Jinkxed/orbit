@@ -1,0 +1,57 @@
+/* Where a session's code stands in git, inline on a card's foot line or the thread's status line: the branch mark and
+   branch in the line's own quiet color, the state's words in the state's color (--git-color, set on the chip). No fill
+   or border. The chip is HoverTooltip's inline trigger, so it flows in the line's text. */
+.chip {
+  vertical-align: bottom;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* How much of a branch shows before its ellipsis: a card's foot line is narrow, the thread header has room. */
+.card {
+  --git-branch-max: 18ch;
+}
+
+.header {
+  --git-branch-max: 32ch;
+}
+
+.face {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  min-width: 0;
+}
+
+.face > svg {
+  flex-shrink: 0;
+}
+
+/* One line: the branch gives way (an ellipsis), the state's words never do. Spaces kept, so the separator reads
+   `branch · state` as text too. */
+.words {
+  display: inline-flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.branch {
+  min-width: 0;
+  max-width: var(--git-branch-max);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sep,
+.state {
+  flex: none;
+}
+
+.state {
+  color: var(--git-color);
+}
+
+/* The worktree was removed: the last state read, dimmed a step. */
+.gone {
+  opacity: 0.6;
+}

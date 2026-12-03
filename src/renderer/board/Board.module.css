@@ -246,10 +246,9 @@
   opacity: 1;
 }
 
+/* A card's foot line: one run of text that wraps at spaces, inline parts (the git chip) flowing with its words. */
 .meta {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-sm);
+  display: block;
   min-width: 0;
 }
 
@@ -373,12 +372,15 @@
   opacity: 0.4;
 }
 
-/* A working card's latest step, in place of its age: its tool's icon, then one line cut short to fit (titleLine). */
+/* A working card's latest step, in place of its age: its tool's icon, then one line cut short to fit (titleLine). The
+   foot line flows as text, so the step is held to the line's width, or its one line would run past the card. */
 .step {
   display: inline-flex;
   align-items: center;
   gap: var(--gap-xs);
   min-width: 0;
+  max-width: 100%;
+  vertical-align: bottom;
 }
 
 .step > svg {

@@ -3,6 +3,7 @@ import { joinParagraphs, oneLine, textLine } from './text'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
 import type { OutsideApproval } from './outsideApproval'
 import { splitShellBlocks, type RecordedShell, type ShellRun } from './shell'
+import type { GitProgress } from './git'
 import type { LinearTicket } from './tickets'
 import type { TaskCall, TaskStep } from './taskList'
 import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionStep, SessionSync, Worktree } from './types'
@@ -225,6 +226,8 @@ export interface SessionThread {
   folder: string | null
   /** The git worktree it was started in (its root folder home-relative); absent when none. */
   worktree?: Worktree
+  /** Where the folder's code stands in git; absent until read, and for a folder in no repository. */
+  git?: GitProgress
   /** What it is doing, in a few words, and whether that reads as a failure. */
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
   /** Working right now: the composer shows Stop (for a run Orbit drives). */

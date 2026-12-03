@@ -3,22 +3,12 @@ import { existsSync, realpathSync } from 'node:fs'
 import { sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
+import { git, squashMerged } from '../git/cli'
 import { ps } from './liveness'
 
 const execFileAsync = promisify(execFile)
 /** How long a remote branch delete may take before it counts as failed. */
 const PUSH_TIMEOUT_MS = 20_000
-
-/** git's stdout, trimmed; a failure rejects with git's own message. */
-async function git(cwd: string, args: string[], timeout = 10_000): Promise<string> {
-  try {
-    return (await execFileAsync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 })).stdout.trim()
-  } catch (err) {
-    const e = err as { stderr?: unknown; message: string }
-    const detail = typeof e.stderr === 'string' && e.stderr.trim() ? e.stderr.trim() : e.message
-    throw Object.assign(new Error(`git ${args[0]} failed: ${detail}`), { code: (err as { code?: unknown }).code })
-  }
-}
 
 /** A branch's upstream as for-each-ref reports it; null when none is configured. */
 interface Upstream {
@@ -41,30 +31,24 @@ async function upstreamOf(cwd: string, branch: string): Promise<Upstream | null>
   return ref && remote && remoteRef ? { ref, remote, remoteRef, gone: track === '[gone]' } : null
 }
 
-/** The remote's default branch as a remote-tracking ref (refs/remotes/origin/main); null when the clone never learned it. */
+/**
+ * The remote's default branch as a remote-tracking ref (refs/remotes/origin/main); null when the clone never learned
+ * it, or when origin/HEAD names a ref that is gone (the remote renamed its default branch and a fetch pruned the old).
+ */
 async function remoteDefault(cwd: string, remote: string): Promise<string | null> {
+  let ref: string
   try {
-    return await git(cwd, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`])
+    ref = await git(cwd, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`])
   } catch {
     return null
   }
-}
-
-/**
- * Whether the branch's whole change already landed on the remote's default branch as one squash commit: the branch's
- * diff from its merge base, as a single commit, is patch-equivalent to a commit there. Any work added after the squash
- * changes that diff, so it reads false and the commits count as unsaved.
- */
-async function squashMerged(cwd: string, defaultRef: string): Promise<boolean> {
-  let base: string
   try {
-    base = await git(cwd, ['merge-base', defaultRef, 'HEAD'])
-  } catch {
-    return false // no history in common, so nothing of it is on the default branch: its commits count, and the confirm asks
+    await git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+    return ref
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 1) return null
+    throw err
   }
-  // A throwaway commit object (never on a ref, so git gc drops it); the identity is set so commit-tree never fails on it.
-  const squash = await git(cwd, ['-c', 'user.name=Orbit', '-c', 'user.email=orbit@localhost', 'commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'squash'])
-  return (await git(cwd, ['cherry', defaultRef, squash])).startsWith('-')
 }
 
 /**
@@ -72,10 +56,10 @@ async function squashMerged(cwd: string, defaultRef: string): Promise<boolean> {
  * them. A branch whose upstream is gone (its remote branch deleted, as after a merged PR) counts none only when its
  * change is on the remote's default branch as a squash; otherwise every commit held nowhere else counts.
  */
-async function unsavedCommits(cwd: string, branch: string | null, upstream: Upstream | null): Promise<number> {
+async function unsavedCommits(cwd: string, common: string, branch: string | null, upstream: Upstream | null): Promise<number> {
   if (upstream?.gone) {
     const defaultRef = await remoteDefault(cwd, upstream.remote)
-    if (defaultRef && (await squashMerged(cwd, defaultRef))) return 0
+    if (defaultRef && (await squashMerged(cwd, common, defaultRef))) return 0
   }
   // --exclude takes the name without refs/heads/ when it applies to --branches.
   const others = branch ? [`--exclude=${branch}`, '--branches'] : ['--branches']
@@ -134,7 +118,7 @@ async function deleteMergedRemote(common: string, branch: string, upstream: Upst
   await git(
     common,
     ['push', `--force-with-lease=${upstream.remoteRef}:${checked}`, upstream.remote, '--delete', upstream.remoteRef],
-    PUSH_TIMEOUT_MS,
+    { timeout: PUSH_TIMEOUT_MS },
   )
 }
 
@@ -161,7 +145,7 @@ export async function cleanUpWorktree(
   const branch = (await git(real, ['branch', '--show-current'])) || null
   const upstream = branch ? await upstreamOf(real, branch) : null
   if (!force) {
-    const [status, unsaved] = await Promise.all([git(real, ['status', '--porcelain']), unsavedCommits(real, branch, upstream)])
+    const [status, unsaved] = await Promise.all([git(real, ['status', '--porcelain']), unsavedCommits(real, common, branch, upstream)])
     // After the git checks, not beside them: their own git processes run inside the worktree and would count.
     const inside = await running(real)
     const uncommitted = status ? status.split('\n').length : 0

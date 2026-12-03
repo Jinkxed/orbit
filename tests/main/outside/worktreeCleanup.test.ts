@@ -159,6 +159,22 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     expect(existsSync(wt)).toBe(true)
   })
 
+  it('asks, rather than failing, when origin/HEAD names a default branch the remote renamed and a fetch pruned', async () => {
+    addRemote()
+    commitIn(wt, 'renamed.txt')
+    git(wt, 'push', '-q', '-u', 'origin', 'feat')
+    git(remote, 'branch', '-D', 'feat')
+    git(remote, 'branch', '-m', 'main', 'trunk')
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
+    git(repo, 'fetch', '-q', '--prune')
+    // origin/HEAD still names origin/main, which the prune removed.
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    expect(() => git(repo, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main')).toThrow()
+
+    expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 0, unsaved: 1, running: 0 })
+    expect(existsSync(wt)).toBe(true)
+  })
+
   it('asks before losing the commits of a branch whose upstream is gone without being merged', async () => {
     addRemote()
     commitIn(wt, 'abandoned.txt')
