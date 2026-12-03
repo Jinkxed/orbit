@@ -130,9 +130,10 @@ jobs:
           test -f dist/latest-mac.yml
           cat dist/latest-mac.yml
 
-      # The release body: the public commit messages (ship summaries) since the previous version tag.
+      # The release body: the public commit messages (ship summaries) since the previous published release.
       - name: Write the release notes
         env:
+          GH_TOKEN: ${{ github.token }} # lists the published releases
           TAG: ${{ inputs.tag }}
         run: |
           node scripts/release-notes.mjs "$TAG" "$VERSION" > "$RUNNER_TEMP/notes.md"

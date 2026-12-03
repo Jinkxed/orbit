@@ -48,8 +48,8 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   on origin's repo (read from origin's URL, so a fork releases to itself). The workflow checks out this repo at the
   tag, stamps the version, builds, signs, notarizes, verifies the signature and notarization, then publishes the dmg,
   zip, blockmap and `latest-mac.yml` as a GitHub Release here, with notes listing the public commits (ship summaries)
-  since the previous version tag (`scripts/release-notes.mjs <tag>` prints them). Runners are free because the repo is public; its logs
-  are public, so nothing secret may be printed by the build. The version lives only in the tag: nothing is committed
+  since the previous published release (`scripts/release-notes.mjs <tag>` prints them). Runners are free because the
+  repo is public; its logs are public, so nothing secret may be printed by the build. The version lives only in the tag: nothing is committed
   for a release.
 - Without the signing secrets (a fork), a real release fails at its first step and publishes nothing; a dry run
   (`dry_run`) needs no secrets and builds an unsigned dmg and zip.
