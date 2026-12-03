@@ -12,7 +12,10 @@ interface VadOptions {
   bargeThreshold: number
   /** How long the level must stay above `bargeThreshold` while Orbit speaks, in ms. */
   bargeStartMs: number
-  /** How long below `threshold` ends an utterance, in ms. */
+  /**
+   * How long below `threshold` ends an utterance, in ms. Its words then go out, so it is long enough that a pause
+   * mid-thought (a breath, finding the next word) does not send half a message.
+   */
   endMs: number
   /** After a barge-in, how long the level must stay below `threshold` before speech can start again, in ms. */
   rearmMs: number
@@ -23,7 +26,7 @@ export const VAD_DEFAULTS: VadOptions = {
   startMs: 150,
   bargeThreshold: 0.08,
   bargeStartMs: 400,
-  endMs: 1200,
+  endMs: 3000,
   rearmMs: 300,
 }
 

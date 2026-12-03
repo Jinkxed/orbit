@@ -47,7 +47,8 @@ interface Utterance {
  * when speech starts (sttStart, then sttAudio from a short pre-roll on) and finishes it after the pause that ends it
  * (sttFinish), and final texts go to `onFinal` in the order they were spoken. Partial text, the model download and
  * errors come in as events for the utterances it opened. `speak` says a reply, once no utterance is open or being
- * transcribed (so the reply never leaks into one). Speech that starts while it speaks (held louder and longer, the
+ * transcribed (so the reply never leaks into one). `setMuted` stops hearing: an open utterance closes (its words still go)
+ * and nothing is heard until unmuted; replies are still spoken. Speech that starts while it speaks (held louder and longer, the
  * barge-in guard) only stops it: what was heard with the reply is not Chad's words, so the next utterance opens on
  * fresh speech after a short quiet gap. `silence` stops it too.
  */
@@ -62,6 +63,7 @@ export class TurnVoice {
   /** The id whose text shows: the newest utterance's. */
   private shown: string | null = null
   private stopped = false
+  private muted = false
   private speakToken = 0
   /** A reply waiting for the open utterance (or one being transcribed) to finish. */
   private queued: { text: string; voiceURI: string | null } | null = null
@@ -118,6 +120,16 @@ export class TurnVoice {
     this.silence()
   }
 
+  /** Mutes or unmutes the mic. Muting closes an open utterance; unmuted, speech is heard afresh. */
+  setMuted(muted: boolean): void {
+    if (this.stopped || muted === this.muted) return
+    this.muted = muted
+    if (!muted) return
+    if (this.utterance) this.close(this.utterance)
+    this.vad.rearm()
+    this.preroll = []
+  }
+
   /** Speaks a reply in the chosen voice (null: the system default), once Chad is not mid-utterance. */
   speak(text: string, voiceURI: string | null): void {
     if (this.stopped || !text) return
@@ -144,7 +156,7 @@ export class TurnVoice {
   }
 
   private onChunk({ pcm, rms }: PcmChunk): void {
-    if (this.stopped) return
+    if (this.stopped || this.muted) return
     const ms = (pcm.byteLength / 2 / STT_SAMPLE_RATE) * 1000
     const event = this.vad.push(rms, ms, this.current.speaking)
     if (event === 'start' && this.current.speaking) {

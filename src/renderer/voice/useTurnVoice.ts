@@ -34,6 +34,8 @@ interface TurnVoiceOptions {
   onFinal(text: string): unknown
   /** The session's latest final answer (only its own session's): the one to the reply `expectAnswer` marked is spoken. */
   answer: VoiceAnswer | null
+  /** Whether voice is muted, read as each engine is made (it starts muted then). */
+  muted?: () => boolean
 }
 
 /** Text compared as words: whitespace runs as one space, trimmed. */
@@ -48,7 +50,7 @@ const words = (text: string): string => text.replace(/\s+/g, ' ').trim()
  * actually went out (replies held for a busy session go out joined as one message), keeping the answer that was
  * showing. An answer with nothing to say keeps the wait. `silence` stops speaking without ending voice.
  */
-export function useTurnVoice({ bridge, onFinal, answer }: TurnVoiceOptions) {
+export function useTurnVoice({ bridge, onFinal, answer, muted = () => false }: TurnVoiceOptions) {
   const deps = useVoiceDeps()
   const latest = useRef(onFinal)
   latest.current = onFinal
@@ -57,7 +59,11 @@ export function useTurnVoice({ bridge, onFinal, answer }: TurnVoiceOptions) {
   const latestAnswer = useRef(answer)
   latestAnswer.current = answer
   const { state, engine, start: startEngine, stop: stopEngine } = useVoiceEngine<TurnState, TurnVoice>(
-    (host) => new TurnVoice(bridge!.voice, deps, { onState: host.state, onFinal: (text) => latest.current(text) }),
+    (host) => {
+      const made = new TurnVoice(bridge!.voice, deps, { onState: host.state, onFinal: (text) => latest.current(text) })
+      made.setMuted(muted())
+      return made
+    },
   )
 
   const start = useCallback(async () => {
@@ -107,8 +113,9 @@ export function useTurnVoice({ bridge, onFinal, answer }: TurnVoiceOptions) {
   )
 
   const silence = useCallback(() => engine.current?.silence() ?? false, [engine])
+  const setMuted = useCallback((muted: boolean) => engine.current?.setMuted(muted), [engine])
 
   useEffect(speakAnswer, [answer?.id, answer?.text, speakAnswer])
 
-  return { state, start, stop, silence, expectAnswer, sentAs }
+  return { state, start, stop, silence, setMuted, expectAnswer, sentAs }
 }

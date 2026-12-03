@@ -1,5 +1,5 @@
-import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
-import { ArrowUp, AudioLines, Mic, Square } from 'lucide-react'
+import { Button, HStack, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
+import { ArrowUp, Mic, MicOff, PhoneOff, Square, VolumeX } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { findModel, modelLabel } from '../../shared/models'
@@ -17,6 +17,7 @@ import { SettingsError } from '../HousekeepingPicker'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import type { VoiceStart } from '../views'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
+import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useEndSessionVoice, useVoiceFor } from '../voice/VoiceProvider'
 import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
@@ -262,6 +263,8 @@ function ComposerShell({
   const empty = text.trim().length === 0 && attachments.files.length === 0
   const canSend = attachments.canSend(text) && !sending && !blocked && modeReady
   const showStop = working && !!onStop && empty
+  // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
+  const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
 
   /**
@@ -294,7 +297,14 @@ function ComposerShell({
     const message = joinWords(text, words).trim()
     if (!ready || !onVoiceStart || !attachments.canSend(message)) return addToBox(words)
     voice.end()
-    if (await submit(message, onVoiceStart)) return
+    setVoiceStarting(true)
+    let started = false
+    try {
+      started = await submit(message, onVoiceStart)
+    } finally {
+      setVoiceStarting(false)
+    }
+    if (started) return
     addToBox(words)
     void voice.start()
   }
@@ -349,20 +359,11 @@ function ComposerShell({
             {pickers}
           </HStack>
           <HStack gap="gap-xs" align="center" className={styles.actions}>
-            {voice.available && (
-              <Button
-                hierarchy={voice.on ? 'secondary' : 'ghost'}
-                size="sm"
-                iconOnly
-                startIcon={voice.on ? <AudioLines /> : <Mic />}
-                aria-label={voice.speaking ? 'Stop speaking' : 'Voice'}
-                aria-pressed={voice.on}
-                className={styles.round}
-                onClick={() => void voice.toggle()}
-              />
-            )}
+            {voice.available && <VoiceControls voice={voice} />}
             {showStop ? (
-              <Button hierarchy="primary" size="sm" iconOnly startIcon={<Square />} aria-label="Stop" className={styles.round} onClick={onStop} />
+              <HoverTooltip inline focusable={false} content="Stop the session's turn">
+                <Button hierarchy="primary" size="sm" iconOnly startIcon={<Square />} aria-label="Stop" className={styles.round} onClick={onStop} />
+              </HoverTooltip>
             ) : (
               <Button
                 hierarchy="primary"
@@ -378,6 +379,11 @@ function ComposerShell({
           </HStack>
         </div>
       </div>
+      {voiceStarting && (
+        <Text variant="body-xs" tone="tertiary" role="status" className={styles.line}>
+          Starting the session with what you said. Voice picks up there.
+        </Text>
+      )}
       {voice.line && (
         <Text variant="body-xs" tone={voice.line.tone} role="status" className={styles.line}>
           {voice.line.text}
@@ -492,4 +498,45 @@ function useStartPicks(mode: StartComposerMode) {
     },
     setPermission: (next: PermissionProfile) => permission.write(next, [[PERMISSION_KEY, next]]),
   }
+}
+
+/**
+ * The mic beside Send. Off: one mic button that starts voice. On: Mute (the mic stops listening, voice stays on) and a
+ * labeled End voice, so neither reads as Stop, which ends the session's turn; while a reply is spoken, Stop speaking
+ * comes first. Muting or ending voice never stops the session.
+ */
+function VoiceControls({ voice }: { voice: Pick<ComposerVoice, 'on' | 'muted' | 'speaking' | 'start' | 'end' | 'silence' | 'toggleMute'> }) {
+  if (!voice.on) {
+    return (
+      <HoverTooltip inline focusable={false} content="Talk instead of typing">
+        <Button hierarchy="ghost" size="sm" iconOnly startIcon={<Mic />} aria-label="Start voice" className={styles.round} onClick={() => void voice.start()} />
+      </HoverTooltip>
+    )
+  }
+  return (
+    <>
+      {voice.speaking && (
+        <HoverTooltip inline focusable={false} content="Stop the spoken answer. Voice stays on">
+          <Button hierarchy="ghost" size="sm" iconOnly startIcon={<VolumeX />} aria-label="Stop speaking" className={styles.round} onClick={voice.silence} />
+        </HoverTooltip>
+      )}
+      <HoverTooltip inline focusable={false} content={voice.muted ? 'Unmute: the session hears you again' : 'Mute: stop listening while the session works'}>
+        <Button
+          hierarchy="ghost"
+          size="sm"
+          iconOnly
+          startIcon={voice.muted ? <MicOff /> : <Mic />}
+          aria-label="Mute"
+          aria-pressed={voice.muted}
+          className={styles.round}
+          onClick={voice.toggleMute}
+        />
+      </HoverTooltip>
+      <HoverTooltip inline focusable={false} content="End voice. The session keeps working">
+        <Button hierarchy="secondary" size="sm" startIcon={<PhoneOff />} className={styles.round} onClick={voice.end}>
+          End voice
+        </Button>
+      </HoverTooltip>
+    </>
+  )
 }

@@ -41,7 +41,7 @@ function setup(mode: ComposerMode, props: Partial<SessionComposerProps> = {}) {
   return { voice, env, view, rerender: (p: Partial<SessionComposerProps>) => view.rerender(ui(p)) }
 }
 
-const mic = () => screen.getByRole('button', { name: /^(Voice|Stop speaking)$/ })
+const mic = () => screen.getByRole('button', { name: /^(Start voice|End voice)$/ })
 const line = () => screen.getByRole('status')
 const box = () => screen.getByRole('textbox', { name: 'Message' })
 
@@ -49,10 +49,113 @@ beforeEach(() => {
   FakePeer.made = []
 })
 
+const muteButton = () => screen.getByRole('button', { name: 'Mute' })
+
+describe('the composer mic: Mute and End voice', () => {
+  it('voice on shows Mute and a labeled End voice beside Stop; each says what it does', async () => {
+    const mode = replyMode()
+    const onStop = vi.fn()
+    setup(mode, { working: true, onStop })
+    expect(screen.queryByRole('button', { name: 'Mute' })).not.toBeInTheDocument()
+    await act(async () => fireEvent.click(mic()))
+    // End voice is a labeled button, not an icon beside Stop.
+    expect(screen.getByRole('button', { name: 'End voice' })).toHaveTextContent('End voice')
+    expect(muteButton()).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Stop' }).parentElement!)
+    expect(await screen.findByText("Stop the session's turn")).toBeInTheDocument()
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'End voice' }).parentElement!)
+    expect(await screen.findByText('End voice. The session keeps working')).toBeInTheDocument()
+    // Ending voice never stops the session.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'End voice' })))
+    expect(onStop).not.toHaveBeenCalled()
+    expect(mic()).toHaveAccessibleName('Start voice')
+  })
+
+  it('turn by turn: a pause mid-thought sends nothing; Mute sends what was said, hears nothing, and keeps voice on', async () => {
+    const mode = replyMode()
+    const { voice, env } = setup(mode)
+    voice.finals.set('u1', 'that is everything')
+    await act(async () => fireEvent.click(mic()))
+    act(() => env.talk(LOUD, 3))
+    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled())
+    act(() => voice.emit({ kind: 'stt.text', id: 'u1', text: 'that is everything' }))
+    act(() => env.breathe())
+    expect(line()).toHaveTextContent('Hearing you: that is everything')
+    expect(voice.bridge.sttFinish).not.toHaveBeenCalled()
+    expect(mode.onReply).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(muteButton()))
+    await waitFor(() => expect(mode.onReply).toHaveBeenCalledWith('that is everything', []))
+    expect(muteButton()).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(line()).toHaveTextContent(/^Turn by turn · Muted, the session keeps working$/))
+    act(() => env.talk(LOUD, 10))
+    expect(voice.bridge.sttStart).toHaveBeenCalledTimes(1)
+    await act(async () => fireEvent.click(muteButton()))
+    expect(line()).toHaveTextContent(/^Turn by turn · Listening$/)
+    expect(mic()).toHaveAccessibleName('End voice')
+  })
+
+  it('live: Mute turns the mic track off and keeps the connection; a new start is unmuted', async () => {
+    const { voice, env } = setup(replyMode({ provider: 'codex' }))
+    voice.bridge.availability.mockResolvedValue({ engine: 'live', reason: null })
+    await act(async () => fireEvent.click(mic()))
+    await waitFor(() => expect(line()).toHaveTextContent('Live voice · Listening'))
+    await act(async () => fireEvent.click(muteButton()))
+    expect((env.track as unknown as { enabled: boolean }).enabled).toBe(false)
+    expect(line()).toHaveTextContent('Live voice · Muted, the session keeps working')
+    expect(voice.bridge.stopLive).not.toHaveBeenCalled()
+    expect(FakePeer.made[0]!.closed).toBe(false)
+    await act(async () => fireEvent.click(mic()))
+    await act(async () => fireEvent.click(mic()))
+    await waitFor(() => expect(line()).toHaveTextContent('Live voice · Listening'))
+    expect(muteButton()).toHaveAttribute('aria-pressed', 'false')
+    expect((env.track as unknown as { enabled: boolean }).enabled).toBe(true)
+  })
+
+  it('Mute pressed while the engine check is pending: the live voice that comes up is muted', async () => {
+    const { voice, env } = setup(replyMode({ provider: 'codex' }))
+    const check = deferred<VoiceAvailability>()
+    voice.bridge.availability.mockImplementationOnce(() => check.promise)
+    await act(async () => fireEvent.click(mic()))
+    await act(async () => fireEvent.click(muteButton()))
+    expect(muteButton()).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => check.resolve({ engine: 'live', reason: null }))
+    await waitFor(() => expect(line()).toHaveTextContent('Live voice · Muted, the session keeps working'))
+    expect((env.track as unknown as { enabled: boolean }).enabled).toBe(false)
+  })
+
+  it('live: muting drops the last heard caption, so it does not show again after unmuting', async () => {
+    const { voice } = setup(replyMode({ provider: 'codex' }))
+    voice.bridge.availability.mockResolvedValueOnce({ engine: 'live', reason: null })
+    await act(async () => fireEvent.click(mic()))
+    await waitFor(() => expect(line()).toHaveTextContent('Live voice · Listening'))
+    act(() => voice.emit({ kind: 'live.caption', key: 'run:r1', role: 'user', text: 'refactor the parser' }))
+    expect(line()).toHaveTextContent('Hearing you: refactor the parser')
+    await act(async () => fireEvent.click(muteButton()))
+    await act(async () => fireEvent.click(muteButton()))
+    expect(line()).toHaveTextContent(/^Live voice · Listening$/)
+  })
+
+  it('a new-session box says the session is starting while a spoken start goes out', async () => {
+    const mode = startMode()
+    const start = deferred<void>()
+    mode.onStart = vi.fn(() => start.promise)
+    const { voice, env } = setup(mode)
+    voice.finals.set('u1', 'refactor the parser')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument())
+    await act(async () => fireEvent.click(mic()))
+    act(() => env.talk(LOUD, 3))
+    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled())
+    act(() => env.pause())
+    await waitFor(() => expect(line()).toHaveTextContent('Starting the session with what you said. Voice picks up there.'))
+    await act(async () => start.resolve())
+    expect(screen.queryByText(/Starting the session/)).not.toBeInTheDocument()
+  })
+})
+
 describe('the composer mic', () => {
   it('there is no mic without voice', () => {
     render(<SessionComposer mode={replyMode()} />)
-    expect(screen.queryByRole('button', { name: 'Voice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /voice/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
   })
 
@@ -62,10 +165,10 @@ describe('the composer mic', () => {
     // A Claude session: turn by turn, with nothing it fell back from.
     voice.bridge.availability.mockResolvedValueOnce({ engine: 'turns', reason: null })
     voice.finals.set('u1', 'ship the release')
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     await act(async () => fireEvent.click(mic()))
     expect(voice.bridge.availability).toHaveBeenCalledWith(REF)
-    expect(mic()).toHaveAttribute('aria-pressed', 'true')
+    expect(mic()).toHaveAccessibleName('End voice')
     expect(line()).toHaveTextContent(/^Turn by turn · Listening$/)
     act(() => env.talk(LOUD, 3))
     expect(line()).toHaveTextContent(/^Turn by turn · Hearing you$/)
@@ -103,7 +206,7 @@ describe('the composer mic', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The session ended')
   })
 
-  it('after a reply, the next answer is spoken; the mic stops the speech first, then ends voice', async () => {
+  it('after a reply, the next answer is spoken; Stop speaking stops it and voice stays on, then End voice ends it', async () => {
     const mode = replyMode()
     const { voice, env, rerender } = setup({ ...mode, answer: { id: 'a1', text: 'Old.', asked: 'start' } })
     voice.finals.set('u1', 'run the tests')
@@ -116,13 +219,14 @@ describe('the composer mic', () => {
     rerender({ mode: { ...mode, answer } })
     await waitFor(() => expect(env.spoken[0]?.text).toBe(`All 31 pass. Nothing failed. ${REST_ON_SCREEN}`))
     expect(line()).toHaveTextContent('Turn by turn · Speaking')
-    expect(mic()).toHaveAccessibleName('Stop speaking')
-    await act(async () => fireEvent.click(mic()))
+    // Stop speaking is its own button: End voice keeps its meaning while a reply is spoken.
+    expect(mic()).toHaveAccessibleName('End voice')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop speaking' })))
     expect(env.deps.speaker.cancel).toHaveBeenCalled()
-    expect(mic()).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Stop speaking' })).not.toBeInTheDocument()
     expect(line()).toHaveTextContent('Turn by turn · Listening')
     await act(async () => fireEvent.click(mic()))
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     expect(env.micStop).toHaveBeenCalled()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
@@ -158,7 +262,7 @@ describe('the composer mic', () => {
     await act(async () => fireEvent.click(mic()))
     expect(voice.bridge.stopLive).toHaveBeenCalledWith(REF)
     expect(FakePeer.made[0]!.closed).toBe(true)
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
   })
 
   it('live that does not start falls back to turn by turn and says why', async () => {
@@ -171,7 +275,7 @@ describe('the composer mic', () => {
       expect(line()).toHaveTextContent('Turn by turn · Live voice did not start: The Codex app has this session open · Listening'),
     )
     expect(env.deps.openMic).toHaveBeenCalledTimes(1)
-    expect(mic()).toHaveAttribute('aria-pressed', 'true')
+    expect(mic()).toHaveAccessibleName('End voice')
   })
 
   it('live that fails later falls back to turn by turn and says why', async () => {
@@ -190,7 +294,7 @@ describe('the composer mic', () => {
     await act(async () => fireEvent.click(mic()))
     await waitFor(() => expect(line()).toHaveTextContent('Live voice · Listening'))
     act(() => voice.emit({ kind: 'live.state', key: 'run:r1', state: 'closed', message: 'Live voice moved to another session' }))
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     expect(screen.getByRole('alert')).toHaveTextContent('Live voice ended: Live voice moved to another session')
   })
 
@@ -199,7 +303,7 @@ describe('the composer mic', () => {
     env.deps.openMic.mockRejectedValueOnce(new Error('Permission denied'))
     await act(async () => fireEvent.click(mic()))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The microphone did not open: Permission denied'))
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
@@ -271,12 +375,12 @@ describe('the composer mic', () => {
     const check = deferred<VoiceAvailability>()
     voice.bridge.availability.mockReturnValueOnce(check.promise)
     await act(async () => fireEvent.click(mic()))
-    expect(mic()).toHaveAttribute('aria-pressed', 'true')
+    expect(mic()).toHaveAccessibleName('End voice')
     expect(line()).toHaveTextContent(/^Voice · Starting$/)
     await act(async () => fireEvent.click(mic()))
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     await act(async () => check.resolve({ engine: 'turns', reason: null }))
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
     expect(env.deps.openMic).not.toHaveBeenCalled()
   })
 
@@ -323,7 +427,7 @@ describe('the composer mic', () => {
     await waitFor(() => expect(box()).toHaveValue(''))
     // The box's mic closed as the start went out: the new thread's voice takes over.
     expect(env.micStop).toHaveBeenCalledTimes(1)
-    expect(mic()).toHaveAttribute('aria-pressed', 'false')
+    expect(mic()).toHaveAccessibleName('Start voice')
   })
 
   it('start: a start that fails keeps the words in the box', async () => {
@@ -338,7 +442,7 @@ describe('the composer mic', () => {
     await waitFor(() => expect(box()).toHaveValue('draft the release notes'))
     expect(screen.getByRole('alert')).toHaveTextContent('Codex is not signed in')
     // The mic closed as the start went out and listens again now that it failed.
-    await waitFor(() => expect(mic()).toHaveAttribute('aria-pressed', 'true'))
+    await waitFor(() => expect(mic()).toHaveAccessibleName('End voice'))
     expect(env.micStop).toHaveBeenCalledTimes(1)
     expect(env.deps.openMic).toHaveBeenCalledTimes(2)
   })
@@ -378,7 +482,7 @@ describe('session voice answers', () => {
         useComposerVoice({ bridge: { voice: voice.bridge, settings }, session: REF, answer, onFinal: vi.fn() }),
       { wrapper: withDeps(env.deps), initialProps: { answer: { key: 'run:r1', latest: null } as SessionAnswer | null } },
     )
-    await act(() => hook.result.current.toggle())
+    await act(() => hook.result.current.start())
     expect(env.deps.openMic).toHaveBeenCalledTimes(1)
     act(() => hook.result.current.expectAnswer({ text: 'run the tests', showing: null }))
     // Another session was asked the same words and finished first: its answer is not this session's.

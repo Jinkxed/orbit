@@ -4,6 +4,7 @@ import { finalAnswer } from '../../src/renderer/voice/finalAnswer'
 import { useTurnVoice } from '../../src/renderer/voice/useTurnVoice'
 import type { VoiceAnswer } from '../../src/renderer/voice/useTurnVoice'
 import { REST_ON_SCREEN } from '../../src/renderer/voice/spoken'
+import { VAD_DEFAULTS } from '../../src/renderer/voice/vad'
 import { holdReply, type SessionThread } from '../../src/shared/thread'
 import { VOICE_SPEAK_KEY } from '../../src/shared/voice'
 import { memorySettings } from './helpers'
@@ -95,9 +96,9 @@ describe('useTurnVoice', () => {
     // The answer waits for the utterance, so the speech cannot leak into it.
     expect(mic.deps.speaker.speak).not.toHaveBeenCalled()
     await act(async () => open('slow'))
-    // The held audio goes out in order: the three loud chunks and the twelve quiet ones up to the end.
+    // The held audio goes out in order: the three loud chunks and the quiet ones up to the end.
     expect(voice.bridge.sttAudio.mock.calls.every(([id]) => id === 'slow')).toBe(true)
-    expect(voice.bridge.sttAudio).toHaveBeenCalledTimes(15)
+    expect(voice.bridge.sttAudio).toHaveBeenCalledTimes(3 + VAD_DEFAULTS.endMs / 100)
     await waitFor(() => expect(onFinal).toHaveBeenCalledWith('hello'))
     await waitFor(() => expect(state().hearing).toBe(false))
     expect(mic.spoken.map((s) => s.text)).toEqual(['Earlier.'])

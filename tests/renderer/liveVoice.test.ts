@@ -13,7 +13,7 @@ function setup() {
   const onFail = vi.fn()
   const onClosed = vi.fn()
   const states: LiveState[] = []
-  const live = new LiveVoice(voice.bridge, env.deps, REF, { onState: (s) => states.push(s), onFail, onClosed })
+  const live = new LiveVoice(voice.bridge, env.deps, REF, () => false, { onState: (s) => states.push(s), onFail, onClosed })
   const peer = () => FakePeer.made.at(-1)!
   return { voice, env, onFail, onClosed, live, peer, state: () => states.at(-1) ?? live.state }
 }

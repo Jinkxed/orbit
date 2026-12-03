@@ -44,14 +44,19 @@ export class LiveVoice {
   private requested = false
   private ended = false
   private current: LiveState = { connected: false, caption: null, error: null }
+  /** The mic track is off: Codex hears nothing, and the voice still talks. */
+  private muted = false
 
   constructor(
     private readonly voice: VoiceBridge,
     private readonly deps: VoiceDeps,
     private readonly ref: SessionRef,
+    /** Whether it starts muted. */
+    startMuted: () => boolean,
     private readonly cb: LiveCallbacks,
   ) {
     this.key = sessionKey(ref)
+    this.muted = startMuted()
   }
 
   get state(): LiveState {
@@ -70,6 +75,7 @@ export class LiveVoice {
       if (this.ended) return this.teardown()
       const track = stream.getAudioTracks()[0]
       if (!track) throw new Error('No microphone is available')
+      track.enabled = !this.muted
       const pc = this.deps.createPeer()
       this.pc = pc
       pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] })
@@ -114,6 +120,17 @@ export class LiveVoice {
     if (this.ended) return
     this.stop()
     this.cb.onFail(reason)
+  }
+
+  /**
+   * Mutes or unmutes the mic: its track stops or resumes sending, and the connection stays up. Muting drops Chad's last
+   * caption, so it does not show again as heard after unmuting.
+   */
+  setMuted(muted: boolean): void {
+    if (this.ended) return
+    this.muted = muted
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted
+    if (muted && this.current.caption?.role === 'user') this.set({ caption: null })
   }
 
   /** Ends live voice, here and in main. */

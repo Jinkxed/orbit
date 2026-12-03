@@ -20,9 +20,9 @@ function frames(vad: ReturnType<typeof createVad>, rms: number, n: number, speak
 }
 
 describe('energy VAD', () => {
-  it('the defaults: 150 ms to start, 1.2 s to end, a louder and longer bar while Orbit speaks', () => {
+  it('the defaults: 150 ms to start, 3 s to end (a pause mid-thought does not send), a louder and longer bar while Orbit speaks', () => {
     expect(VAD_DEFAULTS.startMs).toBe(150)
-    expect(VAD_DEFAULTS.endMs).toBe(1200)
+    expect(VAD_DEFAULTS.endMs).toBe(3000)
     expect(VAD_DEFAULTS.bargeStartMs).toBe(400)
     expect(VAD_DEFAULTS.bargeThreshold).toBeGreaterThan(VAD_DEFAULTS.threshold)
     expect(MEDIUM).toBeGreaterThan(VAD_DEFAULTS.threshold)
@@ -42,12 +42,12 @@ describe('energy VAD', () => {
     for (let i = 0; i < 10; i++) expect(frames(vad, LOUD, 2).concat(frames(vad, QUIET, 1))).toEqual([])
   })
 
-  it('the utterance ends after 1.2 s below the threshold; a word in between keeps it going', () => {
+  it('the utterance ends after 3 s below the threshold; a word in between keeps it going', () => {
     const vad = createVad()
     frames(vad, LOUD, 3)
-    expect(frames(vad, QUIET, 23)).toEqual([])
+    expect(frames(vad, QUIET, 59)).toEqual([])
     expect(frames(vad, LOUD, 1)).toEqual([])
-    expect(frames(vad, QUIET, 23)).toEqual([])
+    expect(frames(vad, QUIET, 59)).toEqual([])
     expect(frames(vad, QUIET, 1)).toEqual(['end'])
     // Out of speech: more quiet ends nothing.
     expect(frames(vad, QUIET, 30)).toEqual([])
@@ -73,7 +73,7 @@ describe('energy VAD', () => {
     frames(vad, LOUD, 8, true)
     // Medium is speech (above the normal threshold), so it does not end the utterance.
     expect(frames(vad, MEDIUM, 30, true)).toEqual([])
-    expect(frames(vad, QUIET, 24, true)).toEqual(['end'])
+    expect(frames(vad, QUIET, 60, true)).toEqual(['end'])
   })
 })
 

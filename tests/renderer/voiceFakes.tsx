@@ -6,9 +6,12 @@ import type { VoiceAvailability, VoiceBridge, VoiceEvent } from '../../src/share
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import type { SpeechVoice, VoiceDeps } from '../../src/renderer/voice/deps'
 import type { PcmChunk } from '../../src/renderer/voice/pcm'
+import { VAD_DEFAULTS } from '../../src/renderer/voice/vad'
 
 /** 100 ms of 16 kHz Int16 PCM. */
 export const CHUNK_BYTES = 3200
+/** 100 ms chunks of quiet that end an utterance. */
+const CHUNKS_TO_END = Math.ceil(VAD_DEFAULTS.endMs / 100)
 
 /** A voice bridge that records calls; `finals` holds each utterance's final text, `emit` sends main's events. */
 export function fakeVoiceBridge() {
@@ -152,9 +155,13 @@ export function fakeDeps(voices: SpeechVoice[] = []) {
     talk(rms: number, n: number) {
       for (let i = 0; i < n; i++) send(rms)
     },
-    /** Enough quiet to end an utterance (1.2 s). */
+    /** A pause mid-thought: quiet just short of what ends an utterance. */
+    breathe() {
+      for (let i = 0; i < CHUNKS_TO_END - 1; i++) send(0)
+    },
+    /** Done talking: enough quiet to end an utterance (VAD_DEFAULTS.endMs). */
     pause() {
-      for (let i = 0; i < 12; i++) send(0)
+      for (let i = 0; i < CHUNKS_TO_END; i++) send(0)
     },
     setVoices(next: SpeechVoice[]) {
       voiceList = next

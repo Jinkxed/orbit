@@ -39,11 +39,16 @@ export interface ComposerVoice {
   available: boolean
   on: boolean
   speaking: boolean
-  toggle(): Promise<void>
+  /** The mic is muted while voice stays on (the session keeps working, and its answer is still spoken). */
+  muted: boolean
+  /** Mutes or unmutes; muting sends words still waiting for a pause. Nothing while voice is off. */
+  toggleMute(): void
   /** Starts voice; nothing when it is on already. */
   start(): Promise<void>
   /** Ends voice, whatever it is doing. */
   end(): void
+  /** Stops a spoken reply; voice stays on. */
+  silence(): void
   /** The line under the composer while voice is on. */
   line: { text: string; tone: 'tertiary' | 'system-destructive' } | null
   /** Why voice is off, when it ended on its own or could not start. */
@@ -61,8 +66,8 @@ export interface ComposerVoice {
 /**
  * The mic button's voice. For a session it asks main which engine fits: live voice, falling back to turn by turn
  * (with why) when it does not start or fails later; otherwise turn by turn (with main's reason, if any). Without a
- * session it runs sessionless, its words going to the composer. `toggle` silences a spoken reply first, else ends
- * voice, else starts it. Voice stays with the session it started on: when a reply moves the view (`follow`), turn by
+ * session it runs sessionless, its words going to the composer. `toggleMute` mutes the mic without ending voice; a fallback from live keeps it muted, and every
+ * start begins unmuted. Voice stays with the session it started on: when a reply moves the view (`follow`), turn by
  * turn follows it and keeps listening, while live voice (held by main for its session) ends; any other session change ends voice. Unmounting ends it, and a start
  * still pending then (or after any end) starts nothing.
  */
@@ -82,10 +87,18 @@ export function useComposerVoice({ bridge, session, answer, onFinal }: ComposerV
   const generation = useRef(0)
   const key = session ? sessionKey(session) : null
   // Only this session's answers: one still reported from the session before a move is not its answer.
-  const turn = useTurnVoice({ bridge, onFinal, answer: answer?.key === key ? answer.latest : null })
+  // Mute belongs to voice, not to an engine: every engine is made with it (a fallback, or a start pending when Mute
+  // was pressed, comes up muted), and toggling it reaches the one running.
+  const [muted, setMutedState] = useState(false)
+  const mutedNow = useRef(muted)
+  const setMuted = (next: boolean) => {
+    mutedNow.current = next
+    setMutedState(next)
+  }
+  const turn = useTurnVoice({ bridge, onFinal, answer: answer?.key === key ? answer.latest : null, muted: () => mutedNow.current })
   const live = useVoiceEngine<LiveState, LiveVoice>(
     (host) =>
-      new LiveVoice(bridge!.voice, deps, session!, {
+      new LiveVoice(bridge!.voice, deps, session!, () => mutedNow.current, {
         onState: host.state,
         onFail: (reason) => {
           if (!host.ended()) return
@@ -154,10 +167,12 @@ export function useComposerVoice({ bridge, session, answer, onFinal }: ComposerV
     [sentAs],
   )
 
-  const toggle = async () => {
-    if (!bridge || turn.silence()) return
-    if (engineNow.current) return end()
-    return start()
+  const toggleMute = () => {
+    if (!engineNow.current) return
+    const next = !mutedNow.current
+    setMuted(next)
+    live.engine.current?.setMuted(next)
+    turn.setMuted(next)
   }
 
   async function start() {
@@ -165,6 +180,7 @@ export function useComposerVoice({ bridge, session, answer, onFinal }: ComposerV
     const g = ++generation.current
     setProblem(null)
     setNote(null)
+    setMuted(false)
     if (!session) return startTurns(g, 'sessionless')
     setEngine('checking')
     const availability = await bridge.voice.availability(session).catch((err: unknown) => ({
@@ -191,34 +207,47 @@ export function useComposerVoice({ bridge, session, answer, onFinal }: ComposerV
     available: bridge !== null,
     on: engine !== null,
     speaking: turn.state?.speaking ?? false,
-    toggle,
+    muted: engine !== null && muted,
+    toggleMute,
+    silence: () => void turn.silence(),
     start,
     end,
-    line: engine ? voiceLine(engine, note, turn.state, live.state) : null,
+    line: engine ? voiceLine(engine, note, muted, turn.state, live.state) : null,
     problem: engine ? null : problem,
     expectAnswer: turn.expectAnswer,
     follow,
   }
 }
 
-/** The line under the composer while voice is on: the engine, any reason it is not live, and what it is doing. */
-function voiceLine(engine: ComposerEngine, note: string | null, turn: TurnState | null, live: LiveState | null): ComposerVoice['line'] {
-  const { activity, error } = engine === 'live' ? liveActivity(live) : turnActivity(engine, turn)
+/**
+ * The line under the composer while voice is on: the engine, any reason it is not live, and what it is doing. Muted, it
+ * says so where it would say what it hears, and that the session keeps working.
+ */
+function voiceLine(
+  engine: ComposerEngine,
+  note: string | null,
+  muted: boolean,
+  turn: TurnState | null,
+  live: LiveState | null,
+): ComposerVoice['line'] {
+  const { activity, error } = engine === 'live' ? liveActivity(live, muted) : turnActivity(engine, turn, muted)
   return {
     text: [ENGINE_LABEL[engine], note, activity].filter(Boolean).join(' · '),
     tone: error ? 'system-destructive' : 'tertiary',
   }
 }
 
-function liveActivity(live: LiveState | null): { activity: string; error: boolean } {
+const idle = (muted: boolean) => ({ activity: muted ? 'Muted, the session keeps working' : 'Listening', error: false })
+
+function liveActivity(live: LiveState | null, muted: boolean): { activity: string; error: boolean } {
   if (live?.error) return { activity: live.error, error: true }
   if (!live?.connected) return { activity: 'Connecting', error: false }
   const caption = live.caption
-  if (!caption?.text) return { activity: 'Listening', error: false }
+  if (!caption?.text || (muted && caption.role === 'user')) return idle(muted)
   return { activity: caption.role === 'user' ? `Hearing you: ${caption.text}` : `Codex said: ${caption.text}`, error: false }
 }
 
-function turnActivity(engine: ComposerEngine, turn: TurnState | null): { activity: string; error: boolean } {
+function turnActivity(engine: ComposerEngine, turn: TurnState | null, muted: boolean): { activity: string; error: boolean } {
   if (engine === 'checking' || !turn || turn.starting) return { activity: 'Starting', error: false }
   if (turn.error) return { activity: turn.error, error: true }
   if (turn.hearing) {
@@ -227,5 +256,5 @@ function turnActivity(engine: ComposerEngine, turn: TurnState | null): { activit
   }
   if (turn.sending) return { activity: 'Sending', error: false }
   if (turn.speaking) return { activity: 'Speaking', error: false }
-  return { activity: 'Listening', error: false }
+  return idle(muted)
 }

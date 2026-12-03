@@ -69,7 +69,7 @@ describe('voice in the thread view', () => {
         <ThreadView bridge={bridge} sessionRef={REF} onBack={() => {}} onShow={() => {}} />
       </VoiceDepsProvider>,
     )
-    const mic = await screen.findByRole('button', { name: 'Voice' })
+    const mic = await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })
     await act(async () => fireEvent.click(mic))
     expect(voice.bridge.availability).toHaveBeenCalledWith(REF)
     act(() => env.talk(0.2, 3))
@@ -225,7 +225,7 @@ describe('voice across thread views', () => {
   it('a spoken reply that moves the view to a new run keeps voice on and speaks the run’s answer', async () => {
     const { voice, env, bridge, show, say } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     expect(voice.bridge.availability).toHaveBeenCalledWith(OUTSIDE)
     await say('now bump the version')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(OUTSIDE, 'now bump the version', []))
@@ -233,7 +233,7 @@ describe('voice across thread views', () => {
     // The view moved: the run's thread loads, first with the earlier history under its own ids, then working.
     const history = outsideThread.thread!.items.map((item) => ({ ...item, id: `r-${item.id}` }))
     await show(MOVED, thread(history, false, MOVED))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'End voice' })).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent(/^Turn by turn · Listening$/)
     const asked = [...history, { kind: 'user' as const, id: 'r-u2', text: 'now bump the version', at: null }]
     await show(MOVED, thread(asked, true, MOVED))
@@ -248,11 +248,11 @@ describe('voice across thread views', () => {
   it('words finished while the next thread view loads go to it', async () => {
     const { voice, bridge, show, say } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await say('now bump the version')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledTimes(1))
     // The run's thread has not loaded: no composer to take the words yet.
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Voice' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: /voice/i })).not.toBeInTheDocument())
     await say('and tag it')
     await waitFor(() => expect(voice.bridge.sttFinish).toHaveBeenCalledTimes(2))
     expect(bridge.sessions.reply).toHaveBeenCalledTimes(1)
@@ -266,28 +266,28 @@ describe('voice across thread views', () => {
     const { voice, emit, show } = moving()
     voice.bridge.availability.mockResolvedValueOnce({ engine: 'live', reason: null })
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Live voice · Listening'))
     await emit({ kind: 'thread', key: 'outside:o1', movedTo: MOVED } as ChangeEvent)
     expect(voice.bridge.stopLive).toHaveBeenCalledWith(OUTSIDE)
     await show(MOVED, thread([], false, MOVED))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: 'Start voice' })).toBeInTheDocument()
   })
 
   it('New Child Session ends voice: its composer takes the mic to start the new session', async () => {
     const { env, show } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New child session' })))
     await waitFor(() => expect(env.micStop).toHaveBeenCalledTimes(1))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: 'Start voice' })).toBeInTheDocument()
   })
 
   it('back to the board ends voice', async () => {
     const { env, show } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Home' })))
     expect(env.micStop).toHaveBeenCalledTimes(1)
@@ -296,7 +296,7 @@ describe('voice across thread views', () => {
   it('a reply to an outside session speaks the run’s answer when its first read already holds it', async () => {
     const { env, bridge, show, say } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await say('now bump the version')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(OUTSIDE, 'now bump the version', []))
     // The run finished before its thread was first read: history, the reply, and its answer.
@@ -319,11 +319,11 @@ describe('voice across thread views', () => {
   it('a reply held for an outside session that goes out later moves voice with it', async () => {
     const { env, emit, show } = moving()
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     await emit({ kind: 'thread', key: 'outside:o1', movedTo: MOVED } as ChangeEvent)
     await show(MOVED, thread([], true, MOVED))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'End voice' })).toBeInTheDocument()
     expect(env.micStop).not.toHaveBeenCalled()
   })
 
@@ -332,7 +332,7 @@ describe('voice across thread views', () => {
     // The outside session is busy: each reply is held there, and the view stays.
     vi.mocked(bridge.sessions.reply).mockImplementation(async (ref) => ref)
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await say('run the tests')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(OUTSIDE, 'run the tests', []))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
@@ -353,7 +353,7 @@ describe('voice across thread views', () => {
     const { env, bridge, emit, show, say } = moving()
     vi.mocked(bridge.sessions.reply).mockImplementation(async (ref) => ref)
     await show(OUTSIDE, outsideThread)
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await say('run the tests')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(OUTSIDE, 'run the tests', []))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
@@ -369,11 +369,11 @@ describe('voice across thread views', () => {
   it('switching to another session without a reply ends turn-by-turn voice', async () => {
     const { env, show, go } = moving(REF)
     await show(REF, thread([{ kind: 'user', id: 'u1', text: 'Tidy it', at: null }, { kind: 'assistant', id: 'a1', text: 'Done.', at: null }]))
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     await go(SIBLING)
     await show(SIBLING, thread([], false, SIBLING))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: 'Start voice' })).toBeInTheDocument()
     expect(env.micStop).toHaveBeenCalledTimes(1)
   })
 
@@ -381,7 +381,7 @@ describe('voice across thread views', () => {
     const { voice, env, bridge, show, go } = moving(REF)
     voice.finals.set('u1', 'delete the branch')
     await show(REF, thread([{ kind: 'user', id: 'u1', text: 'Tidy it', at: null }, { kind: 'assistant', id: 'a1', text: 'Done.', at: null }]))
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     // Mid-utterance, switched away while the next thread loads: nothing is bound to take the words.
     act(() => env.talk(0.2, 3))
@@ -399,7 +399,7 @@ describe('voice across thread views', () => {
       { kind: 'assistant' as const, id: 'a1', text: 'Done.', at: null },
     ]
     await show(REF, thread(asked))
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await say('run the tests')
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(REF, 'run the tests', []))
     await go(SIBLING)
@@ -428,7 +428,7 @@ describe('a session started by voice', () => {
     const { voice, env, show } = moving(STARTED, () => {}, { said: 'draft the release notes' })
     await show(STARTED, thread([{ kind: 'user', id: 'u1', text: 'draft the release notes', at: null }], true, STARTED))
     await waitFor(() => expect(voice.bridge.availability).toHaveBeenCalledWith(STARTED))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'End voice' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Turn by turn · Listening'))
     await show(
       STARTED,
@@ -455,7 +455,7 @@ describe('a session started by voice', () => {
     const { env, show } = moving(STARTED, () => {}, { said: 'draft the release notes' }, true)
     await show(STARTED, thread([{ kind: 'user', id: 'u1', text: 'draft the release notes', at: null }], false, STARTED))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Turn by turn · Listening'))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'End voice' })).toBeInTheDocument()
     // One mic left open: any first start was torn down by the double run.
     expect(vi.mocked(env.deps.openMic).mock.calls.length - env.micStop.mock.calls.length).toBe(1)
   })
@@ -472,7 +472,7 @@ describe('a session started by voice', () => {
     await show(SIBLING, thread([], false, SIBLING))
     await act(async () => ready({ engine: 'turns', reason: null }))
     await act(async () => {})
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: 'Start voice' })).toBeInTheDocument()
     expect(env.deps.openMic).not.toHaveBeenCalled()
   })
 
@@ -483,7 +483,7 @@ describe('a session started by voice', () => {
     // Another session opened by hand: no voice start rides along, so its voice stays off.
     await go(SIBLING)
     await show(SIBLING, thread([], false, SIBLING))
-    expect(await screen.findByRole('button', { name: 'Voice' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByRole('button', { name: 'Start voice' })).toBeInTheDocument()
     expect(voice.bridge.availability).toHaveBeenCalledTimes(1)
   })
 
@@ -491,7 +491,7 @@ describe('a session started by voice', () => {
     const { voice, bridge, show, say } = moving(REF)
     await show(REF, thread([{ kind: 'assistant', id: 'a1', text: 'Done.', at: null }]))
     await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'New child session' })))
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Voice' })))
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Voice · Listening'))
     await say('write the changelog')
     await waitFor(() => expect(bridge.sessions.start).toHaveBeenCalledWith(expect.objectContaining({ text: 'write the changelog' })))
@@ -519,7 +519,7 @@ describe('useVoiceFollow', () => {
       const v = useVoiceFor({ bridge, session: REF, answer: null, onFinal: () => {} })
       return (
         <>
-          <button onClick={() => void v.toggle()}>Voice</button>
+          <button onClick={() => void v.start()}>Voice</button>
           <p role="status">{v.line?.text}</p>
         </>
       )
