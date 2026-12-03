@@ -11,7 +11,8 @@
   display: block;
   max-width: 100%;
   max-height: 240px;
-  border: var(--border-width-thin) solid var(--border-primary);
+  /* Rounded corners but no hairline: an image keeps its own edges, and a screenshot of a card or window would
+     otherwise show two borders. */
   border-radius: var(--border-radius-sm);
 }
 
@@ -22,7 +23,7 @@
   list-style: none;
 }
 
-/* One PDF: the thumbnails' hairline around its icon and its name on one line, cut short when long. */
+/* One PDF: a hairline around its icon and its name on one line, cut short when long. */
 .file {
   display: flex;
   align-items: center;
