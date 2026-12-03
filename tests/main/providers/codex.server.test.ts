@@ -279,6 +279,7 @@ describe('CodexAdapter on the socket', () => {
     expect(readCodexServerRecord()).toBeNull()
   })
 
+  // Two server starts back to back: past the 5 s default on a loaded machine.
   it('a build that rejects the question flag is restarted without it, from the server output', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const adapter = adapterFor({ FAKE_CODEX_NO_ENABLE: '1' })
@@ -287,7 +288,7 @@ describe('CodexAdapter on the socket', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/rejected --enable/))
     warn.mockRestore()
     await adapter.dispose()
-  })
+  }, RESTART_MS)
 
   it('a server that dies fails the pending call with its output', async () => {
     const adapter = adapterFor()

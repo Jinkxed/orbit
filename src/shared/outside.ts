@@ -98,6 +98,9 @@ export function continueBlock(run: Pick<Run, 'outside'>, now: number): ContinueB
  */
 export const activityAt = (row: OutsideRow): string => row.recordActivityAt ?? row.lastActivityAt
 
+/** When a session last did anything, recorded or listed (epoch ms): a done mark holds until this passes it. */
+export const workedAt = (row: OutsideRow): number => Math.max(Date.parse(activityAt(row)), Date.parse(row.lastActivityAt))
+
 /** A session as a line names it: its title, else its first message. */
 export const rowTitle = (row: Pick<OutsideRow, 'title' | 'firstMessage'>): string => row.title ?? row.firstMessage
 
@@ -145,7 +148,7 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
   const quiet = now - at
   if (quiet >= PREVIOUS_MS && !keep) return null
   // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.
-  if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= Math.max(at, Date.parse(row.lastActivityAt))) {
+  if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
     return { column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 }
   }
   // Kept past PREVIOUS_MS: it stays in Previous work, its output long since stale.
@@ -263,7 +266,9 @@ export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: Ou
     // Among equally explicit reasons the session itself comes first, then its side sessions newest first.
     const waiting = waitingMember([{ row, placement }, ...children])
     const working = [placement, ...children.map((c) => c.placement)].filter((p) => p.column === 'working')
-    const recent = placement.done ? children.filter((c) => c.placement.column === 'recent') : []
+    // Marked done: only side sessions that worked after the mark bring the family back; earlier ones were finished with it.
+    const doneAt = placement.done && row.markedDoneAt ? Date.parse(row.markedDoneAt) : null
+    const recent = doneAt === null ? [] : children.filter((c) => c.placement.column === 'recent' && workedAt(c.row) > doneAt)
     const family: Placement = waiting
       ? needsYouPlacement(waiting.placement.reason, lifted('needs_you'))
       : working.length
