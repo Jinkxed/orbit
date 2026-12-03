@@ -51,6 +51,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.tag }}
+          fetch-depth: 0 # every commit and tag, so the notes can list the changes since the previous release
           persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -129,11 +130,19 @@ jobs:
           test -f dist/latest-mac.yml
           cat dist/latest-mac.yml
 
+      # The release body: the public commit messages (ship summaries) since the previous version tag.
+      - name: Write the release notes
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          node scripts/release-notes.mjs "$TAG" "$VERSION" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
       - name: Publish
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Orbit $VERSION" --notes "Orbit $VERSION for macOS 26 on Apple silicon." \
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Orbit $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
             dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml

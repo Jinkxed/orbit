@@ -47,7 +47,8 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   published), tags `origin/main` (the public commit) with the next version and starts `.github/workflows/release.yml`
   on origin's repo (read from origin's URL, so a fork releases to itself). The workflow checks out this repo at the
   tag, stamps the version, builds, signs, notarizes, verifies the signature and notarization, then publishes the dmg,
-  zip, blockmap and `latest-mac.yml` as a GitHub Release here. Runners are free because the repo is public; its logs
+  zip, blockmap and `latest-mac.yml` as a GitHub Release here, with notes listing the public commits (ship summaries)
+  since the previous version tag (`scripts/release-notes.mjs <tag>` prints them). Runners are free because the repo is public; its logs
   are public, so nothing secret may be printed by the build. The version lives only in the tag: nothing is committed
   for a release.
 - Without the signing secrets (a fork), a real release fails at its first step and publishes nothing; a dry run
@@ -112,7 +113,8 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    no second test run on `main`. The main checkout may hold another session's uncommitted edits; leave them
    alone (never stash, reset, commit or overwrite them). If git refuses the merge because of them, tell Chad.
 
-   The summary is also the public commit's message on GitHub, so write it for someone outside the project.
+   The summary is also the public commit's message on GitHub and a line in the release notes, so write it for someone
+   outside the project.
 
    Report the merge commit and the `git worktree list` output.
 
