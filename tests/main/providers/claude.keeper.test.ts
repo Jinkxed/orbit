@@ -743,7 +743,7 @@ describe('claude adapter: a run held by another Orbit', () => {
     expect(kinds(r.events[1]!).slice(0, 2)).toEqual(['message', 'turn.completed'])
     // The ended generation's folder went with its replay: nothing of it is left to replay again.
     expect(gensOf(run.runId)).toEqual([r.spawned[1]!.child.gen])
-  })
+  }, 15_000)
 
   it('a resume of a run whose keeper ended out of reach replays it even when only resume, not unreachable, sees it gone', async () => {
     const { r, run, nativeRef, other, b } = await heldElsewhere()

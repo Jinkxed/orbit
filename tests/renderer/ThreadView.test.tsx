@@ -24,7 +24,6 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
     thread: {
-      truncated: false,
       items: [
         { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
         {
@@ -143,7 +142,6 @@ describe('ThreadView', () => {
             { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
             { kind: 'notice', id: 'speed-3', text, at: '2026-12-03T10:00:00.000Z' },
           ],
-          truncated: false,
         },
       }),
     )
@@ -255,7 +253,6 @@ describe('ThreadView', () => {
     const { fake } = show(
       thread({
         thread: {
-          truncated: false,
           items: [
             { kind: 'user', id: 'u', text: 'Keep **this** as typed', at: null },
             {
@@ -286,7 +283,6 @@ describe('ThreadView', () => {
     Object.assign(navigator, { clipboard: { writeText } })
     const t = thread({
       thread: {
-        truncated: false,
         items: [{ kind: 'assistant', id: 'a', text: '```sh\npnpm build\n```\n\n```console\n$ ls\n```\n\n```ts\nconst a = 1\n```', at: null }],
       },
     })
@@ -304,14 +300,14 @@ describe('ThreadView', () => {
 
   it('offers no Run for a shell block holding characters that would make it run other than it reads, or a $ prompt', async () => {
     const text = '```sh\nls \u202e-la\n```\n\n```bash\n$ pnpm test\n42 passed\n```'
-    const t = thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text, at: null }] } })
+    const t = thread({ thread: { items: [{ kind: 'assistant', id: 'a', text, at: null }] } })
     show(t)
     expect(await screen.findAllByRole('button', { name: 'Copy code' })).toHaveLength(2)
     expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument()
   })
 
   it("says why a shell block's command did not start", async () => {
-    const t = thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: '```bash\nmake\n```', at: null }] } })
+    const t = thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: '```bash\nmake\n```', at: null }] } })
     const { fake } = show(t)
     fake.sessions.shell.mockRejectedValueOnce(new Error('The session folder is gone'))
     fireEvent.click(await screen.findByRole('button', { name: 'Run command' }))
@@ -322,7 +318,6 @@ describe('ThreadView', () => {
     show(
       thread({
         thread: {
-          truncated: false,
           items: [
             { kind: 'user', id: 'u0', text: '\r\n  \r\n    const x = 1\n  y\n\n', at: null },
             { kind: 'user', id: 'u1', text: '\n\n', at: null, images: ['data:image/png;base64,AAAA'] },
@@ -338,7 +333,7 @@ describe('ThreadView', () => {
 
   it("shows a Codex reply's file citations as file names", async () => {
     const text = ':codex-file-citation{path="/out/Marsh - Responses.xlsx" artifact_kind="workbook" purpose="output"}\n\n1. **Reports.** Done.'
-    show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
+    show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
     const file = await screen.findByText('Marsh - Responses.xlsx')
     expect(file.tagName).toBe('CODE')
     expect(file).toHaveAttribute('title', '/out/Marsh - Responses.xlsx')
@@ -347,14 +342,14 @@ describe('ThreadView', () => {
   })
 
   it('says why a link did not open', async () => {
-    const { fake } = show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: 'See https://example.com/x', at: null }] } }))
+    const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'See https://example.com/x', at: null }] } }))
     fake.openExternal.mockRejectedValueOnce(new Error('Only http and https links open externally'))
     fireEvent.click(await screen.findByRole('link', { name: 'https://example.com/x' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Only http and https links open externally')
   })
 
   it("a slow earlier link's failure does not show after a later click", async () => {
-    const { fake } = show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: 'https://a.example/x and https://b.example/y', at: null }] } }))
+    const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'https://a.example/x and https://b.example/y', at: null }] } }))
     let fail: (err: Error) => void = () => {}
     fake.openExternal.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
     fireEvent.click(await screen.findByRole('link', { name: 'https://a.example/x' }))
@@ -368,7 +363,6 @@ describe('ThreadView', () => {
       thread({
         provider: 'codex',
         thread: {
-          truncated: false,
           items: [
             {
               kind: 'tools',
@@ -399,7 +393,6 @@ describe('ThreadView', () => {
       thread({
         provider: 'gemini',
         thread: {
-          truncated: false,
           items: [
             { kind: 'user', id: 'u0', text: '', at: null, imagesOmitted: 1 },
             { kind: 'user', id: 'u1', text: 'And these', at: null, images: ['data:image/png;base64,AAAA'], imagesOmitted: 2 },
@@ -415,7 +408,7 @@ describe('ThreadView', () => {
   it("shows a message's attached images, and a reply held until the turn ends", async () => {
     show(
       thread({
-        thread: { truncated: false, items: [{ kind: 'user', id: 'u', text: 'This screen', at: null, images: ['data:image/png;base64,AAAA'] }] },
+        thread: { items: [{ kind: 'user', id: 'u', text: 'This screen', at: null, images: ['data:image/png;base64,AAAA'] }] },
         reply: { mode: 'hold', message: 'Still working in Claude: your reply sends when this turn ends' },
         held: { text: 'Then fix the reply box', images: [], shells: [], error: null },
       }),
@@ -431,14 +424,14 @@ describe('ThreadView', () => {
 
   it('shows a message queued into the running turn after the thread, marked queued, until the turn takes it', async () => {
     const items = [{ kind: 'user' as const, id: 'u', text: 'Fix the login bug', at: null }]
-    const f = show(thread({ thread: { truncated: false, items }, queued: [{ id: 'q', text: 'Also check logout', at: null }] }))
+    const f = show(thread({ thread: { items }, queued: [{ id: 'q', text: 'Also check logout', at: null }] }))
     const queued = await screen.findByRole('region', { name: 'Queued message' })
     expect(within(queued).getByText('Also check logout')).toBeInTheDocument()
     expect(within(queued).getByText('Queued: the session reads it when its current step ends')).toBeInTheDocument()
     // Beside the thread, never one of its items.
     expect(within(screen.getByRole('list', { name: 'Thread' })).queryByText('Also check logout')).toBeNull()
     // Taken by the turn: the record now holds it as a message, and nothing is queued.
-    f.set(thread({ thread: { truncated: false, items: [...items, { kind: 'user', id: 'u2', text: 'Also check logout', at: null }] }, queued: [] }))
+    f.set(thread({ thread: { items: [...items, { kind: 'user', id: 'u2', text: 'Also check logout', at: null }] }, queued: [] }))
     act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Queued message' })).toBeNull())
     expect(within(screen.getByRole('list', { name: 'Thread' })).getByText('Also check logout')).toBeInTheDocument()
@@ -451,10 +444,7 @@ describe('ThreadView', () => {
     expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'fork1' })
   })
 
-  it('says when earlier messages are cut, and when the record cannot be read', async () => {
-    show(thread({ thread: { truncated: true, items: [{ kind: 'assistant', id: 'a', text: 'Tail only', at: null }] } }))
-    expect(await screen.findByText('Earlier messages are not shown')).toBeInTheDocument()
-    expect(screen.getByText('Tail only')).toBeInTheDocument()
+  it('says when the record cannot be read', async () => {
     show(thread({ title: 'Unreadable', thread: null }))
     expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
   })
@@ -483,7 +473,7 @@ describe('ThreadView', () => {
     expect(fake.sessions.thread).toHaveBeenCalledTimes(1)
     set(
       thread({
-        thread: { truncated: false, items: [{ kind: 'assistant', id: 'a2', text: 'A newer answer', at: null }] },
+        thread: { items: [{ kind: 'assistant', id: 'a2', text: 'A newer answer', at: null }] },
       }),
     )
     act(() => emit({ kind: 'thread', key: 'run:other' }))
@@ -640,7 +630,7 @@ describe('ThreadView', () => {
   it('shows recorded shell commands, and those a held reply carries, as commands with their output', async () => {
     show(
       thread({
-        thread: { truncated: false, items: [{ kind: 'shell', id: 'u1:sh0', at: null, command: 'git status', stdout: 'On branch main', stderr: '' }] },
+        thread: { items: [{ kind: 'shell', id: 'u1:sh0', at: null, command: 'git status', stdout: 'On branch main', stderr: '' }] },
         reply: { mode: 'hold', message: 'Still working' },
         held: {
           text: 'Which is new?',
@@ -735,7 +725,7 @@ describe('ThreadView: where you left off', () => {
   const marker = () => screen.queryByRole('listitem', { name: 'Where you left off' })
   const answer = (id: string, text: string) => ({ kind: 'assistant' as const, id, text, at: null })
   const base = () => thread().thread!.items
-  const withItems = (...extra: ThreadItem[]) => thread({ thread: { truncated: false, items: [...base(), ...extra] } })
+  const withItems = (...extra: ThreadItem[]) => thread({ thread: { items: [...base(), ...extra] } })
   // The fixture's last item is t2, one Read call.
   const AT_END = { item: 't2', size: 1 }
   const visibility = (state: DocumentVisibilityState) => {
@@ -775,7 +765,7 @@ describe('ThreadView: where you left off', () => {
   it('an item that grew under its id since (more tool calls joined it) has the marker above it', async () => {
     saveLeftOff('run:r1', AT_END)
     const items = base().map((i) => (i.id === 't2' ? { ...i, calls: [{ name: 'Read', summary: 'README.md' }, { name: 'Bash', summary: 'pnpm build' }] } : i))
-    show(thread({ thread: { truncated: false, items } }))
+    show(thread({ thread: { items } }))
     await screen.findByText('Read 1 file, ran 1 command')
     expect(marker()!.nextElementSibling).toHaveTextContent('Read 1 file, ran 1 command')
     await waitFor(() => expect(readLeftOff('run:r1')).toEqual({ item: 't2', size: 2 }))
@@ -788,13 +778,7 @@ describe('ThreadView: where you left off', () => {
     expect(marker()).toBeNull()
   })
 
-  it('a place cut from the thread marks the top of a truncated thread, and nothing on a whole one', async () => {
-    saveLeftOff('run:r1', { item: 'gone', size: 1 })
-    const { view } = show(thread({ thread: { truncated: true, items: base() } }))
-    await screen.findByText('Done: the script now checks the tag first.')
-    expect(marker()!.previousElementSibling).toHaveTextContent('Earlier messages are not shown')
-    expect(marker()!.nextElementSibling).toHaveTextContent('Tidy the release script')
-    view.unmount()
+  it('a place no longer in the thread marks nothing', async () => {
     saveLeftOff('run:r1', { item: 'gone', size: 1 })
     show(thread())
     await screen.findByText('Done: the script now checks the tag first.')
@@ -902,18 +886,16 @@ describe('markBefore', () => {
     { kind: 'assistant', id: 'a1', text: 'Done', at: null },
   ]
   it('is the item after the place, none at the end or without a place', () => {
-    expect(markBefore({ item: 'u1', size: 2 }, items, false)).toBe('t1')
-    expect(markBefore({ item: 'a1', size: 4 }, items, false)).toBeNull()
-    expect(markBefore(null, items, false)).toBeNull()
+    expect(markBefore({ item: 'u1', size: 2 }, items)).toBe('t1')
+    expect(markBefore({ item: 'a1', size: 4 }, items)).toBeNull()
+    expect(markBefore(null, items)).toBeNull()
   })
   it('is the place itself when it grew since, even at the end', () => {
-    expect(markBefore({ item: 't1', size: 0 }, items, false)).toBe('t1')
-    expect(markBefore({ item: 'a1', size: 2 }, items, false)).toBe('a1')
+    expect(markBefore({ item: 't1', size: 0 }, items)).toBe('t1')
+    expect(markBefore({ item: 'a1', size: 2 }, items)).toBe('a1')
   })
-  it('is the first item when the place is cut from a truncated thread, none on a whole or empty one', () => {
-    expect(markBefore({ item: 'gone', size: 1 }, items, true)).toBe('u1')
-    expect(markBefore({ item: 'gone', size: 1 }, items, false)).toBeNull()
-    expect(markBefore({ item: 'gone', size: 1 }, [], true)).toBeNull()
+  it('is none when the place is no longer in the thread', () => {
+    expect(markBefore({ item: 'gone', size: 1 }, items)).toBeNull()
   })
 })
 

@@ -409,7 +409,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       else if ((NOTICE_EVENT_TYPES as readonly string[]).includes(ev.type) && 'message' in ev) notices.push({ kind: 'notice', id, text: ev.message, at: e.at })
     }
     // Placed by time with main's own rule.
-    return { items: withNotices(items, notices), truncated: false }
+    return { items: withNotices(items, notices) }
   }
 
   const openPending = (runId: string) => pending.filter((p) => p.runId === runId && p.state === 'open')
@@ -1279,7 +1279,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // A desktop session open in Claude takes the reply there and keeps its card; any other continues in place,
         // filed as a goal-less run, so its card becomes the run's.
         if (view.reply.message) {
-          const t = threads.get(o.id) ?? { items: [], truncated: false }
+          const t = threads.get(o.id) ?? { items: [] }
           t.items.push({ kind: 'user', id: `${o.id}-r${t.items.length}`, text, at: new Date().toISOString(), ...threadAttachments(base.images) })
           threads.set(o.id, t)
           emit({ kind: 'thread', key: sessionKey(ref) })
@@ -1667,7 +1667,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     },
     threads: {
       o4: {
-        truncated: false,
         items: [
           { kind: 'user', id: 'o4-1', text: 'Summarize three competitor onboarding flows', at: ago(14) },
           { kind: 'tools', id: 'o4-2', calls: [{ name: 'WebFetch', summary: 'https://example.com/signup' }, { name: 'WebFetch', summary: 'https://example.org/start' }] },
@@ -1756,7 +1755,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         ],
       },
       o3: {
-        truncated: false,
         items: [
           { kind: 'user', id: 'o3-1', text: 'Rebuild the tier comparison table from the workbook', at: ago(48) },
           {
@@ -1774,7 +1772,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         ],
       },
       o7: {
-        truncated: true,
         items: [
           { kind: 'user', id: 'o7-1', text: 'Quick question about date math', at: ago(60 * 30) },
           { kind: 'assistant', id: 'o7-2', text: 'Adding a month to January 31 gives February 28 or 29 in most libraries: they clamp to the last day of the month rather than rolling over.', at: ago(60 * 30) },

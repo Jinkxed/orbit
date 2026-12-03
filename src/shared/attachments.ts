@@ -35,9 +35,7 @@ export type StoredAttachment = AttachmentKind & {
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 /**
  * The most bytes of files one message carries, all of them together. Claude Code records a message's files inline as
- * base64 (4/3 their size) on one transcript line, and the thread reads a line whole only up to CUT_LINE_MAX (16 MB):
- * a message carrying more would vanish from the thread. Every later turn also resends them inside Claude's 128 MB
- * request.
+ * base64 (4/3 their size) on one transcript line, and every later turn resends them inside Claude's 128 MB request.
  */
 export const MAX_MESSAGE_FILE_BYTES = 10 * 1024 * 1024
 /** The largest PDF accepted, in bytes: all a message's file budget. */

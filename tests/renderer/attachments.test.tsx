@@ -480,7 +480,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     folder: '~/work/vale',
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
-    thread: { truncated: false, items: [{ kind: 'user', id: 'u1', text: 'Fix the header', at: null }] },
+    thread: { items: [{ kind: 'user', id: 'u1', text: 'Fix the header', at: null }] },
     run: run({ id: 'r1', goalId: null, provider: 'claude' }),
     pending: [],
     approvals: [],
@@ -545,7 +545,6 @@ describe('sent images in a thread', () => {
     const { bridge } = threadBridge(
       threadData({
         thread: {
-          truncated: false,
           items: [{ kind: 'user', id: 'u1', text: 'Read these', at: null, images: [dataUrl('pic')], files: ['report.pdf', 'appendix.pdf'] }],
         },
       }),
@@ -560,7 +559,7 @@ describe('sent images in a thread', () => {
   })
 
   it('a PDF-only message shows its chip and no image row', async () => {
-    const { bridge } = threadBridge(threadData({ thread: { truncated: false, items: [{ kind: 'user', id: 'u1', text: '', at: null, files: ['report.pdf'] }] } }))
+    const { bridge } = threadBridge(threadData({ thread: { items: [{ kind: 'user', id: 'u1', text: '', at: null, files: ['report.pdf'] }] } }))
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     const thread = await screen.findByRole('list', { name: 'Thread' })
     expect(within(thread).getByTitle('report.pdf')).toHaveTextContent('report.pdf')
@@ -568,7 +567,7 @@ describe('sent images in a thread', () => {
   })
 
   it('a PDF that arrives on a re-read of the same message shows', async () => {
-    const items: SessionThread['thread'] = { truncated: false, items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null }] }
+    const items: SessionThread['thread'] = { items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null }] }
     const { fake, bridge } = threadBridge(threadData({ thread: items }))
     let change: (e: ChangeEvent) => void = () => {}
     ;(fake as { onChange: unknown }).onChange = (cb: (e: ChangeEvent) => void) => ((change = cb), () => {})
@@ -576,7 +575,7 @@ describe('sent images in a thread', () => {
     await screen.findByText('See attached')
     expect(screen.queryByRole('list', { name: 'Attached PDFs' })).not.toBeInTheDocument()
     fake.sessions.thread.mockResolvedValue(
-      threadData({ thread: { truncated: false, items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null, files: ['late.pdf'] }] } }),
+      threadData({ thread: { items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null, files: ['late.pdf'] }] } }),
     )
     act(() => change({ kind: 'thread', key: sessionKey(RUN_REF) }))
     expect(await screen.findByTitle('late.pdf')).toBeInTheDocument()

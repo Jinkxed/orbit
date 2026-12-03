@@ -586,9 +586,9 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const filed = run.provider === 'claude' ? externalSessionOfRun(db, run.id) : null
   const key = sessionKey({ type: 'run', id: run.id })
   // A run that just started may not have written its record yet: its thread is empty, not unreadable.
-  const read = record?.thread ?? (isActive(run.status) ? { items: [], truncated: false } : null)
+  const read = record?.thread ?? (isActive(run.status) ? { items: [] } : null)
   // Orbit's own lines about the run (its notices), where they happened, so the thread says what the run log says.
-  const recorded = read && { ...read, items: withNotices(read.items, runNotices(db, run.id), read.truncated) }
+  const recorded = read && { ...read, items: withNotices(read.items, runNotices(db, run.id)) }
   // What Orbit sent into it: its own messages to the run, and replies posted into the live process holding it.
   const { thread, queued } = queuedOf(recorded, isActive(run.status) || (filed !== null && takesQueued(filed)), () => [
     ...recentUserMessages(db, run.id).reverse(),

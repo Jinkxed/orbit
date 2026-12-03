@@ -158,7 +158,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   useEffect(() => {
     if (onScreen && !lastSeen()) setLeftOff(seen.current)
   }, [onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
-  const markAt = markBefore(leftOff, items, data?.thread?.truncated ?? false)
+  const markAt = markBefore(leftOff, items)
 
   // Opens at the newest message and stays there while Chad is at the bottom; scrolled up, it leaves him be.
   useLayoutEffect(() => {
@@ -337,13 +337,6 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           )}
           {data && (data.thread || data.shells.length > 0) && (
             <ol className={styles.items} aria-label="Thread">
-              {data.thread?.truncated && (
-                <li>
-                  <Text variant="body-xs" tone="tertiary">
-                    Earlier messages are not shown
-                  </Text>
-                </li>
-              )}
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
                   {item.id === markAt && <LeftOffMark />}

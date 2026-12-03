@@ -143,7 +143,7 @@ describe('codexSource thread', () => {
       writeFileSync(path, JSON.stringify(user) + '\n')
       const source = codexSource({ codex: fakeCodex(), readHistory: async () => null, env: { CODEX_HOME: home } })
       expect(await source.recordPath(id)).toBe(path)
-      expect(await readThread(path, source.parseThread)).toEqual({ truncated: false, items: [{ kind: 'user', id: 'm-1', text: 'Placeholder ask', at: '2026-11-30T10:00:01.000Z' }] })
+      expect(await readThread(path, source.parseThread)).toEqual({ items: [{ kind: 'user', id: 'm-1', text: 'Placeholder ask', at: '2026-11-30T10:00:01.000Z' }] })
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

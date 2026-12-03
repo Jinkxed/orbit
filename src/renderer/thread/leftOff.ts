@@ -55,13 +55,13 @@ export function saveLeftOff(key: string, place: LeftOff): void {
 }
 
 /**
- * The item the marker sits above: the one after the place, or the place itself when it grew since; the first item shown
- * when the place is cut from a truncated thread; none when nothing came after it.
+ * The item the marker sits above: the one after the place, or the place itself when it grew since; none when nothing
+ * came after it, or the place is no longer in the thread.
  */
-export function markBefore(place: LeftOff | null, items: ThreadItem[], truncated: boolean): string | null {
+export function markBefore(place: LeftOff | null, items: ThreadItem[]): string | null {
   if (!place) return null
   const at = items.findIndex((i) => i.id === place.item)
-  if (at === -1) return truncated ? (items[0]?.id ?? null) : null
+  if (at === -1) return null
   if (itemSize(items[at]!) !== place.size) return items[at]!.id
   return items[at + 1]?.id ?? null
 }

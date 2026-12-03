@@ -214,5 +214,3 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
   return { items, taskCalls, ...(toolOutputs.length > 0 ? { toolOutputs } : {}) }
 }
 
-/** What a line holding a plan call contains, for a scan that parses only those lines. */
-parseCodexThread.taskHints = ['"name":"update_plan"']

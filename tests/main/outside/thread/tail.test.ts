@@ -1,10 +1,21 @@
 // @vitest-environment node
-import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseJsonObject, readLinesFrom, readTailLines, readThread, recordEnd, type RecordLine } from '../../../../src/main/outside/thread/tail'
+import {
+  parseJsonObject,
+  readLinesFrom,
+  readTailLines,
+  readThread,
+  recordEnd,
+  FOLD_CHUNK_BYTES,
+  THREAD_IMAGE_CHARS,
+  THREAD_LIVE_MAX_BYTES,
+  THREAD_TAIL_BYTES,
+  type RecordLine,
+} from '../../../../src/main/outside/thread/tail'
 import type { ParsedThread, ThreadItem } from '../../../../src/shared/thread'
 
 let root: string
@@ -15,12 +26,15 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 /** Each line's text as a user item, counting how often it is called. */
 const counting = () => {
-  const parse = vi.fn((lines: RecordLine[]): ParsedThread => ({
+  const parse = vi.fn((lines: RecordLine[], _path?: string): ParsedThread => ({
     items: lines.map((l): ThreadItem => ({ kind: 'user', id: `@${l.offset}`, text: l.text, at: null })),
     taskCalls: [],
   }))
   return parse
 }
+
+/** The text each user item of a thread holds, in order. */
+const texts = (items: ThreadItem[] | undefined): string[] => (items ?? []).map((i) => (i.kind === 'user' ? i.text : ''))
 
 describe('readThread', () => {
   it('returns the last parse of a record whose size and mtime are unchanged, without parsing again', async () => {
@@ -39,11 +53,11 @@ describe('readThread', () => {
     const parse = counting()
     await readThread(path, parse)
     appendFileSync(path, 'two\n')
-    expect((await readThread(path, parse))!.items.map((i) => (i.kind === 'user' ? i.text : ''))).toEqual(['one', 'two'])
+    expect(texts((await readThread(path, parse))?.items)).toEqual(['one', 'two'])
     // Same size, new content: the moved mtime alone sends it back to the file.
     writeFileSync(path, 'uno\ndos\n')
     utimesSync(path, new Date(), new Date(Date.now() + 60_000))
-    expect((await readThread(path, parse))!.items.map((i) => (i.kind === 'user' ? i.text : ''))).toEqual(['uno', 'dos'])
+    expect(texts((await readThread(path, parse))?.items)).toEqual(['uno', 'dos'])
     expect(parse).toHaveBeenCalledTimes(3)
   })
 
@@ -52,7 +66,7 @@ describe('readThread', () => {
     writeFileSync(path, 'one\n')
     await readThread(path, counting())
     const other = vi.fn((): ParsedThread => ({ items: [], taskCalls: [] }))
-    expect(await readThread(path, other)).toEqual({ items: [], truncated: false })
+    expect(await readThread(path, other)).toEqual({ items: [] })
     expect(other).toHaveBeenCalledTimes(1)
   })
 
@@ -81,6 +95,122 @@ describe('readThread', () => {
   })
 })
 
+/** `count` lines of about 1 KB each, named `${name}-<n>`, joined with a newline after each. */
+const kbLines = (name: string, count: number): string =>
+  Array.from({ length: count }, (_, i) => `${name}-${i} ${'x'.repeat(1000)}\n`).join('')
+/** What a parse of the whole record gives with the line-per-item parser: every line, in order. */
+const allLines = (path: string): string[] => readFileSync(path, 'utf8').split('\n').filter(Boolean)
+/** The lowest offset among the lines one parse call was given. */
+const firstOffset = (lines: RecordLine[]): number => Math.min(...lines.map((l) => l.offset))
+/** Where the live window starts: the last parse of a read is the window's. */
+const windowStart = (parse: ReturnType<typeof counting>): number => firstOffset(parse.mock.calls.at(-1)![0])
+
+describe('readThread on a record larger than its live window', () => {
+  const tailLines = Math.ceil(THREAD_TAIL_BYTES / 1024)
+
+  it('shows every line, the ones folded before the live window included', async () => {
+    const path = join(root, 'big.jsonl')
+    writeFileSync(path, kbLines('old', tailLines * 3))
+    const parse = counting()
+    expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
+    expect(windowStart(parse)).toBeGreaterThan(0)
+  })
+
+  it('never parses a folded line again as the record grows, within its window or past it', async () => {
+    const path = join(root, 'grows.jsonl')
+    writeFileSync(path, kbLines('old', tailLines * 3))
+    const parse = counting()
+    await readThread(path, parse)
+    const folded = windowStart(parse)
+    appendFileSync(path, kbLines('new', 10))
+    parse.mockClear()
+    expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
+    for (const [lines] of parse.mock.calls) expect(firstOffset(lines)).toBeGreaterThanOrEqual(folded)
+    // Past its cap the window's older part is folded: still nothing folded before is parsed again.
+    appendFileSync(path, kbLines('more', Math.ceil(THREAD_LIVE_MAX_BYTES / 1024)))
+    parse.mockClear()
+    expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
+    for (const [lines] of parse.mock.calls) expect(firstOffset(lines)).toBeGreaterThanOrEqual(folded)
+    expect(windowStart(parse)).toBeGreaterThan(folded)
+  })
+
+  it('reads and parses a large record a chunk at a time, never all of it at once', async () => {
+    const path = join(root, 'chunks.jsonl')
+    writeFileSync(path, kbLines('old', Math.ceil((FOLD_CHUNK_BYTES * 2.5) / 1024)))
+    const parse = counting()
+    expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
+    const bytes = parse.mock.calls.map(([lines]) => lines.reduce((n, l) => n + Buffer.byteLength(l.text) + 1, 0))
+    expect(Math.max(...bytes)).toBeLessThanOrEqual(FOLD_CHUNK_BYTES)
+    // Every stretch is parsed with the record's path (what a Gemini record's images load by); a turn probe is not.
+    for (const [lines, at] of parse.mock.calls) expect(at).toBe(lines.length > 1 ? path : undefined)
+  })
+
+  it('reads a line longer than a chunk whole (a message with an image inline), still leaving the live window its tail', async () => {
+    const path = join(root, 'long.jsonl')
+    const long = `image:${'A'.repeat(FOLD_CHUNK_BYTES + 1000)}`
+    // Reading the long line whole brings the lines after it too: those past the window's edge are not folded.
+    writeFileSync(path, `first\n${long}\n${kbLines('old', Math.ceil(tailLines * 1.5))}`)
+    const parse = counting()
+    expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
+    const live = parse.mock.calls.at(-1)![0]
+    expect(live.reduce((n, l) => n + Buffer.byteLength(l.text) + 1, 0)).toBeGreaterThanOrEqual(THREAD_TAIL_BYTES - 2048)
+  })
+
+  it('reads a record replaced by another, larger file anew, keeping nothing it folded', async () => {
+    const path = join(root, 'replaced.jsonl')
+    writeFileSync(path, kbLines('old', tailLines * 3))
+    const parse = counting()
+    await readThread(path, parse)
+    rmSync(path)
+    writeFileSync(path, kbLines('neu', tailLines * 4))
+    const thread = await readThread(path, parse)
+    expect(texts(thread?.items)).toEqual(allLines(path))
+    expect(texts(thread?.items).some((t) => t.startsWith('old-'))).toBe(false)
+  })
+
+  it('a read asked for while a large record is folded waits for that fold and keeps it', async () => {
+    const path = join(root, 'together.jsonl')
+    writeFileSync(path, kbLines('old', Math.ceil((FOLD_CHUNK_BYTES * 1.5) / 1024)))
+    const parse = counting()
+    const [first, second] = await Promise.all([readThread(path, parse), readThread(path, parse)])
+    expect(second).toBe(first)
+    // The record's first chunk was parsed once, not once per read.
+    expect(parse.mock.calls.filter(([lines]) => lines.length > 1 && lines[0]!.offset === 0)).toHaveLength(1)
+  })
+
+  it('carries at most THREAD_IMAGE_CHARS of images, newest first, counting the older ones on their messages', async () => {
+    const path = join(root, 'images.jsonl')
+    const image = (n: number) => `data:image/png;base64,${String(n).repeat(7 * 1024 * 1024)}`
+    // One message per line, each with one image of about 7M characters: the newest two fit the budget.
+    writeFileSync(path, [1, 2, 3].map((n) => `shot ${n}\n`).join(''))
+    const withImage = vi.fn(
+      (lines: RecordLine[]): ParsedThread => ({
+        items: lines.map((l): ThreadItem => ({ kind: 'user', id: `@${l.offset}`, text: l.text, at: null, images: [image(Number(l.text.at(-1)))] })),
+        taskCalls: [],
+      }),
+    )
+    const items = (await readThread(path, withImage))!.items
+    expect(items.map((i) => (i.kind === 'user' ? [i.images?.length ?? 0, i.imagesOmitted ?? 0] : null))).toEqual([
+      [0, 1],
+      [1, 0],
+      [1, 0],
+    ])
+    expect(THREAD_IMAGE_CHARS).toBeLessThan(3 * image(1).length)
+  })
+
+  it('reads a record rewritten in place (no larger, mtime moved) anew, keeping nothing it folded', async () => {
+    const path = join(root, 'rewritten.jsonl')
+    writeFileSync(path, kbLines('old', tailLines * 3))
+    const parse = counting()
+    await readThread(path, parse)
+    writeFileSync(path, kbLines('neu', tailLines * 3))
+    utimesSync(path, new Date(), new Date(Date.now() + 60_000))
+    const thread = await readThread(path, parse)
+    expect(texts(thread?.items)).toEqual(allLines(path))
+    expect(texts(thread?.items).some((t) => t.startsWith('old-'))).toBe(false)
+  })
+})
+
 describe('parseJsonObject', () => {
   it('parses a JSON object and refuses anything else', () => {
     expect(parseJsonObject('{"a":1}')).toEqual({ a: 1 })
@@ -106,6 +236,12 @@ describe('readLinesFrom', () => {
     writeFileSync(path, 'one\ntwo\nthree\n')
     expect(await readLinesFrom(path, 0, 9)).toEqual({ lines: [{ text: 'one', offset: 0 }, { text: 'two', offset: 4 }], next: 8, size: 14 })
     expect(await readLinesFrom(path, 8, 3)).toEqual({ lines: [], next: 8, size: 14 })
+  })
+
+  it('partial: reads the line still being written too, as far as it goes', async () => {
+    const path = join(root, 'partial.jsonl')
+    writeFileSync(path, 'one\ntw')
+    expect(await readLinesFrom(path, 0, Infinity, true)).toEqual({ lines: [{ text: 'one', offset: 0 }, { text: 'tw', offset: 4 }], next: 6, size: 6 })
   })
 })
 
@@ -139,26 +275,7 @@ describe('recordEnd', () => {
 })
 
 describe('readTailLines', () => {
-  it('reads a line the window starts inside whole when it is long, such as a message with an image inline', async () => {
-    const path = join(root, 'long.jsonl')
-    const long = `image:${'A'.repeat(300)}`
-    writeFileSync(path, `first\n${long}\nlast\n`)
-    // A 100-byte window starts inside the long line.
-    const tail = await readTailLines(path, 100, 1000)
-    expect(tail!.lines.map((l) => l.text)).toEqual([long, 'last'])
-    expect(tail!.from).toBe('first\n'.length)
-    expect(tail!.truncated).toBe(true)
-  })
-
-  it('drops a cut line that reaches further back than the limit', async () => {
-    const path = join(root, 'huge.jsonl')
-    writeFileSync(path, `first\nimage:${'A'.repeat(300)}\nlast\n`)
-    const tail = await readTailLines(path, 100, 50)
-    expect(tail!.lines.map((l) => l.text)).toEqual(['last'])
-    expect(tail!.truncated).toBe(true)
-  })
-
-  it('by default drops a cut long line, so small polling windows never read back into it', async () => {
+  it('drops a cut long line, so small polling windows never read back into it', async () => {
     const path = join(root, 'poll.jsonl')
     writeFileSync(path, `first\nimage:${'A'.repeat(300)}\nlast\n`)
     const tail = await readTailLines(path, 100)
@@ -169,17 +286,8 @@ describe('readTailLines', () => {
   it('keeps a whole first line when the window starts exactly where it starts', async () => {
     const path = join(root, 'exact.jsonl')
     writeFileSync(path, 'aaaa\nbbbb\ncccc\n')
-    const tail = await readTailLines(path, 10, 0)
+    const tail = await readTailLines(path, 10)
     expect(tail!.lines.map((l) => l.text)).toEqual(['bbbb', 'cccc'])
     expect(tail!.from).toBe(5)
-  })
-
-  it('reads from the record start when the cut line is the first line', async () => {
-    const path = join(root, 'start.jsonl')
-    const long = 'B'.repeat(200)
-    writeFileSync(path, `${long}\nend\n`)
-    const tail = await readTailLines(path, 50, 1000)
-    expect(tail!.lines.map((l) => l.text)).toEqual([long, 'end'])
-    expect(tail!.truncated).toBe(false)
   })
 })

@@ -352,7 +352,7 @@ describe('useTurnVoice', () => {
 
 describe('finalAnswer', () => {
   const thread = (items: NonNullable<SessionThread['thread']>['items'], working = false) =>
-    ({ working, thread: { items, truncated: false } }) as unknown as SessionThread
+    ({ working, thread: { items } }) as unknown as SessionThread
 
   it('is the last assistant message after the last user message of a finished turn', () => {
     const items = [

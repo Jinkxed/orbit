@@ -79,18 +79,14 @@ export const NOTICE_EVENT_TYPES = ['speed.standard'] as const
 
 /**
  * The thread with Orbit's notices placed by time: each goes before the first timed item later than it (items with no
- * time are passed over), so it reads where it happened; a notice later than every timed item goes last. A truncated
- * thread (only its latest part read) leaves out the notices from before its first timed item: they belong to the part
- * not shown.
+ * time are passed over), so it reads where it happened; a notice later than every timed item goes last.
  */
-export function withNotices(items: ThreadItem[], notices: Extract<ThreadItem, { kind: 'notice' }>[], truncated = false): ThreadItem[] {
+export function withNotices(items: ThreadItem[], notices: Extract<ThreadItem, { kind: 'notice' }>[]): ThreadItem[] {
   if (notices.length === 0) return items
   // Times compare as instants: a record's ISO time and Orbit's need not be written alike.
   const when = (at: string | null | undefined): number => (at ? Date.parse(at) : NaN)
-  const first = items.find((it) => 'at' in it && it.at)
-  const from = truncated && first && 'at' in first ? when(first.at) : -Infinity
   const out = [...items]
-  for (const notice of notices.filter((n) => when(n.at) >= from).toSorted((a, b) => when(a.at) - when(b.at))) {
+  for (const notice of notices.toSorted((a, b) => when(a.at) - when(b.at))) {
     // Before the first timed item that is later than the notice.
     const later = out.findIndex((it) => 'at' in it && when(it.at) > when(notice.at))
     out.splice(later < 0 ? out.length : later, 0, notice)
@@ -154,12 +150,11 @@ export interface WaitingMessage {
 }
 
 /**
- * A session's thread as its provider recorded it. `truncated`: only the record's tail was read. `waiting`: the
- * messages its queue still holds, oldest first (absent when none); not part of the turns, and not shown as they are.
+ * A session's thread as its provider recorded it, the whole of it. `waiting`: the messages its queue still holds,
+ * oldest first (absent when none); not part of the turns, and not shown as they are.
  */
 export interface Thread {
   items: ThreadItem[]
-  truncated: boolean
   waiting?: WaitingMessage[]
 }
 

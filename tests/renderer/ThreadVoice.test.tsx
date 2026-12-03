@@ -23,7 +23,7 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     folder: '~/work/vale',
     status: { text: 'Finished', tone: 'tertiary' },
     working,
-    thread: { truncated: false, items },
+    thread: { items },
     run: ref.type === 'run' ? run({ id: ref.id, goalId: null, provider: 'claude' }) : null,
     pending: [],
     approvals: [],

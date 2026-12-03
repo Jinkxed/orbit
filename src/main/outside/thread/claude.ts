@@ -232,8 +232,3 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
   return { items, taskCalls, ...(failedCalls.length > 0 ? { failedCalls } : {}), ...(waiting.length > 0 ? { waiting } : {}), ...(toolOutputs.length > 0 ? { toolOutputs } : {}) }
 }
 
-/**
- * What a line holding one of its task-list calls contains, or a failed tool result (whose call then changes nothing),
- * for a scan that parses only those lines.
- */
-parseClaudeThread.taskHints = [...[PLAN_TOOL, WRAP_UP_TOOL, TODO_TOOL].map((name) => `"name":"${name}"`), '"is_error":true']

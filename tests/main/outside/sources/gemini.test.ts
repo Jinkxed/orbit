@@ -43,7 +43,6 @@ describe('geminiSource', () => {
     const s = source()
     const path = writeRecord()
     const thread = await readThread(path, s.parseThread)
-    expect(thread?.truncated).toBe(false)
     expect(thread?.items.map((i) => i.kind)).toEqual(['user', 'tools', 'assistant', 'user'])
     expect((await s.readHistory(REF))?.turns[0]).toMatchObject({ status: 'completed', assistantFinal: expect.stringContaining('orbit') })
   })

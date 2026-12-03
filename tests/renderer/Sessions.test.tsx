@@ -191,10 +191,11 @@ describe('Board sessions on the fixture bridge', () => {
     expect((await bridge.outside.list()).some((o) => o.id === 'o4')).toBe(true)
   })
 
-  it('a terminal session reads its record, says the tail was cut, and offers its resume command', async () => {
+  it('a terminal session shows its thread and offers its resume command', async () => {
     open()
     fireEvent.click(await screen.findByRole('button', { name: 'Open Quick question about date math' }))
-    expect(await screen.findByText('Earlier messages are not shown')).toBeInTheDocument()
+    expect(await screen.findByText('Quick question about date math', { selector: 'p, div' })).toBeInTheDocument()
+    expect(screen.getByText(/Adding a month to January 31/)).toBeInTheDocument()
     expect(screen.getByText('claude --resume o7')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
   })

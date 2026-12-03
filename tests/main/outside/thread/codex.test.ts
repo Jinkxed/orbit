@@ -25,7 +25,6 @@ const readCodexRecord = (path: string) => readThreadRecord(path, parseCodexThrea
 describe('readCodexThread', () => {
   it('reads user and assistant messages and groups tool calls between them, oldest first', async () => {
     expect(await readCodexThread(write(FIXTURE))).toEqual({
-      truncated: false,
       items: [
         { kind: 'user', id: 'msg_u1', text: 'Add a health check', at: '2026-11-30T11:00:06.000Z' },
         { kind: 'assistant', id: 'msg_a1', text: 'I will add it.', at: '2026-11-30T11:00:08.000Z' },
@@ -224,12 +223,13 @@ describe('readCodexThread', () => {
     expect((await readCodexThread(write(head + user + '\n')))!.items).toEqual([{ kind: 'user', id: `@${Buffer.byteLength(head)}`, text: 'Hi', at: null }])
   })
 
-  it('reads only the tail of a large rollout and flags it truncated', async () => {
+  it('reads the whole of a large rollout: a message folded before the live window still shows first', async () => {
     const filler = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', pad: 'x'.repeat(4096) } })
-    const lines = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 1.25) / filler.length) }, () => filler)
-    const thread = await readCodexThread(write(lines.join('\n') + '\n' + FIXTURE))
-    expect(thread!.truncated).toBe(true)
-    expect(thread!.items[0]).toMatchObject({ kind: 'user', id: 'msg_u1' })
+    const lines = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 2.5) / filler.length) }, () => filler)
+    const early = JSON.stringify({ type: 'response_item', payload: { type: 'message', id: 'msg_early', role: 'user', content: [{ type: 'input_text', text: 'The first ask' }] } })
+    const thread = await readCodexThread(write([early, ...lines].join('\n') + '\n' + FIXTURE))
+    expect(thread!.items[0]).toMatchObject({ kind: 'user', id: 'msg_early', text: 'The first ask' })
+    expect(thread!.items[1]).toMatchObject({ kind: 'user', id: 'msg_u1' })
   })
 
   it('a missing rollout reads as null', async () => {
@@ -274,12 +274,11 @@ describe('the task list of a Codex session', () => {
     expect(last?.kind === 'tools' && last.calls.slice(-2).map((c) => c.name)).toEqual(['update_plan', 'update_plan'])
   })
 
-  it('a plan made before the tail window is found further back', async () => {
+  it('a plan folded before the live window is still the list', async () => {
     const filler = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', pad: 'x'.repeat(4096) } })
-    const fill = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 1.5) / filler.length) }, () => filler)
+    const fill = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 2.5) / filler.length) }, () => filler)
     const record = [planCall('fc_p1', [{ step: 'Early step', status: 'in_progress' }]), ...fill, FIXTURE.trimEnd()].join('\n')
     const read = await readCodexRecord(write(record))
-    expect(read!.thread.truncated).toBe(true)
     expect(read!.tasks).toEqual([{ text: 'Early step', status: 'in_progress' }])
   })
 

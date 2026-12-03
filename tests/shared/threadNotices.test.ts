@@ -15,14 +15,13 @@ describe('withNotices', () => {
     expect(out.map((i) => i.id)).toEqual(['u1', 't1', 'a1', 'mid', 'u2', 'late'])
   })
 
-  it('a truncated thread leaves out notices from before its first shown item; a whole one keeps them first', () => {
+  it('keeps a notice older than every timed item first, before them', () => {
     const items: ThreadItem[] = [
       { kind: 'tools', id: 't0', calls: [] },
       { kind: 'user', id: 'u40', text: 'turn 40', at: '2026-12-03T10:00:00.000Z' },
     ]
     const old = notice('old', '2026-12-01T09:00:00.000Z')
     const recent = notice('recent', '2026-12-03T10:01:00.000Z')
-    expect(withNotices(items, [old, recent], true).map((i) => i.id)).toEqual(['t0', 'u40', 'recent'])
     expect(withNotices(items, [old, recent]).map((i) => i.id)).toEqual(['t0', 'old', 'u40', 'recent'])
   })
 

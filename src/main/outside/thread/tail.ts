@@ -1,21 +1,22 @@
-import { escapeRegExp } from '../../../shared/text'
 import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { blockedFolders } from '../../../shared/folderAccess'
 import { replayTasks, type TaskCall, type TaskStep } from '../../../shared/taskList'
-import type { ParsedThread, Thread } from '../../../shared/thread'
+import type { ParsedThread, Thread, ThreadItem } from '../../../shared/thread'
 import { isMissing } from '../../fsErrors'
-import { NEWLINE, readWindow } from '../../providers/claude/history'
+import { NEWLINE } from '../../providers/claude/history'
 
 export { parseJsonObject } from '../../jsonl'
 
-/** At most this much of a session's record is read for its thread: its tail. */
-export const THREAD_TAIL_BYTES = 2 * 1024 * 1024
 /**
- * A line the tail window starts inside is still read whole when this much or less of it lies before the window: a
- * message with an attached screenshot is one long line (its image inline), and cutting it would lose the message.
+ * The live window of a session's record: its tail, parsed again on every read of its thread (everything before it is
+ * folded: parsed once and kept). Folding leaves at least this much of the record in the window.
  */
-export const CUT_LINE_MAX = 16 * 1024 * 1024
+export const THREAD_TAIL_BYTES = 2 * 1024 * 1024
+/** Once the live window is larger than this, its older part is folded. */
+export const THREAD_LIVE_MAX_BYTES = 2 * THREAD_TAIL_BYTES
+/** At most this much of a record is read and folded at a time, so a large record is never held whole. */
+export const FOLD_CHUNK_BYTES = 8 * 1024 * 1024
 /** How far back the first step looks for a line's start; each further step looks twice as far, up to the last. */
 const LINE_START_FIRST_CHUNK = 64 * 1024
 const LINE_START_LAST_CHUNK = 1024 * 1024
@@ -80,23 +81,20 @@ async function lineStart(handle: Awaited<ReturnType<typeof open>>, at: number, m
 }
 
 /**
- * Read only: the whole lines of the last `maxBytes` of the record at `path`, each with its byte offset. When the
- * record is larger, the window's first line is read whole from where it starts if at most `cutLineMax` of it lies
- * before the window (a long line, such as a message with an image inline), else it is dropped as cut; `truncated`
- * says earlier lines were not read, and `from` is the byte the kept lines start at (everything before it was not
- * read). Null when the record does not exist.
+ * Read only: the whole lines of the last `maxBytes` of the record at `path`, each with its byte offset; a line the
+ * window starts inside is cut and dropped. `truncated` says earlier lines were not read, and `from` is the byte the
+ * kept lines start at (everything before it was not read). Null when the record does not exist.
  */
 export async function readTailLines(
   path: string,
   maxBytes = THREAD_TAIL_BYTES,
-  cutLineMax = 0,
 ): Promise<{ lines: RecordLine[]; truncated: boolean; from: number } | null> {
   const handle = await openRecord(path)
   if (!handle) return null
   try {
     const { size } = await handle.stat()
     const windowStart = Math.max(0, size - maxBytes)
-    const lineAt = await lineStart(handle, windowStart, cutLineMax)
+    const lineAt = await lineStart(handle, windowStart, 0)
     const start = lineAt ?? windowStart
     const { buf } = await readToEnd(handle, start)
     // From a line start every line is whole; else the window's first line is cut and is skipped.
@@ -126,18 +124,20 @@ export async function recordEnd(path: string): Promise<number> {
 /**
  * Read only: the whole lines the record at `path` gained from byte `from` (a line start) on, within `maxBytes` of it,
  * and where the next read starts: after the last whole line, so a line still being written (or cut by the cap) is read
- * whole next time. With the record's size. Null when the record does not exist.
+ * whole next time. `partial`: the line still being written is read too, as far as it goes (and `next` is past it).
+ * With the record's size. Null when the record does not exist.
  */
 export async function readLinesFrom(
   path: string,
   from: number,
   maxBytes = Infinity,
+  partial = false,
 ): Promise<{ lines: RecordLine[]; next: number; size: number } | null> {
   const handle = await openRecord(path)
   if (!handle) return null
   try {
     const { buf, size } = await readToEnd(handle, from, maxBytes)
-    const end = buf.lastIndexOf(NEWLINE) + 1
+    const end = partial ? buf.length : buf.lastIndexOf(NEWLINE) + 1
     return { lines: splitLines(buf, from, 0, end), next: from + end, size }
   } finally {
     await handle.close()
@@ -152,14 +152,9 @@ export const isoAt = (value: unknown): string | null => (typeof value === 'strin
 
 /**
  * A provider's record lines as thread items and the calls that change its task list; pure but for the images a Gemini
- * record names by path, which its parser reads. `path`: the record's, when the thread is read from one. `taskHints`:
- * text every line holding one of its task-list calls contains, so a scan for earlier calls parses only those lines
- * (none: no scan).
+ * record names by path, which its parser reads. `path`: the record's, when the thread is read from one.
  */
-export interface ThreadParser {
-  (lines: RecordLine[], path?: string): ParsedThread
-  taskHints?: readonly string[]
-}
+export type ThreadParser = (lines: RecordLine[], path?: string) => ParsedThread
 
 /** A thread and the task list its record leaves (null when it made none). */
 export interface ThreadRecord {
@@ -169,137 +164,122 @@ export interface ThreadRecord {
   blockedFolders?: string[]
 }
 
-/** How far back from a record's end, in all, its task list is looked for when the tail holds no whole list. */
-export const TASK_SCAN_BYTES = 16 * 1024 * 1024
-
-/** Task-list calls found before a record's tail, oldest first, with the byte span [from, to) they were read from. */
-interface EarlierCalls {
-  from: number
-  to: number
-  calls: { offset: number; call: TaskCall }[]
-}
-
 /** How many records' last parsed thread is kept; the oldest read is dropped first. */
 const THREAD_CACHE_MAX = 20
+
 /**
- * The last read of each record, by path, with the size and mtime it was read at: its thread and task list, and the
- * calls found before its tail, which the next read extends instead of reading again (a record only grows).
+ * How much image data a thread carries, newest images first; older ones are counted on their message (imagesOmitted).
+ * A whole thread holds every image its record holds, inline (Claude, Codex) or named by path (Gemini).
  */
-const parsedThreads = new Map<string, { size: number; mtimeMs: number; parse: ThreadParser; record: ThreadRecord; earlier: EarlierCalls | null }>()
+export const THREAD_IMAGE_CHARS = 16 * 1024 * 1024
+
+/** `items` with their images kept newest first until `maxChars` of them; the rest counted as left out. */
+export function boundImages(items: ThreadItem[], maxChars = THREAD_IMAGE_CHARS): ThreadItem[] {
+  let left = maxChars
+  let out: ThreadItem[] | null = null
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (item.kind !== 'user' || !item.images?.length) continue
+    const kept: string[] = []
+    for (const url of item.images) if (url.length <= left) (left -= url.length), kept.push(url)
+    if (kept.length === item.images.length) continue
+    const { images: _all, ...rest } = item
+    out ??= [...items]
+    out[i] = { ...rest, ...(kept.length > 0 ? { images: kept } : {}), imagesOmitted: (item.imagesOmitted ?? 0) + item.images.length - kept.length }
+  }
+  return out ?? items
+}
+
+/**
+ * A record's bytes [0, to) parsed once, `to` a line start (where a turn starts, when one could be found): its items, and
+ * its task-list calls that did not fail there (a later failure still drops one, so none is dropped for a later list).
+ */
+interface Folded {
+  to: number
+  items: ThreadItem[]
+  calls: TaskCall[]
+}
+
+const NOTHING_FOLDED: Folded = { to: 0, items: [], calls: [] }
+
+/**
+ * The last read of each record, by path, with the size, mtime and inode it was read at: its thread and task list, and
+ * what was folded, which the next read keeps (a record only grows) so it parses only the rest.
+ */
+const parsedThreads = new Map<
+  string,
+  { size: number; mtimeMs: number; ino: number; parse: ThreadParser; record: ThreadRecord; folded: Folded }
+>()
 
 /** The calls that did not fail. */
-const succeeded = <T extends { call: TaskCall }>(calls: T[], failed: ReadonlySet<string>): T[] =>
-  calls.filter((c) => c.call.id === null || !failed.has(c.call.id))
-
-/** The calls from the last whole list on (nothing before one matters), or all of them when there is none. */
-function fromLastWholeList<T extends { call: TaskCall }>(calls: T[]): T[] {
-  const at = calls.findLastIndex((c) => c.call.update.kind === 'replace')
-  return at === -1 ? calls : calls.slice(at)
-}
-
-/** A pattern matching any of a parser's hints, for one pass over a window. */
-const hintPattern = (hints: readonly string[]): RegExp => new RegExp(hints.map(escapeRegExp).join('|'), 'g')
+const succeeded = (calls: TaskCall[], failed: ReadonlySet<string>): TaskCall[] => calls.filter((c) => c.id === null || !failed.has(c.id))
 
 /**
- * The lines of `body` (starting at byte `bodyStart` of the record) that contain a match of `hints`, each decoded alone,
- * in order. The window is searched as single-byte text, so match positions are byte positions; only matching lines are
- * decoded as UTF-8, and none when nothing matches.
+ * The index of the last of `lines` (after the first) that starts a turn: one that, parsed alone, is a message Chad sent.
+ * Null when none does. Parser state (a message's text joined across lines, tool calls grouped) never crosses one.
  */
-function hintedLines(body: Buffer, bodyStart: number, hints: RegExp): RecordLine[] {
-  const lines: RecordLine[] = []
-  const text = body.toString('latin1')
-  hints.lastIndex = 0
-  for (let m = hints.exec(text); m; m = hints.exec(text)) {
-    const from = body.lastIndexOf(NEWLINE, m.index) + 1
-    const nl = body.indexOf(NEWLINE, m.index)
-    const to = nl === -1 ? body.length : nl
-    lines.push({ text: body.subarray(from, to).toString('utf8'), offset: bodyStart + from })
-    // On to the next line: a line with several hints is taken once.
-    hints.lastIndex = to + 1
+function lastTurnStart(lines: RecordLine[], parse: ThreadParser): number | null {
+  for (let i = lines.length - 1; i > 0; i--) if (parse([lines[i]!]).items[0]?.kind === 'user') return i
+  return null
+}
+
+/**
+ * `kept` brought forward until at most THREAD_LIVE_MAX_BYTES of the record (`size` bytes) lies past it; `kept` itself is
+ * left as it was. The record is read FOLD_CHUNK_BYTES at a time up to THREAD_TAIL_BYTES short of its end (a line longer
+ * than that is read whole), and each chunk is folded up to the last turn starting in it, or whole when none does. What
+ * is folded keeps at most THREAD_IMAGE_CHARS of images, newest first. Null when the record is gone.
+ */
+async function foldForward(path: string, parse: ThreadParser, size: number, kept: Folded): Promise<Folded | null> {
+  if (size - kept.to <= THREAD_LIVE_MAX_BYTES) return kept
+  const limit = size - THREAD_TAIL_BYTES
+  let items = [...kept.items]
+  let { to, calls } = kept
+  while (size - to > THREAD_LIVE_MAX_BYTES) {
+    let budget = Math.min(FOLD_CHUNK_BYTES, limit - to)
+    let read = await readLinesFrom(path, to, budget)
+    while (read && read.lines.length === 0 && read.size > to + budget) read = await readLinesFrom(path, to, (budget *= 2))
+    if (!read) return null
+    // A line read whole past the budget may bring later lines with it: only those starting before the limit fold.
+    const lines = read.lines.filter((l, i) => i === 0 || l.offset < limit)
+    if (lines.length === 0) break
+    const turn = lastTurnStart(lines, parse)
+    const chunk = turn === null ? lines : lines.slice(0, turn)
+    to = turn !== null ? lines[turn]!.offset : (read.lines[lines.length]?.offset ?? read.next)
+    const parsed = parse(chunk, path)
+    for (const item of parsed.items) items.push(item)
+    items = boundImages(items)
+    calls = succeeded([...calls, ...parsed.taskCalls], new Set(parsed.failedCalls))
   }
-  return lines
+  return { to, items, calls }
 }
 
 /**
- * Read only: the task-list calls in bytes [bottom, end) of the record (`end` a line start, `bottom` one too when
- * `bottomIsLine`), read backwards in THREAD_TAIL_BYTES windows until one holds a whole list that did not fail. Only
- * lines holding one of the parser's hints are decoded and parsed. Failed calls found are added to `failed` (a call's
- * result comes after it, so it is seen first going back) and their calls dropped. `reached` is where reading stopped.
+ * Read only: the thread of the record at `path`, the whole of it, and the task list its calls leave; null when it is
+ * gone. All but its live window (its last THREAD_TAIL_BYTES to THREAD_LIVE_MAX_BYTES) is folded once (foldForward) and
+ * kept, so a read parses only the window and what the record gained. The queued messages and the folders macOS kept
+ * its tools from since Chad's last message (as `home` writes them) are the window's. A record whose size and mtime are
+ * unchanged since its last read returns that read without reading it again. Reads of one record run one at a time, so
+ * a read that comes while a large record is folded waits and keeps that fold rather than folding it again.
  */
-async function scanBack(
-  path: string,
-  parse: ThreadParser,
-  bottom: number,
-  end: number,
-  bottomIsLine: boolean,
-  failed: Set<string>,
-): Promise<{ calls: EarlierCalls['calls']; reached: number }> {
-  const calls: EarlierCalls['calls'] = []
-  if (!parse.taskHints?.length || end <= bottom) return { calls, reached: Math.min(bottom, end) }
-  const hints = hintPattern(parse.taskHints)
-  const handle = await open(path, 'r')
-  try {
-    let carry: Buffer = Buffer.alloc(0)
-    for (let to = end; to > bottom; ) {
-      const start = Math.max(bottom, to - THREAD_TAIL_BYTES)
-      const window = await readWindow(handle, start, to, carry, start === 0 || (bottomIsLine && start === bottom))
-      carry = window.carry
-      // Each hinted line is parsed alone, so each call keeps its line's offset.
-      const parsed = hintedLines(window.body, window.bodyStart, hints).map((line) => ({ line, read: parse([line]) }))
-      for (const { read } of parsed) for (const id of read.failedCalls ?? []) failed.add(id)
-      const found = succeeded(
-        parsed.flatMap(({ line, read }) => read.taskCalls.map((call) => ({ offset: line.offset, call }))),
-        failed,
-      )
-      calls.unshift(...found)
-      if (found.some((c) => c.call.update.kind === 'replace')) return { calls, reached: start }
-      to = start
-    }
-  } finally {
-    await handle.close()
+export function readThreadRecord(path: string, parse: ThreadParser, home: string = homedir()): Promise<ThreadRecord | null> {
+  const read = (reading.get(path) ?? Promise.resolve(null)).catch(() => null).then(() => readOnce(path, parse, home))
+  reading.set(path, read)
+  const settled = (): void => {
+    if (reading.get(path) === read) reading.delete(path)
   }
-  return { calls, reached: bottom }
+  read.then(settled, settled)
+  return read
 }
 
-/**
- * The calls before byte `end` (where the tail's lines start) within TASK_SCAN_BYTES of the record's end (`size`),
- * reusing the last read's: only the gap since it is read. The last read stopped either at a whole list or at the
- * budget, so nothing older is read again; its calls now past the budget are dropped.
- */
-async function earlierCalls(
-  path: string,
-  parse: ThreadParser,
-  size: number,
-  end: number,
-  last: EarlierCalls | null,
-  failed: Set<string>,
-): Promise<EarlierCalls> {
-  const floor = Math.max(0, size - TASK_SCAN_BYTES)
-  const known = last && last.to <= end && last.to >= floor ? last : null
-  if (!known) {
-    const { calls, reached } = await scanBack(path, parse, floor, end, false, failed)
-    return { from: reached, to: end, calls: fromLastWholeList(calls) }
-  }
-  const gap = await scanBack(path, parse, known.to, end, true, failed)
-  const inBudget = succeeded(
-    known.calls.filter((c) => c.offset >= floor),
-    failed,
-  )
-  return { from: known.from, to: end, calls: fromLastWholeList([...inBudget, ...gap.calls]) }
-}
+/** Each record's read under way, the last one asked for: the next read of that record waits for it. */
+const reading = new Map<string, Promise<ThreadRecord | null>>()
 
-/**
- * Read only: the thread of the record at `path`, parsed from its last THREAD_TAIL_BYTES, and the task list its calls
- * leave; null when it is gone. When the tail holds no whole list, the calls before it are looked for too, at most
- * TASK_SCAN_BYTES back (earlierCalls). The folders macOS kept its tools from since Chad's last message are found in the
- * main parse's tool outputs only, as `home` writes them. A record whose size and mtime are unchanged since its last read
- * returns that read without reading it again.
- */
-export async function readThreadRecord(path: string, parse: ThreadParser, home: string = homedir()): Promise<ThreadRecord | null> {
+async function readOnce(path: string, parse: ThreadParser, home: string): Promise<ThreadRecord | null> {
   let size: number
   let mtimeMs: number
+  let ino: number
   try {
-    ;({ size, mtimeMs } = await stat(path))
+    ;({ size, mtimeMs, ino } = await stat(path))
   } catch (err) {
     if (!isMissing(err)) throw err
     parsedThreads.delete(path)
@@ -307,24 +287,24 @@ export async function readThreadRecord(path: string, parse: ThreadParser, home: 
   }
   const cached = parsedThreads.get(path)
   parsedThreads.delete(path)
-  if (cached && cached.size === size && cached.mtimeMs === mtimeMs && cached.parse === parse) {
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs && cached.ino === ino && cached.parse === parse) {
     parsedThreads.set(path, cached)
     return cached.record
   }
-  const tail = await readTailLines(path, THREAD_TAIL_BYTES, CUT_LINE_MAX)
-  if (!tail) return null
-  const parsed = parse(tail.lines, path)
+  // Only the same file, grown, keeps what was folded: one replaced or rewritten in place (no larger) is read anew.
+  const kept = cached?.parse === parse && cached.ino === ino && size > cached.size ? cached.folded : NOTHING_FOLDED
+  const folded = await foldForward(path, parse, size, kept)
+  const live = folded && (await readLinesFrom(path, folded.to, Infinity, true))
+  if (!folded || !live) return null
+  const parsed = parse(live.lines, path)
   const failed = new Set(parsed.failedCalls)
-  const taskCalls = parsed.taskCalls.filter((c) => c.id === null || !failed.has(c.id))
-  const last = cached?.parse === parse ? cached.earlier : null
-  const earlier =
-    tail.truncated && !taskCalls.some((c) => c.update.kind === 'replace') ? await earlierCalls(path, parse, size, tail.from, last, failed) : last
-  const before = earlier && earlier.to === tail.from ? succeeded(earlier.calls, failed).map((c) => c.call) : []
-  const thread: Thread = { items: parsed.items, truncated: tail.truncated, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}) }
+  const items = boundImages([...folded.items, ...parsed.items])
+  const thread: Thread = { items, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}) }
+  const tasks = replayTasks([...succeeded(folded.calls, failed), ...succeeded(parsed.taskCalls, failed)])
   const blocked = blockedFolders(parsed.toolOutputs ?? [], home)
-  const record: ThreadRecord = { thread, tasks: replayTasks([...before, ...taskCalls]), ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }
+  const record: ThreadRecord = { thread, tasks, ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }
   // Stamped with the stat taken before the read: a write in between only makes the next call read again.
-  parsedThreads.set(path, { size, mtimeMs, parse, record, earlier })
+  parsedThreads.set(path, { size, mtimeMs, ino, parse, record, folded })
   if (parsedThreads.size > THREAD_CACHE_MAX) parsedThreads.delete(parsedThreads.keys().next().value!)
   return record
 }

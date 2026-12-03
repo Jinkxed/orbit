@@ -83,7 +83,7 @@ const liveOver = (l: typeof live): LiveSessions => ({
 const NOW = Date.parse('2026-11-30T12:00:00.000Z')
 /** Folder checks that answer at once with `blocks`, none ever under way. */
 const answering = (blocks: (root: string) => Promise<boolean>): FolderChecks => ({ blocks, pending: () => false, whenSettled: () => {} })
-const THREAD: Thread = { items: [{ kind: 'user', id: 'u1', text: 'Placeholder ask', at: null }], truncated: false }
+const THREAD: Thread = { items: [{ kind: 'user', id: 'u1', text: 'Placeholder ask', at: null }] }
 /** Where the fake sources keep a session's record: one thread item per line, then its task list (`{ tasks }`) if any. */
 const recordOf = (ref: string): string => join(root, 'records', `${ref}.jsonl`)
 const setThread = (ref: string, thread: Thread = THREAD, tasks?: TaskStep[]): void =>
@@ -656,7 +656,7 @@ describe('sessionThread', () => {
 
   it('an active run with no record yet has an empty thread; a failed one with none reads as unreadable', async () => {
     const run = await startSession(deps, valid())
-    expect((await sessionThread(deps, { type: 'run', id: run.id })).thread).toEqual({ items: [], truncated: false })
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).thread).toEqual({ items: [] })
     db.prepare("UPDATE runs SET status = 'failed' WHERE id = ?").run(run.id)
     const t = await sessionThread(deps, { type: 'run', id: run.id })
     expect(t.thread).toBeNull()

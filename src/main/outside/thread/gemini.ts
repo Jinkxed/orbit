@@ -3,13 +3,7 @@ import { withoutOrbitContext } from '../../../shared/handoffText'
 import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem, type ThreadToolCall } from '../../../shared/thread'
 import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
 import { parseStep, responseText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia, type GeminiToolCall } from '../../providers/gemini/transcript'
-import { isoAt, itemId, oneLine, type RecordLine } from './tail'
-
-/**
- * How much image data a Gemini thread carries, newest images first. agy records an image as a file path, so the
- * record's read window does not bound them as it bounds the inline images of a Claude or Codex record.
- */
-export const THREAD_IMAGE_CHARS = 16 * 1024 * 1024
+import { isoAt, itemId, oneLine, THREAD_IMAGE_CHARS, type RecordLine } from './tail'
 
 /**
  * Argument keys that name what a Gemini tool call acts on: run_command's command line, the file tools' path (as agy's

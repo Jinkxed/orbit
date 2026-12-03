@@ -189,7 +189,6 @@ describe('claudeSource', () => {
     const source = make()
     expect(await source.recordPath(ref)).toBe(path)
     expect(await readThread(path, source.parseThread)).toEqual({
-      truncated: false,
       items: [
         { kind: 'user', id: 'u-1', text: 'Placeholder prompt', at: '2026-11-25T12:00:01.000Z' },
         { kind: 'assistant', id: 'a-1', text: 'Placeholder answer', at: '2026-11-25T12:00:02.000Z' },

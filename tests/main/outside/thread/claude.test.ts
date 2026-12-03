@@ -6,7 +6,7 @@ import { claudeTranscriptPath, parseClaudeThread } from '../../../../src/main/ou
 import { forgetOrbitPosters, trustOrbitPosters } from '../../../../src/main/providers/claude/history'
 import { renameRequestText } from '../../../../src/main/rename/request'
 import { midTurnLines, peerLine, queueLine, spoofText, orbitPoster } from '../peerLines'
-import { readThread, readThreadRecord, TASK_SCAN_BYTES, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
+import { readThread, readThreadRecord, THREAD_LIVE_MAX_BYTES, THREAD_TAIL_BYTES, type RecordLine } from '../../../../src/main/outside/thread/tail'
 import { withShellContext, type ShellRun } from '../../../../src/shared/shell'
 
 const FIXTURE = readFileSync(join(__dirname, '../../../fixtures/claude/thread.jsonl'), 'utf8')
@@ -32,7 +32,6 @@ describe('readClaudeThread', () => {
   it('reads typed prompts, assistant text and grouped tool calls, oldest first', async () => {
     const thread = await readClaudeThread(write(FIXTURE))
     expect(thread).toEqual({
-      truncated: false,
       items: [
         { kind: 'user', id: 'u-0001', text: 'Fix the login bug', at: '2026-11-30T10:00:01.000Z' },
         { kind: 'assistant', id: 'a-0002', text: 'Looking at it.', at: '2026-11-30T10:00:04.000Z' },
@@ -510,18 +509,31 @@ describe('readClaudeThread', () => {
     expect(item.kind === 'tools' && item.calls[0]!.summary).toBe('x'.repeat(198) + '\u{1F600}\u2026')
   })
 
-  it('reads only the tail of a large record and flags it truncated; the cut first line is skipped', async () => {
-    const filler = line({ type: 'user', uuid: 'u-old', message: { role: 'user', content: 'old '.repeat(4096) } })
-    const lines = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 1.25) / filler.length) }, () => filler)
-    const thread = await readClaudeThread(write(lines.join('\n') + '\n' + FIXTURE))
-    expect(thread!.truncated).toBe(true)
+  it('reads the whole of a large record: every prompt folded before the live window shows, each whole and once', async () => {
+    const prompt = (i: number) => line({ type: 'user', uuid: `u-old-${i}`, message: { role: 'user', content: `${i} ${'old '.repeat(4096)}` } })
+    const prompts = Array.from({ length: Math.ceil((THREAD_LIVE_MAX_BYTES * 1.5) / prompt(0).length) }, (_, i) => prompt(i))
+    const thread = await readClaudeThread(write(prompts.join('\n') + '\n' + FIXTURE))
+    const old = thread!.items.filter((i) => i.kind === 'user' && i.id.startsWith('u-old-'))
+    expect(old.map((i) => i.id)).toEqual(prompts.map((_, i) => `u-old-${i}`))
+    for (const [i, item] of old.entries()) expect(item.kind === 'user' && item.text).toBe(`${i} ${'old '.repeat(4096)}`.trim())
     expect(thread!.items.at(-1)).toEqual({ kind: 'tools', id: 'a-0010', calls: [{ name: 'TodoWrite', summary: '' }] })
-    // Every old prompt read is whole: a cut line never parses into an item.
-    for (const item of thread!.items) if (item.kind === 'user' && item.id === 'u-old') expect(item.text).toBe('old '.repeat(4096).trim())
   })
 
   it('a missing record reads as null', async () => {
     expect(await readClaudeThread(join(root, 'missing.jsonl'))).toBeNull()
+  })
+
+  it('folds only where a turn starts, so a turn\'s tool calls stay one group', async () => {
+    const prompt = (uuid: string) => line({ type: 'user', uuid, message: { role: 'user', content: `Ask ${uuid}` } })
+    // About 3 MB of tool calls per turn: a fold cut by bytes alone would land inside the second turn's calls.
+    const calls = (turn: string) =>
+      Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 1.5) / 4200) }, (_, i) => toolLine(`${turn}-t${i}`, 'Bash', { command: `${i}`.padEnd(4096, 'x') }))
+    const lines = [prompt('u-a'), ...calls('a'), prompt('u-b'), ...calls('b')]
+    const thread = await readClaudeThread(write(lines.join('\n') + '\n'))
+    expect(thread!.items.map((i) => i.kind)).toEqual(['user', 'tools', 'user', 'tools'])
+    let offset = 0
+    const whole: RecordLine[] = lines.map((text) => ({ text, offset: (offset += Buffer.byteLength(text) + 1) - Buffer.byteLength(text) - 1 }))
+    expect(thread!.items).toEqual(parseClaudeThread(whole).items)
   })
 })
 
@@ -611,7 +623,7 @@ describe('the task list of a Claude session', () => {
   })
 })
 
-/** A meta line of about 4 KB that holds no task-list call, to push earlier lines out of the tail window. */
+/** A meta line of about 4 KB that holds no task-list call, to push earlier lines out of the live window. */
 const filler = (n: number): string => line({ type: 'progress', sessionId: SESSION, pad: `${n}`.padEnd(4096, 'x') })
 const fillerBytes = (bytes: number): string[] => Array.from({ length: Math.ceil(bytes / 4100) }, (_, i) => filler(i))
 
@@ -650,6 +662,27 @@ describe('a task-list call that failed', () => {
     ])
   })
 
+  it('a whole list folded before the window whose failure only the window records leaves the list before it', async () => {
+    // A long failed result, placed so the live window starts inside it: the plan line folds, its failure does not.
+    const failure = line({
+      sessionId: SESSION,
+      isSidechain: false,
+      type: 'user',
+      uuid: 'r-p2',
+      message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(128 * 1024), is_error: true, tool_use_id: 'toolu_p2' }] },
+    })
+    const before = [toolLine('p1', PLAN, plan('in_progress', 'pending')), ...fillerBytes(THREAD_TAIL_BYTES * 1.5), toolLine('p2', PLAN, plan('pending'))]
+    const after = fillerBytes(THREAD_TAIL_BYTES - 64 * 1024)
+    const content = [...before, failure, ...after].join('\n') + '\n'
+    const failureStart = Buffer.byteLength(before.join('\n') + '\n')
+    const windowEdge = Buffer.byteLength(content) - THREAD_TAIL_BYTES
+    expect(windowEdge > failureStart && windowEdge < failureStart + Buffer.byteLength(failure)).toBe(true)
+    expect((await readClaudeRecord(write(content)))!.tasks).toEqual([
+      { text: 'Step 1', status: 'in_progress' },
+      { text: 'Step 2', status: 'pending' },
+    ])
+  })
+
   it('a failed whole list before the tail window is passed over for the one before it', async () => {
     const record = [
       toolLine('p1', PLAN, plan('in_progress', 'pending')),
@@ -665,13 +698,12 @@ describe('a task-list call that failed', () => {
   })
 })
 
-describe('a task list made before the tail window', () => {
+describe('a task list made before the live window', () => {
   const steps3 = plan('in_progress', 'pending', 'pending')
 
-  it('is found further back and replayed forward through the tail\'s step changes', async () => {
+  it('is folded and replayed forward through the window\'s step changes', async () => {
     const record = [toolLine('p1', PLAN, steps3), toolLine('p2', PLAN, { advance: true }), ...fillerBytes(THREAD_TAIL_BYTES * 2.5), toolLine('p3', PLAN, { done: [2], start: 3 })]
     const read = await readClaudeRecord(write(record.join('\n') + '\n'))
-    expect(read!.thread.truncated).toBe(true)
     expect(read!.tasks).toEqual([
       { text: 'Step 1', status: 'completed' },
       { text: 'Step 2', status: 'completed' },
@@ -679,8 +711,8 @@ describe('a task list made before the tail window', () => {
     ])
   })
 
-  it('is found with no task-list call in the tail at all', async () => {
-    const record = [toolLine('p1', PLAN, steps3), ...fillerBytes(THREAD_TAIL_BYTES * 1.5)]
+  it('is found with no task-list call in the window at all', async () => {
+    const record = [toolLine('p1', PLAN, steps3), ...fillerBytes(THREAD_TAIL_BYTES * 2.5)]
     expect((await readClaudeRecord(write(record.join('\n') + '\n')))!.tasks).toEqual([
       { text: 'Step 1', status: 'in_progress' },
       { text: 'Step 2', status: 'pending' },
@@ -688,29 +720,23 @@ describe('a task list made before the tail window', () => {
     ])
   })
 
-  it('a plan line cut by a window edge is read whole', async () => {
-    // A plan line of about 1 MB placed so the first window before the tail starts inside it.
+  it('a long plan line folded before the window is read whole', async () => {
     const long = plan('pending', 'pending')
     long.items[0]!.content = 'Long step '.padEnd(1024 * 1024, 'y')
-    const before = fillerBytes(THREAD_TAIL_BYTES * 1.5).join('\n') + '\n'
-    const planLine = toolLine('p1', PLAN, long) + '\n'
-    const after = fillerBytes(THREAD_TAIL_BYTES * 1.75).join('\n') + '\n'
-    const content = before + planLine + after
-    const size = Buffer.byteLength(content)
-    const planStart = Buffer.byteLength(before)
-    // The tail keeps whole lines from its first newline on; the window before it ends there.
-    const tailFrom = size - THREAD_TAIL_BYTES + Buffer.from(content).subarray(size - THREAD_TAIL_BYTES).indexOf('\n') + 1
-    const edge = tailFrom - THREAD_TAIL_BYTES
-    expect(edge > planStart && edge < planStart + Buffer.byteLength(planLine)).toBe(true)
-    const tasks = (await readClaudeRecord(write(content)))!.tasks
+    const record = [...fillerBytes(THREAD_TAIL_BYTES * 1.5), toolLine('p1', PLAN, long), ...fillerBytes(THREAD_TAIL_BYTES * 1.75)]
+    const tasks = (await readClaudeRecord(write(record.join('\n') + '\n')))!.tasks
     expect(tasks).toHaveLength(2)
     expect(tasks![0]!.text.startsWith('Long step')).toBe(true)
     expect(tasks![1]).toEqual({ text: 'Step 2', status: 'pending' })
   })
 
-  it('is not looked for past the scan budget, and the tail\'s whole list wins over older ones', async () => {
-    const beyond = [toolLine('p1', PLAN, steps3), ...fillerBytes(TASK_SCAN_BYTES + THREAD_TAIL_BYTES)]
-    expect((await readClaudeRecord(write(beyond.join('\n') + '\n')))!.tasks).toBeNull()
+  it('is found however far back it was made, and a newer whole list wins over older ones', async () => {
+    const far = [toolLine('p1', PLAN, steps3), ...fillerBytes(THREAD_TAIL_BYTES * 9)]
+    expect((await readClaudeRecord(write(far.join('\n') + '\n')))!.tasks).toEqual([
+      { text: 'Step 1', status: 'in_progress' },
+      { text: 'Step 2', status: 'pending' },
+      { text: 'Step 3', status: 'pending' },
+    ])
     const newer = [toolLine('p1', PLAN, steps3), ...fillerBytes(THREAD_TAIL_BYTES * 1.5), toolLine('p9', PLAN, plan('completed'))]
     expect((await readClaudeRecord(write(newer.join('\n') + '\n', 'newer.jsonl')))!.tasks).toEqual([{ text: 'Step 1', status: 'completed' }])
   })
@@ -723,14 +749,14 @@ describe('a task list made before the tail window', () => {
   })
 })
 
-describe('the scan for an earlier task list, across re-reads', () => {
+describe('a task list folded before the live window, across re-reads', () => {
   const steps2 = plan('in_progress', 'pending')
 
-  it('reads only the new gap as the record grows: windows read before are not read again', async () => {
+  it('is kept as the record grows: what was folded is not read again', async () => {
     const planLine = toolLine('p1', PLAN, steps2)
-    const path = write([planLine, ...fillerBytes(THREAD_TAIL_BYTES * 1.5)].join('\n') + '\n')
+    const path = write([planLine, ...fillerBytes(THREAD_TAIL_BYTES * 2.5)].join('\n') + '\n')
     expect((await readClaudeRecord(path))!.tasks).toHaveLength(2)
-    // Blank the plan line in place (same bytes, no hint left): only a re-read of that old window would notice.
+    // Blank the folded plan line in place (same bytes): only a re-read of what was folded would notice.
     const content = readFileSync(path, 'utf8')
     writeFileSync(path, ' '.repeat(Buffer.byteLength(planLine)) + content.slice(planLine.length))
     appendFileSync(path, [...fillerBytes(THREAD_TAIL_BYTES * 0.5), toolLine('p2', PLAN, { advance: true })].join('\n') + '\n')
@@ -741,11 +767,11 @@ describe('the scan for an earlier task list, across re-reads', () => {
   })
 
   it('forgets what it found once the record is gone', async () => {
-    const path = write([toolLine('p1', PLAN, steps2), ...fillerBytes(THREAD_TAIL_BYTES * 1.5)].join('\n') + '\n')
+    const path = write([toolLine('p1', PLAN, steps2), ...fillerBytes(THREAD_TAIL_BYTES * 2.5)].join('\n') + '\n')
     expect((await readClaudeRecord(path))!.tasks).toHaveLength(2)
     rmSync(path)
     expect(await readClaudeRecord(path)).toBeNull()
-    writeFileSync(path, fillerBytes(THREAD_TAIL_BYTES * 1.5).join('\n') + '\n')
+    writeFileSync(path, fillerBytes(THREAD_TAIL_BYTES * 2.5).join('\n') + '\n')
     expect((await readClaudeRecord(path))!.tasks).toBeNull()
   })
 })
