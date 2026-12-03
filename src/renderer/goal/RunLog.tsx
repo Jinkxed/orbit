@@ -38,7 +38,7 @@ const runLabel = (run: Run): string =>
   }`
 
 /** One stored event. Memoized: a refresh appends events without touching the ones already shown. */
-const EventLine = memo(function EventLine({ e, imageUrl }: { e: RunEvent['event']; imageUrl: ImageUrl }) {
+const EventLine = memo(function EventLine({ e, imageUrl, folder }: { e: RunEvent['event']; imageUrl: ImageUrl; folder: string }) {
   switch (e.type) {
     case 'message':
       if (e.role === 'user') {
@@ -75,12 +75,12 @@ const EventLine = memo(function EventLine({ e, imageUrl }: { e: RunEvent['event'
             <Text variant="body-xs" tone="tertiary">
               Recovered after restart
             </Text>
-            <Markdown text={e.text} />
+            <Markdown text={e.text} folder={folder} />
           </div>
         )
       }
       return (
-        <Markdown text={e.text} compact={!e.final} />
+        <Markdown text={e.text} folder={folder} compact={!e.final} />
       )
     case 'tool.started':
       return (
@@ -247,7 +247,7 @@ export function RunLog({ runs, events, now = Date.now(), onSecondOpinion, onRevi
                   onResolve={onResolveDelivery}
                 />
               ) : (
-                <EventLine key={`${l.runId}-${l.seq}`} e={l.event} imageUrl={imageUrl} />
+                <EventLine key={`${l.runId}-${l.seq}`} e={l.event} imageUrl={imageUrl} folder={run.folder} />
               ),
             )}
             {run.status === 'interrupted' && run.error && <Interrupted run={run} record={record} />}

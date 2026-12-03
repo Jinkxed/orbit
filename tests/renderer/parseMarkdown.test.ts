@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseInline, parseMarkdown } from '../../src/renderer/thread/parseMarkdown'
+import { isOpenableHref, parseInline, parseMarkdown } from '../../src/renderer/thread/parseMarkdown'
 
 describe('parseMarkdown', () => {
   it('reads headings, paragraphs, rules and fenced code (an unclosed fence runs to the end)', () => {
@@ -115,29 +115,38 @@ describe('parseInline', () => {
     ])
   })
 
-  it('reads a Codex file citation as the file, with its cited sheet and range', () => {
+  it('reads a Codex file citation as a link to the file, with its cited sheet and range', () => {
     expect(
       parseInline(
         'Growth is negative in :codex-file-citation{path="/abs/My Book.xlsx" purpose="source" artifact_kind="workbook" sheet="Revenue Model" range="C27"}.',
       ),
     ).toEqual([
       { t: 'text', v: 'Growth is negative in ' },
-      { t: 'code', v: 'My Book.xlsx · Revenue Model C27', title: '/abs/My Book.xlsx' },
+      { t: 'link', href: '/abs/My Book.xlsx', c: [{ t: 'code', v: 'My Book.xlsx · Revenue Model C27' }] },
       { t: 'text', v: '.' },
     ])
     // A quote inside a value is escaped.
     expect(parseInline(':codex-file-citation{path="/out/My \\"Q3\\" plan.xlsx"}')).toEqual([
-      { t: 'code', v: 'My "Q3" plan.xlsx', title: '/out/My "Q3" plan.xlsx' },
+      { t: 'link', href: '/out/My "Q3" plan.xlsx', c: [{ t: 'code', v: 'My "Q3" plan.xlsx' }] },
     ])
     // Other backslashes stay, as in a Windows path.
-    expect(parseInline(':codex-file-citation{path="C:\\repo\\a.ts"}')).toEqual([{ t: 'code', v: 'a.ts', title: 'C:\\repo\\a.ts' }])
+    expect(parseInline(':codex-file-citation{path="C:\\repo\\a.ts"}')).toEqual([
+      { t: 'link', href: 'C:\\repo\\a.ts', c: [{ t: 'code', v: 'a.ts' }] },
+    ])
     // A folder's trailing slash is not its name.
     expect(parseInline(':codex-file-citation{path="/repo/outputs/" purpose="output"}')).toEqual([
-      { t: 'code', v: 'outputs', title: '/repo/outputs/' },
+      { t: 'link', href: '/repo/outputs/', c: [{ t: 'code', v: 'outputs' }] },
     ])
     // Without a path, or not closed yet while it streams, it stays as written; a lone colon is just text.
     expect(parseInline(':codex-file-citation{purpose="output"} and :codex-file-citation{path="/a.md"')).toEqual([
       { t: 'text', v: ':codex-file-citation{purpose="output"} and :codex-file-citation{path="/a.md"' },
+    ])
+    // A cited web page is named by its host; inside a link's label a citation is the name alone, never a nested link.
+    expect(parseInline(':codex-file-citation{path="https://docs.google.com/document/d/1Gk/edit?usp=drivesdk" purpose="output"}')).toEqual([
+      { t: 'link', href: 'https://docs.google.com/document/d/1Gk/edit?usp=drivesdk', c: [{ t: 'code', v: 'docs.google.com' }] },
+    ])
+    expect(parseInline('[see :codex-file-citation{path="/a.md"}](https://ex.com)')).toEqual([
+      { t: 'link', href: 'https://ex.com', c: [{ t: 'text', v: 'see ' }, { t: 'code', v: 'a.md', title: '/a.md' }] },
     ])
     expect(parseInline('`:codex-file-citation{path="/a.md"}` time: 3:00')).toEqual([
       { t: 'code', v: ':codex-file-citation{path="/a.md"}' },
@@ -146,3 +155,49 @@ describe('parseInline', () => {
   })
 })
 
+describe('isOpenableHref', () => {
+  it('opens web and file links, a relative one only with a folder, and leaves other schemes and anchors as text', () => {
+    for (const href of ['https://ex.com', 'http://ex.com/a', 'http://localhost:3000', 'https://h:8443', '/Users/chad/a.md', '~/a.md', 'file:///a.md', 'file:///a.ts:12']) {
+      expect(isOpenableHref(href, false), href).toBe(true)
+    }
+    expect(isOpenableHref('src/a.ts#L3', true)).toBe(true)
+    expect(isOpenableHref('src/a.ts#L3', false)).toBe(false)
+    // A bare file at a line is not a `README.md:` scheme.
+    expect(isOpenableHref('README.md:12', true)).toBe(true)
+    expect(isOpenableHref('README.md:12', false)).toBe(false)
+    expect(isOpenableHref('README.md:12-20', true)).toBe(true)
+    expect(isOpenableHref('a.ts:L12', true)).toBe(true)
+    for (const href of ['mailto:a@b.co', 'javascript:alert(1)', 'javascript:alert(1):1', 'vscode://file/a', 'tel:12', '#top', ' #top', '', ' ']) {
+      expect(isOpenableHref(href, true), href).toBe(false)
+    }
+  })
+})
+
+describe('Codex directives', () => {
+  it("shows a directive line's title and body as lines of the message and drops the rest of its markup", () => {
+    expect(parseMarkdown('::browser-complete{title="Opened draft in Chrome"}\n\nThe article is open.')).toEqual([
+      { t: 'p', c: [{ t: 'text', v: 'Opened draft in Chrome' }] },
+      { t: 'p', c: [{ t: 'text', v: 'The article is open.' }] },
+    ])
+    // One without a title shows nothing; one right under a paragraph line still ends it.
+    expect(parseMarkdown('Done.\n::created-thread{threadId="t1"}\n::code-comment{title="[P2] Off-by-one" body="x\\nuse `f()` in [a](src/a.ts)" start=10 end=11}')).toEqual([
+      { t: 'p', c: [{ t: 'text', v: 'Done.' }] },
+      { t: 'p', c: [{ t: 'text', v: '[P2] Off-by-one' }] },
+      {
+        t: 'p',
+        c: [
+          { t: 'text', v: 'x use ' },
+          { t: 'code', v: 'f()' },
+          { t: 'text', v: ' in ' },
+          { t: 'link', href: 'src/a.ts', c: [{ t: 'text', v: 'a' }] },
+        ],
+      },
+    ])
+  })
+
+  it('leaves a directive inside a sentence, in code, or still streaming as written', () => {
+    expect(parseMarkdown('Use ::x{title="a"} here')).toEqual([{ t: 'p', c: [{ t: 'text', v: 'Use ::x{title="a"} here' }] }])
+    expect(parseMarkdown('::browser-complete{title="Opened dr')).toEqual([{ t: 'p', c: [{ t: 'text', v: '::browser-complete{title="Opened dr' }] }])
+    expect(parseMarkdown('```\n::x{title="a"}\n```')).toEqual([{ t: 'code', lang: '', v: '::x{title="a"}' }])
+  })
+})

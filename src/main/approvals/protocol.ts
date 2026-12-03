@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 import type { OutsideApproval, OutsideApprovalAnswer } from '../../shared/outsideApproval'
 import { isRecord } from '../../shared/guards'
-import { homeRelative } from '../../shared/outside'
+import { expandHome, homeRelative } from '../../shared/outside'
 import { plural } from '../../shared/text'
 import { TOOL_TARGET_KEYS } from '../../shared/toolTarget'
 import { type HookProvider, isHookProvider } from '../../shared/approvalHook'
@@ -123,7 +123,7 @@ const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) =
  */
 export function tooBroad(dir: string, home: string): boolean {
   if (dir.split('/').some((seg) => seg === '.' || seg === '..')) return true
-  const expanded = dir === '~' || dir.startsWith('~/') ? `${home}${dir.slice(1)}` : dir
+  const expanded = expandHome(dir, home)
   if (!expanded.startsWith('/') || posix.normalize(expanded) !== expanded) return true
   const path = expanded.length > 1 ? expanded.replace(/\/+$/, '') : expanded
   const homeDir = posix.normalize(home).replace(/\/+$/, '')

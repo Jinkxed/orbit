@@ -6,14 +6,16 @@ import { highlight } from './highlight'
 import { isOpenableHref, parseInline, parseMarkdown } from './parseMarkdown'
 import type { Block, Inline } from './parseMarkdown'
 import shared from '../goal/shared.module.css'
-import { OpenExternal } from '../openExternal'
+import { OpenLink } from '../openExternal'
 import { useCopy } from '../state/useCopy'
 import styles from './Markdown.module.css'
 
 export interface MarkdownProps {
   text: string
-  /** Opens a web link in the browser; the shell's opener (OpenExternal) when not given. */
-  onOpenLink?: ((href: string) => void) | undefined
+  /** Opens a link (a web page or a file, relative to `folder`); the shell's opener (OpenLink) when not given. */
+  onOpenLink?: ((href: string, folder: string | null) => void) | undefined
+  /** The folder a relative file link (`src/a.ts`) is in; without one such a link shows as text. */
+  folder?: string | null
   /** Runs a shell code block's command in the session's folder (Orbit's `!` shell); without it, blocks only copy. */
   onRunCommand?: ((command: string) => void) | undefined
   /** A step's interim note: smaller and quieter than an answer. */
@@ -21,18 +23,24 @@ export interface MarkdownProps {
 }
 
 /** An agent's message as formatted text: its Markdown rendered as elements, never as HTML. */
-export const Markdown = memo(function Markdown({ text, onOpenLink, onRunCommand, compact = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, onOpenLink, folder = null, onRunCommand, compact = false }: MarkdownProps) {
   const blocks = useMemo(() => parseMarkdown(text), [text])
-  const shellOpen = useContext(OpenExternal)
+  const shellOpen = useContext(OpenLink)
   return (
     <div className={compact ? `${styles.markdown} ${styles.compact}` : styles.markdown}>
-      {renderBlocks(blocks, { open: onOpenLink ?? shellOpen, run: onRunCommand })}
+      {renderBlocks(blocks, { links: { open: onOpenLink ?? shellOpen, folder }, run: onRunCommand })}
     </div>
   )
 })
 
+/** How a message's links open, and the folder its relative file links are in. */
+interface Links {
+  open: (href: string, folder: string | null) => void
+  folder: string | null
+}
+
 interface Ctx {
-  open: (href: string) => void
+  links: Links
   run: ((command: string) => void) | undefined
 }
 
@@ -58,14 +66,14 @@ function renderBlocks(blocks: Block[], ctx: Ctx): ReactNode[] {
 }
 
 function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
-  const { open, run } = ctx
+  const { links, run } = ctx
   switch (b.t) {
     case 'p':
-      return <p key={key}>{renderInline(b.c, open)}</p>
+      return <p key={key}>{renderInline(b.c, links)}</p>
     case 'h': {
       // A message's headings sit inside the thread's own: h1 reads as the thread's section level, never above it.
       const Tag = (`h${Math.min(6, b.level + 1)}` as 'h2')
-      return <Tag key={key}>{renderInline(b.c, open)}</Tag>
+      return <Tag key={key}>{renderInline(b.c, links)}</Tag>
     }
     case 'code': {
       const command = run && runnable(b.lang, b.v)
@@ -93,7 +101,7 @@ function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
               <tr>
                 {b.head.map((cell, k) => (
                   <th key={k} style={{ textAlign: b.align[k] ?? undefined }}>
-                    {renderInline(cell, open)}
+                    {renderInline(cell, links)}
                   </th>
                 ))}
               </tr>
@@ -103,7 +111,7 @@ function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
                 <tr key={r}>
                   {row.map((cell, k) => (
                     <td key={k} style={{ textAlign: b.align[k] ?? undefined }}>
-                      {renderInline(cell, open)}
+                      {renderInline(cell, links)}
                     </td>
                   ))}
                 </tr>
@@ -147,13 +155,13 @@ function CodeBlock({ code, lang, onRun }: { code: string; lang: string; onRun: (
 }
 
 /** Inline Markdown alone (a finding's line, say), with the same code, file and link rendering as a message. */
-export const InlineMarkdown = memo(function InlineMarkdown({ text, onOpenLink }: Pick<MarkdownProps, 'text' | 'onOpenLink'>) {
+export const InlineMarkdown = memo(function InlineMarkdown({ text, onOpenLink, folder = null }: Pick<MarkdownProps, 'text' | 'onOpenLink' | 'folder'>) {
   const nodes = useMemo(() => parseInline(text), [text])
-  const shellOpen = useContext(OpenExternal)
-  return <span className={styles.inline}>{renderInline(nodes, onOpenLink ?? shellOpen)}</span>
+  const shellOpen = useContext(OpenLink)
+  return <span className={styles.inline}>{renderInline(nodes, { open: onOpenLink ?? shellOpen, folder })}</span>
 })
 
-function renderInline(nodes: Inline[], open: Ctx['open']): ReactNode[] {
+function renderInline(nodes: Inline[], links: Links): ReactNode[] {
   return nodes.map((n, i) => {
     switch (n.t) {
       case 'text':
@@ -170,11 +178,11 @@ function renderInline(nodes: Inline[], open: Ctx['open']): ReactNode[] {
       case 'em':
       case 'del': {
         const Tag = n.t
-        return <Tag key={i}>{renderInline(n.c, open)}</Tag>
+        return <Tag key={i}>{renderInline(n.c, links)}</Tag>
       }
       case 'link':
-        // A file path or custom scheme has nowhere to open from here: its text shows, without a link.
-        return isOpenableHref(n.href) ? (
+        // A custom scheme, an in-page anchor or a relative path with no folder has nowhere to open: its text shows.
+        return isOpenableHref(n.href, links.folder !== null) ? (
           <a
             key={i}
             href={n.href}
@@ -184,14 +192,14 @@ function renderInline(nodes: Inline[], open: Ctx['open']): ReactNode[] {
               // Not the click of a control around it either (a finding's checkbox label).
               e.preventDefault()
               e.stopPropagation()
-              open(n.href)
+              links.open(n.href, links.folder)
             }}
           >
-            {renderInline(n.c, open)}
+            {renderInline(n.c, links)}
           </a>
         ) : (
           <span key={i} className={styles.unlinked} title={n.href}>
-            {renderInline(n.c, open)}
+            {renderInline(n.c, links)}
           </span>
         )
     }

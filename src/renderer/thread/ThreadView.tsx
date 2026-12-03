@@ -258,11 +258,11 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const [linkError, setLinkError] = useState<string | null>(null)
   const lastLink = useRef(0)
   const openLink = useCallback(
-    (href: string) => {
+    (href: string, folder: string | null) => {
       const mine = ++lastLink.current
       setLinkError(null)
       // Only the latest click's failure shows: a slow earlier one does not overwrite it.
-      bridge.openExternal(href).catch((err: unknown) => mine === lastLink.current && setLinkError(errorMessage(err)))
+      bridge.openLink(href, folder).catch((err: unknown) => mine === lastLink.current && setLinkError(errorMessage(err)))
     },
     [bridge],
   )
@@ -339,7 +339,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
                   {item.id === markAt && <LeftOffMark />}
-                  <Item item={item} provider={data.provider} onOpenLink={openLink} onRunCommand={runCommand} />
+                  <Item item={item} provider={data.provider} folder={data.folder} onOpenLink={openLink} onRunCommand={runCommand} />
                 </Fragment>
               ))}
               {/* Commands Chad ran here that his next message has not carried yet, after everything recorded. */}
@@ -581,12 +581,15 @@ const sameCalls = (a: ThreadToolCall[], b: ThreadToolCall[]): boolean =>
 const Item = memo(function Item({
   item,
   provider,
+  folder,
   onOpenLink,
   onRunCommand,
 }: {
   item: ThreadItem
   provider: Provider
-  onOpenLink(href: string): void
+  /** The session's folder, where a relative file link in a message is (`src/a.ts`). */
+  folder: string | null
+  onOpenLink(href: string, folder: string | null): void
   onRunCommand?: ((command: string) => void) | undefined
 }) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} />
@@ -627,7 +630,7 @@ const Item = memo(function Item({
   }
   return (
     <li>
-      <Markdown text={item.text} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+      <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
     </li>
   )
 })

@@ -5,11 +5,11 @@
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
 import { basename } from '../../shared/text'
-import { httpUrl } from '../../shared/urls'
+import { httpUrl, linkKind } from '../../shared/urls'
 
 export type Inline =
   | { t: 'text'; v: string }
-  /** `title`: a Codex file citation's full path, shown on hover; its `v` is the file's name. */
+  /** `title`: a Codex file citation's full path inside a link's label, shown on hover; its `v` is the file's name. */
   | { t: 'code'; v: string; title?: string }
   | { t: 'strong' | 'em' | 'del'; c: Inline[] }
   | { t: 'link'; href: string; c: Inline[] }
@@ -34,6 +34,13 @@ const ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
 /** A table's delimiter row: dashes between pipes, with at least one pipe. */
 const DELIMITER_RE = /^(?=[^|]*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 const BLANK_RE = /^\s*$/
+/**
+ * A Codex app directive alone on its line (`::browser-complete{title="Opened draft in Chrome"}`), which the Codex app
+ * draws as its own element rather than text.
+ */
+const DIRECTIVE_RE = /^\s*::[\w-]+\{(.*)\}\s*$/
+/** Lines that open a block and so end a paragraph. */
+const BLOCK_STARTS = [FENCE_RE, HEADING_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE]
 
 /** A message's Markdown as blocks. */
 export function parseMarkdown(source: string): Block[] {
@@ -81,6 +88,16 @@ function parseBlocks(lines: string[]): Block[] {
       continue
     }
 
+    const directive = DIRECTIVE_RE.exec(line)
+    if (directive) {
+      // Its title and body (a review comment's finding), when it has them, read as lines of the message; the rest of its
+      // markup never shows.
+      const a = attributesOf(directive[1]!)
+      for (const v of [a.title, a.body]) if (v?.trim()) out.push({ t: 'p', c: parseInline(v.replace(/\\n/g, '\n').trim()) })
+      i++
+      continue
+    }
+
     if (ITEM_RE.test(line)) {
       i = parseList(lines, i, out)
       continue
@@ -106,7 +123,7 @@ function isClosingFence(line: string, mark: string): boolean {
 /** Whether line i opens a block that ends a paragraph. */
 function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i]!
-  return FENCE_RE.test(line) || HEADING_RE.test(line) || RULE_RE.test(line) || QUOTE_RE.test(line) || ITEM_RE.test(line)
+  return BLOCK_STARTS.some((re) => re.test(line))
 }
 
 /** One list from line i, its items parsed as blocks; returns the line after it. */
@@ -199,12 +216,19 @@ function codeSpan(s: string, i: number): { run: number; close: number } {
 
 const urlLink = (href: string): Inline => ({ t: 'link', href, c: [{ t: 'text', v: href }] })
 
-/** A file citation from its attributes: its path, and its label (the path's last segment, then any sheet and range). */
+/** A directive's quoted `key="value"` attributes (`\"` is a quote); an unquoted one (`start=10`) is skipped. */
+const attributesOf = (attributes: string): Record<string, string | undefined> =>
+  Object.fromEntries([...attributes.matchAll(ATTRIBUTE_RE)].map((m) => [m[1]!, m[2]!.replace(/\\"/g, '"')]))
+
+/**
+ * A file citation from its attributes: its path, and its label (the path's last segment, then any sheet and range; a
+ * web page's host, since a URL's last segment is no name).
+ */
 function citedFile(attributes: string): { path: string; label: string } | null {
-  const a = Object.fromEntries([...attributes.matchAll(ATTRIBUTE_RE)].map((m) => [m[1]!, m[2]!.replace(/\\"/g, '"')]))
+  const a = attributesOf(attributes)
   const path = a.path?.trim()
   if (!path) return null
-  const name = basename(path.replace(/[\\/]+$/, '')) || path
+  const name = httpUrl(path)?.hostname || basename(path.replace(/[\\/]+$/, '')) || path
   const where = [a.sheet, a.range].filter(Boolean).join(' ')
   return { path, label: where ? `${name} · ${where}` : name }
 }
@@ -296,7 +320,9 @@ export function parseInline(s: string, inLink = false): Inline[] {
       const citation = matchAt(FILE_CITATION_AT, s, i)
       const file = citation && citedFile(citation[1]!)
       if (file) {
-        i = push({ t: 'code', v: file.label, title: file.path }, i, i + citation[0].length)
+        // A cited file or page opens like any link; inside a link's label it is the name alone.
+        const name: Inline = { t: 'code', v: file.label }
+        i = push(inLink ? { ...name, title: file.path } : { t: 'link', href: file.path, c: [name] }, i, i + citation[0].length)
         continue
       }
     }
@@ -421,5 +447,11 @@ function trimUrl(url: string): string {
   return url.slice(0, end)
 }
 
-/** Links the thread opens, in the browser: what main's opener accepts (http and https); anything else shows as text. */
-export const isOpenableHref = (href: string): boolean => httpUrl(href) !== null
+/**
+ * Links a message opens (linkKind): a web link in the browser and a local file, a relative one only when the message
+ * has a folder to find it in. Another scheme (mailto:, an app's own) and an in-page `#anchor` show as text.
+ */
+export const isOpenableHref = (href: string, hasFolder: boolean): boolean => {
+  const kind = linkKind(href)
+  return kind === 'web' || kind === 'file' || (kind === 'relative' && hasFolder)
+}

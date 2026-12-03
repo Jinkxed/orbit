@@ -528,6 +528,11 @@ export interface OrbitBridge {
   search(query: string): Promise<SearchHit[]>
   /** Opens an http(s) URL in the default browser; any other URL is rejected. */
   openExternal(url: string): Promise<void>
+  /**
+   * Opens a link in an agent's message: a web link in the browser; a local file (absolute, `~/`, `file:`, or relative
+   * to `folder`) as a document or source file in its default app, anything that could run on opening revealed in Finder.
+   */
+  openLink(href: string, folder: string | null): Promise<void>
   /** Opens System Settings at Privacy & Security > Files and Folders; main opens that page and no other. */
   openPrivacySettings(): Promise<void>
   updates: {

@@ -509,6 +509,7 @@ export function useOrbit(bridge: OrbitBridge) {
     confirmDecision: (id: string, text?: string) => bridge.decisions.confirm(id, text),
     dismissDecision: (id: string) => bridge.decisions.dismiss(id),
     openExternal: (url: string) => act(() => bridge.openExternal(url)),
+    openLink: (href: string, folder: string | null) => act(() => bridge.openLink(href, folder)),
     /** Records that the run's final output was seen; a failure shows like any action error. */
     markSeen: (runId: string) =>
       bridge.runs.markSeen(runId).catch((err: unknown) => setActionError(errorMessage(err))),

@@ -76,6 +76,7 @@ function fakeBridge(first: SessionThread) {
     runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) },
     outside: { open: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
+    openLink: vi.fn(async (_href: string, _folder: string | null) => {}),
     openPrivacySettings: vi.fn(async () => {}),
     onChange: (cb: (e: ChangeEvent) => void) => {
       listener = cb
@@ -310,7 +311,7 @@ describe('ThreadView', () => {
             {
               kind: 'assistant',
               id: 'a',
-              text: '**Reading:** it works.\n\n- first `step`\n- see [the docs](https://example.com/docs) and [a file](src/a.ts)\n\n```sh\npnpm test\n```',
+              text: '**Reading:** it works.\n\n- first `step`\n- see [the docs](https://example.com/docs), [a file](src/a.ts#L12), [the draft](/Users/chad/drafts/front-door.md) and [mail](mailto:a@b.co)\n\n```sh\npnpm test\n```',
               at: null,
             },
           ],
@@ -324,10 +325,16 @@ describe('ThreadView', () => {
     expect(screen.getByRole('generic', { name: 'sh code' }).tagName).toBe('PRE')
     expect(screen.getByRole('generic', { name: 'sh code' })).toHaveTextContent('pnpm test')
     fireEvent.click(screen.getByRole('link', { name: 'the docs' }))
-    expect(fake.openExternal).toHaveBeenCalledWith('https://example.com/docs')
-    // A file path has nowhere to open: its text shows without a link.
-    expect(screen.queryByRole('link', { name: 'a file' })).not.toBeInTheDocument()
-    expect(screen.getByText('a file')).toBeInTheDocument()
+    expect(fake.openLink).toHaveBeenCalledWith('https://example.com/docs', '~/work/vale')
+    // File links open through the same opener with the session's folder, which a relative one is in.
+    fireEvent.click(screen.getByRole('link', { name: 'the draft' }))
+    expect(fake.openLink).toHaveBeenLastCalledWith('/Users/chad/drafts/front-door.md', '~/work/vale')
+    fireEvent.click(screen.getByRole('link', { name: 'a file' }))
+    expect(fake.openLink).toHaveBeenLastCalledWith('src/a.ts#L12', '~/work/vale')
+    expect(fake.openExternal).not.toHaveBeenCalled()
+    // Another scheme has nowhere to open: its text shows without a link.
+    expect(screen.queryByRole('link', { name: 'mail' })).not.toBeInTheDocument()
+    expect(screen.getByText('mail')).toBeInTheDocument()
   })
 
   it("a shell block runs its command in the session's folder through the ! shell and copies its text; other code only copies", async () => {
@@ -383,27 +390,30 @@ describe('ThreadView', () => {
     expect(imageOnly.textContent).toBe('')
   })
 
-  it("shows a Codex reply's file citations as file names", async () => {
+  it("shows a Codex reply's file citations as file names that open the file", async () => {
     const text = ':codex-file-citation{path="/out/Marsh - Responses.xlsx" artifact_kind="workbook" purpose="output"}\n\n1. **Reports.** Done.'
-    show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
+    const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
     const file = await screen.findByText('Marsh - Responses.xlsx')
     expect(file.tagName).toBe('CODE')
-    expect(file).toHaveAttribute('title', '/out/Marsh - Responses.xlsx')
+    const link = screen.getByRole('link', { name: 'Marsh - Responses.xlsx' })
+    expect(link).toHaveAttribute('title', '/out/Marsh - Responses.xlsx')
+    fireEvent.click(link)
+    expect(fake.openLink).toHaveBeenCalledWith('/out/Marsh - Responses.xlsx', '~/work/vale')
     expect(screen.getByText('Reports.')).toBeInTheDocument()
     expect(screen.queryByText(/codex-file-citation/)).not.toBeInTheDocument()
   })
 
   it('says why a link did not open', async () => {
     const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'See https://example.com/x', at: null }] } }))
-    fake.openExternal.mockRejectedValueOnce(new Error('Only http and https links open externally'))
+    fake.openLink.mockRejectedValueOnce(new Error('No file at /x'))
     fireEvent.click(await screen.findByRole('link', { name: 'https://example.com/x' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Only http and https links open externally')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No file at /x')
   })
 
   it("a slow earlier link's failure does not show after a later click", async () => {
     const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'https://a.example/x and https://b.example/y', at: null }] } }))
     let fail: (err: Error) => void = () => {}
-    fake.openExternal.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
+    fake.openLink.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
     fireEvent.click(await screen.findByRole('link', { name: 'https://a.example/x' }))
     fireEvent.click(screen.getByRole('link', { name: 'https://b.example/y' }))
     await act(async () => fail(new Error('Refused')))

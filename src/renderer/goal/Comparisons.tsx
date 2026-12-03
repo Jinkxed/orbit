@@ -128,7 +128,7 @@ function ComparisonBlock({ c, source, run, waiting, adopted, answers, files, now
           {file ? (
             <Snapshot c={c} folder={source?.folder} files={files} onSnapshotText={onSnapshotText} onRevealSnapshot={onRevealSnapshot} />
           ) : (
-            <OriginalAnswer text={c.answerText ?? (source ? answers.get(source.id) : null) ?? null} />
+            <OriginalAnswer text={c.answerText ?? (source ? answers.get(source.id) : null) ?? null} folder={source?.folder ?? null} />
           )}
         </div>
         <div role="group" aria-label={kind} className={styles.column}>
@@ -140,9 +140,9 @@ function ComparisonBlock({ c, source, run, waiting, adopted, answers, files, now
           )}
           {answer !== null &&
             (c.kind === 'review' && run ? (
-              <Findings reviewRunId={run.id} answer={answer} adopted={adopted} onAdopt={onAdopt} />
+              <Findings reviewRunId={run.id} folder={run.folder} answer={answer} adopted={adopted} onAdopt={onAdopt} />
             ) : (
-              <Markdown text={answer} />
+              <Markdown text={answer} folder={run?.folder ?? null} />
             ))}
         </div>
       </div>
@@ -228,7 +228,19 @@ function Snapshot({
 }
 
 /** A review's findings as checkboxes; the selected ones can be adopted as one new step. */
-function Findings({ reviewRunId, answer, adopted, onAdopt }: { reviewRunId: string; answer: string; adopted: Run[]; onAdopt: ComparisonsProps['onAdopt'] }) {
+function Findings({
+  reviewRunId,
+  folder,
+  answer,
+  adopted,
+  onAdopt,
+}: {
+  reviewRunId: string
+  folder: string
+  answer: string
+  adopted: Run[]
+  onAdopt: ComparisonsProps['onAdopt']
+}) {
   const findings = useMemo(() => parseFindings(answer), [answer])
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const { run, busy, error } = useAction()
@@ -249,7 +261,7 @@ function Findings({ reviewRunId, answer, adopted, onAdopt }: { reviewRunId: stri
             className={shared.choice}
             label={
               <span className={`${shared.verbatim} ${styles.finding}`}>
-                <InlineMarkdown text={f.text} />
+                <InlineMarkdown text={f.text} folder={folder} />
               </span>
             }
             state={selected.has(f.id) ? 'selected' : 'enabled'}
@@ -281,15 +293,15 @@ function Findings({ reviewRunId, answer, adopted, onAdopt }: { reviewRunId: stri
         <Text variant="body-sm" tone="secondary" as="summary" className={styles.fullSummary}>
           Full review
         </Text>
-        <Markdown text={answer} compact />
+        <Markdown text={answer} folder={folder} compact />
       </details>
     </>
   )
 }
 
 /** The original answer as the thread shows it, its Markdown formatted; a note when it was not stored. */
-function OriginalAnswer({ text }: { text: string | null }) {
-  if (text !== null) return <Markdown text={text} />
+function OriginalAnswer({ text, folder }: { text: string | null; folder: string | null }) {
+  if (text !== null) return <Markdown text={text} folder={folder} />
   return (
     <Text variant="body-md" className={styles.prose}>
       The original answer is not stored.

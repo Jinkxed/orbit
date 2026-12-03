@@ -7,6 +7,7 @@ import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFil
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
+import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
@@ -1153,6 +1154,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     openExternal: async (url) => {
       if (!/^https?:\/\//.test(url)) throw new Error('Only http and https links open externally')
       window.open(url, '_blank', 'noopener')
+    },
+    openLink: async (href) => {
+      if (linkKind(href) !== 'web') throw new Error('A browser preview has no files to open')
+      window.open(href.trim(), '_blank', 'noopener')
     },
     // A browser has no System Settings to open.
     openPrivacySettings: async () => {},

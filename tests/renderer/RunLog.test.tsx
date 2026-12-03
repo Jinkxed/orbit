@@ -195,7 +195,9 @@ describe('RunLog recovery', () => {
     expect(chips).toHaveLength(2)
     for (const chip of chips) {
       expect(chip.tagName).toBe('CODE')
-      expect(chip).toHaveAttribute('title', '/out/tiers.xlsx')
+      // The chip is a link to the file, its path shown on hover.
+      expect(chip.closest('a')).toHaveAttribute('title', '/out/tiers.xlsx')
+      expect(chip.closest('a')).toHaveAttribute('href', '/out/tiers.xlsx')
     }
     expect(screen.getByText(/Updated/)).toBeInTheDocument()
     expect(screen.queryByText(/codex-file-citation/)).not.toBeInTheDocument()

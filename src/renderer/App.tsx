@@ -3,7 +3,7 @@ import { Settings as SettingsIcon } from 'lucide-react'
 import { isProvider, type OrbitBridge } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { HostFilter, useHostFilter } from './board/HostFilter'
-import { OpenExternal } from './openExternal'
+import { OpenExternal, OpenLink } from './openExternal'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
 import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
@@ -201,8 +201,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   )
 
   return (
-    // Ticket chips anywhere in the shell open their tickets through the bridge; a failure shows on the error line.
+    // Ticket chips and links in agent messages open through the bridge (web pages, and files for message links); a
+    // failure shows on the error line.
     <OpenExternal.Provider value={orbit.openExternal}>
+    <OpenLink.Provider value={orbit.openLink}>
       {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
       <SetupCovers.Provider value={asking}>
         <div className={styles.shell} data-layout={layout}>
@@ -450,6 +452,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           </div>
         </div>
       </SetupCovers.Provider>
+    </OpenLink.Provider>
     </OpenExternal.Provider>
   )
 }

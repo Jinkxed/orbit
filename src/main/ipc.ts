@@ -1,4 +1,5 @@
 import { homedir } from 'node:os'
+import { realpath, stat } from 'node:fs/promises'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
@@ -30,6 +31,7 @@ import { readThemeFiles, setGround } from './themes'
 import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
+import { openLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
@@ -551,6 +553,16 @@ export function registerIpc(
     return search(db, query.trim().slice(0, MAX_QUERY))
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))
+  handle('orbit:openLink', (_e, href: unknown, folder: unknown) =>
+    openLink(href, folder, {
+      home: homedir(),
+      realpath,
+      stat,
+      openPath: (p) => shell.openPath(p),
+      reveal: (p) => shell.showItemInFolder(p),
+      openWeb: (u) => openExternalUrl(u, (url) => shell.openExternal(url)),
+    }),
+  )
   // No argument: the one System Settings page a folder notice opens.
   handle('orbit:openPrivacySettings', () => openPrivacySettings((u) => shell.openExternal(u)))
   handle('orbit:claude:version', () => supervisor.cliVersion('claude'))

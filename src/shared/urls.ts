@@ -9,6 +9,27 @@ export function httpUrl(s: unknown): URL | null {
   }
 }
 
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i
+/** The line an agent points at in a file: `:12`, `:12:5`, `:12-20`, `:L12`. */
+const LINE = 'L?\\d+(?:[-:]L?\\d+)?'
+export const LINE_SUFFIX = new RegExp(`:${LINE}$`)
+/** A bare file at a line (`README.md:12`): what reads as a scheme is a file's name (with its extension) and a line. */
+const BARE_FILE_AT_LINE = new RegExp(`^[^:/]*\\.[^:/]+:${LINE}$`)
+
+/**
+ * What a link in an agent's message names: a web page (http, https), a local file (`file:`, absolute or `~/`), a file
+ * relative to the message's folder, or nothing Orbit opens (another scheme, an in-page anchor). The renderer decides
+ * what shows as a link and main what it opens from this one rule, so a link never shows that main would refuse.
+ */
+export function linkKind(href: string): 'web' | 'file' | 'relative' | null {
+  const h = href.trim()
+  if (!h || h.startsWith('#')) return null
+  if (httpUrl(h)) return 'web'
+  if (/^file:/i.test(h)) return 'file'
+  if (SCHEME.test(h) && !BARE_FILE_AT_LINE.test(h)) return null
+  return h.startsWith('/') || h === '~' || h.startsWith('~/') ? 'file' : 'relative'
+}
+
 /** Hosts of the connector families a lookup reads; a subdomain entry also covers its subdomains. */
 const EVIDENCE_HOSTS: { host: string; subdomains: boolean }[] = [
   { host: 'slack.com', subdomains: true },

@@ -22,6 +22,10 @@ export function outsideLine(text: string): string {
   return `${head} ${rest}`.replace(/\s+/g, ' ').trim()
 }
 
+/** A path written from ~ (`~`, `~/work`) as the absolute path; any other path as it is. homeRelative's inverse. */
+export const expandHome = (path: string, home: string): string =>
+  path === '~' || path.startsWith('~/') ? `${home}${path.slice(1)}` : path
+
 /** A folder under the home folder shown from ~; any other folder as it is. */
 export function homeRelative(folder: string, home: string): string {
   const base = home.replace(/\/+$/, '')

@@ -81,8 +81,9 @@ describe('Comparisons', () => {
     })
     const cited = within(screen.getByRole('group', { name: 'Original' })).getByText('tiers.xlsx')
     expect(cited.tagName).toBe('CODE')
-    expect(cited).toHaveAttribute('title', '/out/tiers.xlsx')
-    expect(within(screen.getByRole('group', { name: 'Second opinion' })).getByText('tiers.xlsx · Prices B2')).toHaveAttribute('title', '/out/tiers.xlsx')
+    // Each cited file is a link to it, its path shown on hover.
+    expect(cited.closest('a')).toHaveAttribute('title', '/out/tiers.xlsx')
+    expect(within(screen.getByRole('group', { name: 'Second opinion' })).getByText('tiers.xlsx · Prices B2').closest('a')).toHaveAttribute('title', '/out/tiers.xlsx')
     expect(screen.queryByText(/codex-file-citation/)).not.toBeInTheDocument()
   })
 
