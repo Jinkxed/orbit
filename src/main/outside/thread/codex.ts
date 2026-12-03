@@ -1,4 +1,4 @@
-import { textWithoutPdfLines, withImages } from '../../../shared/attachments'
+import { textWithoutFileLines, withImages } from '../../../shared/attachments'
 import { withoutOrbitContext } from '../../../shared/handoffText'
 import { readSteps, type TaskCall } from '../../../shared/taskList'
 import { addShellItems, addToolCall, imageFromDataUrl, withFiles, type ParsedThread, type ThreadItem, type ThreadToolCall } from '../../../shared/thread'
@@ -70,7 +70,7 @@ const IMAGE_OPEN = /^<image\b[^>]*>$/
 const IMAGE_CLOSE = '</image>'
 
 /**
- * A user message's words and the names of the PDFs it carried (textWithoutPdfLines): its text parts but the wrappers
+ * A user message's words and the names of the files it carried (textWithoutFileLines): its text parts but the wrappers
  * Codex put around an attached image. A part that only looks like one, with no image beside it, is Chad's text.
  */
 function userText(content: unknown): { text: string; files: string[] } {
@@ -81,7 +81,7 @@ function userText(content: unknown): { text: string; files: string[] } {
     const t = c.text.trim()
     return (IMAGE_OPEN.test(t) && isImage(i + 1)) || (t === IMAGE_CLOSE && isImage(i - 1)) ? [] : [c.text]
   })
-  return textWithoutPdfLines(texts)
+  return textWithoutFileLines(texts)
 }
 
 /** The images attached to a message (`input_image` parts holding a data URL) that the thread can show. */
@@ -201,7 +201,7 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
       if (p.role === 'user') {
         // Codex's own injected messages are known by how their recorded text starts, before anything is taken off it.
         if (INJECTED_PREFIXES.some((prefix) => text.startsWith(prefix))) continue
-        // PDFs Orbit attached ride ahead of the text as pdfLine lines; they show as files, not as text.
+        // Files Orbit attached ride ahead of the text as fileLine lines; they show as files, not as text.
         const { text: said, files } = userText(p.content)
         // A request Codex's live voice handed to the agent shows as what Chad said, without its wrapper.
         // Shell commands Chad ran from Orbit (`!cmd`) ride ahead of his next message; they show as commands with output.

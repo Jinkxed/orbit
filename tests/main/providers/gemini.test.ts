@@ -570,11 +570,22 @@ describe('GeminiAdapter', () => {
     await adapter.start(cfg({ permissionProfile: 'full' }), { text: 'Compare', images: [pdf, { path: png, mediaType: 'image/png' }] })
     expect((agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([
       { type: 'image', mimeType: 'image/png', data: 'iVBORw==' },
-      { type: 'text', text: `Attached PDF "Q3 report.pdf": ${pdf.path}\n\nCompare` },
+      { type: 'text', text: `Attached file "Q3 report.pdf": ${pdf.path}\n\nCompare` },
     ])
     const only = setup(WRITE_AND_RUN)
     await only.adapter.start(cfg({ permissionProfile: 'full' }), { text: '', images: [pdf] })
-    expect((only.agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([{ type: 'text', text: `Attached PDF "Q3 report.pdf": ${pdf.path}` }])
+    expect((only.agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([{ type: 'text', text: `Attached file "Q3 report.pdf": ${pdf.path}` }])
+  })
+
+  it('sends any other file as an Attached file line too, and never reads it', async () => {
+    // Neither is on disk: agy reads them by path.
+    const csv = { path: '/orbit/attachments/e.csv', mediaType: 'text/csv', name: 'q3.csv' }
+    const pdf = { path: '/orbit/attachments/c.pdf', mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' }
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), { text: 'Compare', images: [csv, pdf] })
+    expect((agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([
+      { type: 'text', text: `Attached file "q3.csv": ${csv.path}\nAttached file "Q3 report.pdf": ${pdf.path}\n\nCompare` },
+    ])
   })
 
   it('interrupt cancels the open request and the turn, keeps the text so far, and drops the late resolution', async () => {

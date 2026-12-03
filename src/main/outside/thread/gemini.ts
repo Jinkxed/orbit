@@ -43,7 +43,7 @@ export function parseGeminiThread(
     const id = itemId(typeof step.step_index === 'number' ? `step-${step.step_index}` : null, line)
     const at = isoAt(step.created_at)
     if (step.type === 'USER_INPUT') {
-      // PDFs Orbit attached ride ahead of the text as pdfLine lines; they show as files, not as text. Shell commands
+      // Files Orbit attached ride ahead of the text as fileLine lines; they show as files, not as text. Shell commands
       // Chad ran from Orbit (`!cmd`) ride ahead of his words; they show as commands with output.
       const { text: said, files } = userRequestParts(step.content)
       const text = addShellItems(items, id, withoutOrbitContext(said), at)

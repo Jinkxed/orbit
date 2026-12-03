@@ -44,7 +44,7 @@ import { runState } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
-import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNSUPPORTED_FILE, type UserMessage } from '../../src/shared/attachments'
+import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
 import { sessionKey, type SessionRef, type Thread, type ThreadItem, type WaitingMessage } from '../../src/shared/thread'
 import type { BackgroundJob, ChangeEvent, Provider } from '../../src/shared/types'
 import { fakeSource } from './outside/fakeSources'
@@ -592,6 +592,16 @@ describe('sessionThread', () => {
       expect((await sessionThread(deps, { type: 'run', id: run.id })).queued).toEqual([{ ...withPdf, files: ['new.pdf'] }])
     })
 
+    it("shows a message to Orbit's run that carried a file by path without the block after its words, the file by name", async () => {
+      const run = await startSession(deps, valid())
+      const csvPath = '/orbit/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv'
+      await sup.continueRun(run.id, { text: 'Sum the totals', images: [{ path: csvPath, mediaType: 'text/csv', name: 'q3.csv' }] })
+      // The CLI queues the words with the line Orbit put after them.
+      const waiting = waitingAt(`Sum the totals\n\nAttached file "q3.csv": ${csvPath}`)
+      setQueued(run.nativeRef!, waiting)
+      expect((await sessionThread(deps, { type: 'run', id: run.id })).queued).toEqual([{ ...waiting, text: 'Sum the totals', files: ['q3.csv'] }])
+    })
+
     it('matches each queued message to its own send, so two with the same words keep their own PDFs', async () => {
       const run = await startSession(deps, valid())
       const pdf = (name: string) => ({ path: `/orbit/attachments/${name}`, mediaType: 'application/pdf' as const, name })
@@ -644,7 +654,7 @@ describe('sessionThread', () => {
       const ref = '00000000-0000-4000-8000-0000000000b2'
       const pdfPath = '/orbit/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf'
       const posted = { text: 'Read this', images: [{ path: pdfPath, mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' }] }
-      const waiting = waitingAt(`Read this\n\nAttached PDF "Q3 report.pdf": ${pdfPath}`)
+      const waiting = waitingAt(`Read this\n\nAttached file "Q3 report.pdf": ${pdfPath}`)
       setQueued(ref, waiting)
       const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 1_000 })
       asDesktop(ref, { running: true })
@@ -1202,7 +1212,7 @@ describe('replyToSession', () => {
 
     it('a new session starts with its images saved and recorded, and may have no text then; nothing at all is refused', async () => {
       await expect(startSession(deps, { ...valid(), text: ' ', images: [] })).rejects.toThrow(EMPTY_MESSAGE)
-      await expect(startSession(deps, { ...valid(), images: [{ mediaType: 'image/tiff', data: 'AAAA' }] })).rejects.toThrow(UNSUPPORTED_FILE)
+      await expect(startSession(deps, { ...valid(), images: [{ mediaType: 'tiff', data: 'AAAA' }] })).rejects.toThrow(UNREADABLE_FILE)
       expect(existsSync(join(root, 'attachments'))).toBe(false)
       const run = await startSession(deps, { ...valid(), text: '', images: [png, jpg] })
       const start = claude.callsOf('start')[0]!

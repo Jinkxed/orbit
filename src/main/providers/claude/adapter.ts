@@ -9,7 +9,8 @@ import { isRecord } from '../../../shared/guards'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
 import { collectStderr, EventHub, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
-import { base64Bytes, checkMessageFiles, type UserMessage } from '../../../shared/attachments'
+import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
+import { joinParagraphs } from '../../../shared/text'
 import { loadAttachments } from '../../attachments'
 import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
@@ -43,6 +44,7 @@ import {
   controlError,
   controlRequest,
   controlResponse,
+  isInline,
   readMessages,
   userMessage,
   writeMessage,
@@ -277,6 +279,12 @@ interface Session {
   releasing: boolean
   /** Stops the child after IDLE_TIMEOUT_MS without activity; the session stays and the next send resumes it. */
   idleTimer: ReturnType<typeof setTimeout> | null
+  /**
+   * The saved paths of the files this session was sent by path (fileLine, wireMessage): Claude reading exactly one of them
+   * is what Chad asked for, so Orbit allows it without a card. Kept across children of the session; anything else it
+   * reads outside its folders still asks.
+   */
+  sentFiles: Set<string>
 }
 
 /** Drives `claude -p` in stream-json mode: one long-lived child per live run. */
@@ -361,7 +369,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     // Read before anything spawns: an image that cannot be read refuses the start.
-    const message = await this.wireMessage(firstMessage)
+    const { line, byPath } = await this.wireMessage(firstMessage)
     // One child per run: a second start would orphan the first child, so it is refused.
     if (this.sessions.has(cfg.runId)) throw new Error(`Claude run ${cfg.runId} already has a session; use send or resume`)
     const nativeRef = (this.opts.newSessionId ?? randomUUID)()
@@ -369,7 +377,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.spawnProc(session, false, bin)
     this.sessions.set(cfg.runId, session)
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
-    this.write(session, message)
+    for (const p of byPath) session.sentFiles.add(p)
+    this.write(session, line)
     return { nativeRef }
   }
 
@@ -378,11 +387,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
     // Read before writing: an image that cannot be read refuses the send.
-    const line = await this.wireMessage(message)
+    const { line, byPath } = await this.wireMessage(message)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
     await this.dropStaleIdle(session)
     if (!session.proc) await this.respawn(session)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
+    for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
   }
 
@@ -1015,7 +1025,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private newSession(cfg: RunConfig & { nativeRef: string }): Session {
-    return { cfg, proc: null, busy: false, dropping: false, heldText: null, authFailed: false, speedNotice: null, lastActivity: 0, jobsSeenAt: 0, jobsPending: false, releasing: false, idleTimer: null }
+    return { cfg, proc: null, busy: false, dropping: false, heldText: null, authFailed: false, speedNotice: null, lastActivity: 0, jobsSeenAt: 0, jobsPending: false, releasing: false, idleTimer: null, sentFiles: new Set() }
   }
 
   private spawnProc(session: Session, resume: boolean, bin: string): void {
@@ -1197,15 +1207,23 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /**
-   * A message as the CLI's stream takes it: its saved files read back inline (none read when it has none), held to a
-   * message's limits (checkMessageFiles) once more as they go: past them, the transcript line the CLI writes would be too
-   * long for the thread to read. Every send path comes here, whatever checked the message before.
+   * A message as the CLI's stream takes it: its images and PDFs read back inline (none read when it has none), held to
+   * a message's limits (checkMessageFiles) once more as they go: past them, the transcript line the CLI writes would be
+   * too long for the thread to read. Any other file goes as a fileLine after the text, for Claude to read from its
+   * saved path; `byPath` are those paths, for the session to allow reading (sentFiles). Every send path comes here,
+   * whatever checked the message before.
    */
-  private async wireMessage(message: UserMessage): Promise<ReturnType<typeof userMessage>> {
-    if (message.images.length === 0) return userMessage(message.text)
-    const files = await loadAttachments(message.images)
+  private async wireMessage(message: UserMessage): Promise<{ line: ReturnType<typeof userMessage>; byPath: string[] }> {
+    const inline: StoredAttachment[] = []
+    const byPath: StoredAttachment[] = []
+    for (const f of message.images) (isInline(f) ? inline : byPath).push(f)
+    // After the words, as an inbox post carries them: Claude's last-prompt line, cut short, keeps the words.
+    const text = joinParagraphs(message.text, fileLines(byPath))
+    const paths = byPath.map((f) => f.path)
+    if (inline.length === 0) return { line: userMessage(text), byPath: paths }
+    const files = await loadAttachments(inline)
     checkMessageFiles(files.map((f) => base64Bytes(f.data)))
-    return userMessage(message.text, files)
+    return { line: userMessage(text, files), byPath: paths }
   }
 
   private write(session: Session, msg: unknown): void {
@@ -1311,6 +1329,10 @@ export class ClaudeAdapter implements ProviderAdapter {
         const req = request as CanUseToolRequest
         if (session.dropping) {
           writeMessage(proc.child.stdin, controlResponse(id, { behavior: 'deny', message: 'Interrupted in Orbit' }))
+          return
+        }
+        if (readsSentFile(session, req)) {
+          writeMessage(proc.child.stdin, controlResponse(id, { behavior: 'allow', updatedInput: req.input } satisfies PermissionResult))
           return
         }
         proc.requests.set(id, req)
@@ -1452,6 +1474,13 @@ const FILE_PATH_KEYS: Record<string, string> = {
   NotebookEdit: 'notebook_path',
 }
 const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS'])
+
+/**
+ * Whether a permission request is Claude reading, with Read, exactly a file this session was sent by path: allowed
+ * without a card. Only that exact path: another file in the attachments folder (another session's) still asks.
+ */
+const readsSentFile = (session: Session, req: CanUseToolRequest): boolean =>
+  req.tool_name === 'Read' && typeof req.input['file_path'] === 'string' && session.sentFiles.has(req.input['file_path'])
 /** Rule contents are patterns: these would widen a path or command beyond what was approved. */
 const PATH_PATTERN_CHARS = /[*?[\]{}!\\]/
 

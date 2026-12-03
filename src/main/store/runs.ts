@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { splitShellBlocks } from '../../shared/shell'
-import { pdfNames, type StoredAttachment } from '../../shared/attachments'
+import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
@@ -426,7 +426,7 @@ export function storedItemIds(db: DatabaseSync, runId: string): string[] {
 export interface SentMessage {
   text: string
   at: number
-  /** The names of the PDFs it carried. */
+  /** The names of the files it carried (all but the inline images). */
   files?: string[]
   /** Posted into a live session's inbox (inboxText), rather than sent into Orbit's own process. */
   inbox?: true
@@ -439,7 +439,7 @@ export function recentUserMessages(db: DatabaseSync, runId: string, limit = 20):
     "SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.images') AS images, at FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' ORDER BY seq DESC LIMIT ?",
   ).all(runId, limit) as { text: unknown; images: string | null; at: number }[]
   return rows.flatMap((r) =>
-    typeof r.text === 'string' ? [{ text: r.text, at: r.at, ...withFiles(r.images ? pdfNames(JSON.parse(r.images) as StoredAttachment[]) : []) }] : [],
+    typeof r.text === 'string' ? [{ text: r.text, at: r.at, ...withFiles(r.images ? fileNames(JSON.parse(r.images) as StoredAttachment[]) : []) }] : [],
   )
 }
 

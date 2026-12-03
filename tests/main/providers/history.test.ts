@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
-import { CLAUDE_TAIL_BYTES, DOCUMENT_PROMPT, forgetOrbitPosters, IMAGE_PROMPT, PDF_PROMPT, promptText, trustOrbitPosters } from '../../../src/main/providers/claude/history'
+import { CLAUDE_TAIL_BYTES, DOCUMENT_PROMPT, FILE_PROMPT, forgetOrbitPosters, IMAGE_PROMPT, PDF_PROMPT, promptText, trustOrbitPosters } from '../../../src/main/providers/claude/history'
 import { midTurnLines, peerLine, queueLine, spoofText, type PeerLineOpts, orbitPoster } from '../outside/peerLines'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
-import { pdfLine } from '../../../src/shared/attachments'
+import { fileLine } from '../../../src/shared/attachments'
 import { renameRequestText } from '../../../src/main/rename/request'
 import { FakeAppServer, HOLD, loadFixture } from './fakeAppServer'
 
@@ -263,6 +263,22 @@ describe('Claude history', () => {
       startedAt: null,
       step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
+  })
+
+  it.each([
+    // Whole: the block comes off as a prompt's does.
+    ['whole', 'Sum the totals\n\nAttached file "q3.csv": /Users/c/Library/Application Support/Orbit/Data/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv', 'Sum the totals'],
+    // Cut short by the CLI inside the block: the words before it are what was typed.
+    ['cut in the block', 'Sum the totals\n\nAttached file "q3.csv": /Users/c/Library/Application Support/Orbit/Da…', 'Sum the totals'],
+    // Cut short with files alone: no words were typed.
+    ['files alone, cut', 'Attached file "q3.csv": /Users/c/Library/Application Support/Orbit/Da…', 'Attached file'],
+    // Cut short inside the words: left as it was, for recovery's prefix match.
+    ['cut in the words', 'Sum the tot…', 'Sum the tot…'],
+  ])('claude history reads a last-prompt carrying file lines (%s) as what was typed', async (_, text, userText) => {
+    const content =
+      [prompt('Sum the totals', '2026-11-20T00:00:00.000Z'), ...filler(1.5), lastPrompt(text), orphanToolUse('2026-11-20T00:05:00.000Z')].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns).toEqual([{ userText, status: 'in_progress', assistantFinal: null, endedAt: null }])
   })
 
   it('claude history reads further back for last-prompt, up to 16 MB in all', async () => {
@@ -530,7 +546,7 @@ describe('Codex history', () => {
     const thread = recorded['thread'] as Json & { turns: Json[] }
     const [first] = thread.turns as [Json & { items: (Json & { content: Json[] })[] }]
     const user = first.items[0]!
-    const line = pdfLine({ path: '/o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'Q3 report.pdf' })
+    const line = fileLine({ path: '/o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'Q3 report.pdf' })
     const withText = (text: string) => ({ ...user, content: [{ type: 'text', text, text_elements: [] }] })
     const turns = [
       { ...first, id: 't-pdf-text', items: [withText(`${line}\n\nCompare these`), ...first.items.slice(1)] },
@@ -682,17 +698,29 @@ describe('promptText of a prompt carrying attachments', () => {
     expect([PDF_PROMPT, IMAGE_PROMPT]).toEqual(['Attached PDF', 'Pasted image'])
   })
 
-  it("reads Orbit's live replies without the PDF lines ending each, and one of PDFs alone as Attached PDF", () => {
+  it("reads Orbit's live replies without the file lines ending each, and one of files alone as Attached file", () => {
     const pdf = 'Attached PDF "spec.pdf": /o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf'
     const at = '2026-12-01T10:00:00.000Z'
     trustOrbitPosters([orbitPoster(4242, [`Read this\n\n${pdf}`, pdf])])
     try {
       const line = (text: string) => JSON.parse(peerLine(text, { pid: 4242, uuid: 'p', timestamp: at })) as Parameters<typeof promptText>[0]
       expect(promptText(line(`Read this\n\n${pdf}`))).toBe('Read this')
-      expect(promptText(line(pdf))).toBe(PDF_PROMPT)
+      expect(promptText(line(pdf))).toBe(FILE_PROMPT)
     } finally {
       forgetOrbitPosters()
     }
+  })
+
+  it('reads a prompt without the file lines Orbit put after it, and one of such files alone as Attached file', () => {
+    const csv = 'Attached file "q3.csv": /o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv'
+    expect(promptText(entry([{ type: 'text', text: `Summarize\n\n${csv}` }]))).toBe('Summarize')
+    expect(promptText(entry(`Summarize\n\n${csv}`))).toBe('Summarize')
+    expect(promptText(entry([{ type: 'text', text: csv }]))).toBe(FILE_PROMPT)
+    expect(FILE_PROMPT).toBe('Attached file')
+    // A PDF that went inline beside them still names the prompt as one.
+    expect(promptText(entry([doc, { type: 'text', text: csv }]))).toBe(PDF_PROMPT)
+    // Only a block at the end is Orbit's: a line quoted ahead of Chad's words is his text.
+    expect(promptText(entry([{ type: 'text', text: `${csv}\nwhy is it there?` }]))).toBe(`${csv}\nwhy is it there?`)
   })
 
   it('reads a document that is not a PDF (a text document) as no PDF, yet still as a prompt', () => {

@@ -3,7 +3,7 @@
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
 import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
-import { attachmentExtension, attachmentKind, attachmentsTitle, isPdf, pdfNames, withImages } from '../../shared/attachments'
+import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
@@ -387,12 +387,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   /**
    * Attached files "saved" like main saves them: each gets a path under the attachments folder, kept as a data URL; a
-   * PDF keeps its file name.
+   * file keeps its name.
    */
   const imageFiles = new Map<string, string>()
   const saveAttachments = (images: Attachment[] = []): StoredAttachment[] =>
     images.map((i) => {
-      const path = `${HOME}/Library/Application Support/Orbit/Data/attachments/${nextId('file')}.${attachmentExtension(i.mediaType)}`
+      // Named as main names a saved copy: an id, and the extension its kind keeps, if any.
+      const ext = attachmentExtension(i)
+      const path = `${HOME}/Library/Application Support/Orbit/Data/attachments/${nextId('file')}${ext ? `.${ext}` : ''}`
       imageFiles.set(path, `data:${i.mediaType};base64,${i.data}`)
       return { ...attachmentKind(i), path }
     })
@@ -400,11 +402,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const userMessage = (text: string, images: StoredAttachment[]): NormalizedEvent => ({ type: 'message', role: 'user', text, final: true, ...withImages(images) })
   /**
    * Saved files as the thread shows them, as main reads them from the provider's record: the images as data URLs, the
-   * PDFs by name.
+   * other files by name.
    */
   const threadAttachments = (images: StoredAttachment[]): { images?: string[]; files?: string[] } => ({
-    ...withImages(images.flatMap((i) => (isPdf(i) ? [] : (imageFiles.get(i.path) ?? [])))),
-    ...withFiles(pdfNames(images)),
+    ...withImages(images.flatMap((i) => (isFile(i) ? [] : (imageFiles.get(i.path) ?? [])))),
+    ...withFiles(fileNames(images)),
   })
   const absolute = (folder: string) => (folder.startsWith('~') ? HOME + folder.slice(1) : folder)
   const homeRelative = (folder: string) => relativeTo(folder, HOME)

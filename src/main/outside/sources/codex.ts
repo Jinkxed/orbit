@@ -1,5 +1,5 @@
 import { delimiter, join } from 'node:path'
-import { parsePdfLines } from '../../../shared/attachments'
+import { parseFileLines } from '../../../shared/attachments'
 import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { codexHome } from '../../providers/codex/lockdown'
@@ -26,9 +26,9 @@ export const INTERACTIVE_CODEX_SOURCES: ThreadSourceKind[] = ['cli', 'vscode']
 /** A thread's source kind as one word: `cli`, `vscode`, `exec`, `subAgent`, ... */
 const sourceKind = (source: Thread['source']): string => (typeof source === 'string' ? source : Object.keys(source)[0] ?? 'unknown')
 
-/** A thread's preview as its first message: without the lines that carried PDFs Orbit attached, or the first PDF's name when they were all of it. */
+/** A thread's preview as its first message: without the lines that carried files Orbit attached, or the first file's name when they were all of it. */
 const previewMessage = (preview: string): string => {
-  const { text, files } = parsePdfLines(preview, 'start')
+  const { text, files } = parseFileLines(preview, 'start')
   return text || (files[0] ?? preview)
 }
 

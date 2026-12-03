@@ -18,6 +18,7 @@ type Json = Record<string, unknown>
 
 const SESSION = '11111111-2222-4333-8444-555555555555'
 
+
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',
   folder: '/tmp/orbit-test-folder',
@@ -1097,6 +1098,37 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(second.prompt.input['command']).toBe('touch two.txt')
   })
 
+  it('a Read of exactly a file this session was sent by path is allowed with no card; any other file still asks', async () => {
+    const { adapter, child, events, waitFor } = setup('simple', { holdAfter: (m) => m['type'] === 'system' })
+    const sent = '/orbit/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv'
+    const later = '/orbit/attachments/1b0c9a1e-4d6b-4b8a-9f00-000000000000.log'
+    // Another session's attachment, in the same folder.
+    const other = '/orbit/attachments/2b0c9a1e-4d6b-4b8a-9f00-000000000000.csv'
+    await adapter.start(cfg(), { text: 'Read it', images: [{ path: sent, mediaType: 'text/csv', name: 'q3.csv' }] })
+    await waitFor(() => events.some((x) => x.e.type === 'turn.started'))
+    const read = (id: string, file_path: string, tool_name = 'Read') =>
+      child().emitLine({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name, input: { file_path } } })
+    read('r-sent', sent)
+    await waitFor(() => child().controlResponses('r-sent').length === 1)
+    expect((child().controlResponses('r-sent')[0]!['response'] as Json)['response']).toEqual({ behavior: 'allow', updatedInput: { file_path: sent } })
+    // A file sent later in the session is allowed the same way.
+    await adapter.send('run-1', { text: '', images: [{ path: later, mediaType: 'text/plain', name: 'run.log' }] })
+    read('r-later', later)
+    await waitFor(() => child().controlResponses('r-later').length === 1)
+    expect(events.filter((x) => x.e.type === 'request.opened')).toHaveLength(0)
+    // Not sent to this session, or not a Read of it (an edit, or Grep), or a path that only starts the same: a card.
+    read('r-other', other)
+    read('r-edit', sent, 'Edit')
+    read('r-prefix', `${sent}.bak`)
+    await waitFor(() => events.filter((x) => x.e.type === 'request.opened').length === 3)
+    expect(events.filter((x) => x.e.type === 'request.opened').map((x) => (x.e as { providerRequestId: string }).providerRequestId)).toEqual([
+      'r-other',
+      'r-edit',
+      'r-prefix',
+    ])
+    expect(child().controlResponses('r-other')).toEqual([])
+  })
+
   it('acceptForSession on a tool with no safe scope is a single accept with no rule', async () => {
     const { adapter, child, events, waitFor } = setup('simple', { holdAfter: (m) => m['type'] === 'system' })
     await adapter.start(cfg(), msg('hi'))
@@ -1271,6 +1303,31 @@ describe('ClaudeAdapter images', () => {
         ],
       },
     })
+  })
+
+  it('any other file goes as a line naming its saved path after the text, never inline and never read; images and PDFs stay inline', async () => {
+    const PDF = Buffer.from('%PDF-1.4\n%%EOF\n')
+    writeFileSync(join(dir, 'f.pdf'), PDF)
+    // Not on disk: Claude reads it by path, so Orbit does not.
+    const csv = { path: '/orbit/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv', mediaType: 'text/csv', name: 'q3.csv' }
+    const svg = { path: '/orbit/attachments/1b0c9a1e-4d6b-4b8a-9f00-000000000000.svg', mediaType: 'image/svg+xml', name: 'logo.svg' }
+    const lines = `Attached file "q3.csv": ${csv.path}\nAttached file "logo.svg": ${svg.path}`
+    const { adapter, child, waitFor, types } = setup('two-turns')
+    await adapter.start(cfg(), { text: 'Compare', images: [csv, { path: join(dir, 'f.pdf'), mediaType: 'application/pdf', name: 'f.pdf' }, svg] })
+    expect(child().userMessages[0]).toEqual({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'document', title: 'f.pdf', source: { type: 'base64', media_type: 'application/pdf', data: PDF.toString('base64') } },
+          { type: 'text', text: `Compare\n\n${lines}` },
+        ],
+      },
+    })
+    await waitFor(() => types().includes('turn.completed'))
+    // Files alone: the message is their lines, as plain text.
+    await adapter.send('run-1', { text: '', images: [csv] })
+    expect(child().userMessages[1]).toEqual({ type: 'user', message: { role: 'user', content: `Attached file "q3.csv": ${csv.path}` } })
   })
 
   it('refuses a message whose files together pass 10 MB, whatever path joined them, before anything is written', async () => {

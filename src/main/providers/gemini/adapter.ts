@@ -1,6 +1,6 @@
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { isPdf, withPdfLines, type UserMessage } from '../../../shared/attachments'
+import { isFile, withFileLines, type UserMessage } from '../../../shared/attachments'
 import { GEMINI_PERMISSION_METHOD } from '../../../shared/pendingPrompt'
 import { acpEditPath } from '../../../shared/toolTarget'
 import { loadAttachments } from '../../attachments'
@@ -174,16 +174,16 @@ function timeoutMessage(method: string, ms: number): string {
 }
 
 /**
- * A user message as ACP content: each attached image inline, then one text block: the PDFs as pdfLine lines naming
- * their saved paths, ahead of the text, for agy to read from disk (it records the block as sent, so the thread reads
- * the PDFs back by name; a resource_link would be recorded as a bare `@[path]`). The block is left out when both are
- * empty and images carry the message.
+ * A user message as ACP content: each attached image inline, then one text block: every other file (PDFs among them)
+ * as fileLine lines naming their saved paths, ahead of the text, for agy to read from disk (it records the block as
+ * sent, so the thread reads the files back by name; a resource_link would be recorded as a bare `@[path]`). The block
+ * is left out when both are empty and images carry the message.
  */
 async function promptBlocks(message: UserMessage): Promise<PromptBlock[]> {
   const { images } = message
-  const pictures = images.filter((i) => !isPdf(i))
+  const pictures = images.filter((i) => !isFile(i))
   const loaded = pictures.length ? await loadAttachments(pictures) : []
-  const said = withPdfLines(message)
+  const said = withFileLines(message.text, images)
   return [
     ...loaded.map((i): PromptBlock => ({ type: 'image', mimeType: i.mediaType, data: i.data })),
     ...(said || images.length === 0 ? [{ type: 'text' as const, text: said }] : []),

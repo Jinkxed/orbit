@@ -1,7 +1,7 @@
 import { Button, Text } from '@orbit/design-system'
 import { Paperclip, X } from 'lucide-react'
 import { useRef } from 'react'
-import { ATTACHMENT_MEDIA_TYPES, isPdf } from '../../shared/attachments'
+import { isFile } from '../../shared/attachments'
 import { imageDataUrl } from '../../shared/thread'
 import { FileChip } from '../thread/SentAttachments'
 import type { PendingAttachment, PendingAttachments } from './useAttachments'
@@ -9,16 +9,16 @@ import styles from './Attachments.module.css'
 
 /**
  * The attached files as a row of small tiles above the text, each with its own remove button: an image as its
- * thumbnail, a PDF as its icon and file name.
+ * thumbnail, any other file as its icon and file name.
  */
 export function AttachmentStrip({ attachments, disabled }: { attachments: PendingAttachments; disabled?: boolean }) {
   if (attachments.files.length === 0) return null
-  // Images are numbered among themselves, so "Attached image 2" is the second image whatever PDFs sit between.
+  // Images are numbered among themselves, so "Attached image 2" is the second image whatever files sit between.
   let imageIndex = 0
   return (
     <ul className={styles.strip} aria-label="Attached files">
       {attachments.files.map((file) => {
-        const label = isPdf(file) ? file.name : `image ${++imageIndex}`
+        const label = isFile(file) ? file.name : `image ${++imageIndex}`
         return (
           <li key={file.id} className={styles.thumb}>
             <Tile file={file} label={label} />
@@ -38,13 +38,13 @@ export function AttachmentStrip({ attachments, disabled }: { attachments: Pendin
   )
 }
 
-/** One attached file's face: an image's thumbnail, or a PDF's icon and name (the full name on hover). */
+/** One attached file's face: an image's thumbnail, or a file's icon and name (the full name on hover). */
 function Tile({ file, label }: { file: PendingAttachment; label: string }) {
-  if (isPdf(file)) return <FileChip name={file.name} tile />
+  if (isFile(file)) return <FileChip name={file.name} tile />
   return <img src={imageDataUrl(file.mediaType, file.data) ?? undefined} alt={`Attached ${label}`} decoding="async" className={styles.image} />
 }
 
-/** The paperclip in a composer's control row: opens the file picker for every type that can be attached. */
+/** The paperclip in a composer's control row: opens the file picker, for any file. */
 export function AttachButton({ attachments, disabled }: { attachments: PendingAttachments; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   return (
@@ -62,7 +62,6 @@ export function AttachButton({ attachments, disabled }: { attachments: PendingAt
       <input
         ref={input}
         type="file"
-        accept={ATTACHMENT_MEDIA_TYPES.join(',')}
         multiple
         hidden
         data-testid="attach-input"

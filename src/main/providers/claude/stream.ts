@@ -5,7 +5,7 @@
  */
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
-import { isPdf, type PDF_MEDIA_TYPE, type Attachment } from '../../../shared/attachments'
+import { isFile, isPdf, PDF_MEDIA_TYPE, type Attachment, type AttachmentKind } from '../../../shared/attachments'
 
 export interface TextBlock {
   type: 'text'
@@ -75,14 +75,19 @@ export interface DocumentBlock {
   source: { type: 'base64'; media_type: typeof PDF_MEDIA_TYPE; data: string }
 }
 
-const attachmentBlock = (a: Attachment): ImageBlock | DocumentBlock =>
-  isPdf(a)
-    ? { type: 'document', title: a.name, source: { type: 'base64', media_type: a.mediaType, data: a.data } }
-    : { type: 'image', source: { type: 'base64', media_type: a.mediaType, data: a.data } }
+/** Whether Claude takes this attachment inline: an image of the inline types, or a PDF. Any other file goes by path. */
+export const isInline = (a: AttachmentKind): boolean => isPdf(a) || !isFile(a)
+
+function attachmentBlock(a: Attachment): ImageBlock | DocumentBlock {
+  if (isPdf(a)) return { type: 'document', title: a.name, source: { type: 'base64', media_type: PDF_MEDIA_TYPE, data: a.data } }
+  // A file of another type has no inline block: sent as one it would be refused as an image.
+  if (isFile(a)) throw new Error(`${a.name} cannot go inline: only images and PDFs do`)
+  return { type: 'image', source: { type: 'base64', media_type: a.mediaType, data: a.data } }
+}
 
 /**
  * A user message: its text alone, or with attachments, content blocks with the images and PDFs first and the text
- * after them (left out when empty).
+ * after them (left out when empty). Only inline attachments (isInline) belong here; other files ride in the text.
  */
 export const userMessage = (text: string, attachments: readonly Attachment[] = []) => ({
   type: 'user',

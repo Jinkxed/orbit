@@ -85,9 +85,17 @@ describe('inboxText', () => {
     expect(inboxText(msg('Just text'))).toBe('Just text')
   })
 
-  it('appends a PDF as its pdfLine (name and saved path) among the images, in the order attached', () => {
+  it('appends a PDF as its fileLine (name and saved path) among the images, in the order attached', () => {
     const p = { path: '/o/attachments/c.pdf', mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' }
-    expect(inboxText({ text: 'Read', images: [a, p] })).toBe('Read\n\nAttached image: /o/attachments/a.png\nAttached PDF "Q3 report.pdf": /o/attachments/c.pdf')
+    expect(inboxText({ text: 'Read', images: [a, p] })).toBe('Read\n\nAttached image: /o/attachments/a.png\nAttached file "Q3 report.pdf": /o/attachments/c.pdf')
+  })
+
+  it('appends any other file as an Attached file line, after the images and in attach order with the PDFs', () => {
+    const p = { path: '/o/attachments/c.pdf', mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' }
+    const csv = { path: '/o/attachments/e.csv', mediaType: 'text/csv', name: 'q3.csv' }
+    expect(inboxText({ text: 'Read', images: [csv, a, p] })).toBe(
+      'Read\n\nAttached image: /o/attachments/a.png\nAttached file "q3.csv": /o/attachments/e.csv\nAttached file "Q3 report.pdf": /o/attachments/c.pdf',
+    )
   })
 })
 

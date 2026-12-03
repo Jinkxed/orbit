@@ -650,7 +650,7 @@ describe('ThreadView', () => {
   it('a queued reply shows the PDFs it carries as chips by name', async () => {
     show(thread({ queued: [{ id: 'q1', text: 'Read this', at: null, files: ['Q3 report.pdf'] }] }))
     const queued = await screen.findByRole('region', { name: 'Queued message' })
-    const chips = within(queued).getByRole('list', { name: 'Attached PDFs' })
+    const chips = within(queued).getByRole('list', { name: 'Sent files' })
     expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Q3 report.pdf'])
     expect(within(queued).getByText('Read this')).toBeInTheDocument()
   })

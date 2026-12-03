@@ -3,22 +3,20 @@ import type { ClipboardEvent, DragEvent } from 'react'
 import {
   attachmentKind,
   base64Bytes,
-  cleanFileName,
   FILES_TOO_LARGE,
-  isAttachmentMediaType,
+  isFile,
+  kindOf,
   MAX_ATTACHMENTS,
   MAX_MESSAGE_FILE_BYTES,
-  PDF_MEDIA_TYPE,
   sizeLimit,
   TOO_MANY_FILES,
-  UNSUPPORTED_FILE,
 } from '../../shared/attachments'
 import type { Attachment, AttachmentKind } from '../../shared/attachments'
 import styles from './Attachments.module.css'
 
 /**
- * A file attached to the message being written: what is sent (a PDF with its file name), with an id for its tile and
- * its remove button.
+ * A file attached to the message being written: what is sent (any file but an inline image with its file name), with
+ * an id for its tile and its remove button.
  */
 export type PendingAttachment = Attachment & { id: number }
 
@@ -45,10 +43,10 @@ function pastedFiles(data: DataTransfer): File[] {
 const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
 
 /**
- * The files (images and PDFs) attached to one composer's message, shared by every composer that talks to an agent.
- * Files come from a paste or a drop on the composer surface, or from the file picker; each is checked (type, its type's
- * sizeLimit, at most MAX_ATTACHMENTS and MAX_MESSAGE_FILE_BYTES per message) and read to base64 before its tile shows. A rejected file is left out
- * and `problem` says why, until the next attach or removal.
+ * The files (images, PDFs, any other file) attached to one composer's message, shared by every composer that talks to
+ * an agent. Files come from a paste or a drop on the composer surface, or from the file picker; each is checked (its
+ * type's sizeLimit, at most MAX_ATTACHMENTS and MAX_MESSAGE_FILE_BYTES per message) and read to base64 before its tile
+ * shows. A rejected file is left out and `problem` says why, until the next attach or removal.
  *
  * A composer spreads `surfaceProps` on its surface, asks `canSend` whether its message may go, and sends what `take`
  * hands it, calling `done` once the send succeeds.
@@ -74,18 +72,14 @@ export function useAttachments() {
     const before = list.current.reduce((n, f) => n + base64Bytes(f.data), inFlight.current.bytes)
     let bytes = before
     for (const file of files) {
-      const mediaType = file.type
-      if (!isAttachmentMediaType(mediaType)) {
-        reason = UNSUPPORTED_FILE
-        continue
-      }
-      const limit = sizeLimit(mediaType)
+      const kind = kindOf(file)
+      const limit = sizeLimit(kind.mediaType)
       if (file.size > limit.bytes) reason = limit.reason
       else if (list.current.length + inFlight.current.count + accepted.length >= MAX_ATTACHMENTS) reason = TOO_MANY_FILES
       else if (bytes + file.size > MAX_MESSAGE_FILE_BYTES) reason = FILES_TOO_LARGE
       else {
         bytes += file.size
-        accepted.push({ file, kind: mediaType === PDF_MEDIA_TYPE ? { mediaType, name: cleanFileName(file.name) } : { mediaType } })
+        accepted.push({ file, kind })
       }
     }
     setProblem(reason)
@@ -97,9 +91,12 @@ export function useAttachments() {
     void Promise.allSettled(accepted.map(({ file }) => readDataUrl(file))).then((results) => {
       const read: PendingAttachment[] = []
       results.forEach((r, i) => {
-        const data = r.status === 'fulfilled' ? r.value.slice(r.value.indexOf(',') + 1) : ''
-        if (!data) return
-        read.push({ ...accepted[i]!.kind, data, id: nextId.current++ })
+        if (r.status !== 'fulfilled') return
+        const { kind } = accepted[i]!
+        const data = r.value.slice(r.value.indexOf(',') + 1)
+        // An empty file is a file (an empty .env, say); an image with no bytes is no image.
+        if (!data && !isFile(kind)) return
+        read.push({ ...kind, data, id: nextId.current++ })
       })
       if (read.length < results.length) setProblem('A file could not be read')
       commit([...list.current, ...read])

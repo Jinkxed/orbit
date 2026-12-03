@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { parsePdfLines } from '../../../shared/attachments'
+import { parseFileLines } from '../../../shared/attachments'
 import { PROVIDER_EFFORTS } from '../../../shared/models'
 import { sessionStep, type ThreadToolCall } from '../../../shared/thread'
 import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
@@ -99,10 +99,10 @@ export function userRequestText(content: unknown): string | null {
 }
 
 /**
- * What the person typed, out of a USER_INPUT step's content (userRequestText), without the block of PDF lines Orbit
- * sends ahead of it; and the names of those PDFs.
+ * What the person typed, out of a USER_INPUT step's content (userRequestText), without the block of file lines Orbit
+ * sends ahead of it; and the names of those files.
  */
-export const userRequestParts = (content: unknown): { text: string; files: string[] } => parsePdfLines(userRequestText(content) ?? '', 'start')
+export const userRequestParts = (content: unknown): { text: string; files: string[] } => parseFileLines(userRequestText(content) ?? '', 'start')
 
 /** The tool calls a step makes, in order; empty when it makes none. */
 export function toolCallsOf(step: GeminiStep): GeminiToolCall[] {

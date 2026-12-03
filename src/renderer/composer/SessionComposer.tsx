@@ -112,7 +112,7 @@ const joinWords = (before: string, words: string): string => (before.trim() ? `$
  * The message box pinned at the bottom of the board and of a thread view, after the Codex app's: a rounded raised
  * surface that grows with the text (one to ten lines), a row of pickers under it, and a round send button that turns
  * into Stop while the session works. Enter sends, Shift+Enter breaks the line, and Enter while an input method is
- * composing never sends. Files (images and PDFs) attach by paste, drop or the paperclip, and a message may be files
+ * composing never sends. Files of any type attach by paste, drop or the paperclip, and a message may be files
  * alone. One send at a time; a rejection keeps the text and the files and shows why.
  */
 export function SessionComposer({ mode, ...shell }: SessionComposerProps) {

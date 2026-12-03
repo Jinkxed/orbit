@@ -8,16 +8,19 @@ import {
   attachmentExtension,
   MAX_IMAGE_BYTES,
   MAX_ATTACHMENTS,
-  MAX_PDF_BYTES,
+  FILE_FALLBACK_NAME,
+  FILE_TOO_LARGE,
+  fileLine,
+  fileNames,
+  kindOf,
+  MAX_FILE_BYTES,
   NOT_A_PDF,
   parseAttachments,
   parseMessage,
-  parsePdfLines,
+  parseFileLines,
   PDF_FALLBACK_NAME,
-  PDF_TOO_LARGE,
-  pdfLine,
   TOO_MANY_FILES,
-  UNSUPPORTED_FILE,
+  UNREADABLE_FILE,
 } from '../../src/shared/attachments'
 import { holdReply } from '../../src/shared/thread'
 import { msg } from '../main/helpers'
@@ -39,11 +42,11 @@ describe('parseAttachments', () => {
     ])
   })
 
-  it('refuses anything but a list of known image types with base64 data', () => {
+  it('refuses anything but a list of files, each with a media type and base64 data', () => {
     expect(() => parseAttachments('a.png')).toThrow('Attachments must be a list')
     expect(() => parseAttachments({ 0: png })).toThrow('Attachments must be a list')
-    for (const bad of [null, 'x', { data: png.data }, { ...png, mediaType: 'image/svg+xml' }, { ...png, mediaType: 'text/plain' }]) {
-      expect(() => parseAttachments([bad])).toThrow(UNSUPPORTED_FILE)
+    for (const bad of [null, 'x', { data: png.data }, { ...png, mediaType: '' }, { ...png, mediaType: 'png' }, { ...png, mediaType: 'text/plain; charset=utf-8' }, { ...png, mediaType: 7 }]) {
+      expect(() => parseAttachments([bad])).toThrow(UNREADABLE_FILE)
     }
     for (const data of [undefined, 7, '', 'not base64!', 'data:image/png;base64,iVBORw0KGgo=', 'iVBOR w0K']) {
       expect(() => parseAttachments([{ ...png, data }])).toThrow('An attached file could not be read')
@@ -61,9 +64,47 @@ describe('parseAttachments', () => {
     expect(() => parseAttachments([{ ...png, data: over }])).toThrow(IMAGE_TOO_LARGE)
   })
 
-  it('names each type its file extension', () => {
-    expect([attachmentExtension('image/png'), attachmentExtension('image/jpeg'), attachmentExtension('image/gif'), attachmentExtension('image/webp')]).toEqual(['png', 'jpg', 'gif', 'webp'])
-    expect(attachmentExtension('application/pdf')).toBe('pdf')
+  it('names an image by its type, a PDF as pdf, and any other file by its own extension', () => {
+    const ext = (mediaType: string) => attachmentExtension({ mediaType } as { mediaType: 'image/png' })
+    expect(['image/png', 'image/jpeg', 'image/gif', 'image/webp'].map(ext)).toEqual(['png', 'jpg', 'gif', 'webp'])
+    expect(attachmentExtension({ mediaType: 'application/pdf', name: 'scan' })).toBe('pdf')
+    const named = (name: string) => attachmentExtension({ mediaType: 'application/octet-stream', name })
+    expect(named('Q3 model.XLSX')).toBe('xlsx')
+    expect(named('notes.tar.gz')).toBe('gz')
+    // No extension, or one that is not plain letters and digits within 16, keeps none.
+    for (const name of ['Makefile', 'a.', 'b.tx t', 'c.verylongextension12', 'd.ü']) expect(named(name)).toBe('')
+    expect(named('.env')).toBe('env')
+  })
+
+  it('takes an empty file (no bytes, empty base64), but no empty image, PDF or bare padding', () => {
+    expect(parseAttachments([{ mediaType: 'application/octet-stream', data: '', name: '.env' }])).toEqual([{ mediaType: 'application/octet-stream', data: '', name: '.env' }])
+    expect(() => parseAttachments([{ ...png, data: '' }])).toThrow(UNREADABLE_FILE)
+    expect(() => parseAttachments([{ ...pdf, data: '', name: 'a.pdf' }])).toThrow(NOT_A_PDF)
+    expect(() => parseAttachments([{ mediaType: 'text/plain', data: '==', name: 'a.txt' }])).toThrow(UNREADABLE_FILE)
+  })
+
+  it('takes any other file with its type and its name, falling back when the name is unusable', () => {
+    const csv = { mediaType: 'text/csv', data: Buffer.from('a,b\n1,2\n').toString('base64') }
+    const heic = { mediaType: 'image/heic', data: 'AAAA' }
+    expect(parseAttachments([{ ...csv, name: '/tmp/q3.csv' }, { ...heic, name: 'IMG_1.HEIC' }])).toEqual([
+      { ...csv, name: 'q3.csv' },
+      { ...heic, name: 'IMG_1.HEIC' },
+    ])
+    expect((parseAttachments([{ ...csv, name: '  ' }])[0] as { name: string }).name).toBe(FILE_FALLBACK_NAME)
+    // Any file but a PDF is taken as it is: only a PDF must start as one.
+    expect(parseAttachments([{ mediaType: 'application/zip', data: Buffer.from('hello').toString('base64'), name: 'a.zip' }])).toHaveLength(1)
+    // Its own limit is the PDF's, past an image's.
+    expect(parseAttachments([{ ...csv, name: 'big.csv', data: Buffer.alloc(MAX_FILE_BYTES).toString('base64') }])).toHaveLength(1)
+    expect(() => parseAttachments([{ ...csv, name: 'big.csv', data: Buffer.alloc(MAX_FILE_BYTES + 1).toString('base64') }])).toThrow(FILE_TOO_LARGE)
+  })
+
+  it('reads a picked file as an inline image or a named file, and sends a type the system did not give as unknown', () => {
+    expect(kindOf({ type: 'image/png', name: 'shot.png' })).toEqual({ mediaType: 'image/png' })
+    expect(kindOf({ type: 'image/svg+xml', name: 'logo.svg' })).toEqual({ mediaType: 'image/svg+xml', name: 'logo.svg' })
+    expect(kindOf({ type: 'application/pdf', name: '' })).toEqual({ mediaType: 'application/pdf', name: PDF_FALLBACK_NAME })
+    expect(kindOf({ type: '', name: 'Makefile' })).toEqual({ mediaType: 'application/octet-stream', name: 'Makefile' })
+    expect(kindOf({ type: 'text/plain; charset=utf-8', name: 'a.txt' })).toEqual({ mediaType: 'application/octet-stream', name: 'a.txt' })
+    expect(fileNames([{ mediaType: 'image/png' }, { mediaType: 'text/csv', name: 'a.csv' }, { mediaType: 'application/pdf', name: 'b.pdf' }])).toEqual(['a.csv', 'b.pdf'])
   })
 
   it('takes a PDF with its file name cleaned, and keeps no name on an image', () => {
@@ -79,9 +120,9 @@ describe('parseAttachments', () => {
   })
 
   it('takes a PDF up to 10 MB decoded, larger than any image may be', () => {
-    expect(parseAttachments([{ ...pdf, data: pdfOf(MAX_PDF_BYTES) }])).toHaveLength(1)
-    expect(() => parseAttachments([{ ...pdf, data: pdfOf(MAX_PDF_BYTES + 1) }])).toThrow(PDF_TOO_LARGE)
-    expect(PDF_TOO_LARGE).toBe('PDFs over 10 MB cannot be attached')
+    expect(parseAttachments([{ ...pdf, data: pdfOf(MAX_FILE_BYTES) }])).toHaveLength(1)
+    expect(() => parseAttachments([{ ...pdf, data: pdfOf(MAX_FILE_BYTES + 1) }])).toThrow(FILE_TOO_LARGE)
+    expect(FILE_TOO_LARGE).toBe('Files over 10 MB cannot be attached')
     // The image limit still holds for images, even though a PDF of that size passes.
     expect(parseAttachments([{ ...pdf, data: pdfOf(6 * MB) }])).toHaveLength(1)
     expect(() => parseAttachments([{ ...png, data: Buffer.alloc(6 * MB).toString('base64') }])).toThrow(IMAGE_TOO_LARGE)
@@ -104,27 +145,52 @@ describe('parseAttachments', () => {
   })
 })
 
-describe('pdfLine and parsePdfLines', () => {
-  const a = { path: '/Users/c/Library/Application Support/Orbit/Data/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'Q3 "final" report.pdf' }
-  const b = { path: '/o/attachments/1b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'notes.pdf' }
+describe('fileLine and parseFileLines', () => {
+  const a = { mediaType: 'application/pdf', path: '/Users/c/Library/Application Support/Orbit/Data/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'Q3 "final" report.pdf' }
+  const b = { mediaType: 'application/pdf', path: '/o/attachments/1b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'notes.pdf' }
+  const csv = { mediaType: 'text/csv', path: '/o/attachments/2b0c9a1e-4d6b-4b8a-9f00-000000000000.csv', name: 'q3.csv' }
+  const bare = { mediaType: 'application/octet-stream', path: '/o/attachments/3b0c9a1e-4d6b-4b8a-9f00-000000000000', name: 'Makefile' }
 
-  it('reads back the block of PDF lines at the start of a message (Codex) or its end (an inbox reply)', () => {
-    expect(pdfLine(a)).toBe(`Attached PDF "Q3 \\"final\\" report.pdf": ${a.path}`)
-    expect(pdfLine(b)).toBe(`Attached PDF "notes.pdf": ${b.path}`)
+  it('reads back the block of file lines at the start of a message (Codex) or its end (an inbox reply)', () => {
+    expect(fileLine(a)).toBe(`Attached file "Q3 \\"final\\" report.pdf": ${a.path}`)
+    expect(fileLine(b)).toBe(`Attached file "notes.pdf": ${b.path}`)
     const files = ['Q3 "final" report.pdf', 'notes.pdf']
-    expect(parsePdfLines(`${pdfLine(a)}\n${pdfLine(b)}\n\nWhat changed since Q2?`, 'start')).toEqual({ text: 'What changed since Q2?', files })
-    expect(parsePdfLines(`What changed since Q2?\n\n${pdfLine(a)}\n${pdfLine(b)}`, 'end')).toEqual({ text: 'What changed since Q2?', files })
-    expect(parsePdfLines(pdfLine(a), 'start')).toEqual({ text: '', files: [files[0]] })
-    expect(parsePdfLines(pdfLine(a), 'end')).toEqual({ text: '', files: [files[0]] })
+    expect(parseFileLines(`${fileLine(a)}\n${fileLine(b)}\n\nWhat changed since Q2?`, 'start')).toEqual({ text: 'What changed since Q2?', files })
+    expect(parseFileLines(`What changed since Q2?\n\n${fileLine(a)}\n${fileLine(b)}`, 'end')).toEqual({ text: 'What changed since Q2?', files })
+    expect(parseFileLines(fileLine(a), 'start')).toEqual({ text: '', files: [files[0]] })
+    expect(parseFileLines(fileLine(a), 'end')).toEqual({ text: '', files: [files[0]] })
+  })
+
+  it('writes any file the same way, with an extension or none, and reads old PDF lines and file lines back as one block', () => {
+    expect(fileLine(csv)).toBe(`Attached file "q3.csv": ${csv.path}`)
+    expect(fileLine(bare)).toBe(`Attached file "Makefile": ${bare.path}`)
+    // A line Orbit wrote for a PDF before any file could be attached still reads.
+    const oldPdf = `Attached PDF "Q3 \\"final\\" report.pdf": ${a.path}`
+    const block = [oldPdf, fileLine(csv), fileLine(bare)].join('\n')
+    const names = ['Q3 "final" report.pdf', 'q3.csv', 'Makefile']
+    expect(parseFileLines(`${block}\n\nCompare these`, 'start')).toEqual({ text: 'Compare these', files: names })
+    expect(parseFileLines(`Compare these\n\n${block}`, 'end')).toEqual({ text: 'Compare these', files: names })
+    // An unusable name falls back to one name, whichever way the line starts.
+    expect(parseFileLines(`Attached file "  ": ${csv.path}`, 'start').files).toEqual([FILE_FALLBACK_NAME])
+    expect(parseFileLines(`Attached PDF "  ": ${a.path}`, 'start').files).toEqual([FILE_FALLBACK_NAME])
+  })
+
+  it('skips the split for text whose first (start) or last (end) line does not begin as a file line', () => {
+    // The phrase mid-text is Chad's, wherever the block would be looked for.
+    const mid = `My notes say:\nAttached file "x.csv": ${csv.path}\nand more`
+    expect(parseFileLines(mid, 'start')).toEqual({ text: mid, files: [] })
+    expect(parseFileLines(mid, 'end')).toEqual({ text: mid, files: [] })
+    // A single line is both its first and last line.
+    expect(parseFileLines(fileLine(csv), 'end')).toEqual({ text: '', files: ['q3.csv'] })
   })
 
   it("leaves a PDF line anywhere else in the message as Chad's text", () => {
     // Quoted in the middle, or at the other end from where Orbit puts its block.
-    const quoted = `Look at this log:\n${pdfLine(a)}\nwhy did it fail?`
-    expect(parsePdfLines(quoted, 'start')).toEqual({ text: quoted, files: [] })
-    expect(parsePdfLines(quoted, 'end')).toEqual({ text: quoted, files: [] })
-    expect(parsePdfLines(`Hi\n${pdfLine(a)}`, 'start')).toEqual({ text: `Hi\n${pdfLine(a)}`, files: [] })
-    expect(parsePdfLines(`${pdfLine(a)}\nHi`, 'end')).toEqual({ text: `${pdfLine(a)}\nHi`, files: [] })
+    const quoted = `Look at this log:\n${fileLine(a)}\nwhy did it fail?`
+    expect(parseFileLines(quoted, 'start')).toEqual({ text: quoted, files: [] })
+    expect(parseFileLines(quoted, 'end')).toEqual({ text: quoted, files: [] })
+    expect(parseFileLines(`Hi\n${fileLine(a)}`, 'start')).toEqual({ text: `Hi\n${fileLine(a)}`, files: [] })
+    expect(parseFileLines(`${fileLine(a)}\nHi`, 'end')).toEqual({ text: `${fileLine(a)}\nHi`, files: [] })
   })
 
   it('leaves text alone that only looks like a PDF line', () => {
@@ -136,12 +202,14 @@ describe('pdfLine and parsePdfLines', () => {
       'Attached PDF a.pdf: /x/a.pdf',
       'see Attached PDF "a.pdf": /x/a.pdf',
       'Attached PDF "a.pdf": /x/a.txt',
+      'Attached file "a.csv": /x/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.c sv',
+      'Attached image "a.png": /x/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.png',
       `Attached PDF "a\\x.pdf": ${b.path}`,
       '  hello  ',
     ]
     for (const text of bad) {
-      expect(parsePdfLines(text, 'start')).toEqual({ text, files: [] })
-      expect(parsePdfLines(text, 'end')).toEqual({ text, files: [] })
+      expect(parseFileLines(text, 'start')).toEqual({ text, files: [] })
+      expect(parseFileLines(text, 'end')).toEqual({ text, files: [] })
     }
   })
 })
@@ -154,7 +222,8 @@ describe('parseMessage', () => {
     for (const [text, images] of [['', undefined], ['  \n', []], [undefined, [png]], [7, undefined]] as const) {
       expect(() => parseMessage(text, images)).toThrow(EMPTY_MESSAGE)
     }
-    expect(() => parseMessage('Look', [{ ...png, mediaType: 'image/tiff' }])).toThrow(UNSUPPORTED_FILE)
+    // An image of a type that does not go inline is a file like any other.
+    expect(parseMessage('Look', [{ ...png, mediaType: 'image/tiff', name: 'scan.tiff' }]).images).toEqual([{ ...png, mediaType: 'image/tiff', name: 'scan.tiff' }])
   })
 })
 

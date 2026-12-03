@@ -35,10 +35,13 @@ describe('Supported features', () => {
     expect(rows()).toContainEqual(['Computer use', 'Yes', 'Yes', 'No'])
   })
 
-  // Pinned: PDFs attach on every provider; Claude reads them inline, the others from the saved path.
-  it('PDFs attach on every provider, and only images and PDFs attach', () => {
-    expect(rows()).toContainEqual(['PDF attachments', "Yes; only a path into another app's session", 'Yes; read from its saved path', 'Yes; read from its saved path'])
-    expect(NOT_SUPPORTED).toContain('Attachments other than images and PDFs')
+  // Pinned: PDFs attach on every provider; Claude reads them inline, the others from the saved path. Any other file
+  // attaches too, read from its saved path everywhere.
+  it('PDFs and files of any other type attach on every provider', () => {
+    const table = rows()
+    expect(table).toContainEqual(['PDF attachments', "Yes; only a path into another app's session", 'Yes; read from its saved path', 'Yes; read from its saved path'])
+    expect(table).toContainEqual(['Other file attachments (any type)', 'Yes; read from its saved path', 'Yes; read from its saved path', 'Yes; read from its saved path'])
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Attachments other/)
   })
 
   it('fast mode lists the Claude models that offer it, is Yes for ChatGPT, where every model does, and No for Gemini', () => {

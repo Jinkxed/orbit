@@ -41,7 +41,7 @@ export interface ThreadToolCall {
 
 /**
  * One entry of a session's thread, oldest first. Consecutive tool calls between texts are one `tools` item. A user
- * item's `images` are URLs to show; its `files` are the names of the PDFs Chad attached.
+ * item's `images` are URLs to show; its `files` are the names of the other files Chad attached.
  */
 export type ThreadItem =
   /** imagesOmitted: images the person attached that the thread leaves out (a Gemini thread's image budget). */
@@ -69,7 +69,7 @@ export function imageFromDataUrl(url: unknown): string | null {
   return head.endsWith(';base64') && isImageMediaType(head.slice(0, -';base64'.length)) ? url : null
 }
 
-/** `{ files }` for a user item when the message carried PDFs, else nothing. */
+/** `{ files }` for a user item when the message carried files, else nothing. */
 export const withFiles = (files: string[]): { files?: string[] } => (files.length > 0 ? { files } : {})
 
 /** A Claude tool call as a thread shows it (and a background agent's latest step): its tool and its target on one line. */
@@ -153,7 +153,7 @@ export interface WaitingMessage {
   id: string
   text: string
   at: string | null
-  /** The names of the PDFs a queued reply of Orbit's carries, once its text is shown without their lines. */
+  /** The names of the files a queued reply of Orbit's carries, once its text is shown without their lines. */
   files?: string[]
 }
 

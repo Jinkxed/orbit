@@ -3,7 +3,7 @@ import { open, readdir, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { cleanFileName, parsePdfLines, PDF_FALLBACK_NAME, PDF_MEDIA_TYPE } from '../../../shared/attachments'
+import { cleanFileName, FILE_FALLBACK_NAME, parseFileLines, PDF_FALLBACK_NAME, PDF_MEDIA_TYPE } from '../../../shared/attachments'
 import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
 import { isRecord } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
@@ -30,8 +30,12 @@ export const CLAUDE_HEAD_LINE_MAX = 16 * 1024 * 1024
 export const IMAGE_PROMPT = 'Pasted image'
 /** The first message of a session whose first prompt is only PDFs (with images or without). */
 export const PDF_PROMPT = PDF_FALLBACK_NAME
+/** The first message of a session whose first prompt is only files Claude reads by path (no PDF among them). */
+export const FILE_PROMPT = FILE_FALLBACK_NAME
 /** The first message of a session whose first prompt is only a document that is no PDF (a text document, say). */
 export const DOCUMENT_PROMPT = 'Attached document'
+/** What Claude's record says for a prompt Orbit sent with attachments and no words (recovery matches it to such a send). */
+export const ATTACHMENTS_ONLY_PROMPTS: ReadonlySet<string> = new Set([IMAGE_PROMPT, PDF_PROMPT, FILE_PROMPT])
 
 /** Session ids Orbit hands the CLI are UUIDs; anything with a path character never names a transcript. */
 export const SESSION_ID_RE = /^[A-Za-z0-9-]+$/
@@ -131,6 +135,21 @@ export interface Entry {
 const lastPromptOf = (e: Entry): string | null =>
   e.type === 'last-prompt' && typeof e.lastPrompt === 'string' ? e.lastPrompt : null
 
+/** Where a fileLine block starts in a prompt: a line beginning as one (fileLine's prefix, or an old PDF one's). */
+const FILE_BLOCK_START = /(?:^|\n)Attached (?:file|PDF) "/
+
+/**
+ * A `last-prompt` text as promptText gives a prompt: what was typed (typedParts), FILE_PROMPT when files were all of it.
+ * The CLI cuts a long one short with an ellipsis, which can land inside the file lines after the words; then the words
+ * before the block are what was typed.
+ */
+function lastPromptText(text: string): string {
+  const parts = typedParts(text)
+  if (parts.files.length > 0 || !text.endsWith('…')) return orFilePrompt(parts)
+  const cut = text.search(FILE_BLOCK_START)
+  return cut === -1 ? text : text.slice(0, cut).trim() || FILE_PROMPT
+}
+
 /** The newest `last-prompt` text among these lines, or null. */
 function newestLastPrompt(lines: string[]): string | null {
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -151,7 +170,7 @@ export type Block = { type?: unknown; text?: unknown; name?: unknown; id?: unkno
 /** A PDF a prompt carries (a `document` block of a PDF; a text document is no PDF): its title as shown (cleanFileName), else null. */
 export function pdfDocumentName(b: Block): string | null {
   if (b.type !== 'document' || !isRecord(b.source) || b.source['media_type'] !== PDF_MEDIA_TYPE) return null
-  return cleanFileName(b.title)
+  return cleanFileName(b.title, PDF_FALLBACK_NAME)
 }
 
 /** The tool Claude asks the person a question with; until its result lands, the turn waits on them. */
@@ -186,6 +205,16 @@ const INJECTED_BLOCK_RE = new RegExp(`<(${INJECTED_TAGS.join('|')})(?:\\s[^>]*)?
 
 /** A prompt's text without the blocks the harness injected into it. */
 export const typedText = (text: string): string => (text.includes('</') ? text.replace(INJECTED_BLOCK_RE, '') : text).trim()
+
+/**
+ * A Claude prompt's text as typed, and the files Orbit sent with it by path: without what the harness injected (typedText)
+ * and without the fileLine block Orbit put after the words (the adapter's wireMessage, as an inbox post carries them),
+ * whose names come back as files.
+ */
+export const typedParts = (text: string): { text: string; files: string[] } => parseFileLines(typedText(text), 'end')
+
+/** A message's words, or FILE_PROMPT when files were all it carried; empty when it carried neither. */
+const orFilePrompt = ({ text, files }: { text: string; files: string[] }): string => text || (files.length > 0 ? FILE_PROMPT : '')
 
 /** Who Orbit's replies into a live session's inbox say they are from (deliver.ts sends it). */
 export const ORBIT_PEER = 'orbit'
@@ -316,22 +345,21 @@ export function orbitReplies(e: Entry): string[] {
 }
 
 /**
- * The text of the Orbit replies a line holds (orbitReplies), as orbitReplyParts gives it (PDF_PROMPT when PDFs were all
- * they carried); null when it holds none, or only a rename request.
+ * The text of the Orbit replies a line holds (orbitReplies), as orbitReplyParts gives it (FILE_PROMPT when files were
+ * all they carried); null when it holds none, or only a rename request.
  */
 export function orbitReplyText(e: Entry): string | null {
   const replies = orbitReplies(e)
   if (!replies.length || isRenameOnly(replies)) return null
-  const { text, files } = orbitReplyParts(replies)
-  return text || (files.length > 0 ? PDF_PROMPT : '')
+  return orFilePrompt(orbitReplyParts(replies))
 }
 
 /**
- * Orbit replies as Chad wrote them: each without the PDF lines ending it (inboxText), then joined with every reply's
- * shell commands ahead of their words (joinShellMessages); and those PDFs' names.
+ * Orbit replies as Chad wrote them: each without the file lines ending it (inboxText), then joined with every reply's
+ * shell commands ahead of their words (joinShellMessages); and those files' names.
  */
 export function orbitReplyParts(replies: readonly string[]): { text: string; files: string[] } {
-  const parts = replies.map((r) => parsePdfLines(r, 'end'))
+  const parts = replies.map((r) => parseFileLines(r, 'end'))
   return { text: joinShellMessages(parts.map((p) => p.text).filter(Boolean)), files: parts.flatMap((p) => p.files) }
 }
 
@@ -402,10 +430,11 @@ export function promptText(e: Entry): string | null {
   if (reply !== null) return reply.trim() || null
   if (!isPromptEntry(e)) return null
   const content = e.message?.content
-  const typed = typedText(textOf(content))
+  const { text: typed, files } = typedParts(textOf(content))
   if (typed) return typed
   const attached = blocks(content)
   if (attached.some((b) => pdfDocumentName(b) !== null)) return PDF_PROMPT
+  if (files.length > 0) return FILE_PROMPT
   if (attached.some((b) => b.type === 'image')) return IMAGE_PROMPT
   return attached.some((b) => b.type === 'document') ? DOCUMENT_PROMPT : null
 }
@@ -565,7 +594,7 @@ export async function readClaudeHistory(
         ;({ lines, carry } = await readLines(handle, start, end, carry))
         found = newestLastPrompt(lines)
       }
-      last.userText = found
+      last.userText = found === null ? null : lastPromptText(found)
     }
     // Claude's transcript stamps carry milliseconds.
     // Each running job by name, with a running agent's latest step from its own transcript.

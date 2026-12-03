@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
-import { isPdf, textWithoutPdfLines, withPdfLines, type UserMessage } from '../../../shared/attachments'
+import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '../../../shared/attachments'
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, WRITER_HELD_RE, WriterHeldError } from '../types'
@@ -296,14 +296,15 @@ interface Connection {
 
 /**
  * A user message as app-server input: each attached image as a local file the app-server reads itself, then one text
- * part: the PDFs, which the app-server has no input for, as pdfLine lines naming their saved paths for Codex to read
- * from disk, ahead of the text (the part left out when both are empty and images carry the message).
+ * part: every other file (PDFs among them), which the app-server has no input for, as fileLine lines naming their
+ * saved paths for Codex to read from disk, ahead of the text (the part left out when both are empty and images carry
+ * the message).
  */
 const userInput = (message: UserMessage): UserInput[] => {
   const { images } = message
-  const said = withPdfLines(message)
+  const said = withFileLines(message.text, images)
   return [
-    ...images.flatMap((i): UserInput[] => (isPdf(i) ? [] : [{ type: 'localImage', path: i.path }])),
+    ...images.flatMap((i): UserInput[] => (isFile(i) ? [] : [{ type: 'localImage', path: i.path }])),
     ...(said || images.length === 0 ? [{ type: 'text', text: said, text_elements: [] } satisfies UserInput] : []),
   ]
 }
@@ -1303,9 +1304,9 @@ function buildResponse(req: OpenRequest, answer: RequestAnswer): unknown {
   return { decision: answer.decision } satisfies CommandExecutionRequestApprovalResponse & FileChangeRequestApprovalResponse
 }
 
-/** A user message item's text parts without the PDF lines Orbit sent ahead of the text (textWithoutPdfLines): what Chad typed. */
+/** A user message item's text parts without the file lines Orbit sent ahead of the text (textWithoutFileLines): what Chad typed. */
 const userMessageText = (item: Extract<ThreadItem, { type: 'userMessage' }>): string =>
-  textWithoutPdfLines(item.content.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text
+  textWithoutFileLines(item.content.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text
 
 const HISTORY_STATUS: Record<Turn['status'], ProviderHistoryTurn['status']> = {
   completed: 'completed',

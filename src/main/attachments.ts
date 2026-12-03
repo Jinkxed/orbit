@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, attachmentExtension, attachmentKind, parseMessage } from '../shared/attachments'
+import { ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, attachmentExtension, attachmentKind, imageExtension, parseMessage } from '../shared/attachments'
 import type { Attachment, ImageMediaType, StoredAttachment, UserMessage } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
 import { writeFileAtomic } from './fsAtomic'
@@ -12,18 +12,24 @@ import { attachmentsDir } from './paths'
 const SAVED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.([a-z]+)$/
 
 /** The image type a saved file's extension names, or null for any other extension. */
-const mediaTypeOf = (ext: string): ImageMediaType | null => IMAGE_MEDIA_TYPES.find((t) => attachmentExtension(t) === ext) ?? null
+const mediaTypeOf = (ext: string): ImageMediaType | null => IMAGE_MEDIA_TYPES.find((t) => imageExtension(t) === ext) ?? null
+
+/** A saved copy's file name: a uuid, and the extension its kind keeps (attachmentExtension), if any. */
+const savedName = (a: Attachment): string => {
+  const ext = attachmentExtension(a)
+  return ext ? `${randomUUID()}.${ext}` : randomUUID()
+}
 
 /**
- * Saves files Chad attached to a message (images and PDFs) under Orbit's attachments folder, one owner-only file each,
- * named by a uuid and written atomically, so every route the message takes (and a later Send again) reads the same
- * copies; a PDF keeps its file name on the record. Rejects with why when any file cannot be saved: the message is then
+ * Saves files Chad attached to a message (images and any other file) under Orbit's attachments folder, one owner-only
+ * file each, named by a uuid and written atomically, so every route the message takes (and a later Send again) reads the
+ * same copies; a file keeps its name on the record. Rejects with why when any file cannot be saved: the message is then
  * not sent.
  */
 export async function saveAttachments(images: readonly Attachment[]): Promise<StoredAttachment[]> {
   if (images.length === 0) return []
   const dir = attachmentsDir()
-  const stored = images.map((image): StoredAttachment => ({ ...attachmentKind(image), path: join(dir, `${randomUUID()}.${attachmentExtension(image.mediaType)}`) }))
+  const stored = images.map((image): StoredAttachment => ({ ...attachmentKind(image), path: join(dir, savedName(image)) }))
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 })
     const writes = await Promise.allSettled(images.map((image, i) => writeFileAtomic(stored[i]!.path, Buffer.from(image.data, 'base64'), 0o600)))
@@ -39,7 +45,7 @@ export async function saveAttachments(images: readonly Attachment[]): Promise<St
   }
 }
 
-/** Saved attachments read back as their bytes in base64 (a PDF with its name), for a provider that takes them inline. Rejects with why when one cannot be read. */
+/** Saved attachments read back as their bytes in base64 (a file with its name), for a provider that takes them inline. Rejects with why when one cannot be read. */
 export async function loadAttachments(images: readonly StoredAttachment[]): Promise<Attachment[]> {
   return Promise.all(
     images.map(async (image): Promise<Attachment> => {

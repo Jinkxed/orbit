@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
-import { checkMessageFiles, parsePdfLines, pdfNames, type StoredAttachment, type UserMessage } from '../shared/attachments'
+import { checkMessageFiles, parseFileLines, fileNames, type StoredAttachment, type UserMessage } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/handoffText'
@@ -102,11 +102,21 @@ export const QUEUED_AFTER_SEND_MS = 60_000
 /** How far the CLI's clock may read before Orbit's for the same moment. */
 const CLOCK_SLACK_MS = 5_000
 
-/** Whether a waiting message is one Orbit sent: the same text, queued just after it was sent (not an older one's twin). */
-function sentAs(w: WaitingMessage, s: SentMessage): boolean {
-  if (w.at === null) return false
+/**
+ * The words a waiting message shows when it is Orbit's send `s` (queued just after it was sent, not an older one's twin),
+ * else null. An inbox post is recorded as posted (inboxText), so it matches as is and shows without the fileLine block
+ * ending it. A message to Orbit's own run is recorded as typed, or, when it carried files by path, with their block after
+ * the words (the Claude adapter's wireMessage): only then does the block come off, so a typed line that merely looks like
+ * one stays.
+ */
+function sentWords(w: WaitingMessage, s: SentMessage): string | null {
+  if (w.at === null) return null
   const at = Date.parse(w.at)
-  return at >= s.at - CLOCK_SLACK_MS && at <= s.at + QUEUED_AFTER_SEND_MS && sameReply(w.text, s.text)
+  if (at < s.at - CLOCK_SLACK_MS || at > s.at + QUEUED_AFTER_SEND_MS) return null
+  if (s.inbox) return sameReply(w.text, s.text) ? parseFileLines(w.text, 'end').text : null
+  if (sameReply(w.text, s.text)) return w.text
+  const words = parseFileLines(w.text, 'end').text
+  return words !== w.text && sameReply(words, s.text) ? words : null
 }
 
 /**
@@ -123,7 +133,7 @@ export class LiveDeliveries {
 
   /** Notes a reply posted to the session `key` (the inbox got its inboxText), which shows until `seen` settles. */
   track(key: string, seen: Promise<boolean>, message: UserMessage): void {
-    const posted: SentMessage = { text: inboxText(message), at: Date.now(), inbox: true, ...withFiles(pdfNames(message.images)) }
+    const posted: SentMessage = { text: inboxText(message), at: Date.now(), inbox: true, ...withFiles(fileNames(message.images)) }
     const sent = [...(this.sent.get(key) ?? []), posted].slice(-SENT_TEXTS_MAX)
     this.sent.delete(key)
     this.sent.set(key, sent)
@@ -154,7 +164,7 @@ export class LiveDeliveries {
 
 /**
  * The thread without its queue, and the waiting messages that are Orbit's to show: those Orbit sent into this session
- * (`sent`, matched by text and time: sentAs), and only while something can take them (`live`: Orbit's turn, or a
+ * (`sent`, matched by words and time: sentWords), and only while something can take them (`live`: Orbit's turn, or a
  * turn running in the live process holding it). A queue line names no sender, so a message queued by anything else (another session's,
  * even with the text of one of Chad's earlier ones) never shows as Chad's.
  */
@@ -163,16 +173,17 @@ function queuedOf(thread: Thread | null, live: boolean, sent: () => SentMessage[
   const { waiting, ...rest } = thread
   if (!live) return { thread: rest, queued: [] }
   // Oldest first, as the queue holds them, so each waiting message (in queue order) is matched to its own send, by text
-  // and time. One that carried PDFs shows them as files: an inbox post's text ends with their lines, which come off; a
-  // message sent into Orbit's own run took them as documents, so its text is as typed.
+  // and time. One that carried files shows them as files, and its words without their lines (sentWords).
   const mine = [...sent()].sort((a, b) => a.at - b.at)
   const used = new Set<SentMessage>()
   const queued = waiting.flatMap((w) => {
-    const s = mine.find((m) => !used.has(m) && sentAs(w, m))
-    if (!s) return []
-    used.add(s)
-    if (!s.files?.length) return [w]
-    return [{ ...w, text: s.inbox ? parsePdfLines(w.text, 'end').text : w.text, files: s.files }]
+    for (const s of mine) {
+      const words = used.has(s) ? null : sentWords(w, s)
+      if (words === null) continue
+      used.add(s)
+      return [{ ...w, text: words, ...withFiles(s.files ?? []) }]
+    }
+    return []
   })
   return { thread: rest, queued }
 }

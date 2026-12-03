@@ -609,7 +609,7 @@ const Item = memo(function Item({
   }
   if (item.kind === 'user') {
     // Chad's own words show as he typed them, as both apps show them, with the files he attached above them: the
-    // images, then the PDFs by name.
+    // images, then the other files by name.
     return (
       <li className={styles.user}>
         <div className={styles.userMessage}>

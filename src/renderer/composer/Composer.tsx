@@ -40,7 +40,7 @@ export interface ComposerProps {
  * A new run on the other provider than the last run is a handoff: sending opens a preview of the context packet
  * first, and the run starts only from the preview's Send, with exactly the packet shown.
  *
- * Files (images and PDFs) attach by paste, drop or the paperclip and go with the message; a message may be files alone.
+ * Files of any type attach by paste, drop or the paperclip and go with the message; a message may be files alone.
  */
 export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agent }: ComposerProps) {
   const [text, setText] = useState('')

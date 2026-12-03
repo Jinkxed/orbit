@@ -45,8 +45,8 @@ describe('reconcileRun', () => {
     })
   })
 
-  it('an attachment-only message matches the turn Claude records as Pasted image or Attached PDF, or Codex records with no text', () => {
-    for (const userText of ['Pasted image', 'Attached PDF', '']) {
+  it('an attachment-only message matches the turn Claude records as Pasted image, Attached PDF or Attached file, or Codex records with no text', () => {
+    for (const userText of ['Pasted image', 'Attached PDF', 'Attached file', '']) {
       expect(reconcileRun(stored({ lastUserText: '', hasLaterEvent: true }), history([turn({ userText })]))).toEqual({
         kind: 'recovered',
         assistantFinal: 'Fixed it.',

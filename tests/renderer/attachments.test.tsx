@@ -9,7 +9,7 @@ import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
 import { RunLog } from '../../src/renderer/goal/RunLog'
 import { attachmentsTitle, IMAGE_ONLY_TITLE } from '../../src/shared/attachments'
 import { ThreadView } from '../../src/renderer/thread/ThreadView'
-import { FILES_TOO_LARGE, IMAGE_TOO_LARGE, MAX_IMAGE_BYTES, MAX_PDF_BYTES, PDF_TOO_LARGE, TOO_MANY_FILES, UNSUPPORTED_FILE } from '../../src/shared/attachments'
+import { FILE_TOO_LARGE, FILES_TOO_LARGE, IMAGE_TOO_LARGE, MAX_FILE_BYTES, MAX_IMAGE_BYTES, TOO_MANY_FILES } from '../../src/shared/attachments'
 import type { Attachment, ImageMediaType } from '../../src/shared/attachments'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread } from '../../src/shared/thread'
@@ -23,8 +23,8 @@ const dataUrl = (body: string, mediaType = 'image/png') => `data:${mediaType};ba
 /** A PDF whose bytes are `body`, picked or dropped under its file name. */
 const pdf = (body = '%PDF-1.7 report', name = 'report.pdf') => new File([body], name, { type: 'application/pdf' })
 const sentPdf = (body: string, name: string): Attachment => ({ mediaType: 'application/pdf', data: btoa(body), name })
-/** The PDF tiles in the composer's strip, by the name each shows. */
-const pdfTiles = () =>
+/** The file tiles (PDFs and any other file) in the composer's strip, by the name each shows. */
+const fileTiles = () =>
   Array.from(screen.queryByRole('list', { name: 'Attached files' })?.querySelectorAll(`.${chipStyles.fileTile}`) ?? []).map((t) => t.textContent)
 
 const box = () => screen.getByRole('textbox', { name: 'Message' })
@@ -115,7 +115,8 @@ describe('attaching images to a message', () => {
   it('the paperclip opens the file picker, and picked images attach', async () => {
     render(<SessionComposer mode={replyMode()} />)
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
-    expect(input).toHaveAttribute('accept', 'image/png,image/jpeg,image/gif,image/webp,application/pdf')
+    // Any file can be picked: the picker narrows to no type.
+    expect(input).not.toHaveAttribute('accept')
     expect(input).toHaveAttribute('multiple')
     const click = vi.spyOn(input, 'click')
     fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
@@ -125,13 +126,45 @@ describe('attaching images to a message', () => {
     expect(thumbs()[0]).toHaveAttribute('src', dataUrl('jpeg-bytes', 'image/jpeg'))
   })
 
-  it('an unsupported type is refused with the reason under the composer; the supported ones still attach', async () => {
+  it('a file of any other type attaches as a named tile beside the images, with no reason shown', async () => {
     render(<SessionComposer mode={replyMode()} />)
-    pick([new File(['notes'], 'notes.txt', { type: 'text/plain' }), png('fine')])
-    expect(await screen.findByRole('alert')).toHaveTextContent(UNSUPPORTED_FILE)
-    expect(UNSUPPORTED_FILE).toBe('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached')
-    await waitFor(() => expect(thumbs()).toHaveLength(1))
+    pick([new File(['notes'], 'notes.txt', { type: 'text/plain' }), png('fine'), new File(['all:'], 'Makefile', { type: '' })])
+    await waitFor(() => expect(fileTiles()).toEqual(['notes.txt', 'Makefile']))
+    expect(thumbs()).toHaveLength(1)
     expect(thumbs()[0]).toHaveAttribute('src', dataUrl('fine'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument()
+  })
+
+  it('an empty file attaches and goes with no bytes; an empty image is still refused as unreadable', async () => {
+    const onReply = vi.fn<(text: string, files: Attachment[]) => Promise<void>>(async () => {})
+    render(<SessionComposer mode={replyMode(onReply)} />)
+    pick([new File([], '.env', { type: '' }), new File([], 'empty.png', { type: 'image/png' })])
+    await waitFor(() => expect(fileTiles()).toEqual(['.env']))
+    expect(screen.getByRole('alert')).toHaveTextContent('A file could not be read')
+    expect(thumbs()).toHaveLength(0)
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('', [{ mediaType: 'application/octet-stream', data: '', name: '.env' }]))
+  })
+
+  it('sends any other file with its name, a file the system gave no type as unknown, and an image of another type as a file', async () => {
+    const onReply = vi.fn<(text: string, files: Attachment[]) => Promise<void>>(async () => {})
+    render(<SessionComposer mode={replyMode(onReply)} />)
+    pick([
+      new File(['a,b\n1,2'], 'q3.csv', { type: 'text/csv' }),
+      new File(['all:'], 'Makefile', { type: '' }),
+      new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' }),
+    ])
+    await waitFor(() => expect(fileTiles()).toEqual(['q3.csv', 'Makefile', 'logo.svg']))
+    type('Look at these')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() =>
+      expect(onReply).toHaveBeenCalledWith('Look at these', [
+        { mediaType: 'text/csv', data: btoa('a,b\n1,2'), name: 'q3.csv' },
+        { mediaType: 'application/octet-stream', data: btoa('all:'), name: 'Makefile' },
+        { mediaType: 'image/svg+xml', data: btoa('<svg/>'), name: 'logo.svg' },
+      ]),
+    )
   })
 
   it('an image over 5 MB is refused with the reason', async () => {
@@ -170,8 +203,10 @@ describe('attaching images to a message', () => {
 
   it('the remove button takes out that image and clears the last reason', async () => {
     render(<SessionComposer mode={replyMode()} />)
-    pick([new File(['x'], 'x.txt', { type: 'text/plain' })])
-    expect(await screen.findByRole('alert')).toHaveTextContent(UNSUPPORTED_FILE)
+    const big = png('big')
+    Object.defineProperty(big, 'size', { value: MAX_IMAGE_BYTES + 1 })
+    pick([big])
+    expect(await screen.findByRole('alert')).toHaveTextContent(IMAGE_TOO_LARGE)
     await attach([png('first', '1.png'), png('second', '2.png')])
     fireEvent.click(screen.getByRole('button', { name: 'Remove image 1' }))
     expect(thumbs()).toHaveLength(1)
@@ -185,13 +220,13 @@ describe('attaching PDFs to a message', () => {
   it('a picked PDF attaches as a tile showing its file name, with the full name on hover and its own remove button', async () => {
     render(<SessionComposer mode={replyMode()} />)
     pick([pdf('%PDF a', 'Quarterly pricing review for the enterprise tier.pdf')])
-    await waitFor(() => expect(pdfTiles()).toEqual(['Quarterly pricing review for the enterprise tier.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['Quarterly pricing review for the enterprise tier.pdf']))
     const tile = screen.getByTitle('Quarterly pricing review for the enterprise tier.pdf')
     expect(tile).toHaveClass(chipStyles.file!, chipStyles.fileTile!)
     // A PDF is no image: no thumbnail shows for it.
     expect(thumbs()).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Remove Quarterly pricing review for the enterprise tier.pdf' }))
-    expect(pdfTiles()).toEqual([])
+    expect(fileTiles()).toEqual([])
   })
 
   it('a dropped PDF attaches beside a dropped image, in the order they came', async () => {
@@ -199,7 +234,7 @@ describe('attaching PDFs to a message', () => {
     fireEvent.dragEnter(surface(), dragData([]))
     fireEvent.drop(surface(), dragData([pdf('%PDF b', 'spec.pdf'), png('beside')]))
     await waitFor(() => expect(thumbs()).toHaveLength(1))
-    expect(pdfTiles()).toEqual(['spec.pdf'])
+    expect(fileTiles()).toEqual(['spec.pdf'])
     const items = within(screen.getByRole('list', { name: 'Attached files' })).getAllByRole('listitem')
     expect(items.map((li) => li.textContent === 'spec.pdf')).toEqual([true, false])
     // Images are numbered among themselves.
@@ -211,7 +246,7 @@ describe('attaching PDFs to a message', () => {
     render(<SessionComposer mode={replyMode()} />)
     const file = pdf('%PDF c', 'notes.pdf')
     expect(paste([file], file.name)).toBe(false)
-    await waitFor(() => expect(pdfTiles()).toEqual(['notes.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['notes.pdf']))
     expect(box()).toHaveValue('')
   })
 
@@ -220,17 +255,17 @@ describe('attaching PDFs to a message', () => {
     render(<SessionComposer mode={replyMode(onReply)} />)
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     pick([pdf('%PDF-1.7 body', 'report.pdf')])
-    await waitFor(() => expect(pdfTiles()).toEqual(['report.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['report.pdf']))
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(onReply).toHaveBeenCalledWith('', [{ mediaType: 'application/pdf', data: btoa('%PDF-1.7 body'), name: 'report.pdf' }]))
-    await waitFor(() => expect(pdfTiles()).toEqual([]))
+    await waitFor(() => expect(fileTiles()).toEqual([]))
   })
 
   it('an image and a PDF go together; the image carries no name', async () => {
     const onReply = vi.fn<(text: string, files: Attachment[]) => Promise<void>>(async () => {})
     render(<SessionComposer mode={replyMode(onReply)} />)
     pick([png('pic'), pdf('%PDF d', 'deck.pdf')])
-    await waitFor(() => expect(pdfTiles()).toEqual(['deck.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['deck.pdf']))
     await waitFor(() => expect(thumbs()).toHaveLength(1))
     type('Both of these')
     fireEvent.keyDown(box(), { key: 'Enter' })
@@ -241,13 +276,13 @@ describe('attaching PDFs to a message', () => {
   it('each type keeps its own size limit: a PDF over 10 MB and an image over 5 MB are refused; a 6 MB PDF attaches', async () => {
     render(<SessionComposer mode={replyMode()} />)
     const hugePdf = pdf('%PDF huge', 'huge.pdf')
-    Object.defineProperty(hugePdf, 'size', { value: MAX_PDF_BYTES + 1 })
+    Object.defineProperty(hugePdf, 'size', { value: MAX_FILE_BYTES + 1 })
     const midPdf = pdf('%PDF mid', 'mid.pdf')
     Object.defineProperty(midPdf, 'size', { value: 6 * 1024 * 1024 })
     pick([hugePdf, midPdf])
-    expect(await screen.findByRole('alert')).toHaveTextContent(PDF_TOO_LARGE)
-    expect(PDF_TOO_LARGE).toBe('PDFs over 10 MB cannot be attached')
-    await waitFor(() => expect(pdfTiles()).toEqual(['mid.pdf']))
+    expect(await screen.findByRole('alert')).toHaveTextContent(FILE_TOO_LARGE)
+    expect(FILE_TOO_LARGE).toBe('Files over 10 MB cannot be attached')
+    await waitFor(() => expect(fileTiles()).toEqual(['mid.pdf']))
 
     const bigImage = png('six', 'six.png')
     Object.defineProperty(bigImage, 'size', { value: 6 * 1024 * 1024 })
@@ -264,33 +299,37 @@ describe('attaching PDFs to a message', () => {
     }
     pick([sized(pdf('%PDF a', 'a.pdf'), 6), sized(pdf('%PDF b', 'b.pdf'), 6), sized(png('small', 'small.png'), 3)])
     expect(await screen.findByRole('alert')).toHaveTextContent(FILES_TOO_LARGE)
-    await waitFor(() => expect(pdfTiles()).toEqual(['a.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['a.pdf']))
     expect(thumbs()).toHaveLength(1)
   })
 
   it('a PDF exactly at 10 MB attaches', async () => {
     render(<SessionComposer mode={replyMode()} />)
     const edge = pdf('%PDF edge', 'edge.pdf')
-    Object.defineProperty(edge, 'size', { value: MAX_PDF_BYTES })
+    Object.defineProperty(edge, 'size', { value: MAX_FILE_BYTES })
     pick([edge])
-    await waitFor(() => expect(pdfTiles()).toEqual(['edge.pdf']))
+    await waitFor(() => expect(fileTiles()).toEqual(['edge.pdf']))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('an unsupported type is refused with the reason, and nothing attaches', async () => {
+  it('any other file keeps the 10 MB file limit: one over it is refused with the reason, one at it attaches', async () => {
     render(<SessionComposer mode={replyMode()} />)
-    pick([new File(['a,b'], 'table.csv', { type: 'text/csv' }), new File(['words'], 'readme.txt', { type: 'text/plain' })])
-    expect(await screen.findByRole('alert')).toHaveTextContent(UNSUPPORTED_FILE)
-    expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument()
+    const huge = new File(['a,b'], 'huge.csv', { type: 'text/csv' })
+    Object.defineProperty(huge, 'size', { value: MAX_FILE_BYTES + 1 })
+    const edge = new File(['words'], 'edge.log', { type: 'text/plain' })
+    Object.defineProperty(edge, 'size', { value: MAX_FILE_BYTES })
+    pick([huge, edge])
+    expect(await screen.findByRole('alert')).toHaveTextContent(FILE_TOO_LARGE)
+    await waitFor(() => expect(fileTiles()).toEqual(['edge.log']))
   })
 
   it('PDFs and images count together toward the ten-file limit', async () => {
     render(<SessionComposer mode={replyMode()} />)
     pick([...Array.from({ length: 5 }, (_, i) => png(`p${i}`, `p${i}.png`)), ...Array.from({ length: 6 }, (_, i) => pdf(`%PDF ${i}`, `d${i}.pdf`))])
-    await waitFor(() => expect(pdfTiles()).toHaveLength(5))
+    await waitFor(() => expect(fileTiles()).toHaveLength(5))
     expect(thumbs()).toHaveLength(5)
     expect(screen.getByRole('alert')).toHaveTextContent(TOO_MANY_FILES)
-    expect(pdfTiles()).not.toContain('d5.pdf')
+    expect(fileTiles()).not.toContain('d5.pdf')
   })
 })
 
@@ -552,7 +591,7 @@ describe('sent images in a thread', () => {
     )
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     const thread = await screen.findByRole('list', { name: 'Thread' })
-    const chips = within(thread).getByRole('list', { name: 'Attached PDFs' })
+    const chips = within(thread).getByRole('list', { name: 'Sent files' })
     expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['report.pdf', 'appendix.pdf'])
     expect(within(chips).getByTitle('report.pdf')).toBeInTheDocument()
     expect(within(thread).getAllByRole('img', { name: /^Attached image/ })).toHaveLength(1)
@@ -574,7 +613,7 @@ describe('sent images in a thread', () => {
     ;(fake as { onChange: unknown }).onChange = (cb: (e: ChangeEvent) => void) => ((change = cb), () => {})
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     await screen.findByText('See attached')
-    expect(screen.queryByRole('list', { name: 'Attached PDFs' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Sent files' })).not.toBeInTheDocument()
     fake.sessions.thread.mockResolvedValue(
       threadData({ thread: { items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null, files: ['late.pdf'] }] } }),
     )
@@ -592,7 +631,7 @@ describe('sent images in a thread', () => {
     )
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     const held = await screen.findByRole('region', { name: 'Held reply' })
-    expect(within(within(held).getByRole('list', { name: 'Attached PDFs' })).getByText('brief.pdf')).toBeInTheDocument()
+    expect(within(within(held).getByRole('list', { name: 'Sent files' })).getByText('brief.pdf')).toBeInTheDocument()
     expect(within(held).queryAllByRole('img')).toHaveLength(0)
     // A PDF has no thumbnail to load.
     expect(fake.attachments.url).not.toHaveBeenCalled()
@@ -664,7 +703,7 @@ describe('sent images in the run log', () => {
     render(<RunLog runs={[r]} events={[ev(1, withPdf)]} imageUrl={url} />)
     expect(shown().map((i) => i.getAttribute('src'))).toEqual([imageUrl(A)])
     expect(url.mock.calls.map((c) => c[0])).toEqual([A])
-    const chips = screen.getByRole('list', { name: 'Attached PDFs' })
+    const chips = screen.getByRole('list', { name: 'Sent files' })
     expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['contract.pdf', 'terms.pdf'])
     const you = screen.getByText('You').parentElement!
     expect(Array.from(you.children).indexOf(chips)).toBeGreaterThan(Array.from(you.children).indexOf(shown()[0]!.parentElement!))

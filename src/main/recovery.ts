@@ -1,4 +1,4 @@
-import { IMAGE_PROMPT, PDF_PROMPT } from './providers/claude/history'
+import { ATTACHMENTS_ONLY_PROMPTS } from './providers/claude/history'
 import { HISTORY_READ_TIMEOUT_MS } from './providers/types'
 import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn } from './providers/types'
 import { withDeadline } from './timeout'
@@ -15,13 +15,13 @@ const normalize = (s: string): string => s.replace(/\s+/g, ' ').trim()
 /**
  * The provider's prompt is Orbit's message: equal after whitespace normalization, or, for a display text cut short
  * with an ellipsis (Claude's last-prompt line), a prefix of it. A message of attachments only has no text: Codex records
- * its prompt empty (its PDF lines left out) and Claude as IMAGE_PROMPT or, when it carries a PDF, PDF_PROMPT.
+ * its prompt empty (its file lines left out) and Claude as one of ATTACHMENTS_ONLY_PROMPTS.
  */
 function sameMessage(recorded: string | null, sent: string): boolean {
   if (recorded === null) return false
   const want = normalize(sent)
   if (normalize(recorded) === want) return true
-  if (want === '') return recorded === IMAGE_PROMPT || recorded === PDF_PROMPT
+  if (want === '') return ATTACHMENTS_ONLY_PROMPTS.has(recorded)
   if (!recorded.endsWith(ELLIPSIS)) return false
   const prefix = normalize(recorded.slice(0, -ELLIPSIS.length))
   return prefix.length > 0 && want.startsWith(prefix)

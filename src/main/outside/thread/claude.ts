@@ -20,6 +20,7 @@ import {
   RenameTurn,
   replyHash,
   textOf,
+  typedParts,
   typedText,
   SESSION_ID_RE,
   type Entry,
@@ -185,7 +186,7 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
       const replies = orbitReplies(e)
       if (!toolResult && queue.length > 0) take(queue, recordedTexts(e, replies))
       if (replies.length > 0) {
-        // PDFs Orbit sent into the live session went as pdfLine lines ending each reply (several may join in one line):
+        // Files Orbit sent into the live session went as fileLine lines ending each reply (several may join in one line):
         // they show as files, not as text. The replies' shell commands go ahead of their words (joinShellMessages).
         const { text, files } = orbitReplyParts(replies)
         const said = addShellItems(items, id, text.trim(), at)
@@ -196,16 +197,17 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
         continue
       }
       if (!isPromptEntry(e)) continue
-      // Shell commands Chad ran (`!cmd`, in Claude Code or in Orbit) show as commands with their output, before his words.
-      const raw = typedText(textOf(e.message?.content))
+      // Files Orbit sent by path ride ahead of the words (typedParts); they show as files, not as text.
+      const { text: raw, files: byPath } = typedParts(textOf(e.message?.content))
       if (raw.startsWith(INTERRUPTED_PREFIX)) continue
+      // Shell commands Chad ran (`!cmd`, in Claude Code or in Orbit) show as commands with their output, before his words.
       const text = shownPrompt(addShellItems(items, id, raw, at))
       const images = blocks(e.message?.content).flatMap((b) => {
         const source = (b as { source?: { type?: unknown; media_type?: unknown; data?: unknown } }).source
         const url = b.type === 'image' && source?.type === 'base64' ? imageDataUrl(source.media_type, source.data) : null
         return url ? [url] : []
       })
-      const files = blocks(e.message?.content).flatMap((b) => pdfDocumentName(b) ?? [])
+      const files = [...blocks(e.message?.content).flatMap((b) => pdfDocumentName(b) ?? []), ...byPath]
       if (text || images.length > 0 || files.length > 0) {
         items.push({ kind: 'user', id, text, at, ...withImages(images), ...withFiles(files) })
         toolOutputs = []

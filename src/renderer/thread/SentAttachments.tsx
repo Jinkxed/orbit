@@ -1,6 +1,6 @@
 import { Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { isPdf, pdfNames } from '../../shared/attachments'
+import { fileNames, isFile } from '../../shared/attachments'
 import type { StoredAttachment } from '../../shared/attachments'
 import { FileIcon } from '../theme/icons'
 import styles from './images.module.css'
@@ -29,7 +29,7 @@ export function ImageRow({ urls, className }: { urls: string[]; className?: stri
 }
 
 /**
- * One PDF by name: a hairline around its icon and its name on one line, cut short when long (the full name on hover).
+ * One file by name: a hairline around its icon and its name on one line, cut short when long (the full name on hover).
  * `tile` fills a composer tile's height; otherwise it is a chip at the thread's text size.
  */
 export function FileChip({ name, tile, as: Tag = 'div' }: { name: string; tile?: boolean; as?: 'div' | 'li' }) {
@@ -43,10 +43,10 @@ export function FileChip({ name, tile, as: Tag = 'div' }: { name: string; tile?:
   )
 }
 
-/** PDFs sent with a message, by name, as a row of chips. */
+/** Files sent with a message (all but the inline images), by name, as a row of chips. */
 export function FileChips({ names, className }: { names: string[]; className?: string }) {
   return (
-    <ul aria-label="Attached PDFs" className={withClass(styles.files, className)}>
+    <ul aria-label="Sent files" className={withClass(styles.files, className)}>
       {names.map((name, i) => (
         <FileChip key={i} name={name} as="li" />
       ))}
@@ -56,15 +56,15 @@ export function FileChips({ names, className }: { names: string[]; className?: s
 
 /**
  * Files Chad sent, as main saved them under Orbit's attachments folder: the images as thumbnails, each loaded from its
- * `url`, then the PDFs as chips.
+ * `url`, then the other files as chips.
  */
 export function SentAttachments({ images, url, className }: { images: StoredAttachment[]; url: ImageUrl; className?: string }) {
-  const pictures = images.flatMap((i) => (isPdf(i) ? [] : [url(i.path)]))
-  const pdfs = pdfNames(images)
+  const pictures = images.flatMap((i) => (isFile(i) ? [] : [url(i.path)]))
+  const files = fileNames(images)
   return (
     <>
       {pictures.length > 0 && <ImageRow urls={pictures} className={className} />}
-      {pdfs.length > 0 && <FileChips names={pdfs} className={className} />}
+      {files.length > 0 && <FileChips names={files} className={className} />}
     </>
   )
 }

@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import type { ForYouOp } from '../../src/shared/types'
-import { EMPTY_MESSAGE, UNSUPPORTED_FILE } from '../../src/shared/attachments'
+import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent } from '../../src/shared/agents'
 
@@ -971,8 +971,8 @@ describe('image attachment channels', () => {
     await expect(call('orbit:runs:start', goalId, 'claude', ' ', { model: 'claude-opus-5-5', fast: false })).rejects.toThrow(EMPTY_MESSAGE)
     await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5' })).rejects.toThrow('Invalid fast mode')
     await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', fast: 'yes' })).rejects.toThrow('Invalid fast mode')
-    await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', fast: false, images: [{ mediaType: 'image/bmp', data: 'AAAA' }] })).rejects.toThrow(
-      UNSUPPORTED_FILE,
+    await expect(call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', fast: false, images: [{ mediaType: 'bmp', data: 'AAAA' }] })).rejects.toThrow(
+      UNREADABLE_FILE,
     )
     expect(claude.calls).toEqual([])
     const run = (await call('orbit:runs:start', goalId, 'claude', '', { model: 'claude-opus-5-5', fast: false, images: [png] })) as { id: string }

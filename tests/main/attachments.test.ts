@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acceptMessage, loadAttachments, requestedAttachment, saveAttachments, sendOrDiscard, serveAttachment } from '../../src/main/attachments'
-import { EMPTY_MESSAGE, parsePdfLines, pdfLine, UNSUPPORTED_FILE } from '../../src/shared/attachments'
+import { EMPTY_MESSAGE, fileLine, parseFileLines, UNREADABLE_FILE } from '../../src/shared/attachments'
 import { attachmentsDir } from '../../src/main/paths'
 
 /** When set, writing the image with this extension fails, the others go through. */
@@ -88,9 +88,28 @@ describe('loadAttachments', () => {
     expect(statSync(stored!.path).mode & 0o777).toBe(0o600)
     expect(await loadAttachments([stored!])).toEqual([{ mediaType: 'application/pdf', data: PDF, name: 'Q3 report.pdf' }])
     // The line a text-only agent gets for it is read back as that PDF, so a saved path is what the reader expects.
-    expect(parsePdfLines(`Read this\n\n${pdfLine(stored as { path: string; name: string })}`, 'end')).toEqual({ text: 'Read this', files: ['Q3 report.pdf'] })
+    expect(parseFileLines(`Read this\n\n${fileLine(stored as { mediaType: string; path: string; name: string })}`, 'end')).toEqual({ text: 'Read this', files: ['Q3 report.pdf'] })
     // The scheme serves only saved images: a saved PDF is not loaded through it.
     expect(requestedAttachment(`orbit-attachment://image/${stored!.path.slice(stored!.path.lastIndexOf('/') + 1)}`)).toBeNull()
+  })
+
+  it('saves any other file under a uuid with the extension its name has (or none), keeps its name, and reads it back by line', async () => {
+    const CSV = Buffer.from('a,b\n1,2\n').toString('base64')
+    const MAKE = Buffer.from('all:\n\techo hi\n').toString('base64')
+    const [csv, make] = await saveAttachments([
+      { mediaType: 'text/csv', data: CSV, name: 'Q3 Model.CSV' },
+      { mediaType: 'application/octet-stream', data: MAKE, name: 'Makefile' },
+    ])
+    expect(csv).toMatchObject({ mediaType: 'text/csv', name: 'Q3 Model.CSV' })
+    expect(csv!.path).toMatch(/\/attachments\/[0-9a-f-]{36}\.csv$/)
+    expect(make!.path).toMatch(/\/attachments\/[0-9a-f-]{36}$/)
+    expect(readFileSync(csv!.path).toString('base64')).toBe(CSV)
+    expect(readFileSync(make!.path).toString('base64')).toBe(MAKE)
+    expect(statSync(make!.path).mode & 0o777).toBe(0o600)
+    const lines = [csv, make].map((f) => fileLine(f as { mediaType: string; path: string; name: string })).join('\n')
+    expect(parseFileLines(`${lines}\n\nCompare`, 'start')).toEqual({ text: 'Compare', files: ['Q3 Model.CSV', 'Makefile'] })
+    // Neither is served as an image.
+    for (const f of [csv!, make!]) expect(requestedAttachment(`orbit-attachment://image/${f.path.slice(f.path.lastIndexOf('/') + 1)}`)).toBeNull()
   })
 })
 
@@ -177,9 +196,9 @@ describe('acceptMessage', () => {
     expect(await acceptMessage('Text only', undefined)).toEqual({ text: 'Text only', images: [] })
   })
 
-  it('refuses an empty message or a bad image having saved nothing', async () => {
+  it('refuses an empty message or a file without a media type having saved nothing', async () => {
     await expect(acceptMessage('  ', [])).rejects.toThrow(EMPTY_MESSAGE)
-    await expect(acceptMessage('Look', [{ mediaType: 'image/png', data: PNG }, { mediaType: 'image/tiff', data: PNG }])).rejects.toThrow(UNSUPPORTED_FILE)
+    await expect(acceptMessage('Look', [{ mediaType: 'image/png', data: PNG }, { mediaType: 'image', data: PNG }])).rejects.toThrow(UNREADABLE_FILE)
     expect(existsSync(attachmentsDir())).toBe(false)
   })
 })

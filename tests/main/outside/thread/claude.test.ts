@@ -477,6 +477,28 @@ describe('readClaudeThread', () => {
     }
   })
 
+  it('shows the files Orbit sent its own session by path as files after its inline PDFs, not as text', async () => {
+    const pdf = Buffer.from('%PDF-1.4').toString('base64')
+    const doc = { type: 'document', title: 'Q3 report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: pdf } }
+    const csv = 'Attached file "q3.csv": /o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.csv'
+    const make = 'Attached file "Makefile": /o/attachments/1b0c9a1e-4d6b-4b8a-9f00-000000000000'
+    const thread = await readClaudeThread(
+      write(
+        [
+          line({ type: 'user', uuid: 'u1', message: { role: 'user', content: [doc, { type: 'text', text: `Compare\n\n${csv}\n${make}` }] } }),
+          line({ type: 'user', uuid: 'u2', message: { role: 'user', content: csv } }),
+          // Chad quoting a line ahead of his own words keeps it as his text.
+          line({ type: 'user', uuid: 'u3', message: { role: 'user', content: `${csv}\nis where it was` } }),
+        ].join('\n') + '\n',
+      ),
+    )
+    expect(thread!.items).toEqual([
+      { kind: 'user', id: 'u1', text: 'Compare', at: null, files: ['Q3 report.pdf', 'q3.csv', 'Makefile'] },
+      { kind: 'user', id: 'u2', text: '', at: null, files: ['q3.csv'] },
+      { kind: 'user', id: 'u3', text: `${csv}\nis where it was`, at: null },
+    ])
+  })
+
   it('a line without a uuid takes its byte offset as its id', async () => {
     const head = line({ type: 'queue-operation' }) + '\n'
     const thread = await readClaudeThread(write(head + line({ type: 'user', message: { role: 'user', content: 'No uuid here' } }) + '\n'))

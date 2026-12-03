@@ -821,7 +821,7 @@ describe('CodexAdapter images', () => {
       { path: '/orbit/attachments/c.pdf', mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' },
       { path: '/orbit/attachments/d.pdf', mediaType: 'application/pdf' as const, name: 'notes.pdf' },
     ]
-    const lines = 'Attached PDF "Q3 report.pdf": /orbit/attachments/c.pdf\nAttached PDF "notes.pdf": /orbit/attachments/d.pdf'
+    const lines = 'Attached file "Q3 report.pdf": /orbit/attachments/c.pdf\nAttached file "notes.pdf": /orbit/attachments/d.pdf'
     const mixed = setup('simple')
     await mixed.adapter.start(cfg(), { text: 'Compare these', images: [pdfs[0]!, images[0]!, pdfs[1]!] })
     expect((mixed.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
@@ -832,6 +832,24 @@ describe('CodexAdapter images', () => {
     const pdfOnly = setup('simple')
     await pdfOnly.adapter.start(cfg(), { text: '', images: [pdfs[0]!] })
     expect((pdfOnly.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([{ type: 'text', text: lines.split('\n')[0], text_elements: [] }])
+  })
+
+  it('sends any other file the same way, as an Attached file line in attach order with the PDFs; an image of another type is one too', async () => {
+    const files = [
+      { path: '/orbit/attachments/c.pdf', mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' },
+      { path: '/orbit/attachments/e.csv', mediaType: 'text/csv', name: 'q3.csv' },
+      { path: '/orbit/attachments/f.heic', mediaType: 'image/heic', name: 'IMG_1.HEIC' },
+    ]
+    const { adapter, server } = setup('simple')
+    await adapter.start(cfg(), { text: 'Compare these', images: [files[0]!, images[0]!, files[1]!, files[2]!] })
+    expect((server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
+      local[0],
+      {
+        type: 'text',
+        text: 'Attached file "Q3 report.pdf": /orbit/attachments/c.pdf\nAttached file "q3.csv": /orbit/attachments/e.csv\nAttached file "IMG_1.HEIC": /orbit/attachments/f.heic\n\nCompare these',
+        text_elements: [],
+      },
+    ])
   })
 
   it('steers a running turn with the images, and starts the next turn with them once it ended', async () => {

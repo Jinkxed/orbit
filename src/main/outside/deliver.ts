@@ -1,6 +1,6 @@
 import { watch as fsWatch } from 'node:fs'
 import { createConnection } from 'node:net'
-import { isPdf, pdfLines, type UserMessage } from '../../shared/attachments'
+import { fileLines, isFile, type UserMessage } from '../../shared/attachments'
 import { joinParagraphs } from '../../shared/text'
 import type { SessionHolder } from './liveness'
 import { bareText, ORBIT_PEER, orbitReplies, textOf } from '../providers/claude/history'
@@ -45,12 +45,12 @@ export const inboxLine = (sessionId: string, text: string): string =>
 /**
  * The text an inbox takes for a message: it accepts only text, so each attachment goes as its saved path on a line of
  * its own after the text (and a blank line), for the receiving Claude to open: the images as `Attached image: <path>`,
- * then the PDFs as pdfLine lines, last, where the thread reads them back (parsePdfLines at 'end'). This is what is
- * sent and what the record must show.
+ * then the other files (PDFs among them) as fileLine lines, last, where the thread reads them back (parseFileLines at
+ * 'end'). This is what is sent and what the record must show.
  */
 export function inboxText(message: UserMessage): string {
-  const imageLines = message.images.flatMap((i) => (isPdf(i) ? [] : [`Attached image: ${i.path}`]))
-  return joinParagraphs(message.text, [...imageLines, pdfLines(message.images)].filter(Boolean).join('\n'))
+  const imageLines = message.images.flatMap((i) => (isFile(i) ? [] : [`Attached image: ${i.path}`]))
+  return joinParagraphs(message.text, [...imageLines, fileLines(message.images)].filter(Boolean).join('\n'))
 }
 
 /** Writes one line to a Unix socket and closes it; rejects when it cannot connect or write within the timeout. */
