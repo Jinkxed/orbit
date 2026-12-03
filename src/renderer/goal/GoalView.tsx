@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { Attachment } from '../../shared/attachments'
 import { errorMessage } from '../../shared/errors'
@@ -14,7 +14,7 @@ import type {
 import { ComparePreview } from '../compare/ComparePreview'
 import { Composer } from '../composer/Composer'
 import type { SendAction } from '../composer/send'
-import { runSpeed } from '../composer/SpeedPicker'
+import { runSpeed } from '../composer/SpeedToggle'
 import type { CompareLoad } from './comparing'
 import { Comparisons } from './Comparisons'
 import type { ComparisonsProps } from './Comparisons'
@@ -131,11 +131,6 @@ export function GoalView({
   // reason to wait. Adopted findings are main line.
   const mainLine = useMemo(() => runs.filter((r) => !isComparisonAction(r.stepAction)), [runs])
   const lastRun = mainLine.length > 0 ? mainLine[mainLine.length - 1]! : null
-  // Stable per run (as the thread view's), so the composer's speed picker keeps its memoized props across run events.
-  const lastRunId = lastRun?.id ?? null
-  const setFastRef = useRef(onSetFast)
-  setFastRef.current = onSetFast
-  const setLastRunFast = useCallback((fast: boolean) => (lastRunId ? setFastRef.current(lastRunId, fast) : Promise.resolve()), [lastRunId])
   // An outside session Orbit only observes is not a run Orbit is working on (main expires any request on one).
   const observedIds = useMemo(() => new Set(runs.filter(isObserved).map((r) => r.id)), [runs])
   const open = pending.filter((p) => p.state === 'open')
@@ -283,7 +278,7 @@ export function GoalView({
             onSend={onSend}
             onPreviewHandoff={onPreviewHandoff}
             onStop={lastRun && !observedIds.has(lastRun.id) ? () => onStop(lastRun.id) : undefined}
-            speed={runSpeed(lastRun, setLastRunFast)}
+            speed={runSpeed(lastRun, (fast) => onSetFast(lastRun!.id, fast))}
           />
         </div>
       </div>

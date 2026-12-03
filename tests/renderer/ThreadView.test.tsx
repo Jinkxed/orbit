@@ -122,13 +122,14 @@ describe('ThreadView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('System Settings did not open')
   })
 
-  it('an Orbit run on a model with fast mode turns it on from the composer; it applies from the next message', async () => {
+  it('an Orbit run on a model with fast mode shows its model as words and a Fast toggle beside it', async () => {
     const { fake } = show(thread())
-    const picker = await screen.findByRole('button', { name: 'Model: Opus 5.5' })
-    fireEvent.click(picker)
-    // Only the Fast row: the session's model is fixed.
-    expect(screen.getAllByRole('option')).toHaveLength(1)
-    const fast = screen.getByRole('option', { name: /^Fast.*From the next turn/ })
+    const fast = await screen.findByRole('button', { name: 'Fast mode' })
+    // The session's model is fixed: words, not a picker.
+    expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(fast).toHaveAttribute('aria-pressed', 'false')
+    expect(fast).toHaveAttribute('aria-description', 'Fast mode: faster replies at a higher cost, from the next turn')
     fireEvent.click(fast)
     await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', true))
   })
@@ -148,18 +149,22 @@ describe('ThreadView', () => {
     expect(await screen.findByRole('note')).toHaveTextContent(text)
   })
 
-  it('a speed change that fails says why beside the picker, and the box still sends', async () => {
+  it('a speed change that fails says why beside the toggle, and the box still sends', async () => {
     const { fake } = show(thread())
     fake.runs.setFast.mockRejectedValueOnce(new Error('Fast mode is not available on claude-opus-5-5'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
-    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fast mode' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Fast mode is not available on claude-opus-5-5')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go on' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalled())
   })
 
   it('a run that is fast shows it, and turning it off sends false', async () => {
     const { fake } = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', fast: true }) }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Fast' }))
-    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    const fast = await screen.findByRole('button', { name: 'Fast mode' })
+    expect(fast).toHaveAttribute('aria-pressed', 'true')
+    expect(fast).toHaveAttribute('aria-description', 'Fast mode on, from the next turn')
+    fireEvent.click(fast)
     await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', false))
   })
 

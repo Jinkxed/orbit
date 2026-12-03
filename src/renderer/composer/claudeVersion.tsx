@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 interface ClaudeVersionState {
   /** The installed Claude Code version; null until read, or when it does not read. */
   version: string | null
-  /** Reads it again (the model picker does as it opens, so an update shows without a restart). */
+  /** Reads it again (the model picker as it opens, the Fast toggle as it is reached for: an update shows without a restart). */
   refresh(): void
 }
 

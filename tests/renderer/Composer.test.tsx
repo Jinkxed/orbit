@@ -93,7 +93,7 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Model: Opus 5.5 · Fast' })).toBeDisabled()
   })
 
-  it('continuing a run whose speed can change offers only its Fast row, and a pick changes the run', async () => {
+  it('continuing a run whose speed can change shows its model as words and a Fast toggle, which changes the run', async () => {
     const onChange = vi.fn().mockResolvedValue(undefined)
     render(
       <Composer
@@ -104,12 +104,50 @@ describe('Composer', () => {
         speed={{ fast: false, onChange }}
       />,
     )
-    const picker = screen.getByRole('button', { name: 'Model: Opus 5.5' })
-    expect(picker).toBeEnabled()
-    fireEvent.click(picker)
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['FastFrom the next turnOff'])
-    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    const fast = screen.getByRole('button', { name: 'Fast mode' })
+    expect(fast).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(fast)
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(true))
+  })
+
+  it('the Fast toggle is greyed, saying which Claude Code it needs, on a model this Mac is too old for', async () => {
+    render(
+      <ClaudeVersionProvider read={async () => '2.1.319'}>
+        <Composer
+          lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-fable-5-2' })}
+          busy={false}
+          onSend={vi.fn()}
+          onPreviewHandoff={vi.fn()}
+          speed={{ fast: false, onChange: vi.fn() }}
+        />
+      </ClaudeVersionProvider>,
+    )
+    const fast = screen.getByRole('button', { name: 'Fast mode' })
+    await waitFor(() => expect(fast).toBeDisabled())
+    expect(fast).toHaveAttribute('aria-description', 'Fast mode needs Claude Code 2.1.321 or later; this Mac has 2.1.319')
+  })
+
+  it('a fast run on a Claude Code too old for it shows Fast on and lets it be turned off', async () => {
+    const onChange = vi.fn().mockResolvedValue(undefined)
+    render(
+      <ClaudeVersionProvider read={async () => '2.1.319'}>
+        <Composer
+          lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-fable-5-2' })}
+          busy={false}
+          onSend={vi.fn()}
+          onPreviewHandoff={vi.fn()}
+          speed={{ fast: true, onChange }}
+        />
+      </ClaudeVersionProvider>,
+    )
+    const fast = screen.getByRole('button', { name: 'Fast mode' })
+    await waitFor(() => expect(fast).toHaveAttribute('aria-description', expect.stringContaining('Turn it off')))
+    expect(fast).toHaveAttribute('aria-pressed', 'true')
+    expect(fast).toBeEnabled()
+    fireEvent.click(fast)
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(false))
   })
 
   it('New run starts a run with the picked model when nothing is running', async () => {
@@ -310,9 +348,10 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeInTheDocument()
     rerender(view([r1, r2]))
     expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()
-    // Continuing r2: its model is fixed (the menu offers no model), only its speed can change.
-    fireEvent.click(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ }))
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['FastFrom the next turnOff'])
+    // Continuing r2: its model is fixed (words, no picker), only its speed can change.
+    expect(screen.getByText('GPT-6.2 Sol')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Fast mode' })).toBeInTheDocument()
   })
 
   it('Escape or Tab closes the model picker; Escape hands focus back to the button', () => {
@@ -364,7 +403,8 @@ describe('Composer', () => {
       const main = run({ id: 'r1', goalId: 'g1', provider: 'claude', status: 'idle' })
       const review = run({ id: 'c1', goalId: 'g1', provider: 'codex', status: 'running', stepAction: 'review' })
       render(view([main, review], onSend))
-      expect(screen.getByRole('button', { name: /Model: Opus 5.5/ })).toBeInTheDocument()
+      // Continuing the main-line run: its model, not the review's.
+      expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
       type('Tighten the intro')
       fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude' }))
       await waitFor(() => expect(onSend).toHaveBeenCalledWith({ kind: 'continue', runId: 'r1' }, 'Tighten the intro', []))

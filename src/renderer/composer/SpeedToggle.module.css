@@ -1,0 +1,18 @@
+/* Only as wide as the toggle: the tooltip's trigger fills its parent, and in a row that wraps it would take a line. */
+.slot {
+  display: inline-flex;
+  flex: none;
+}
+
+/* On: the bolt fills in the theme's accent; off, it is an outline in the quiet text color. */
+.toggle[aria-pressed='true'] {
+  color: var(--fg-accent-blue);
+}
+
+.toggle[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.toggle[aria-pressed='false'] {
+  color: var(--fg-tertiary);
+}

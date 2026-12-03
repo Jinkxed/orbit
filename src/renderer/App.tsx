@@ -48,7 +48,8 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     )
   }
   return (
-    // The model picker reads the installed Claude Code version through it (the Fast row needs a recent enough CLI).
+    // The model picker and the Fast toggle read the installed Claude Code version through it (fast mode on some models
+    // needs a recent enough CLI).
     <ClaudeVersionProvider read={bridge.claudeVersion}>
       <AgentsProvider bridge={bridge}>
         <Shell bridge={bridge} />

@@ -22,7 +22,7 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
-import { SpeedPicker, type RunSpeed } from './SpeedPicker'
+import { SpeedToggle, type RunSpeed } from './SpeedToggle'
 import { choiceForModel, newSessionChoice, PROVIDER_LABEL } from './send'
 import styles from './SessionComposer.module.css'
 import { useAttachments } from './useAttachments'
@@ -79,8 +79,8 @@ export type ComposerMode =
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
       /**
-       * The run's speed, which can change mid-session (an Orbit run on a model that offers fast mode): the model then
-       * shows as a picker with only its Fast row. Absent: the model shows as words.
+       * The run's speed, which can change mid-session (an Orbit run on a model that offers fast mode): a Fast toggle
+       * then shows beside the model's words (SpeedToggle). Absent: the model's words alone.
        */
       speed?: RunSpeed
     }
@@ -415,7 +415,7 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
   return (
     <>
       {mode.speed && mode.model ? (
-        <SpeedPicker provider={mode.provider} model={mode.model} speed={mode.speed} />
+        <SpeedToggle model={mode.model} speed={mode.speed} />
       ) : (
         <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact}>
           {model}

@@ -13,7 +13,7 @@ import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
-import { SpeedPicker, type RunSpeed } from './SpeedPicker'
+import { SpeedToggle, type RunSpeed } from './SpeedToggle'
 
 export interface ComposerProps {
   /** The run "Continue" goes to: the goal's most recent run. */
@@ -124,7 +124,7 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, spee
           <AttachButton attachments={attachments} disabled={sending} />
           {!starting && lastRun && speed ? (
             // Continuing the run: its model is fixed, its speed is not.
-            <SpeedPicker provider={lastRun.provider} model={lastRun.model} speed={speed} disabled={sending} />
+            <SpeedToggle model={lastRun.model} speed={speed} disabled={sending} />
           ) : (
             <ModelPicker
               choice={shown}

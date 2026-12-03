@@ -16,22 +16,19 @@ const FAST = '__fast__'
  * and effort, see choiceForModel). Under the models, a model that offers fast mode gets a Fast row that turns it on or
  * off and leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu
  * opens, so an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot
- * be picked. speedOnly (a session already running, whose model is fixed): only the Fast row, which applies from the next
- * message.
+ * be picked. A session already running (its model fixed) shows SpeedToggle instead.
  */
 export function ModelPicker({
   choice,
   onChange,
   disabled,
   note,
-  speedOnly = false,
 }: {
   choice: AgentChoice
   onChange(next: AgentChoice): void
   disabled?: boolean
   /** Said after the model's name, such as "(session model unknown)". */
   note?: string
-  speedOnly?: boolean
 }) {
   const { model: value, fast } = choice
   const shown = note ? `${agentLabel(value, fast)} ${note}` : agentLabel(value, fast)
@@ -39,7 +36,7 @@ export function ModelPicker({
   const rest = PICKER_MORE
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   const fastRows = supportsFast(value) ? [FAST] : []
-  const rows = speedOnly ? fastRows : [...PICKER_ORDER, MORE, ...(moreOpen ? rest : []), ...fastRows]
+  const rows = [...PICKER_ORDER, MORE, ...(moreOpen ? rest : []), ...fastRows]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -60,9 +57,8 @@ export function ModelPicker({
   // The one renderer rule for fast on a model this install cannot run it on (carried over by a pick, or picked before
   // the version read landed): it drops. Main gates it too, for starts that never pass a picker.
   useEffect(() => {
-    // Not for a running session (speedOnly): viewing it must not change it; main gates its next launch instead.
-    if (fast && fastBlocked && !disabled && !speedOnly) onChange({ ...choice, fast: false })
-  }, [fast, fastBlocked, disabled, speedOnly, choice, onChange])
+    if (fast && fastBlocked && !disabled) onChange({ ...choice, fast: false })
+  }, [fast, fastBlocked, disabled, choice, onChange])
 
   useEffect(() => {
     if (!open) return
@@ -139,7 +135,6 @@ export function ModelPicker({
                   blocked={fastBlocked && claudeVersion ? { needs: fastBlocked, has: claudeVersion } : null}
                   id={`${listId}-${i}`}
                   on={fast}
-                  alone={speedOnly}
                   active={i === active}
                   onPointerEnter={() => setActive(i)}
                   onClick={() => pick(row)}
@@ -184,13 +179,10 @@ export function ModelPicker({
 function FastRow({
   blocked,
   on,
-  alone,
   ...row
 }: {
   blocked: { needs: string; has: string } | null
   on: boolean
-  /** The menu's only row (a running session's speed): no divider, and it says when the change applies. */
-  alone: boolean
   id: string
   active: boolean
   onPointerEnter(): void
@@ -203,9 +195,9 @@ function FastRow({
       aria-checked={on && !blocked}
       aria-disabled={blocked ? true : undefined}
       aria-description={hint || undefined}
-      className={[!alone && styles.fastOption, blocked && styles.fastUnavailable].filter(Boolean).join(' ') || undefined}
+      className={blocked ? `${styles.fastOption} ${styles.fastUnavailable}` : styles.fastOption}
       label="Fast"
-      description={blocked ? `Needs Claude Code ${blocked.needs}+` : alone ? 'From the next turn' : 'Faster replies, higher cost'}
+      description={blocked ? `Needs Claude Code ${blocked.needs}+` : 'Faster replies, higher cost'}
       count={blocked ? undefined : on ? 'On' : 'Off'}
     />
   )

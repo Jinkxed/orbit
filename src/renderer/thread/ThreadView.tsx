@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { runSpeed } from '../composer/SpeedPicker'
+import { runSpeed } from '../composer/SpeedToggle'
 import { outsideLine } from '../../shared/outside'
 import type { ShellRun } from '../../shared/shell'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
@@ -195,10 +195,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     },
     [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  // Stable per run, so the composer's speed picker keeps its memoized props across thread updates.
-  const runId = data?.run?.id ?? null
-  const setRunFast = useCallback((fast: boolean) => (runId ? bridge.runs.setFast(runId, fast) : Promise.resolve()), [bridge, runId])
-  const speed = runSpeed(data?.run, setRunFast)
+  const speed = runSpeed(data?.run, (fast) => bridge.runs.setFast(data!.run!.id, fast))
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const composerProps: SessionComposerProps | null = !data
