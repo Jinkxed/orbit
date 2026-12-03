@@ -1,6 +1,6 @@
 // The worktree lifecycle from AGENTS.md as one command per step.
 //   node scripts/worktree.mjs new <slug>              worktree + claude/<slug> branch from local main, deps installed
-//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, remove the worktree and branch, tidy Codex
+//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, release it unless docs-only, remove the worktree and branch, tidy Codex
 //   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main
 //   node scripts/worktree.mjs publish "<summary>"      publish main to origin (what ship does after its merge; a retry)
 //
@@ -22,12 +22,17 @@ const fail = (message) => {
 const bestEffort = (fn, retryHint) => {
   try {
     fn()
+    return true
   } catch (err) {
     // A failed command already wrote its own stderr above; any other error says why here.
     if (typeof err?.status !== 'number') console.log(String(err?.message ?? err))
     console.log(`${retryHint} (its message is above)`)
+    return false
   }
 }
+
+/** Whether a merge changed only documentation (Markdown anywhere, or anything under docs/): those are not released. */
+export const docsOnly = (paths) => paths.length > 0 && paths.every((p) => p.endsWith('.md') || p.startsWith('docs/'))
 
 /**
  * How long ship's push to origin may take before it is stopped and ship goes on to remove the worktree; tests shorten
@@ -202,6 +207,7 @@ if (command === 'new' && slug) {
   const blocked = blocker(target.path)
   if (blocked) fail(blocked)
   const authorEnv = hasOrigin() ? publicAuthorEnv() : null
+  const before = git(['rev-parse', 'main'])
   try {
     git(['merge', '--no-ff', branch, '-m', `Merge ${branch}: ${summary}`])
   } catch {
@@ -212,10 +218,22 @@ if (command === 'new' && slug) {
   // origin (Jinkxed/orbit) is the public source the release workflow builds from. Skipped in a repo without origin
   // (worktree.test.ts ships in throwaway repos).
   if (authorEnv) {
-    bestEffort(
+    const published = bestEffort(
       () => publish(summary, authorEnv),
       `publishing to origin failed: the next ship publishes this change too, or run \`node scripts/worktree.mjs publish ${shellQuote(summary)}\` from the main checkout`,
     )
+    // Every merge that changes the app is released (a patch): only a docs-only merge is not. Best effort, like the
+    // publish it follows; a release that did not start is started by hand, never by shipping again.
+    const releaseScript = process.env['ORBIT_RELEASE_SCRIPT'] || join(root, 'scripts', 'release.mjs')
+    const changed = git(['diff', '--name-only', before, 'main']).split('\n').filter(Boolean)
+    if (published && existsSync(releaseScript) && !docsOnly(changed)) {
+      bestEffort(
+        () => execFileSync(process.execPath, [releaseScript, 'patch'], { cwd: root, stdio: 'inherit', timeout: 120_000 }),
+        'releasing failed: run `pnpm release` from the main checkout',
+      )
+    } else if (published && docsOnly(changed)) {
+      console.log('docs only: no release')
+    }
   }
   try {
     remove(target)

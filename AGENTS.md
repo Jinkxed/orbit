@@ -48,7 +48,10 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   for a release.
 - Without the signing secrets (a fork), a real release fails at its first step and publishes nothing; a dry run
   (`dry_run`) needs no secrets and builds an unsigned dmg and zip.
-- Releasing is Chad's call: it publishes to every installed copy. Run it only when he asks.
+- Every merge that changes more than docs is released: `ship` runs `scripts/release.mjs patch` after publishing (a
+  merge that touches only Markdown or `docs/` is not released). No one needs to ask Chad first. If that release fails
+  or is skipped, run `pnpm release` from the main checkout; never ship again to get one. Minor and major bumps
+  (`pnpm release minor|major`) follow Chad's word.
 - The Developer ID certificate lives only in the workflow's secrets: no keychain holds a signing identity, and local
   builds (`pnpm package:local`) are ad hoc. `node scripts/release-secrets.mjs` turns Apple's certificate, the private
   key in `~/.orbit-signing` (owner-only) and the App Store Connect API key into those secrets on origin's repo (or
@@ -98,7 +101,7 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    ```
 
    This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
-   file), removes the worktree, deletes the branch, prints
+   file), releases it as a patch unless the merge is docs-only (see Releases), removes the worktree, deletes the branch, prints
    `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
    process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
    last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is

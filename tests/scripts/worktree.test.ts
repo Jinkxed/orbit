@@ -112,6 +112,55 @@ describe('worktree ship', () => {
     expect(r.out).toContain(`publish 'fix "Send" $(touch x) it'\\''s'`)
   })
 
+  /** A stand-in release script that records how it was run, so a ship's release can be seen without GitHub. */
+  function releaseStub(root: string) {
+    const log = join(root, '..', `release-${Date.now()}.log`)
+    dirs.push(log)
+    const stub = join(root, '..', `release-stub-${Date.now()}.mjs`)
+    dirs.push(stub)
+    writeFileSync(stub, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n`)
+    return { stub, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
+  }
+
+  it('releases a patch after publishing a ship that changes the app', () => {
+    const root = repo()
+    bareOrigin(root)
+    const release = releaseStub(root)
+    const path = worktree(root, 'feat')
+    commit(path, 'b.txt')
+
+    const r = scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+
+    expect(r.code).toBe(0)
+    expect(release.runs()).toEqual(['patch'])
+  })
+
+  it('does not release a docs-only ship', () => {
+    const root = repo()
+    bareOrigin(root)
+    const release = releaseStub(root)
+    const path = worktree(root, 'docs')
+    commit(path, 'NOTES.md')
+
+    const r = scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'docs', 'notes')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('docs only: no release')
+    expect(release.runs()).toEqual([])
+  })
+
+  it('does not release when publishing failed', () => {
+    const root = repo()
+    git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
+    const release = releaseStub(root)
+    const path = worktree(root, 'feat')
+    commit(path, 'b.txt')
+
+    scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+
+    expect(release.runs()).toEqual([])
+  })
+
   it('publishes the first ship to an empty origin as one root commit of main, never the local history', () => {
     const root = repo()
     const origin = bareOrigin(root)
