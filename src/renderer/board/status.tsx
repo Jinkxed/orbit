@@ -1,0 +1,227 @@
+import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
+import { Check, PanelLeftOpen, Pin } from 'lucide-react'
+import { useId } from 'react'
+import type { ReactNode } from 'react'
+import type { BoardColumn, Placement } from '../../shared/outside'
+import type { GoalStatus, NeedsYouReason } from '../../shared/types'
+import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from '../goal/look'
+import styles from './Board.module.css'
+
+/** A status's icon in its color; Working's spins unless the system asks for reduced motion. Decorative. */
+function StatusIcon({ status, size = 14 }: { status: GoalStatus; size?: number }) {
+  const { Icon, color } = STATUS_LOOK[status]
+  return <Icon size={size} color={color} aria-hidden className={status === 'working' ? styles.spin : styles.statusIcon} />
+}
+
+/**
+ * A status named in its color beside its icon, wherever a goal or request states one (the board's own language).
+ * Working only in background (`background` jobs) reads "In background" with the card's still hourglass, and names
+ * its jobs (`jobs`, when known; else their count) on hover.
+ */
+export function StatusLabel({ status, background = 0, jobs }: { status: GoalStatus; background?: number; jobs?: string[] }) {
+  const look = status === 'working' && background ? placementLook({ column: 'working', unseen: false, background, jobs }) : null
+  return (
+    <span className={styles.statusLabel} style={{ color: look?.color ?? STATUS_LOOK[status].color }} title={look?.hint ?? undefined}>
+      {look ? <look.Icon size={13} color={look.color} aria-hidden className={styles.statusIcon} /> : <StatusIcon status={status} size={13} />}
+      <Text variant="body-emphasis-sm" as="span" tone="inherit">
+        {look ? 'In background' : STATUS_LABEL[status]}
+      </Text>
+    </span>
+  )
+}
+
+/** A column's icon in its color; spins (unless reduced motion) while `spin`, set when a card in it spins. Decorative. */
+export function ColumnIcon({ column, spin = false }: { column: BoardColumn; spin?: boolean }) {
+  const { Icon, color } = COLUMN_LOOK[column]
+  return <Icon size={14} color={color} aria-hidden className={spin ? styles.spin : styles.statusIcon} />
+}
+
+/** A card's or tab's icon as placementLook draws it, naming itself on hover when it has a hint; read out as "New output" when unseen. */
+export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'>) {
+  const { Icon, color, spin, hint, newOutput } = placementLook(placement)
+  return (
+    <span title={hint ?? undefined} className={styles.iconWrap}>
+      <Icon size={14} color={color} aria-hidden className={spin ? styles.spin : styles.statusIcon} />
+      {newOutput && <VisuallyHidden>New output</VisuallyHidden>}
+    </span>
+  )
+}
+
+/** What a Needs you card's reason chip says. */
+const REASON_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Asked in text' }
+
+/**
+ * Why a card in Needs you waits (an approval, a question, or a question asked in text), as a chip in the column's amber;
+ * nothing when no reason is known (only a Needs you placement carries one). Its words are its name.
+ */
+export function ReasonTag({ reason, className }: Pick<Placement, 'reason'> & { className?: string }) {
+  if (!reason) return null
+  return (
+    <Tag color="warning" className={[styles.reason, className].filter(Boolean).join(' ')}>
+      {REASON_LABEL[reason]}
+    </Tag>
+  )
+}
+
+/** A page action's icon in the theme's accent while it can be clicked (DoneCheck's `accent`, and its neighbors). */
+export const ACCENT_ICON = styles.accent
+
+/**
+ * A done toggle: by default a card's check that moves it to Previous work, lit green while it is done; clicking again
+ * moves it back. The tooltip says what a click will do; the button names itself for keyboard and screen-reader users.
+ * For You's row check passes its own icon, words and look.
+ */
+export function DoneCheck({
+  title,
+  done,
+  disabled,
+  onToggle,
+  icon = <Check />,
+  accent = false,
+  tooltip = done ? (accent ? 'Reopen' : 'Move back to recent work') : 'Mark done',
+  label = title ? `Mark ${title} done` : 'Mark done',
+  className,
+}: {
+  /** Names what is marked in the button's label (fixed, with aria-pressed saying whether it is done). */
+  title?: string
+  done: boolean
+  disabled?: boolean
+  onToggle(): void
+  icon?: ReactNode
+  tooltip?: string
+  label?: string
+  /** A page's own done action: in the theme's accent until done (not the card's grey), its tooltip Reopen once done. */
+  accent?: boolean
+  className?: string
+}) {
+  return (
+    <HoverTooltip content={tooltip} focusable={false} className={styles.checkWrap}>
+      <Button
+        hierarchy="ghost"
+        size="xs"
+        iconOnly
+        startIcon={icon}
+        aria-label={label}
+        aria-pressed={done}
+        className={[done ? styles.marked : accent && ACCENT_ICON, className].filter(Boolean).join(' ') || undefined}
+        disabled={disabled}
+        onClick={onToggle}
+      />
+    </HoverTooltip>
+  )
+}
+
+/**
+ * A card's pin: pinned cards sit first in their column and never age off the board. The pin is filled and stays lit
+ * while the card is pinned; clicking again unpins it. The tooltip says what a click will do.
+ */
+export function PinButton({ title, pinned, disabled, onToggle }: { title: string; pinned: boolean; disabled?: boolean; onToggle(): void }) {
+  return (
+    <HoverTooltip content={pinned ? 'Unpin' : 'Pin to top'} focusable={false} className={styles.checkWrap}>
+      <Button
+        hierarchy="ghost"
+        size="xs"
+        iconOnly
+        startIcon={<Pin fill={pinned ? 'currentColor' : 'none'} />}
+        aria-label={`${pinned ? 'Unpin' : 'Pin'} ${title}`}
+        aria-pressed={pinned}
+        className={pinned ? styles.pinned : undefined}
+        disabled={disabled}
+        onClick={onToggle}
+      />
+    </HoverTooltip>
+  )
+}
+
+/**
+ * The head of a board column or a For You section: an icon, the name and a count over a hairline, and an optional
+ * action at its right (Previous work's collapse). With onToggle it is a disclosure button (For You's Done this week)
+ * whose name is a span, since a button holds no heading, and any action is left out.
+ */
+export function ColumnHead({
+  icon,
+  label,
+  count,
+  expanded,
+  onToggle,
+  action,
+  className,
+}: {
+  icon: ReactNode
+  label: string
+  count: number
+  expanded?: boolean
+  onToggle?(): void
+  action?: ReactNode
+  className?: string
+}) {
+  const body = (
+    <>
+      {icon}
+      <Text variant="body-emphasis-sm" as={onToggle ? 'span' : 'h2'}>
+        {label}
+      </Text>
+      <Text variant="body-sm" tone="tertiary" as="span">
+        {count}
+      </Text>
+    </>
+  )
+  const cls = [styles.columnHead, className ?? ''].filter(Boolean).join(' ')
+  // A toggling head is one button, so it takes no action of its own (a button cannot hold another).
+  return onToggle ? (
+    <button type="button" className={cls} aria-expanded={expanded} onClick={onToggle}>
+      {body}
+    </button>
+  ) : (
+    <div className={cls}>
+      {body}
+      {action && <span className={styles.headAction}>{action}</span>}
+    </div>
+  )
+}
+
+/**
+ * A board column folded to a strip at the left: its expand icon, icon and count stacked, then its name turned to run
+ * up the strip, and nothing else. The whole strip is one button that unfolds it; the column keeps its region name and
+ * the button describes itself by the count. autoFocus takes the keyboard when the strip replaces the collapse button.
+ */
+export function FoldedColumn({
+  column,
+  label,
+  count,
+  autoFocus,
+  onExpand,
+}: {
+  column: BoardColumn
+  label: string
+  count: number
+  autoFocus?: boolean
+  onExpand(): void
+}) {
+  const expand = `Expand ${label}`
+  const countId = useId()
+  return (
+    <section aria-label={label} className={styles.strip}>
+      <HoverTooltip content={expand} focusable={false}>
+        <button
+          type="button"
+          className={styles.stripButton}
+          aria-label={expand}
+          aria-describedby={countId}
+          aria-expanded={false}
+          autoFocus={autoFocus}
+          onClick={onExpand}
+        >
+          <PanelLeftOpen size={14} aria-hidden />
+          <ColumnIcon column={column} />
+          <Text variant="body-sm" tone="tertiary" as="span" id={countId}>
+            {count}
+          </Text>
+          <Text variant="body-emphasis-sm" as="span" className={styles.stripLabel}>
+            {label}
+          </Text>
+        </button>
+      </HoverTooltip>
+    </section>
+  )
+}

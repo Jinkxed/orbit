@@ -1,0 +1,169 @@
+import { Text, VisuallyHidden } from '@orbit/design-system'
+import { Layers } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DragEvent, MouseEvent, ReactNode } from 'react'
+import { CardIcon } from '../board/status'
+import { TicketMark } from '../board/TicketChip'
+import { placementLook } from '../goal/look'
+import { FamilyTabs } from '../thread/FamilyTabs'
+import type { FamilyTabsProps } from '../thread/FamilyTabs'
+import { GoalContent } from './GoalTabs'
+import { moveTo } from './moveTo'
+import type { PinnedTab } from './pinnedTabs'
+import styles from './PinnedRow.module.css'
+import { rovingFocus } from './rovingFocus'
+import { TabMenu } from './TabMenu'
+
+export interface PinnedRowProps {
+  /** Pinned cards as tabs, in pin order. */
+  pins: PinnedTab[]
+  /** The card key of the pinned tab standing for what is on screen; null when none does. */
+  selected: string | null
+  /** A pinned tab was picked, by its card key. */
+  onOpen(key: string): void
+  /** Moves a pinned tab to just before another pinned tab (by card key), or to the end (null). */
+  onMove(key: string, beforeKey: string | null): void
+  /** Unpins a pinned tab's card, which removes the tab. */
+  onUnpin(key: string): void
+  /** In a thread of a card with sessions to tab between: that card, whose sessions follow the pinned tabs. */
+  card?: FamilyTabsProps
+  /** At the row's far right, outside the tabs' scroller: the search field. */
+  end?: ReactNode
+}
+
+const keyAt = (target: EventTarget): string | null =>
+  (target as Element).closest?.('[role="tab"][data-pin]')?.getAttribute('data-pin') ?? null
+
+/**
+ * The second row of navigation, under the top strip in every view: Chad's pinned cards as tabs, in the order he pinned
+ * them, then (in a thread) a divider and the sessions of the card on screen, and `end` (search and what sits beside it)
+ * at the far right. That card's own pinned session tab is left out, so it is not shown twice; a pinned group stays,
+ * standing for the group around it. The row is always drawn, for its end; the tabs scroll sideways in their own area
+ * when they do not fit. A tab opens what its card would; dragging a tab or its menu's Move left and Move right reorders
+ * the pins, and Unpin removes one. Arrow keys, Home and End move focus between the pinned tabs.
+ */
+export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, card, end }: PinnedRowProps) {
+  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const dragging = useRef<string | null>(null)
+  const cardId = card?.family.row.id
+  const pins = cardId === undefined ? allPins : allPins.filter((p) => !(p.card.kind === 'session' && p.card.family.row.id === cardId))
+  const keys = pins.map((p) => p.card.key)
+  /** Puts the pinned tab `key` at index `to`: before the tab that then follows it, or last. */
+  const move = (key: string, to: number) => {
+    const moved = moveTo(keys, key, to)
+    onMove(key, moved[moved.indexOf(key) + 1] ?? null)
+  }
+  const focusKey = selected !== null && keys.includes(selected) ? selected : keys[0]
+
+  const handlers = {
+    onContextMenu: (e: MouseEvent) => {
+      const key = keyAt(e.target)
+      if (!key) return
+      e.preventDefault()
+      const tab = (e.target as Element).closest('[role="tab"]')!.getBoundingClientRect()
+      // A keyboard-opened menu has no pointer position; it opens under the tab.
+      const fromKeyboard = e.clientX === 0 && e.clientY === 0
+      setMenu({ key, x: fromKeyboard ? tab.left : e.clientX, y: fromKeyboard ? tab.bottom : e.clientY })
+    },
+    onDragStart: (e: DragEvent) => {
+      dragging.current = keyAt(e.target)
+      if (dragging.current) e.dataTransfer.effectAllowed = 'move'
+    },
+    onDragOver: (e: DragEvent) => {
+      if (dragging.current && keyAt(e.target)) e.preventDefault()
+    },
+    onDrop: (e: DragEvent) => {
+      const target = keyAt(e.target)
+      const from = dragging.current
+      dragging.current = null
+      if (!from || !target || from === target) return
+      e.preventDefault()
+      move(from, keys.indexOf(target))
+    },
+    // A drag let go anywhere else ends here too, so a later drag from outside the row moves no pin.
+    onDragEnd: () => {
+      dragging.current = null
+    },
+  }
+
+  // A menu whose pin has left the row (unpinned, or its card is on screen) closes, so it never reopens on its own.
+  const menuShown = menu !== null && keys.includes(menu.key)
+  useEffect(() => {
+    if (menu && !menuShown) setMenu(null)
+  }, [menu, menuShown])
+
+  const menuPin = menu ? pins.find((p) => p.card.key === menu.key) : undefined
+  const menuIndex = menuPin ? pins.indexOf(menuPin) : -1
+
+  return (
+    <div className={styles.bar}>
+      <div className={styles.row}>
+        {pins.length > 0 && (
+          <div role="tablist" aria-label="Pinned" aria-orientation="horizontal" className={styles.list} onKeyDown={rovingFocus} {...handlers}>
+            {pins.map((p) => {
+              const key = p.card.key
+              const active = key === selected
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  data-pin={key}
+                  aria-selected={active}
+                  tabIndex={key === focusKey ? 0 : -1}
+                  draggable
+                  className={styles.tab}
+                  title={p.title}
+                  onClick={() => onOpen(key)}
+                >
+                  <PinnedFace tab={p} active={active} />
+                </button>
+              )
+            })}
+          </div>
+        )}
+        {pins.length > 0 && card && <span aria-hidden className={styles.divider} />}
+        {/* A tab keeps its place while Chad moves within one card's sessions; another card starts afresh. */}
+        {card && <FamilyTabs key={card.family.row.id} {...card} />}
+      </div>
+      {end}
+      {menu && menuPin && (
+        <TabMenu
+          x={menu.x}
+          y={menu.y}
+          label={`${menuPin.title} tab`}
+          onClose={closeMenu}
+          items={[
+            { label: 'Move left', disabled: menuIndex === 0, onSelect: () => move(menuPin.card.key, menuIndex - 1) },
+            { label: 'Move right', disabled: menuIndex === pins.length - 1, onSelect: () => move(menuPin.card.key, menuIndex + 1) },
+            { label: 'Unpin', onSelect: () => onUnpin(menuPin.card.key) },
+          ]}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * A pinned tab's face: a goal as its top tab shows it (glyph, title, status dot); a session its status icon and title;
+ * a group its status icon, the group mark and its label. A session's or group's status is read out after its title.
+ */
+function PinnedFace({ tab, active }: { tab: PinnedTab; active: boolean }) {
+  const { card } = tab
+  if (card.kind === 'goal') return <GoalContent goal={card.goal} emphasis={active} />
+  // CardIcon reads out new output itself.
+  const { spoken } = placementLook(card)
+  return (
+    <>
+      <CardIcon column={card.column} unseen={card.unseen} background={card.background} jobs={card.jobs} />
+      {card.kind === 'group' && <Layers size={14} aria-hidden className={styles.groupMark} />}
+      {/* Read only: the tab is the button. */}
+      {card.kind === 'session' && <TicketMark tickets={card.family.row.tickets} />}
+      <Text variant={active ? 'body-emphasis-sm' : 'body-sm'} as="span" tone="inherit" className={styles.title}>
+        {tab.title}
+      </Text>
+      {spoken && <VisuallyHidden>{`, ${spoken}`}</VisuallyHidden>}
+    </>
+  )
+}

@@ -1,0 +1,178 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { attachmentUrl } from '../shared/attachments'
+import { NAVIGATE_CHANNEL, NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
+import type { ChangeEvent, OrbitBridge } from '../shared/types'
+import type { VoiceEvent } from '../shared/voice'
+
+const orbit: OrbitBridge = {
+  goals: {
+    list: () => ipcRenderer.invoke('orbit:goals:list'),
+    create: (input) => ipcRenderer.invoke('orbit:goals:create', input),
+    update: (id, patch) => ipcRenderer.invoke('orbit:goals:update', id, patch),
+    reorder: (ids) => ipcRenderer.invoke('orbit:goals:reorder', ids),
+    setTabOpen: (id, open) => ipcRenderer.invoke('orbit:goals:setTabOpen', id, open),
+    markDone: (id) => ipcRenderer.invoke('orbit:goals:markDone', id),
+    reopen: (id) => ipcRenderer.invoke('orbit:goals:reopen', id),
+  },
+  pending: {
+    list: (goalId) => ipcRenderer.invoke('orbit:pending:list', goalId),
+    answer: (pendingId, answer) => ipcRenderer.invoke('orbit:pending:answer', pendingId, answer),
+  },
+  runs: {
+    start: (goalId, provider, instruction, opts) => ipcRenderer.invoke('orbit:runs:start', goalId, provider, instruction, opts),
+    continue: (runId, text, images) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images),
+    setFast: (runId, fast) => ipcRenderer.invoke('orbit:runs:setFast', runId, fast),
+    interrupt: (runId) => ipcRenderer.invoke('orbit:runs:interrupt', runId),
+    resolveDelivery: (runId, action) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action),
+    listForGoal: (goalId) => ipcRenderer.invoke('orbit:runs:listForGoal', goalId),
+    events: (goalId, afterCursor) => ipcRenderer.invoke('orbit:runs:events', goalId, afterCursor),
+    markSeen: (runId) => ipcRenderer.invoke('orbit:runs:markSeen', runId),
+    previewHandoff: (goalId, fromRunId) => ipcRenderer.invoke('orbit:runs:previewHandoff', goalId, fromRunId),
+  },
+  settings: {
+    get: (key) => ipcRenderer.invoke('orbit:settings:get', key),
+    set: (key, value) => ipcRenderer.invoke('orbit:settings:set', key, value),
+  },
+  agents: {
+    detect: (fresh) => ipcRenderer.invoke('orbit:agents:detect', fresh === true),
+  },
+  themes: {
+    list: () => ipcRenderer.invoke('orbit:themes:list'),
+    setGround: (ground) => ipcRenderer.invoke('orbit:themes:setGround', ground),
+  },
+  approvalHook: {
+    status: (provider) => ipcRenderer.invoke('orbit:approvalHook:status', provider),
+    set: (provider, on) => ipcRenderer.invoke('orbit:approvalHook:set', provider, on),
+  },
+  storage: {
+    locations: () => ipcRenderer.invoke('orbit:storage:locations'),
+    reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),
+  },
+  approvals: {
+    answer: (approvalId, answer, sawFull) => ipcRenderer.invoke('orbit:approvals:answer', approvalId, answer, sawFull === true),
+    full: (approvalId) => ipcRenderer.invoke('orbit:approvals:full', approvalId),
+  },
+  decisions: {
+    list: (goalId) => ipcRenderer.invoke('orbit:decisions:list', goalId),
+    addOwn: (goalId, text) => ipcRenderer.invoke('orbit:decisions:addOwn', goalId, text),
+    confirm: (id, text) => ipcRenderer.invoke('orbit:decisions:confirm', id, text),
+    dismiss: (id) => ipcRenderer.invoke('orbit:decisions:dismiss', id),
+  },
+  comparisons: {
+    previewOpinion: (goalId, runId) => ipcRenderer.invoke('orbit:comparisons:previewOpinion', goalId, runId),
+    previewReview: (goalId, target) => ipcRenderer.invoke('orbit:comparisons:previewReview', goalId, target),
+    start: (goalId, req) => ipcRenderer.invoke('orbit:comparisons:start', goalId, req),
+    list: (goalId) => ipcRenderer.invoke('orbit:comparisons:list', goalId),
+    adopt: (reviewRunId, findingIds, requestId) => ipcRenderer.invoke('orbit:comparisons:adopt', reviewRunId, findingIds, requestId),
+    snapshotText: (comparisonId) => ipcRenderer.invoke('orbit:comparisons:snapshotText', comparisonId),
+    revealSnapshot: (comparisonId) => ipcRenderer.invoke('orbit:comparisons:revealSnapshot', comparisonId),
+  },
+  artifacts: {
+    current: (goalId) => ipcRenderer.invoke('orbit:artifacts:current', goalId),
+  },
+  outside: {
+    list: () => ipcRenderer.invoke('orbit:outside:list'),
+    file: (id, goalId) => ipcRenderer.invoke('orbit:outside:file', id, goalId),
+    dismiss: (id) => ipcRenderer.invoke('orbit:outside:dismiss', id),
+    setDone: (id, done) => ipcRenderer.invoke('orbit:outside:setDone', id, done),
+    open: (id) => ipcRenderer.invoke('orbit:outside:open', id),
+    scan: () => ipcRenderer.invoke('orbit:outside:scan'),
+  },
+  board: {
+    layout: () => ipcRenderer.invoke('orbit:board:layout'),
+    group: (cardKeys, label) => ipcRenderer.invoke('orbit:board:group', cardKeys, label),
+    join: (cardKey, groupId) => ipcRenderer.invoke('orbit:board:join', cardKey, groupId),
+    leave: (cardKey) => ipcRenderer.invoke('orbit:board:leave', cardKey),
+    rename: (groupId, label) => ipcRenderer.invoke('orbit:board:rename', groupId, label),
+    ungroup: (groupId) => ipcRenderer.invoke('orbit:board:ungroup', groupId),
+    pin: (cardKey, pinned) => ipcRenderer.invoke('orbit:board:pin', cardKey, pinned),
+    movePin: (cardKey, beforeKey) => ipcRenderer.invoke('orbit:board:movePin', cardKey, beforeKey),
+    cleanUpWorktree: (row, force) => ipcRenderer.invoke('orbit:board:cleanUpWorktree', row.kind, row.id, force),
+  },
+  attachments: {
+    // No IPC: main serves the scheme, and only for a saved image's file name inside its attachments folder.
+    url: attachmentUrl,
+  },
+  sessions: {
+    list: () => ipcRenderer.invoke('orbit:sessions:list'),
+    start: (input) => ipcRenderer.invoke('orbit:sessions:start', input),
+    thread: (ref) => ipcRenderer.invoke('orbit:sessions:thread', ref),
+    childDefaults: (ref) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref),
+    watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
+    unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),
+    reply: (ref, text, images) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images),
+    shell: (ref, command) => ipcRenderer.invoke('orbit:sessions:shell', ref, command),
+    stopShell: (ref, runId) => ipcRenderer.invoke('orbit:sessions:stopShell', ref, runId),
+    warmShell: () => ipcRenderer.invoke('orbit:sessions:warmShell'),
+    rename: (ref, title) => ipcRenderer.invoke('orbit:sessions:rename', ref, title),
+    setDone: (runId, done) => ipcRenderer.invoke('orbit:sessions:setDone', runId, done),
+    file: (runId, goalId) => ipcRenderer.invoke('orbit:sessions:file', runId, goalId),
+    folders: () => ipcRenderer.invoke('orbit:sessions:folders'),
+    chooseFolder: () => ipcRenderer.invoke('orbit:sessions:chooseFolder'),
+  },
+  todos: {
+    list: () => ipcRenderer.invoke('orbit:todos:list'),
+    create: (input) => ipcRenderer.invoke('orbit:todos:create', input),
+    update: (id, patch) => ipcRenderer.invoke('orbit:todos:update', id, patch),
+    close: (id, kind) => ipcRenderer.invoke('orbit:todos:close', id, kind),
+    reopen: (id) => ipcRenderer.invoke('orbit:todos:reopen', id),
+    undo: (eventId) => ipcRenderer.invoke('orbit:todos:undo', eventId),
+    remove: (id) => ipcRenderer.invoke('orbit:todos:remove', id),
+    openSource: (id) => ipcRenderer.invoke('orbit:todos:openSource', id),
+    acceptSuggestion: (id) => ipcRenderer.invoke('orbit:todos:suggestions:accept', id),
+    dismissSuggestion: (id) => ipcRenderer.invoke('orbit:todos:suggestions:dismiss', id),
+  },
+  foryou: {
+    tell: (text) => ipcRenderer.invoke('orbit:foryou:tell', text),
+    status: () => ipcRenderer.invoke('orbit:foryou:status'),
+    resume: () => ipcRenderer.invoke('orbit:foryou:resume'),
+  },
+  voice: {
+    availability: (ref) => ipcRenderer.invoke('orbit:voice:availability', ref),
+    liveVoices: () => ipcRenderer.invoke('orbit:voice:liveVoices'),
+    startLive: (ref, sdpOffer) => ipcRenderer.invoke('orbit:voice:startLive', ref, sdpOffer),
+    stopLive: (ref) => ipcRenderer.invoke('orbit:voice:stopLive', ref),
+    sttStart: () => ipcRenderer.invoke('orbit:voice:sttStart'),
+    sttAudio: (id, pcm) => ipcRenderer.send('orbit:voice:sttAudio', id, new Uint8Array(pcm)),
+    sttFinish: (id) => ipcRenderer.invoke('orbit:voice:sttFinish', id),
+    sttCancel: (id) => ipcRenderer.send('orbit:voice:sttCancel', id),
+    onEvent(cb) {
+      const listener = (_e: unknown, event: VoiceEvent): void => cb(event)
+      ipcRenderer.on('orbit:voice', listener)
+      return () => {
+        ipcRenderer.removeListener('orbit:voice', listener)
+      }
+    },
+  },
+  search: (query) => ipcRenderer.invoke('orbit:search', query),
+  openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
+  openPrivacySettings: () => ipcRenderer.invoke('orbit:openPrivacySettings'),
+  updates: {
+    ready: () => ipcRenderer.invoke('orbit:update:ready'),
+    install: () => ipcRenderer.invoke('orbit:update:install'),
+  },
+  claudeVersion: () => ipcRenderer.invoke('orbit:claude:version'),
+  onChange(cb) {
+    const listener = (_e: unknown, event: ChangeEvent): void => cb(event)
+    ipcRenderer.on('orbit:change', listener)
+    return () => {
+      ipcRenderer.removeListener('orbit:change', listener)
+    }
+  },
+  pendingNavigate: () => ipcRenderer.invoke(NAVIGATE_PENDING_CHANNEL),
+  onNavigate(cb) {
+    const listener = (): void => cb()
+    ipcRenderer.on(NAVIGATE_CHANNEL, listener)
+    return () => {
+      ipcRenderer.removeListener(NAVIGATE_CHANNEL, listener)
+    }
+  },
+}
+
+contextBridge.exposeInMainWorld('orbit', orbit)
+
+declare global {
+  interface Window {
+    orbit: OrbitBridge
+  }
+}

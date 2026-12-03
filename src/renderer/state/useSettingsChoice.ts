@@ -1,0 +1,63 @@
+import { useEffect, useRef, useState } from 'react'
+import { errorMessage } from '../../shared/errors'
+import type { OrbitBridge } from '../../shared/types'
+
+type Settings = OrbitBridge['settings']
+
+/** The line a settings control shows when its stored choice could not be read. */
+export const readFailed = (err: unknown) => `Could not read: ${errorMessage(err)}`
+/** The line a settings control shows when its last pick could not be saved. */
+export const saveFailed = (err: unknown) => `Not saved: ${errorMessage(err)}`
+
+/**
+ * A settings control's choice: `initial` until `read` (a stable function) has read the stored settings on mount,
+ * unless Chad picked first, then each pick is shown at once and its keys written. `ready` turns true once that read
+ * settles. A failed read keeps `initial` and says it could not read; a failed write puts back what was shown before,
+ * then what the store holds, and says it was not saved. `error` is that line, shown as is, until the next pick.
+ */
+export function useSettingsChoice<T>(settings: Settings, initial: T, read: (settings: Settings) => Promise<T>) {
+  const [value, setValue] = useState(initial)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  // Picks so far. A pick made before the stored settings arrive wins (the read saw the store before its write), and
+  // a re-read after a failed write applies only while no newer pick has followed it.
+  const picks = useRef(0)
+  useEffect(() => {
+    let live = true
+    read(settings).then(
+      (stored) => {
+        if (!live) return
+        if (picks.current === 0) setValue(stored)
+        setReady(true)
+      },
+      (err: unknown) => {
+        if (!live) return
+        if (picks.current === 0) setError(readFailed(err))
+        setReady(true)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [settings, read])
+
+  const write = (next: T, writes: [key: string, value: string][]) => {
+    const previous = value
+    const pick = ++picks.current
+    setValue(next)
+    setError(null)
+    Promise.all(writes.map(([key, v]) => settings.set(key, v))).catch((err: unknown) => {
+      // A newer pick has already replaced this one on screen; only the latest pick is put back or reported.
+      if (picks.current !== pick) return
+      setError(saveFailed(err))
+      setValue(previous)
+      // Then show what the store really holds: what was shown before may predate the stored read. If this read fails
+      // too, the pick's own error is already showing.
+      void read(settings).then(
+        (stored) => picks.current === pick && setValue(stored),
+        () => {},
+      )
+    })
+  }
+  return { value, ready, write, error }
+}

@@ -1,0 +1,271 @@
+// The worktree lifecycle from AGENTS.md as one command per step.
+//   node scripts/worktree.mjs new <slug>              worktree + claude/<slug> branch from local main, deps installed
+//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, remove the worktree and branch, tidy Codex
+//   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main
+//   node scripts/worktree.mjs publish "<summary>"      publish main to origin (what ship does after its merge; a retry)
+//
+// origin (the public Jinkxed/orbit) is a squashed mirror of local main: local main keeps its full history and is never
+// pushed. Publishing makes ONE new commit whose tree is main's, whose parent is origin's main and whose author and
+// committer are ORBIT_PUBLIC_AUTHOR ("Name <email>", default Chad's GitHub noreply address), and pushes that commit.
+import { execFileSync } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
+import { pushEnv } from './pushEnv.mjs'
+
+const run = (cmd, args, cwd, opts) => execFileSync(cmd, args, { cwd, encoding: 'utf8', ...opts }).trim()
+const git = (args, cwd = root, opts) => run('git', args, cwd, opts)
+const fail = (message) => {
+  console.error(`worktree: ${message}`)
+  process.exit(1)
+}
+/** A step after the merge: the merge has happened, so a failure only says so and how to retry it. */
+const bestEffort = (fn, retryHint) => {
+  try {
+    fn()
+  } catch (err) {
+    // A failed command already wrote its own stderr above; any other error says why here.
+    if (typeof err?.status !== 'number') console.log(String(err?.message ?? err))
+    console.log(`${retryHint} (its message is above)`)
+  }
+}
+
+/**
+ * How long ship's push to origin may take before it is stopped and ship goes on to remove the worktree; tests shorten
+ * it (WORKTREE_PUSH_TIMEOUT_MS).
+ */
+const PUSH_TIMEOUT_MS = Number(process.env.WORKTREE_PUSH_TIMEOUT_MS) || 120_000
+
+const root = dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+const worktreeDir = (slug) => join(root, '.claude', 'worktrees', slug)
+const hasOrigin = () => git(['remote']).split('\n').includes('origin')
+/** origin's URL, read once per run. */
+let originUrl
+const origin = () => (originUrl ??= git(['remote', 'get-url', 'origin']))
+
+/** The public mirror's author and committer, as commit-tree's environment; fails on a malformed ORBIT_PUBLIC_AUTHOR. */
+function publicAuthorEnv() {
+  const author = process.env.ORBIT_PUBLIC_AUTHOR || 'Chad Upton <6853614+Jinkxed@users.noreply.github.com>'
+  const match = /^([^<>]+?)\s*<([^<>\s]+)>$/.exec(author.trim())
+  if (!match) fail(`ORBIT_PUBLIC_AUTHOR must look like "Name <email>", got ${author}`)
+  const [, name, email] = match
+  return { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email }
+}
+
+/** A git call that talks to origin: it never prompts, and one that gives no answer is stopped after PUSH_TIMEOUT_MS. */
+function remoteGit(args) {
+  try {
+    return git(args, root, { timeout: PUSH_TIMEOUT_MS, env: pushEnv(origin()) })
+  } catch (err) {
+    if (err.code === 'ETIMEDOUT') console.log(`git ${args[0]} gave no answer within ${PUSH_TIMEOUT_MS / 1000}s, so it was stopped`)
+    throw err
+  }
+}
+
+/** Whether this clone holds `sha`; its stderr is dropped, since "no" is an answer here, not a failure. */
+const hasObject = (sha) => {
+  try {
+    git(['cat-file', '-e', sha], root, { stdio: ['ignore', 'pipe', 'ignore'] })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** `text` as one single-quoted shell word, so a pasted retry command runs exactly that text. */
+const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`
+
+/** Whether commit `a` is in `b`'s history (merge-base --is-ancestor answers with its exit code). */
+const isAncestor = (a, b) => {
+  try {
+    git(['merge-base', '--is-ancestor', a, b], root, { stdio: ['ignore', 'pipe', 'ignore'] })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Publishes main to origin as one commit on top of origin's main (a root commit when origin has none), unless origin's
+ * main already has main's tree. Never pushes local history: only the new commit and the objects its tree needs. Each
+ * commit it pushes is recorded as origin/main locally, so release.mjs sees it, and the next publish needs no fetch.
+ */
+function publish(message, authorEnv) {
+  const parent = remoteGit(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0] || null
+  if (parent) {
+    if (!hasObject(parent)) remoteGit(['fetch', '--quiet', '--no-tags', 'origin', 'refs/heads/main'])
+    // A public commit is never in local history. If origin's main is, origin holds the private history, and a commit
+    // on top of it would make all of that reachable from the public branch.
+    if (isAncestor(parent, 'main')) {
+      throw new Error(`origin's main (${parent.slice(0, 7)}) is part of local main's history: publishing on top of it would expose that history. Point origin at a fresh repository first.`)
+    }
+    git(['update-ref', 'refs/remotes/origin/main', parent])
+    if (git(['rev-parse', `${parent}^{tree}`]) === git(['rev-parse', 'main^{tree}'])) {
+      console.log("origin's main already has main's tree: nothing to publish")
+      return
+    }
+  }
+  const commit = git(['commit-tree', 'main^{tree}', ...(parent ? ['-p', parent] : []), '-m', message], root, { env: authorEnv })
+  remoteGit(['push', 'origin', `${commit}:refs/heads/main`])
+  git(['update-ref', 'refs/remotes/origin/main', commit])
+  console.log(`published main to origin as ${commit.slice(0, 7)}${parent ? '' : ' (its first commit)'}: ${message}`)
+}
+
+/** Worktrees other than the main checkout, with their branch (null when detached). */
+function worktrees() {
+  return git(['worktree', 'list', '--porcelain'])
+    .split('\n\n')
+    .map((block) => ({
+      path: /^worktree (.+)$/m.exec(block)[1],
+      branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? null,
+    }))
+    .filter((w) => w.path !== root)
+}
+
+/**
+ * Branches whose commits came into main through a merge. A branch whose tip sits on main's first-parent line
+ * has no work of its own yet (a worktree created a minute ago looks exactly like that), so it never counts.
+ */
+function mergedBranches() {
+  const firstParent = new Set(git(['rev-list', '--first-parent', 'main']).split('\n'))
+  const merged = git(['branch', '--format=%(refname:short) %(objectname)', '--merged', 'main'])
+    .split('\n')
+    .map((line) => line.split(' '))
+    .filter(([name, tip]) => name && name !== 'main' && !firstParent.has(tip))
+  return new Set(merged.map(([name]) => name))
+}
+
+/** Processes outside this command's own ancestry whose working directory is inside `worktree`. */
+function processesIn(worktree) {
+  const path = realpathSync(worktree) // lsof reports resolved paths
+  return foreignCwds()
+    .filter(({ cwd }) => cwd === path || cwd.startsWith(path + sep))
+    .map(({ pid }) => pid)
+}
+
+/** Every process's working directory, minus this command and its ancestors. One ps and one lsof per run. */
+let cwdCache
+function foreignCwds() {
+  if (cwdCache) return cwdCache
+  const parents = new Map(
+    run('ps', ['-A', '-o', 'pid=,ppid=']).split('\n').map((line) => line.trim().split(/\s+/).map(Number)),
+  )
+  const ours = new Set()
+  for (let pid = process.pid; pid > 1; pid = parents.get(pid) ?? 0) ours.add(pid)
+  let listing
+  try {
+    listing = run('lsof', ['-d', 'cwd', '-Fpn'], '/') // from /, or lsof would find itself inside the worktree
+  } catch (error) {
+    if (error.status !== 1) throw error // anything but lsof's partial-read exit must not pass as "nothing running"
+    listing = error.stdout
+  }
+  cwdCache = []
+  let pid = 0
+  for (const line of listing.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n') && !ours.has(pid)) cwdCache.push({ pid, cwd: line.slice(1) })
+  }
+  return cwdCache
+}
+
+/** Why `path` can't be removed yet, or null when it can. */
+function blocker(path) {
+  const busy = processesIn(path)
+  if (busy.length) return `${path} is in use by pid ${busy.join(', ')}; stop those first (dev servers, watchers, sessions)`
+  const dirty = git(['status', '--porcelain'], path) // node_modules is ignored, so it never shows here
+  return dirty ? `${path} has uncommitted changes:\n${dirty}` : null
+}
+
+function remove({ path, branch }) {
+  git(['worktree', 'remove', path]) // no --force: git itself refuses untracked or modified files
+  git(['branch', '-d', branch]) // -d refuses an unmerged branch
+  console.log(`removed ${path} and ${branch}`)
+}
+
+const [command, slug, summary] = process.argv.slice(2)
+const branch = `claude/${slug}`
+
+if (command === 'new' && slug) {
+  const path = worktreeDir(slug)
+  if (existsSync(path)) fail(`${path} already exists`)
+  git(['worktree', 'add', path, '-b', branch, 'main'])
+  execFileSync('pnpm', ['install'], { cwd: path, stdio: 'inherit' })
+  console.log(path)
+} else if (command === 'ship' && slug && summary) {
+  const target = worktrees().find((w) => w.branch === branch)
+  if (!target) fail(`no worktree on ${branch}`)
+  // Every refusal comes before the merge, so a refused ship leaves main untouched.
+  const [behind, ahead] = git(['rev-list', '--left-right', '--count', `main...${branch}`]).split(/\s+/)
+  if (ahead === '0') fail(`${branch} has no commits beyond main`)
+  // The merged tree then equals the tree that passed the gate in the worktree, so main needs no second test run.
+  if (behind !== '0') fail(`main has moved: run \`git merge main\` in ${target.path}, re-verify, rerun the gate, then ship`)
+  if (git(['branch', '--show-current']) !== 'main') fail(`the main checkout at ${root} is not on main`)
+  const blocked = blocker(target.path)
+  if (blocked) fail(blocked)
+  const authorEnv = hasOrigin() ? publicAuthorEnv() : null
+  try {
+    git(['merge', '--no-ff', branch, '-m', `Merge ${branch}: ${summary}`])
+  } catch {
+    // The branch contains main, so this is never a conflict: it is the main checkout's own uncommitted edits.
+    fail(`git refused to merge into ${root} (its message is above); if another session's edits are in the way, tell Chad`)
+  }
+  console.log(git(['log', '--oneline', '-1']))
+  // origin (Jinkxed/orbit) is the public source the release workflow builds from. Skipped in a repo without origin
+  // (worktree.test.ts ships in throwaway repos).
+  if (authorEnv) {
+    bestEffort(
+      () => publish(summary, authorEnv),
+      `publishing to origin failed: the next ship publishes this change too, or run \`node scripts/worktree.mjs publish ${shellQuote(summary)}\` from the main checkout`,
+    )
+  }
+  try {
+    remove(target)
+  } catch {
+    fail(`merged, but removing ${target.path} failed (above); stop what holds it, then run \`node scripts/worktree.mjs clean\``)
+  }
+  console.log(git(['worktree', 'list']))
+  // Checking a change against real Codex leaves threads in Chad's Codex app; archiving them is part of finishing it.
+  // Skipped in a repo without the script (worktree.test.ts ships in throwaway repos).
+  if (existsSync(join(root, 'scripts', 'codex-tidy.ts'))) {
+    bestEffort(
+      () => execFileSync('pnpm', ['--silent', 'codex:tidy'], { cwd: root, stdio: 'inherit', timeout: 120_000 }),
+      'codex tidy did not finish: run `pnpm codex:tidy` from the main checkout',
+    )
+  }
+} else if (command === 'clean') {
+  git(['worktree', 'prune']) // forget worktrees whose directory was deleted by hand; their branches are swept below
+  const merged = mergedBranches()
+  const all = worktrees()
+  /** One leftover's failure is reported and the sweep goes on to the rest. */
+  const attempt = (name, fn) => {
+    try {
+      fn()
+    } catch (error) {
+      console.log(`kept ${name}: ${(error.stderr || error.message).trim()}`)
+    }
+  }
+  for (const w of all.filter((w) => merged.has(w.branch))) {
+    const blocked = blocker(w.path)
+    if (blocked) console.log(`kept ${w.branch}: ${blocked}`)
+    else attempt(w.branch, () => remove(w))
+  }
+  const attached = new Set(all.map((w) => w.branch)) // removed above, or kept with its worktree
+  for (const b of merged) {
+    if (!attached.has(b))
+      attempt(b, () => {
+        git(['branch', '-d', b])
+        console.log(`removed ${b}`)
+      })
+  }
+  console.log(git(['worktree', 'list']))
+} else if (command === 'publish' && slug) {
+  // The second argument is the summary here: publish takes no slug.
+  if (!hasOrigin()) fail('this repo has no origin to publish to')
+  const authorEnv = publicAuthorEnv()
+  try {
+    publish(slug, authorEnv)
+  } catch {
+    fail('publish failed (its message is above)')
+  }
+} else {
+  fail('usage: new <slug> | ship <slug> "<summary>" | clean | publish "<summary>"')
+}

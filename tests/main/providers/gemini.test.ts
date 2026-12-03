@@ -1,0 +1,1254 @@
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { AGY_ACP_ARGS, GeminiAdapter, NOT_SIGNED_IN, type GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
+import { agentPath, TOOLLESS_AGENT, TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
+import { GEMINI_PERMISSION_METHOD } from '../../../src/shared/pendingPrompt'
+import { resolveGeminiBin } from '../../../src/main/providers/gemini/binary'
+import { RequestGoneError } from '../../../src/main/providers/types'
+import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
+import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
+import { msg } from '../helpers'
+
+type Json = Record<string, unknown>
+
+const WRITE_AND_RUN = 'acp-write-and-run'
+const STEER = 'acp-steer'
+const SESSION = fixtureSessionId(loadAcpFixture(WRITE_AND_RUN))
+
+/**
+ * The run's folder: a real, empty one that is not where the recorded turn wrote (/tmp/orbit-acp-probe/ws), so under
+ * auto that write is outside the folder and still asks, as the approval tests need.
+ */
+const WS = mkdtempSync(join(tmpdir(), 'orbit-gemini-ws-'))
+
+const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
+  runId: 'run-1',
+  folder: WS,
+  model: 'gemini-4-hydrogen',
+  permissionProfile: 'auto',
+  ...over,
+})
+
+function setup(
+  fixture: string | Json[],
+  opts: ConstructorParameters<typeof FakeAcpAgent>[1] = {},
+  configure?: (a: FakeAcpAgent, index: number) => void,
+  over: Partial<GeminiAdapterOptions> = {},
+) {
+  const agents: FakeAcpAgent[] = []
+  const spawned: { bin: string; args: string[]; cwd?: string }[] = []
+  const adapter = new GeminiAdapter({
+    binPath: '/fake/agy',
+    env: {},
+    instanceId: 'i',
+    ...over,
+    spawn: (bin, args, cwd) => {
+      spawned.push({ bin, args, ...(cwd ? { cwd } : {}) })
+      const a = new FakeAcpAgent(typeof fixture === 'string' ? loadAcpFixture(fixture) : fixture, agents.length === 0 ? opts : {})
+      configure?.(a, agents.length)
+      agents.push(a)
+      return a
+    },
+  })
+  const events: { runId: string; e: NormalizedEvent }[] = []
+  adapter.onEvent((runId, e) => events.push({ runId, e }))
+  const types = () => events.map((x) => x.e.type).filter((t) => t !== 'heartbeat')
+  const of = <T extends NormalizedEvent['type']>(t: T) => events.filter((x) => x.e.type === t).map((x) => x.e as Extract<NormalizedEvent, { type: T }>)
+  const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
+  return { adapter, agents, agent: () => agents[0]!, spawned, events, types, of, waitFor }
+}
+
+const configCalls = (a: FakeAcpAgent) => a.sent('session/set_config_option').map((m) => {
+  const p = m['params'] as Json
+  return [p['configId'], p['value']]
+})
+
+/** Where the recorded turn wrote, in both forms agy reported it (the request's location is the /private/tmp one). */
+const RECORDED_WS = /(\/private)?\/tmp\/orbit-acp-probe\/ws/g
+
+/**
+ * The recorded write-and-run turn with its write moved: every /tmp/orbit-acp-probe/ws becomes `plain`, every
+ * /private/tmp/orbit-acp-probe/ws becomes `resolved`; `edit` then changes the write's permission request, with its
+ * `args` copy of the raw input dropped first (agy sends both; a request without `args` has only the one to check).
+ */
+function writeTurn(plain: string, resolved = plain, edit?: (toolCall: Json) => void): Json[] {
+  const text = JSON.stringify(loadAcpFixture(WRITE_AND_RUN)).replace(RECORDED_WS, (_, priv?: string) => (priv ? resolved : plain))
+  const fixture = JSON.parse(text) as Json[]
+  const write = fixture.find((m) => m['method'] === GEMINI_PERMISSION_METHOD)!
+  const call = (write['params'] as Json)['toolCall'] as Json
+  if (edit) {
+    delete call['args']
+    edit(call)
+  }
+  return fixture
+}
+
+/**
+ * Runs the write-and-run turn under auto in `folder` until its first card opens: whether the write asked (its card is
+ * the first) or was allowed in-band (agy got allow, and the first card is the command's).
+ */
+async function autoWrite(folder: string, fixture: Json[], env: NodeJS.ProcessEnv = {}) {
+  const t = setup(fixture, {}, undefined, { env })
+  await t.adapter.start(cfg({ folder }), msg('write it'))
+  await t.waitFor(() => t.of('request.opened').length > 0)
+  const first = t.of('request.opened')[0]!.prompt as { params: { toolCall: Json } }
+  return { ...t, firstCard: first.params.toolCall['name'], writeAnswers: t.agent().responsesTo('1').map((r) => r['result']) }
+}
+
+const ALLOWED = { outcome: { outcome: 'selected', optionId: 'allow' } }
+const tempDir = (prefix: string, under = tmpdir()) => realpathSync(mkdtempSync(join(under, prefix)))
+
+describe('GeminiAdapter', () => {
+  it('starts a session and maps a real turn with two approvals to Orbit events', async () => {
+    const { adapter, agent, spawned, events, types, of, waitFor } = setup(WRITE_AND_RUN)
+    const { nativeRef } = await adapter.start(cfg({ effort: 'high' }), msg('Create a file hello.txt containing the word orbit'))
+    expect(nativeRef).toBe(SESSION)
+    expect(spawned).toEqual([{ bin: '/fake/agy', args: ['acp', '--disable-telemetry'] }])
+    expect(AGY_ACP_ARGS).toContain('--disable-telemetry')
+
+    const init = agent().sent('initialize')[0]!['params'] as Json
+    expect(init['clientCapabilities']).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false })
+    expect((init['clientInfo'] as Json)['name']).toBe('orbit')
+    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
+    // Model, then effort, then agy's default mode, before the prompt goes out: only in it does agy ask before every
+    // edit and command (its accept-edits or auto mode would let them through past Orbit's own checks).
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default']])
+    const order = agent().received.map((m) => m['method']).filter(Boolean)
+    expect(order.indexOf('session/prompt')).toBeGreaterThan(order.lastIndexOf('session/set_config_option'))
+    expect(agent().sent('session/prompt')[0]!['params']).toEqual({
+      sessionId: SESSION,
+      prompt: [{ type: 'text', text: 'Create a file hello.txt containing the word orbit' }],
+    })
+
+    // The write_file approval: agy's string id, the prompt verbatim.
+    await waitFor(() => of('request.opened').length === 1)
+    const first = of('request.opened')[0]!
+    expect(first.providerRequestId).toBe('gi.1:1')
+    expect(first.kind).toBe('approval')
+    const prompt = first.prompt as { method: string; params: Json }
+    expect(prompt.method).toBe(GEMINI_PERMISSION_METHOD)
+    expect((prompt.params['toolCall'] as Json)['name']).toBe('write_file')
+    await adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => of('request.opened').length === 2)
+    expect(of('request.opened')[1]!.providerRequestId).toBe('gi.1:2')
+    await adapter.answer('run-1', 'gi.1:2', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => types().includes('turn.completed'))
+
+    expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } }])
+    expect(agent().responsesTo('2')).toEqual([{ jsonrpc: '2.0', id: '2', result: { outcome: { outcome: 'selected', optionId: 'allow' } } }])
+    expect(types()).toEqual([
+      'run.started', 'turn.started',
+      'tool.started', 'request.opened', 'request.closed',
+      'tool.started', 'request.opened', 'request.closed',
+      'message', 'turn.completed',
+    ])
+    expect(events[0]).toEqual({ runId: 'run-1', e: { type: 'run.started', nativeRef: SESSION } })
+    expect(of('tool.started')).toEqual([
+      // The edit reads as its absolute file, not agy's title ("File ../../../../tmp/...", relative to agy's own folder).
+      { type: 'tool.started', name: 'write_file', summary: '/tmp/orbit-acp-probe/ws/hello.txt', paths: ['/tmp/orbit-acp-probe/ws/hello.txt'] },
+      { type: 'tool.started', name: 'run_command', summary: 'cat hello.txt' },
+    ])
+    expect(of('message')).toEqual([
+      {
+        type: 'message',
+        role: 'assistant',
+        text: 'Created [hello.txt](file:///tmp/orbit-acp-probe/ws/hello.txt) and ran `cat hello.txt`, which printed:\n\n```\norbit\n```',
+        final: true,
+      },
+    ])
+  })
+
+  it('never repeats a request id across Orbit launches: a resumed run stores its ids beside the old ones', async () => {
+    // Each launch's agy numbers its requests from 1 again; the same id after a relaunch was taken for the old answered
+    // request (pending_requests is unique per run and id), so its approval never showed and the turn hung.
+    const firstIds = async () => {
+      const adapter = new GeminiAdapter({ binPath: '/fake/agy', env: {}, spawn: () => new FakeAcpAgent(loadAcpFixture(WRITE_AND_RUN)) })
+      const opened: string[] = []
+      adapter.onEvent((_, e) => {
+        if (e.type === 'request.opened') opened.push(e.providerRequestId)
+      })
+      await adapter.start(cfg(), msg('Create a file hello.txt containing the word orbit'))
+      await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: 3000 })
+      adapter.dispose()
+      return opened[0]!
+    }
+    const [before, after] = [await firstIds(), await firstIds()]
+    expect(before).toMatch(/:1$/)
+    expect(after).toMatch(/:1$/)
+    expect(after).not.toBe(before)
+  })
+
+  it('declines with the reject_once option, and a repeat answer is a no-op', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    await adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'decline' })
+    await adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })
+    await waitFor(() => agent().responsesTo('1').length > 0)
+    expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'selected', optionId: 'deny' } } }])
+    expect(of('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: 'gi.1:1' }])
+  })
+
+  it('never grants for the session: acceptForSession is refused and the request stays open', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow(/allow once or deny/)
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'question', answers: {} })).rejects.toThrow(/needs a decision/)
+    expect(agent().responsesTo('1')).toEqual([])
+    // Still answerable once.
+    await adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })
+    expect(of('request.closed')).toHaveLength(1)
+  })
+
+  it('answers for an unknown request reject with RequestGoneError', async () => {
+    const { adapter, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    await expect(adapter.answer('run-1', 'gi.1:99', { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+    await expect(adapter.answer('run-2', 'gi.1:1', { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+  })
+
+  it('full allows every request in-band with allow_once and opens none', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(types()).not.toContain('request.opened')
+    expect(agent().responsesTo('1')[0]!['result']).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(agent().responsesTo('2')[0]!['result']).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['mode', 'default']])
+  })
+
+  it('ORBIT_FORCE_PROMPTS surfaces every request under full', async () => {
+    const full = setup(WRITE_AND_RUN, {}, undefined, { env: { ORBIT_FORCE_PROMPTS: '1' } })
+    await full.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await full.waitFor(() => full.of('request.opened').length === 1)
+    expect(full.agent().responsesTo('1')).toEqual([])
+
+    const auto = setup(WRITE_AND_RUN, {}, undefined, { env: { ORBIT_FORCE_PROMPTS: '1' } })
+    await auto.adapter.start(cfg(), msg('write it'))
+    expect(configCalls(auto.agent())).toEqual([['model', 'gemini-4-hydrogen'], ['mode', 'default']])
+  })
+
+  describe('auto allows an edit in-band only when every file it names is inside the run folder', () => {
+    it('an edit inside the folder is allowed with allow_once and opens nothing; the command after it still asks', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const t = await autoWrite(ws, writeTurn(ws))
+      expect(t.writeAnswers).toEqual([ALLOWED])
+      expect(t.firstCard).toBe('run_command')
+      await t.adapter.answer('run-1', 'gi.1:2', { kind: 'approval', decision: 'accept' })
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      expect(t.of('request.opened').map((r) => r.providerRequestId)).toEqual(['gi.1:2'])
+      expect(t.of('request.closed').map((r) => r.providerRequestId)).toEqual(['gi.1:2'])
+    })
+
+    it('treats /tmp and /private/tmp as one place, whichever form the folder and the request use', async () => {
+      // agy names the file /tmp/... in its input and diff but /private/tmp/... in its location, in one request.
+      const real = tempDir('orbit-gemini-alias-', '/tmp')
+      const short = real.replace(/^\/private/, '')
+      expect(short).not.toBe(real)
+      for (const folder of [short, real]) {
+        const t = await autoWrite(folder, writeTurn(short, real))
+        expect(t.writeAnswers).toEqual([ALLOWED])
+        expect(t.firstCard).toBe('run_command')
+      }
+    })
+
+    it('an edit outside the folder asks', async () => {
+      const [ws, elsewhere] = [tempDir('orbit-gemini-in-'), tempDir('orbit-gemini-out-')]
+      const t = await autoWrite(ws, writeTurn(elsewhere))
+      expect(t.firstCard).toBe('write_file')
+      expect(t.writeAnswers).toEqual([])
+      expect(t.of('request.opened')[0]!.providerRequestId).toBe('gi.1:1')
+    })
+
+    it('an edit through a symlink inside the folder that points out of it asks', async () => {
+      const [ws, elsewhere] = [tempDir('orbit-gemini-in-'), tempDir('orbit-gemini-out-')]
+      symlinkSync(elsewhere, join(ws, 'out'))
+      writeFileSync(join(elsewhere, 'target.txt'), 'x')
+      symlinkSync(join(elsewhere, 'target.txt'), join(ws, 'link.txt'))
+      symlinkSync(join(elsewhere, 'gone.txt'), join(ws, 'dangling.txt'))
+      // A new file in a folder behind the link, an existing file that is a link, and a link to nothing yet.
+      for (const file of ['out/new/hello.txt', 'link.txt', 'dangling.txt']) {
+        const path = join(ws, file)
+        const t = await autoWrite(ws, writeTurn(ws, ws, (call) => {
+          call['locations'] = [{ path }]
+          call['rawInput'] = { Path: path }
+          call['content'] = [{ type: 'diff', path, newText: 'x' }]
+        }))
+        expect({ file, firstCard: t.firstCard, writeAnswers: t.writeAnswers }).toEqual({ file, firstCard: 'write_file', writeAnswers: [] })
+      }
+    })
+
+    it('a new file in folders not made yet inside the folder is allowed', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      mkdirSync(join(ws, 'src'))
+      const path = join(ws, 'src/deep/er/hello.txt')
+      const t = await autoWrite(ws, writeTurn(ws, ws, (call) => {
+        call['locations'] = [{ path }]
+        call['rawInput'] = { Path: path, Content: 'x', Overwrite: false }
+        call['content'] = [{ type: 'diff', path, newText: 'x' }]
+      }))
+      expect(t.writeAnswers).toEqual([ALLOWED])
+    })
+
+    it('an edit asks when any one path it names is outside, relative, or when it names none', async () => {
+      const [ws, elsewhere] = [tempDir('orbit-gemini-in-'), tempDir('orbit-gemini-out-')]
+      const cases: [string, (call: Json) => void][] = [
+        ['raw input outside', (call) => void ((call['rawInput'] as Json)['Path'] = join(elsewhere, 'hello.txt'))],
+        ['diff outside', (call) => void (((call['content'] as Json[])[0] as Json)['path'] = join(elsewhere, 'hello.txt'))],
+        ['file_path outside', (call) => void ((call['rawInput'] as Json)['file_path'] = join(elsewhere, 'hello.txt'))],
+        ['relative path', (call) => void ((call['rawInput'] as Json)['Path'] = 'hello.txt')],
+        ['no paths', (call) => {
+          delete call['locations']
+          delete call['content']
+          call['rawInput'] = { Content: 'orbit\n' }
+        }],
+      ]
+      for (const [name, edit] of cases) {
+        const t = await autoWrite(ws, writeTurn(ws, ws, edit))
+        expect({ name, firstCard: t.firstCard, writeAnswers: t.writeAnswers }).toEqual({ name, firstCard: 'write_file', writeAnswers: [] })
+      }
+    })
+
+    it('only edits: an in-folder request of another kind asks', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const t = await autoWrite(ws, writeTurn(ws, ws, (call) => void (call['kind'] = 'delete')))
+      expect(t.firstCard).toBe('write_file')
+      expect(t.writeAnswers).toEqual([])
+    })
+
+    it('ORBIT_FORCE_PROMPTS surfaces an in-folder edit too', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const t = await autoWrite(ws, writeTurn(ws), { ORBIT_FORCE_PROMPTS: '1' })
+      expect(t.firstCard).toBe('write_file')
+      expect(t.writeAnswers).toEqual([])
+    })
+
+    it('a turn interrupted while the paths resolve answers the edit cancelled, never allowed', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      let adapter: GeminiAdapter | null = null
+      // The interrupt lands just after the adapter reads the request, before its path check (file system calls) can
+      // finish. Listening from the next microtask puts this after the adapter's own reader, made once spawn returns.
+      const t = setup(writeTurn(ws), {}, (agent) =>
+        queueMicrotask(() =>
+          agent.stdout.on('data', (chunk: Buffer) => {
+            if (String(chunk).includes(GEMINI_PERMISSION_METHOD)) void adapter?.interrupt('run-1')
+          }),
+        ),
+      )
+      adapter = t.adapter
+      await t.adapter.start(cfg({ folder: ws }), msg('write it'))
+      await t.waitFor(() => t.agent().responsesTo('1').length > 0)
+      expect(t.agent().responsesTo('1').map((r) => r['result'])).toEqual([{ outcome: { outcome: 'cancelled' } }])
+      expect(t.types()).not.toContain('request.opened')
+    })
+
+    /** The recorded write moved to `path` in `ws`, with its raw input replaced by `rawInput` (Path added). */
+    const writeAt = (ws: string, path: string, rawInput: Json = { Content: 'orbit\n', Overwrite: false }) =>
+      writeTurn(ws, ws, (call) => {
+        call['locations'] = [{ path }]
+        call['rawInput'] = { ...rawInput, Path: path }
+        call['content'] = [{ type: 'diff', path, newText: 'orbit\n' }]
+      })
+    const asked = (t: { firstCard: unknown; writeAnswers: unknown[] }) => t.firstCard !== 'run_command' && t.writeAnswers.length === 0
+
+    it('a write_file inside the folder is still allowed, whatever its content holds', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const t = await autoWrite(ws, writeAt(ws, join(ws, 'src/app.ts'), { Content: "import x from '../lib/x'\n// see /etc/hosts\n", Overwrite: true }))
+      expect(t.writeAnswers).toEqual([ALLOWED])
+    })
+
+    it('an edit_file with its recorded schema inside the folder is still allowed', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const path = join(ws, 'notes.txt')
+      const t = await autoWrite(ws, writeTurn(ws, ws, (call) => {
+        call['name'] = 'edit_file'
+        call['title'] = 'File notes.txt'
+        call['locations'] = [{ path }]
+        call['rawInput'] = { Path: path, Replacement: 'a\nB/c', Target: 'a\nb/c' }
+        call['content'] = [{ type: 'diff', path, newText: 'a\nB/c', oldText: 'a\nb/c' }]
+      }))
+      expect(t.writeAnswers).toEqual([ALLOWED])
+    })
+
+    it('a config or hook location inside the folder asks, in any case', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      mkdirSync(join(ws, '.git/hooks'), { recursive: true })
+      const files = [
+        '.git/hooks/pre-commit',
+        '.GIT/hooks/pre-commit',
+        '.envrc',
+        '.vscode/tasks.json',
+        '.github/workflows/ci.yml',
+        'sub/.env.local',
+        '.husky/pre-push',
+        '.claude/settings.json',
+        'pkg/.npmrc',
+        '.pre-commit-config.yaml',
+        '.yarnrc.yml',
+        '.mcp.json',
+        '.ssh/authorized_keys',
+        '.zshenv',
+        'Library/LaunchAgents/x.plist',
+        '.local/bin/agy',
+        '.githooks/pre-commit',
+        '.github/actions/setup/action.yml',
+      ]
+      for (const file of files) {
+        const t = await autoWrite(ws, writeAt(ws, join(ws, file)))
+        expect({ file, asked: asked(t) }).toEqual({ file, asked: true })
+      }
+    })
+
+    it('a path under a raw input key the tool does not have asks, wherever it sits', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const path = join(ws, 'hello.txt')
+      const cases: Json[] = [
+        { Content: 'x', Overwrite: false, Backup: '/etc/passwd' },
+        { Content: 'x', Overwrite: false, Extra: { nested: ['/etc/passwd'] } },
+        { Content: 'x', Overwrite: false, Note: 'harmless' },
+      ]
+      for (const rawInput of cases) {
+        const t = await autoWrite(ws, writeAt(ws, path, rawInput))
+        expect({ rawInput, asked: asked(t) }).toEqual({ rawInput, asked: true })
+      }
+    })
+
+    it('a path with a `..` in it asks, even one that reads as inside the folder', async () => {
+      const [ws, elsewhere] = [tempDir('orbit-gemini-in-'), tempDir('orbit-gemini-out-')]
+      // vendor/.. is ws by text, but the file system follows the link first: vendor/../pwn lands beside `elsewhere`.
+      symlinkSync(join(elsewhere, 'shared'), join(ws, 'vendor'))
+      mkdirSync(join(elsewhere, 'shared'))
+      mkdirSync(join(ws, 'sub'))
+      for (const path of [`${ws}/vendor/../pwn.txt`, `${ws}/sub/../hello.txt`]) {
+        const t = await autoWrite(ws, writeAt(ws, path))
+        expect({ path, asked: asked(t) }).toEqual({ path, asked: true })
+      }
+    })
+
+    it('an edit whose args differ from its raw input asks', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const path = join(ws, 'hello.txt')
+      const t = await autoWrite(ws, writeTurn(ws, ws, (call) => {
+        call['rawInput'] = { Path: path, Content: 'x', Overwrite: false }
+        call['args'] = { Path: '/etc/passwd', Content: 'x', Overwrite: false }
+        call['locations'] = [{ path }]
+        call['content'] = [{ type: 'diff', path, newText: 'x' }]
+      }))
+      expect(t.writeAnswers).toEqual([])
+    })
+
+    it('an edit by a tool Orbit does not know asks, even inside the folder', async () => {
+      const ws = tempDir('orbit-gemini-in-')
+      const t = await autoWrite(ws, writeTurn(ws, ws, (call) => void (call['name'] = 'patch_file')))
+      expect(t.writeAnswers).toEqual([])
+      expect(t.firstCard).toBe('patch_file')
+    })
+  })
+
+  it('maps Orbit max effort to xhigh', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ effort: 'max', permissionProfile: 'full' }), msg('hi'))
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'xhigh'], ['mode', 'default']])
+  })
+
+  it('an unknown model fails the start naming the models the account offers, before the run starts', async () => {
+    const { adapter, agent, types } = setup(WRITE_AND_RUN)
+    await expect(adapter.start(cfg({ model: 'gemini-4-carbon' }), msg('hi'))).rejects.toThrow(
+      'Gemini model gemini-4-carbon is not available on this account. It offers: gemini-4-hydrogen',
+    )
+    expect(configCalls(agent())).toEqual([])
+    expect(agent().sent('session/prompt')).toEqual([])
+    expect(types()).toEqual([])
+  })
+
+  it('an effort the account does not offer fails the same way', async () => {
+    const { adapter } = setup(WRITE_AND_RUN)
+    await expect(adapter.start(cfg({ effort: 'turbo' }), msg('hi'))).rejects.toThrow('Gemini effort turbo is not available on this account. It offers: low, medium, high, xhigh')
+  })
+
+  it('a config value agy refuses fails with its reason', async () => {
+    const { adapter } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/set_config_option', () => new Reject('Unknown model ID: gemini-4-hydrogen', -32602)))
+    await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow('Gemini model gemini-4-hydrogen was refused: Unknown model ID: gemini-4-hydrogen')
+  })
+
+  it('auth required on session/new says how to sign in', async () => {
+    const { adapter, types } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/new', () => new Reject('Authentication required', -32000)))
+    await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(NOT_SIGNED_IN)
+    expect(NOT_SIGNED_IN).toBe('Sign in to the Antigravity CLI: run `agy` in a terminal')
+    expect(types()).toEqual([])
+  })
+
+  it('sends image blocks before the text', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
+    const path = join(dir, 'a.png')
+    writeFileSync(path, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), { text: 'what is this', images: [{ path, mediaType: 'image/png' }] })
+    expect((agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw==' },
+      { type: 'text', text: 'what is this' },
+    ])
+  })
+
+  it('an image-only message sends no text block', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
+    const path = join(dir, 'b.jpg')
+    writeFileSync(path, Buffer.from('jpeg'))
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), { text: '', images: [{ path, mediaType: 'image/jpeg' }] })
+    expect((agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([{ type: 'image', mimeType: 'image/jpeg', data: Buffer.from('jpeg').toString('base64') }])
+  })
+
+  it('sends PDFs as lines naming their saved paths ahead of the text, not as image blocks, and never reads them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-pdf-'))
+    const png = join(dir, 'a.png')
+    writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    // Not on disk: agy reads it by path, so Orbit does not.
+    const pdf = { path: join(dir, 'missing.pdf'), mediaType: 'application/pdf' as const, name: 'Q3 report.pdf' }
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), { text: 'Compare', images: [pdf, { path: png, mediaType: 'image/png' }] })
+    expect((agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw==' },
+      { type: 'text', text: `Attached PDF "Q3 report.pdf": ${pdf.path}\n\nCompare` },
+    ])
+    const only = setup(WRITE_AND_RUN)
+    await only.adapter.start(cfg({ permissionProfile: 'full' }), { text: '', images: [pdf] })
+    expect((only.agent().sent('session/prompt')[0]!['params'] as Json)['prompt']).toEqual([{ type: 'text', text: `Attached PDF "Q3 report.pdf": ${pdf.path}` }])
+  })
+
+  it('interrupt cancels the open request and the turn, keeps the text so far, and drops the late resolution', async () => {
+    const { adapter, agent, types, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    await adapter.interrupt('run-1')
+    await adapter.interrupt('run-1') // nothing left to interrupt: never throws
+    expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'cancelled' } } }])
+    expect(agent().sent('session/cancel')).toEqual([{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SESSION } }])
+    // The fake resolves the prompt cancelled at once, as agy does; that late resolution emits nothing.
+    await new Promise((r) => setTimeout(r, 50))
+    expect(types()).toEqual(['run.started', 'turn.started', 'tool.started', 'request.opened'])
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })).resolves.toBeUndefined() // already answered (cancelled)
+  })
+
+  it('a send after an interrupt starts a new turn on the same session', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(types().filter((t) => t === 'turn.started')).toHaveLength(2)
+    expect(types().filter((t) => t === 'turn.completed')).toHaveLength(1)
+    expect(agent().sent('session/prompt')).toHaveLength(2)
+  })
+
+  it('a Stop while the run starts sends no prompt: agy never works under an interrupted run', async () => {
+    let newId: unknown
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/new', (_p, id) => ((newId = id), HOLD)))
+    const started = adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await waitFor(() => newId !== undefined)
+    await adapter.interrupt('run-1')
+    agent().emitLine({ jsonrpc: '2.0', id: newId, result: { sessionId: SESSION, configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
+    await expect(started).resolves.toEqual({ nativeRef: SESSION })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(agent().sent('session/prompt')).toEqual([])
+    expect(types()).toEqual(['run.started'])
+    // The session lives on: the next message starts its first turn.
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('now'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(agent().sent('session/prompt')).toHaveLength(1)
+  })
+
+  it('a Stop while a continue resumes the session drops every message sent on that resume; the next one goes out', async () => {
+    let resumeId: unknown
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/resume', (_p, id) => ((resumeId = id), HOLD)))
+    const rc = { ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION }
+    // Two continues share one resume (a steer sent while the first is still resuming).
+    const resumed = Promise.all([adapter.resume(rc), adapter.resume(rc)])
+    await waitFor(() => resumeId !== undefined)
+    await adapter.interrupt('run-1')
+    agent().emitLine({ jsonrpc: '2.0', id: resumeId, result: { configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
+    await resumed
+    await Promise.all([adapter.send('run-1', msg('stopped 1')), adapter.send('run-1', msg('stopped 2'))])
+    expect(agent().sent('session/prompt')).toEqual([])
+    expect(types()).toEqual([])
+    await new Promise((r) => setImmediate(r))
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(agent().sent('session/prompt')).toHaveLength(1)
+  })
+
+  it('a Stop during a resume that then fails holds back nothing later', async () => {
+    let resumeId: unknown
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/resume', (_p, id) => ((resumeId = id), HOLD)))
+    const rc = { ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION }
+    const failed = adapter.resume(rc)
+    await waitFor(() => resumeId !== undefined)
+    await adapter.interrupt('run-1')
+    agent().emitLine({ jsonrpc: '2.0', id: resumeId, error: { code: -32603, message: 'Failed to read session' } })
+    await expect(failed).rejects.toThrow('Failed to read session')
+    await new Promise((r) => setImmediate(r))
+    // A later continue: this resume succeeds, and its message goes out.
+    agent().handlers.set('session/resume', () => ({ configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) }))
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.resume(rc)
+    await adapter.send('run-1', msg('later'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(agent().sent('session/prompt')).toHaveLength(1)
+  })
+
+  it("a send right after an interrupt waits for the cancelled prompt, so the old turn's late text never joins the new one", async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().holdCancel = true
+    await adapter.interrupt('run-1')
+    const sent = adapter.send('run-1', msg('again'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(agent().sent('session/prompt')).toHaveLength(1)
+    // agy streams the cancelled turn's last words before it resolves the prompt.
+    agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LATE' } } } })
+    await new Promise((r) => setTimeout(r, 30))
+    agent().releaseCancel()
+    await sent
+    await waitFor(() => agent().sent('session/prompt').length === 2)
+    agent().emitLine({ jsonrpc: '2.0', id: agent().sent('session/prompt')[1]!['id'], result: { stopReason: 'end_turn' } })
+    await waitFor(() => of('turn.completed').length === 1)
+    expect(of('message').map((m) => m.text).join('')).not.toContain('LATE')
+  })
+
+  it('a send refuses when agy never ends the stopped turn, rather than mixing its output into a new one', async () => {
+    const { adapter, agents } = setup(WRITE_AND_RUN, {}, (a) => void (a.holdCancel = true), { drainTimeoutMs: 50 })
+    await adapter.start(cfg(), msg('write it'))
+    await vi.waitFor(() => expect(agents[0]!.sent('session/prompt')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow('agy has not ended the stopped Gemini turn yet; send again in a moment')
+    expect(agents[0]!.sent('session/prompt')).toHaveLength(1)
+    // A send stopped while it waits is dropped, not reported as a timeout.
+    const waiting = adapter.send('run-1', msg('stopped while waiting'))
+    await adapter.interrupt('run-1')
+    await expect(waiting).resolves.toBeUndefined()
+    expect(agents[0]!.sent('session/prompt')).toHaveLength(1)
+    // Once agy ends it, the next send goes out.
+    agents[0]!.releaseCancel()
+    agents[0]!.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('again'))
+    expect(agents[0]!.sent('session/prompt')).toHaveLength(2)
+    adapter.dispose()
+  })
+
+  it('a send after a failed prompt goes out: the failure drops only messages already on their way', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/prompt', () => new Reject('Internal error: quota exhausted', -32603)))
+    await adapter.start(cfg(), msg('first'))
+    await waitFor(() => of('run.failed').length === 1)
+    expect(agent().sent('session/prompt')).toHaveLength(1)
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('after the failure'))
+    expect(agent().sent('session/prompt')).toHaveLength(2)
+  })
+
+  it('a refused steer fails the run and cancels the turn agy is still running, answering its requests', async () => {
+    const { adapter, agent, of, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().handlers.set('session/prompt', () => new Reject('Invalid params: unsupported image type', -32602))
+    await adapter.send('run-1', msg('steer'))
+    await waitFor(() => of('run.failed').length === 1)
+    expect(of('run.failed')[0]!.message).toBe('Gemini turn failed: Invalid params: unsupported image type')
+    expect(agent().sent('session/cancel')).toHaveLength(1)
+    expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'cancelled' } } }])
+    // The first prompt resolving cancelled after that completes nothing.
+    await new Promise((r) => setTimeout(r, 30))
+    expect(types()).not.toContain('turn.completed')
+  })
+
+  it('narration before a tool call is kept as a partial message, and streaming beats the heartbeat', async () => {
+    const { adapter, agent, events, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const update = (u: Json) => agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: u } })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Now I will run it.' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === 2)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'message' || e.type === 'tool.started')
+    expect(order.slice(-2)).toEqual([
+      { type: 'message', role: 'assistant', text: 'Now I will run it.', final: false },
+      expect.objectContaining({ type: 'tool.started', name: 'run_command' }),
+    ])
+    expect(events.some((x) => x.e.type === 'heartbeat')).toBe(true)
+  })
+
+  it('a steer keeps what agy said before it as its own message', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Writing the file now.' } } } })
+    await new Promise((r) => setTimeout(r, 30))
+    agent().handlers.set('session/prompt', () => HOLD)
+    await adapter.send('run-1', msg('steer'))
+    expect(of('message')).toEqual([{ type: 'message', role: 'assistant', text: 'Writing the file now.', final: false }])
+  })
+
+  it('a failed prompt keeps the text agy streamed before it; an expired sign-in says how to sign in', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Halfway' } } } })
+    await new Promise((r) => setTimeout(r, 30))
+    agent().emitLine({ jsonrpc: '2.0', id: agent().sent('session/prompt')[0]!['id'], error: { code: -32000, message: 'Authentication required' } })
+    await waitFor(() => of('run.failed').length === 1)
+    expect(of('message')).toEqual([{ type: 'message', role: 'assistant', text: 'Halfway', final: false }])
+    expect(of('run.failed')[0]!.message).toBe(NOT_SIGNED_IN)
+  })
+
+  it('child death keeps the text agy streamed before it', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Almost' } } } })
+    await new Promise((r) => setTimeout(r, 30))
+    agent().die(1)
+    await waitFor(() => of('run.failed').length === 1)
+    expect(of('message')).toEqual([{ type: 'message', role: 'assistant', text: 'Almost', final: false }])
+  })
+
+  it('a stop while a resume is out forgets the session that resume opens', async () => {
+    let resumeId: unknown
+    const { adapter, agent } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/resume', (_p, id) => ((resumeId = id), HOLD)))
+    const resumed = adapter.resume({ ...cfg(), nativeRef: SESSION })
+    await vi.waitFor(() => expect(resumeId).toBeDefined())
+    const stopped = adapter.stop('run-1')
+    agent().emitLine({ jsonrpc: '2.0', id: resumeId, result: { configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
+    await resumed
+    await stopped
+    await expect(adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it('a setup call agy never answers fails within the deadline, and the next start spawns a fresh child', async () => {
+    const { adapter, agents } = setup(WRITE_AND_RUN, {}, (a, i) => void (i === 0 && a.handlers.set('initialize', () => HOLD)), { callTimeoutMs: 50 })
+    await expect(adapter.start(cfg({ permissionProfile: 'full' }), msg('hi'))).rejects.toThrow('agy acp did not respond to initialize within 50ms')
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('hi'))
+    expect(agents).toHaveLength(2)
+    expect(agents[1]!.sent('session/new')).toHaveLength(1)
+    adapter.dispose()
+  })
+
+  it('child death fails only the run mid-turn; an idle run on the same child is dropped silently', async () => {
+    const t = setup(WRITE_AND_RUN)
+    await t.adapter.start(cfg(), msg('write it'))
+    await t.waitFor(() => t.of('request.opened').length === 1)
+    // A second run on the same child, resumed and idle.
+    await t.adapter.resume({ ...cfg({ runId: 'run-2' }), nativeRef: 'other-session' })
+    t.agent().die(1, ['boom'])
+    await t.waitFor(() => t.of('run.failed').length === 1)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(t.events.filter((x) => x.e.type === 'run.failed').map((x) => x.runId)).toEqual(['run-1'])
+    await expect(t.adapter.send('run-2', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it('a turn that ends with a request still open closes its card', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const promptId = agent().sent('session/prompt')[0]!['id']
+    agent().emitLine({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'refusal' } })
+    await waitFor(() => of('turn.completed').length === 1)
+    expect(of('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: 'gi.1:1' }])
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+  })
+
+  it('a steer mid-turn keeps one turn: the superseded prompt resolving does not complete it', async () => {
+    const { adapter, agent, types, of, waitFor } = setup(STEER)
+    await adapter.start(cfg({ permissionProfile: 'full', effort: 'low' }), msg('Count from 1 to 40, one number per line, no tools.'))
+    await waitFor(() => agent().awaiting('session/prompt'))
+    expect(types()).toEqual(['run.started', 'turn.started'])
+    await adapter.send('run-1', msg('Change of plan: stop counting and reply only STEERED.'))
+    await waitFor(() => types().includes('turn.completed'))
+    // The first prompt resolved end_turn as the steer arrived (recorded from agy 1.5.22); the turn ended with the second.
+    const [first, second] = agent().sent('session/prompt').map((m) => m['id'])
+    expect(first).not.toBe(second)
+    // What agy said before the steer is its own partial message; the answer after it is the turn's final one.
+    expect(types()).toEqual(['run.started', 'turn.started', 'message', 'message', 'turn.completed'])
+    const [before, answer] = of('message')
+    expect(before!.final).toBe(false)
+    // Recorded: agy had said only "1" when the steer arrived, then went on counting before it obeyed.
+    expect(before!.text).toBe('1')
+    expect(answer!.final).toBe(true)
+    expect(answer!.text.startsWith('\n2\n3')).toBe(true)
+    expect(answer!.text.endsWith('40\n\nSTEERED')).toBe(true)
+  })
+
+  it('a send on an idle session starts a new turn; on no session it rejects', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await waitFor(() => types().includes('turn.completed'))
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().filter((t) => t === 'turn.completed').length === 2)
+    expect(types().filter((t) => t === 'turn.started')).toHaveLength(2)
+    await expect(adapter.send('run-9', msg('x'))).rejects.toThrow('No live Gemini session for run run-9')
+  })
+
+  it('a prompt error fails the run', async () => {
+    const { adapter, of, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/prompt', () => new Reject('Internal error: quota exhausted', -32603)))
+    await adapter.start(cfg(), msg('hi'))
+    await waitFor(() => of('run.failed').length === 1)
+    expect(of('run.failed')[0]!.message).toBe('Gemini turn failed: Internal error: quota exhausted')
+    expect(of('turn.completed')).toEqual([])
+  })
+
+  it('resume is idempotent and de-duplicated, and configures the session again', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN, {}, (a) => {
+      const resume = a.handlers.get('session/resume')!
+      let calls = 0
+      a.handlers.set('session/resume', (p, id) => {
+        calls++
+        // Answer the first one late, so the second resume arrives while it is out.
+        if (calls === 1) {
+          setTimeout(() => a.emitLine({ jsonrpc: '2.0', id: id as number, result: resume(p, id) as Json }), 20)
+          return HOLD
+        }
+        return resume(p, id)
+      })
+    })
+    const rc = { ...cfg({ effort: 'medium' }), nativeRef: SESSION }
+    await Promise.all([adapter.resume(rc), adapter.resume(rc)])
+    await adapter.resume(rc)
+    expect(agent().sent('session/resume')).toHaveLength(1)
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
+    // A resumed session comes back in whatever mode it was left in (a terminal may have changed it): default again.
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'medium'], ['mode', 'default']])
+  })
+
+  it('a resume agy refuses rejects and leaves no session', async () => {
+    const { adapter } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/resume', () => new Reject('Failed to read session x; retry, or load it with session/load', -32603)))
+    await expect(adapter.resume({ ...cfg(), nativeRef: 'x' })).rejects.toThrow(/Failed to read session x/)
+    await expect(adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it('child death mid-turn fails the run with the stderr tail; the next resume starts a fresh child', async () => {
+    const { adapter, agents, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().die(1, ['panic: out of quota'])
+    await waitFor(() => of('run.failed').length === 1)
+    expect(of('run.failed')[0]!.message).toBe('agy acp exited (code 1). Last stderr:\npanic: out of quota')
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+    await adapter.resume({ ...cfg(), nativeRef: SESSION })
+    expect(agents).toHaveLength(2)
+    expect(agents[1]!.sent('session/resume')).toHaveLength(1)
+    expect(of('run.failed')).toHaveLength(1)
+  })
+
+  it('child death while idle drops the session silently', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await waitFor(() => types().includes('turn.completed'))
+    agent().die(0)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(types()).not.toContain('run.failed')
+    await expect(adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it('a server request other than a permission is refused; one for no live turn is answered cancelled', async () => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    agent().emitLine({ jsonrpc: '2.0', id: 'x1', method: 'fs/read_text_file', params: { sessionId: SESSION, path: '/etc/passwd' } })
+    agent().emitLine({ jsonrpc: '2.0', id: 'x2', method: GEMINI_PERMISSION_METHOD, params: { sessionId: 'someone-else', options: [{ optionId: 'allow', kind: 'allow_once' }] } })
+    await waitFor(() => agent().responsesTo('x2').length === 1)
+    expect(agent().responsesTo('x1')[0]!['error']).toMatchObject({ code: -32601 })
+    expect(agent().responsesTo('x2')[0]!['result']).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(of('request.opened')).toHaveLength(1)
+  })
+
+  it('stop interrupts and forgets the session; dispose kills the child without failing runs', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => types().includes('request.opened'))
+    await adapter.stop('run-1')
+    expect(agent().sent('session/cancel')).toHaveLength(1)
+    await expect(adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+    adapter.dispose()
+    expect(agent().killed).toBe(true)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(types()).not.toContain('run.failed')
+  })
+
+  it('refuses forked starts', async () => {
+    const { adapter, agents } = setup(WRITE_AND_RUN)
+    await expect(adapter.start(cfg({ forkFrom: SESSION }), msg('hi'))).rejects.toThrow(/cannot fork/)
+    expect(agents).toHaveLength(0)
+  })
+
+  describe('tool-less sessions', () => {
+    const home = () => tempDir('orbit-gemini-toolless-')
+    const updateOf = (m: Json) => (m['params'] as Json | undefined)?.['update'] as Json | undefined
+    const isCommands = (m: Json) => updateOf(m)?.['sessionUpdate'] === 'available_commands_update'
+    const isSessionNew = (m: Json) => (m['result'] as Json | undefined)?.['sessionId'] !== undefined
+    /**
+     * The recorded write-and-run turn as the tool-less agent runs it: its session reports `commands` (that agent's by
+     * default; null for no report) right after session/new, before any prompt, as agy does.
+     */
+    const toolless = (commands: readonly string[] | null = TOOLLESS_AGENT_COMMANDS) => {
+      const fixture = loadAcpFixture(WRITE_AND_RUN)
+      const [recorded] = fixture.splice(fixture.findIndex(isCommands), 1)
+      if (commands) {
+        const update = { ...updateOf(recorded!)!, availableCommands: commands.map((name) => ({ name })) }
+        fixture.splice(fixture.findIndex(isSessionNew) + 1, 0, { ...recorded!, params: { ...(recorded!['params'] as Json), update } })
+      }
+      return fixture
+    }
+    /** That turn without its tool_call and tool_call_update updates: only its permission requests ask about tools. */
+    const asksOnly = () => toolless().filter((m) => !['tool_call', 'tool_call_update'].includes(updateOf(m)?.['sessionUpdate'] as string))
+    const commandsReport = (sessionId: string, commands: readonly string[]) => ({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: commands.map((name) => ({ name })) } },
+    })
+    /**
+     * agy answering session/resume, then reporting the resumed session's commands (`commands`, that agent's by default),
+     * in that order, as it does in a fresh child or the same one (probed live, agy 1.5.22). `report` instead hands over
+     * the report to send.
+     */
+    const resumeReports =
+      (commands: readonly string[] = TOOLLESS_AGENT_COMMANDS, report?: (send: () => void) => void) =>
+      (a: FakeAcpAgent) => {
+        const resume = a.handlers.get('session/resume')!
+        a.handlers.set('session/resume', (p, id) => {
+          const send = () => a.emitLine(commandsReport(p['sessionId'] as string, commands))
+          if (report) report(send)
+          else setImmediate(send)
+          return resume(p, id)
+        })
+      }
+
+    it('start on their own agy child, run as the tool-less agent Orbit writes into that child\'s folder', async () => {
+      const toollessHome = home()
+      const t = setup(toolless(), {}, resumeReports(), { toollessHome })
+      await t.adapter.start(cfg({ runId: 'tools' }), msg('write it'))
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      expect(t.spawned).toEqual([
+        { bin: '/fake/agy', args: AGY_ACP_ARGS },
+        { bin: '/fake/agy', args: [...AGY_ACP_ARGS, '--agent', TOOLLESS_AGENT], cwd: toollessHome },
+      ])
+      const agentFile = readFileSync(agentPath(toollessHome, TOOLLESS_AGENT), 'utf8')
+      expect(agentFile).toMatch(new RegExp(`^---\\nname: ${TOOLLESS_AGENT}\\n`))
+      for (const line of ['tools: []', 'excludeDefaultComponents: true', 'inheritMcp: false', 'inheritCustomizations: false', 'mainAgent: true']) {
+        expect(agentFile.split('\n')).toContain(line)
+      }
+      // No MCP servers, and agy's ask-first mode, on the tool-less session too.
+      expect(t.agents[1]!.sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
+      expect(configCalls(t.agents[1]!)).toEqual([['model', 'gemini-4-hydrogen'], ['mode', 'default']])
+      // A second tool-less run shares that child.
+      await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[1]!.sent('session/resume')).toHaveLength(1)
+    })
+
+    it("a resume of a session already live in the child is judged on its own report, not the earlier one", async () => {
+      // agy's report for the resume is held back, never sent.
+      const reports: Array<() => void> = []
+      const t = setup(toolless(), {}, resumeReports(TOOLLESS_AGENT_COMMANDS, (send) => void reports.push(send)), { toollessHome: home(), agentCheckMs: 50 })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      const prompts = t.agent().sent('session/prompt').length
+      // The earlier report from session/new does not count for the resume.
+      await expect(t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })).rejects.toThrow(/unconfirmed/)
+      expect(reports).toHaveLength(1)
+      expect(t.agent().sent('session/prompt')).toHaveLength(prompts)
+    })
+
+    it('a live tool-less session with no guard is never sent to', async () => {
+      const t = setup(toolless(), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      const prompts = t.agent().sent('session/prompt').length
+      // As if its guard were lost: the send fails closed instead of going out unchecked.
+      ;for (const c of Object.values((t.adapter as unknown as { conns: Record<string, { guards: Map<string, unknown> }> }).conns)) c.guards.clear()
+      await expect(t.adapter.send('none', msg('again'))).rejects.toThrow(/no confirmed/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(prompts)
+    })
+
+    it('a resumed tool-less session goes to the tool-less child', async () => {
+      const t = setup(toolless(), {}, resumeReports(), { toollessHome: home() })
+      await t.adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: SESSION })
+      expect(t.spawned.map((s) => s.args)).toEqual([[...AGY_ACP_ARGS, '--agent', TOOLLESS_AGENT]])
+      expect(t.agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
+    })
+
+    it("a resumed tool-less session is neither configured nor sent to until agy reports the session's commands", async () => {
+      let report!: () => void
+      const t = setup(toolless(), {}, resumeReports(TOOLLESS_AGENT_COMMANDS, (send) => (report = send)), { toollessHome: home() })
+      let resumed = false
+      const resume = t.adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: SESSION }).then(() => (resumed = true))
+      await t.waitFor(() => t.agent().sent('session/resume').length === 1)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(resumed).toBe(false)
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      // Not live yet: a message has no session to go to.
+      await expect(t.adapter.send('run-1', msg('early'))).rejects.toThrow(/No live Gemini session/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      report()
+      await resume
+      expect(configCalls(t.agent())).toEqual([['model', 'gemini-4-hydrogen'], ['mode', 'default']])
+      await t.adapter.send('run-1', msg('hi'))
+      expect(t.agent().sent('session/prompt')).toHaveLength(1)
+    })
+
+    it('a resumed tool-less session that reports no commands within the deadline fails its resume, and no prompt is sent', async () => {
+      const t = setup(toolless(), {}, undefined, { toollessHome: home(), agentCheckMs: 50 })
+      await expect(t.adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: SESSION })).rejects.toThrow(
+        new RegExp(`did not report the commands of Gemini's tool-less session within 50ms, so its ${TOOLLESS_AGENT} agent is unconfirmed`),
+      )
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Gemini session/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+    })
+
+    it("a resumed tool-less session offering a command beyond the tool-less agent's fails its resume, and no prompt is sent", async () => {
+      const t = setup(toolless(), {}, resumeReports(['plan', 'browser']), { toollessHome: home() })
+      await expect(t.adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: SESSION })).rejects.toThrow(
+        new RegExp(`tool-less session offers /browser, so agy is not running the ${TOOLLESS_AGENT} agent`),
+      )
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Gemini session/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      expect(t.types()).toEqual([])
+    })
+
+    it('a start that fails its agent check leaves no guard behind: a later resume of that session is judged on its own report', async () => {
+      const t = setup(toolless(['plan', 'browser']), {}, resumeReports(), { toollessHome: home() })
+      await expect(t.adapter.start(cfg({ tools: 'none' }), msg('hi'))).rejects.toThrow(/tool-less session offers \/browser/)
+      // The same child, the same session, now reporting the tool-less agent's commands.
+      await t.adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(1)
+      await t.adapter.send('run-1', msg('hi'))
+      expect(t.agent().sent('session/prompt')).toHaveLength(1)
+    })
+
+    it('an idle tool-less session reported wider twice fails its run once', async () => {
+      const t = setup(asksOnly(), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none' }), msg('hi'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      t.agent().emitLine(commandsReport(SESSION, ['plan', 'browser']))
+      t.agent().emitLine(commandsReport(SESSION, ['plan', 'browser', 'goal']))
+      await t.waitFor(() => t.types().includes('run.failed'))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(t.of('run.failed')).toHaveLength(1)
+      expect(t.of('run.failed')[0]!.message).toMatch(/tool-less session offers \/browser/)
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/tool-less session offers \/browser/)
+    })
+
+    it('deny every permission request in-band, even under full, and never open a card', async () => {
+      for (const permissionProfile of ['full', 'auto'] as const) {
+        const t = setup(asksOnly(), {}, undefined, { toollessHome: home() })
+        await t.adapter.start(cfg({ tools: 'none', permissionProfile }), msg('write it'))
+        await t.waitFor(() => t.types().includes('turn.completed'))
+        const denied = { outcome: { outcome: 'selected', optionId: 'deny' } }
+        expect(t.agent().responsesTo('1').map((r) => r['result'])).toEqual([denied])
+        expect(t.agent().responsesTo('2').map((r) => r['result'])).toEqual([denied])
+        expect(t.types()).not.toContain('request.opened')
+        expect(t.types()).not.toContain('run.failed')
+      }
+    })
+
+    it('a permission request offering no deny option is answered cancelled', async () => {
+      const fixture = asksOnly()
+      for (const m of fixture) {
+        if (m['method'] === GEMINI_PERMISSION_METHOD) (m['params'] as Json)['options'] = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+      }
+      const t = setup(fixture, {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none', permissionProfile: 'full' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      expect(t.agent().responsesTo('1').map((r) => r['result'])).toEqual([{ outcome: { outcome: 'cancelled' } }])
+    })
+
+    it('a tool call stops the turn and fails the run, with nothing it said kept', async () => {
+      const t = setup(toolless(), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('run.failed'))
+      expect(t.of('run.failed')[0]!.message).toMatch(/Gemini called write_file in a tool-less session/)
+      expect(t.agent().sent('session/cancel')).toHaveLength(1)
+      expect(t.types()).not.toContain('tool.started')
+      expect(t.types()).not.toContain('message')
+      expect(t.types()).not.toContain('turn.completed')
+    })
+
+    it("sends no prompt until agy reports the session's commands", async () => {
+      // The replay holds right after session/new's answer, before the commands report.
+      const t = setup(toolless(), { holdAfter: isSessionNew }, undefined, { toollessHome: home() })
+      let started = false
+      const start = t.adapter.start(cfg({ tools: 'none' }), msg('hi')).then(() => (started = true))
+      await t.waitFor(() => t.agent().sent('session/new').length === 1)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(started).toBe(false)
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      expect(t.types()).toEqual([])
+      t.agent().release()
+      await start
+      expect(t.agent().sent('session/prompt')).toHaveLength(1)
+      await t.waitFor(() => t.types().includes('run.failed'))
+      // The run then fails on the recorded turn's write_file, not on its commands.
+      expect(t.of('run.failed')[0]!.message).toMatch(/Gemini called write_file in a tool-less session/)
+    })
+
+    it('a session that reports no commands within the deadline fails its start, and no prompt is sent', async () => {
+      const t = setup(toolless(null), {}, undefined, { toollessHome: home(), agentCheckMs: 50 })
+      await expect(t.adapter.start(cfg({ tools: 'none' }), msg('hi'))).rejects.toThrow(
+        new RegExp(`did not report the commands of Gemini's tool-less session within 50ms, so its ${TOOLLESS_AGENT} agent is unconfirmed`),
+      )
+      expect(t.agent().sent('session/new')).toHaveLength(1)
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      // It failed before the run started: no session is left to send to.
+      expect(t.types()).toEqual([])
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Gemini session/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+    })
+
+    it('the child dying while a start waits on its commands fails the start at once, with why it died', async () => {
+      const t = setup(toolless(null), {}, undefined, { toollessHome: home(), agentCheckMs: 60_000 })
+      const start = t.adapter.start(cfg({ tools: 'none' }), msg('hi'))
+      await t.waitFor(() => t.agent().sent('session/new').length === 1)
+      t.agent().die(1, ['boom'])
+      await expect(start).rejects.toThrow(/agy acp exited \(code 1\)[\s\S]*boom/)
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+    })
+
+    it("a session whose first report offers a command beyond the tool-less agent's fails its start, and no prompt is sent", async () => {
+      const t = setup(toolless(['plan', 'browser']), {}, undefined, { toollessHome: home() })
+      await expect(t.adapter.start(cfg({ tools: 'none' }), msg('hi'))).rejects.toThrow(
+        new RegExp(`tool-less session offers /browser, so agy is not running the ${TOOLLESS_AGENT} agent`),
+      )
+      expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      expect(t.types()).toEqual([])
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Gemini session/)
+    })
+
+    it('a tool_call_update with no tool_call before it stops the turn and fails the run too', async () => {
+      const t = setup(toolless().filter((m) => updateOf(m)?.['sessionUpdate'] !== 'tool_call'), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('run.failed'))
+      expect(t.of('run.failed')).toHaveLength(1)
+      expect(t.of('run.failed')[0]!.message).toMatch(/Gemini called write_file in a tool-less session/)
+      expect(t.agent().sent('session/cancel')).toHaveLength(1)
+      expect(t.types()).not.toContain('tool.started')
+      expect(t.types()).not.toContain('request.opened')
+      expect(t.types()).not.toContain('message')
+      expect(t.types()).not.toContain('turn.completed')
+    })
+
+    it("a session offering a command beyond the tool-less agent's fails before its prompt is sent", async () => {
+      const t = setup(
+        toolless(),
+        {},
+        (a) =>
+          // agy reports the commands while Orbit configures the session, before any prompt.
+          a.handlers.set('session/set_config_option', () => {
+            a.emitLine(commandsReport(SESSION, ['plan', 'browser']))
+            return { configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) }
+          }),
+        { toollessHome: home() },
+      )
+      await expect(t.adapter.start(cfg({ tools: 'none' }), msg('hi'))).rejects.toThrow(
+        new RegExp(`tool-less session offers /browser, so agy is not running the ${TOOLLESS_AGENT} agent`),
+      )
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      // Later messages in that session are refused too.
+      await expect(t.adapter.send('run-1', msg('again'))).rejects.toThrow(/tool-less session offers \/browser/)
+      expect(t.agent().sent('session/prompt')).toHaveLength(0)
+    })
+
+    it("a command beyond the tool-less agent's offered mid-turn stops the turn and fails the run", async () => {
+      // The tool-less agent's commands at session/new, then the recording's own report as agy's default agent ran it:
+      // /goal and the rest, once the turn is under way.
+      const fixture = toolless()
+      fixture.splice(fixture.findIndex((m) => m['client'] === 'session/prompt') + 1, 0, loadAcpFixture(WRITE_AND_RUN).find(isCommands)!)
+      const t = setup(fixture, {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('run.failed'))
+      expect(t.of('run.failed')).toHaveLength(1)
+      expect(t.of('run.failed')[0]!.message).toMatch(/tool-less session offers \/\S+, so agy is not running/)
+      expect(t.agent().sent('session/cancel')).toHaveLength(1)
+      expect(t.types()).not.toContain('tool.started')
+      expect(t.types()).not.toContain('message')
+      expect(t.types()).not.toContain('turn.completed')
+    })
+
+    it('the tool-less child dying fails only its own runs; the other child lives on', async () => {
+      // The tool-less child (spawned first) holds its turn open; the tool-using one runs to its first card.
+      const t = setup(toolless(), { holdAfter: (m) => m['method'] === 'session/update' }, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      await t.adapter.start(cfg({ runId: 'tools' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('request.opened'))
+      t.agents[0]!.die(1, ['boom'])
+      await t.waitFor(() => t.events.some((x) => x.runId === 'none' && x.e.type === 'run.failed'))
+      const failed = t.events.filter((x) => x.e.type === 'run.failed')
+      expect(failed.map((x) => x.runId)).toEqual(['none'])
+      expect((failed[0]!.e as { message: string }).message).toMatch(/agy acp exited \(code 1\)[\s\S]*boom/)
+      expect(t.agents[1]!.killed).toBe(false)
+      // The tool-using run's card still answers on its own child.
+      const card = t.of('request.opened')[0]!
+      await t.adapter.answer('tools', card.providerRequestId, { kind: 'approval', decision: 'decline' })
+      expect(t.agents[1]!.responsesTo('1')).toHaveLength(1)
+    })
+
+    it('the tool-less child dying fails its idle runs too, so For You resumes the session in a fresh child', async () => {
+      const t = setup(asksOnly(), {}, resumeReports(), { toollessHome: home() })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      t.agent().die(0)
+      await t.waitFor(() => t.types().includes('run.failed'))
+      expect(t.of('run.failed')).toHaveLength(1)
+      expect(t.of('run.failed')[0]!.message).toMatch(/agy acp exited \(code 0\)/)
+      await expect(t.adapter.send('none', msg('again'))).rejects.toThrow(/No live Gemini session/)
+      await t.adapter.resume({ ...cfg({ runId: 'none', tools: 'none' }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[1]!.sent('session/resume')).toHaveLength(1)
+    })
+
+    it('dispose kills both children', async () => {
+      const t = setup(toolless(), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ runId: 'tools' }), msg('write it'))
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      t.adapter.dispose()
+      expect(t.agents.map((a) => a.killed)).toEqual([true, true])
+    })
+  })
+
+  it('readHistory delegates to the record reader', async () => {
+    const history = { turns: [], lastActivityAt: null, precision: 's' as const }
+    const adapter = new GeminiAdapter({ readHistory: async (ref) => (ref === SESSION ? history : null) })
+    await expect(adapter.readHistory(SESSION)).resolves.toBe(history)
+    await expect(adapter.readHistory('other')).resolves.toBeNull()
+  })
+
+  it('resolves agy from ORBIT_GEMINI_BIN, else Orbit’s PATH, else says it is not installed', async () => {
+    const bin = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-agy-')))
+    writeFileSync(join(bin, 'agy'), '#!/bin/sh\n', { mode: 0o755 })
+    vi.stubEnv('PATH', `/nonexistent/orbit-bin:${bin}`)
+    try {
+      await expect(resolveGeminiBin({ ORBIT_GEMINI_BIN: '/bin/sh' })).resolves.toBe('/bin/sh')
+      await expect(resolveGeminiBin({})).resolves.toBe(join(bin, 'agy'))
+      await expect(resolveGeminiBin({ ORBIT_GEMINI_BIN: '/nonexistent/agy' })).rejects.toThrow(/Antigravity CLI not found at \/nonexistent\/agy/)
+      // An adapter whose env sets its own PATH (a stub first) starts agy with that PATH, so finds it there.
+      const stub = join(bin, 'stub')
+      mkdirSync(stub)
+      writeFileSync(join(stub, 'agy'), '#!/bin/sh\n', { mode: 0o755 })
+      await expect(resolveGeminiBin({ PATH: `${stub}:${bin}` })).resolves.toBe(join(stub, 'agy'))
+      vi.stubEnv('PATH', '/nonexistent/orbit-bin')
+      await expect(resolveGeminiBin({})).rejects.toThrow(/Antigravity CLI not installed/)
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(bin, { recursive: true, force: true })
+    }
+  })
+})

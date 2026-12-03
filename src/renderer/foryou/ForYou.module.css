@@ -1,0 +1,376 @@
+/* One readable column at the board's padding: a todo list wants line length, not the window's full width. */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-2xl);
+  max-width: 880px;
+  padding: var(--padding-3xl) var(--padding-2xl);
+  min-width: 0;
+}
+
+.page:focus {
+  outline: none;
+}
+
+.page h1 {
+  margin: 0;
+}
+
+/* Quick add: the text takes the line; the due day and goal sit at its right. */
+.quickAdd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+.quickLine {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+.quickText {
+  flex: 1;
+  min-width: 0;
+}
+
+.quickDate {
+  flex: none;
+  width: 148px;
+}
+
+/* The native date field draws its own text; it takes the field's color and the dimmed placeholder until set. */
+.quickDate input {
+  color: var(--fg-secondary);
+}
+
+.quickDate input[value=''] {
+  color: var(--fg-tertiary);
+}
+
+.quickDate input::-webkit-calendar-picker-indicator {
+  opacity: 0.5;
+  cursor: pointer;
+}
+
+.quickGoal {
+  max-width: 200px;
+}
+
+.menu {
+  left: auto;
+  right: 0;
+  min-width: 220px;
+}
+
+/* Sections: the board's column head (ColumnHead: icon, name, count over a hairline), then the rows. No fills. */
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.dueIcon {
+  color: var(--status-needs-you);
+}
+
+.openIcon {
+  color: var(--fg-tertiary);
+}
+
+.suggestIcon {
+  color: var(--fg-accent-lilac);
+}
+
+.doneIcon {
+  color: var(--status-recent);
+}
+
+/* Done this week's head is its own toggle; it reads as the head, not a button. */
+.disclosure {
+  width: 100%;
+  margin: 0;
+  padding-top: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-top: none;
+  border-left: none;
+  border-right: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.disclosure:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.chevron,
+.chevronOpen {
+  color: var(--fg-tertiary);
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .chevronOpen {
+    transition: none;
+  }
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A row is one line, divided from the next by the faintest rule. */
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  padding: var(--padding-xs) 0;
+  border-bottom: var(--border-width-thin) solid var(--border-disabled);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-height: 32px;
+  min-width: 0;
+}
+
+.empty {
+  padding: var(--padding-md) 0;
+}
+
+/* The check (the board's DoneCheck): a quiet ring that lights green on hover; once done, the board's green. */
+.check.check {
+  flex: none;
+  color: var(--fg-tertiary);
+}
+
+.check.check:hover {
+  color: var(--status-recent);
+}
+
+/* The text edits in place on click; it looks like text until hovered. */
+.text {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: text;
+}
+
+.text:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.textLine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-state='done'] .textLine,
+.row[data-state='dismissed'] .textLine {
+  text-decoration: line-through;
+  text-decoration-color: var(--fg-disabled);
+}
+
+.edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.suggestion {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The row's facts at its right: due day, source, goal, and For You's mark. */
+.meta {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-md);
+  flex: none;
+  max-width: 55%;
+  min-width: 0;
+}
+
+.due {
+  white-space: nowrap;
+}
+
+.overdue {
+  white-space: nowrap;
+  color: var(--status-needs-you);
+}
+
+/* The due day's slot: its label or a quiet calendar mark, over a hidden date field whose picker it opens. */
+.dueSlot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.dueButton {
+  all: unset;
+  cursor: pointer;
+  border-radius: var(--border-radius-2xs);
+}
+
+.dueButton:hover,
+.dueButton:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dueButton:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+}
+
+.addDue.addDue,
+.dueTip.dueTip {
+  width: auto;
+}
+
+.addDue.addDue {
+  color: var(--fg-tertiary);
+}
+
+.dueField {
+  position: absolute;
+  inset: auto 0 0 auto;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.source {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-md);
+  min-width: 0;
+  max-width: 240px;
+  color: var(--fg-tertiary);
+  white-space: nowrap;
+}
+
+.source > svg {
+  flex-shrink: 0;
+}
+
+.sourceTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A source that opens: the same quiet text, underlined and brighter on hover. */
+.sourceLink {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sourceLink:hover {
+  color: var(--fg-secondary);
+}
+
+.sourceLink:hover .sourceTitle {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sourceLink:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.goal {
+  display: inline-flex;
+  flex: none;
+}
+
+.byForYou {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex: none;
+  white-space: nowrap;
+}
+
+.rowError {
+  padding-left: 32px;
+}
+
+/* The row's More button: hidden until the row is hovered or holds focus (or its menu is open), but never removed, so
+   Tab still reaches it. */
+.more {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.row:hover .more,
+.row:focus-within .more,
+.more[data-open] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .more {
+    transition: none;
+  }
+}
+
+.moreButton.moreButton {
+  color: var(--fg-tertiary);
+}
+
+/* After a delete: one quiet line at the top of the list, with Undo. */
+.deleted {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+/* A paused For You session: one quiet line with Retry, under the title. */
+.paused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+/* Tell For You at the foot of the list; the reply line sits just above the box. */
+.tell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}

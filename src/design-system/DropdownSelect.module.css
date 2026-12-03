@@ -1,0 +1,11 @@
+/* The menu opens from here. */
+.root {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Wide enough for a long name, never narrower than the trigger. */
+.menu {
+  min-width: max(220px, 100%);
+  max-height: 360px;
+}

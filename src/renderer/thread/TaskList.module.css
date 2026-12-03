@@ -1,0 +1,144 @@
+/* The task list pinned above the composer: compact rows on the page's own background, like the thread's tool folds. */
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+  padding-bottom: var(--padding-md);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+}
+
+.toggle:hover span {
+  color: var(--fg-secondary);
+}
+
+.toggle:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+  border-radius: var(--border-radius-2xs);
+}
+
+.line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron,
+.chevronOpen {
+  flex: none;
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+/* Background jobs with no step in progress: under the header line, aligned with the step text. */
+.headerJobs {
+  margin: 0;
+  padding-left: calc(14px + var(--gap-sm));
+}
+
+/* A session with no task list: its jobs under one quiet line. */
+.heading {
+  margin: 0;
+}
+
+/* Background jobs: a compact row each, its name and elapsed time, then the agent's latest step indented under it. */
+.jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  margin: var(--gap-xs) 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.job {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.jobHead,
+.activity {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+.activity {
+  padding-left: calc(var(--size-height-contained-xs) + var(--gap-sm));
+}
+
+.elapsed {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A long list scrolls inside its own space, so the composer never leaves the screen. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  max-height: 30vh;
+  margin: 0;
+  padding: 0 0 0 calc(14px + var(--gap-sm));
+  overflow-y: auto;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+/* The mark sits on the first line of its step's text. */
+.mark,
+.spin {
+  flex: none;
+  margin-top: 2px;
+}
+
+.spin {
+  animation: spin 1.2s linear infinite;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .chevron,
+  .chevronOpen {
+    animation: none;
+    transition: none;
+  }
+}

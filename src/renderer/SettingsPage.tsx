@@ -1,0 +1,156 @@
+import { Button, Text, ToggleGroup, VerticalTabs } from '@orbit/design-system'
+import { ArrowLeft, PanelLeft, PanelTop } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
+import type { OrbitBridge } from '../shared/types'
+import { useSetupCovers } from './state/covered'
+import { ApprovalHookSettings } from './ApprovalHookSettings'
+import { AppearanceSettings } from './AppearanceSettings'
+import { DefaultAgentPicker } from './DefaultAgentPicker'
+import { ExportSettings } from './ExportSettings'
+import { ForYouSettings } from './ForYouSettings'
+import { HousekeepingPicker } from './HousekeepingPicker'
+import { OpenStartedPicker } from './OpenStartedPicker'
+import { SupportedFeatures } from './SupportedFeatures'
+import { VoiceSettings } from './VoiceSettings'
+import type { Layout } from './views'
+import styles from './Settings.module.css'
+
+const LAYOUTS = [
+  { value: 'top', label: 'Top', icon: <PanelTop /> },
+  { value: 'left', label: 'Left', icon: <PanelLeft /> },
+] as const
+
+const SECTIONS = [
+  { value: 'general', label: 'General' },
+  { value: 'approvals', label: 'Approvals' },
+  { value: 'for-you', label: 'For You' },
+  { value: 'appearance', label: 'Appearance' },
+  { value: 'voice', label: 'Voice' },
+  { value: 'export', label: 'Export' },
+  { value: 'supported', label: 'Supported features' },
+] as const
+
+type Section = (typeof SECTIONS)[number]['value']
+
+/**
+ * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
+ * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout,
+ * whether new sessions open, and the housekeeping backend; Approvals the Claude and Codex approval hooks; then For You,
+ * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
+ * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
+ * takes, returns to where Settings was opened from.
+ */
+export function SettingsPage({
+  layout,
+  onLayout,
+  settings,
+  approvalHook,
+  voice,
+  storage,
+  onBack,
+}: {
+  layout: Layout
+  onLayout(layout: Layout): void
+  settings: OrbitBridge['settings']
+  approvalHook: OrbitBridge['approvalHook']
+  voice: OrbitBridge['voice']
+  storage: OrbitBridge['storage']
+  onBack(): void
+}) {
+  const [section, setSection] = useState<Section>('general')
+  const id = useId()
+
+  // Escape anywhere goes back, unless something over the page has it: an open select stops it before the window, a
+  // dialog (search, a goal form) keeps it for itself, and setup over Settings leaves it be.
+  const setupCovers = useSetupCovers()
+  useEffect(() => {
+    if (setupCovers) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
+      onBack()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onBack, setupCovers])
+
+  const sectionBody = (value: Section) => {
+    switch (value) {
+      case 'general':
+        return (
+          <div className={styles.group}>
+            <DefaultAgentPicker />
+            <div className={styles.row}>
+              <Text variant="body-sm" tone="secondary">
+                Layout
+              </Text>
+              <ToggleGroup
+                aria-label="Tab layout"
+                items={LAYOUTS}
+                value={layout}
+                onValueChange={(v) => onLayout(v as Layout)}
+              />
+            </div>
+            <OpenStartedPicker settings={settings} />
+            <HousekeepingPicker settings={settings} />
+          </div>
+        )
+      case 'approvals':
+        return (
+          <div className={styles.group}>
+            <ApprovalHookSettings settings={settings} approvalHook={approvalHook} />
+            <ApprovalHookSettings settings={settings} approvalHook={approvalHook} provider="codex" />
+          </div>
+        )
+      case 'for-you':
+        return <ForYouSettings settings={settings} />
+      case 'appearance':
+        return <AppearanceSettings settings={settings} />
+      case 'voice':
+        return <VoiceSettings settings={settings} voice={voice} />
+      case 'export':
+        return <ExportSettings storage={storage} />
+      case 'supported':
+        return <SupportedFeatures />
+    }
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.frame}>
+        <div className={styles.sidebar}>
+          <Button hierarchy="ghost" size="xs" startIcon={<ArrowLeft />} onClick={onBack} className={styles.back}>
+            Back
+          </Button>
+          <Text variant="body-title-lg" as="h1" className={styles.title}>
+            Settings
+          </Text>
+          <VerticalTabs
+            aria-label="Settings sections"
+            items={SECTIONS.map((s) => ({ ...s, panelId: `${id}-${s.value}` }))}
+            value={section}
+            onValueChange={(next) => setSection(next as Section)}
+          />
+        </div>
+        <div className={styles.main}>
+          {/* Every section stays mounted, the others hidden, so a pick still being applied (an approval hook's file
+              write) keeps its row, and its error, when Chad looks at another section. */}
+          {SECTIONS.map(({ value, label }) => (
+            <div
+              key={value}
+              role="tabpanel"
+              id={`${id}-${value}`}
+              aria-labelledby={`${id}-${value}-title`}
+              hidden={value !== section}
+              className={styles.panel}
+            >
+              <Text variant="heading-h3" as="h2" id={`${id}-${value}-title`}>
+                {label}
+              </Text>
+              {sectionBody(value)}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

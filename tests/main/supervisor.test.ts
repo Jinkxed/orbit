@@ -1,0 +1,862 @@
+// @vitest-environment node
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { StatementSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { dbPath } from '../../src/main/paths'
+import { FakeAdapter } from '../../src/main/providers/fake'
+import { RequestGoneError } from '../../src/main/providers/types'
+import { boardLayout, setPinned } from '../../src/main/store/board'
+import { openDb } from '../../src/main/store/db'
+import { createGoal, listGoals } from '../../src/main/store/goals'
+import {
+  appendEvent, createStepAndRun, getRun, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
+} from '../../src/main/store/runs'
+import { RunSupervisor } from '../../src/main/supervisor'
+import type { StoredAttachment } from '../../src/shared/attachments'
+import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
+import { msg } from './helpers'
+
+let root: string
+let db: DatabaseSync
+let claude: FakeAdapter
+let codex: FakeAdapter
+let broadcasts: (string | null)[]
+let sup: RunSupervisor
+let goalId: string
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-test-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+  claude = new FakeAdapter('claude')
+  codex = new FakeAdapter('codex')
+  broadcasts = []
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => broadcasts.push(g))
+  goalId = createGoal(db, { title: 'Test goal', icon: 'rocket', color: 'blue' }).id
+})
+afterEach(() => {
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe('RunSupervisor', () => {
+  it('startRun persists native_ref before first event', async () => {
+    let seen: string | null | undefined
+    claude.beforeStartResolves = (cfg) => {
+      seen = getRun(db, cfg.runId)?.nativeRef
+    }
+    const run = await sup.startRun(goalId, 'claude', msg('Check the workbook for broken formulas and summarize'))
+    expect(seen).toBe(`fake-${run.id}`)
+    expect(getRun(db, run.id)?.nativeRef).toBe(`fake-${run.id}`)
+    expect(run.title).toBe('Check the workbook for broken formulas…')
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: DEFAULT_MODEL.claude.model, effort: 'high' })
+  })
+
+  it('a fast run is stored fast and starts and resumes fast; a model without fast mode refuses it before any row', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5', fast: true })
+    expect(run.fast).toBe(true)
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: 'claude-opus-5-5', fast: true })
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: true })
+
+    const standard = await sup.startRun(goalId, 'codex', msg('Slow is fine'))
+    expect(standard.fast).toBe(false)
+    expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ fast: false })
+
+    const before = listForGoal(db, goalId).length
+    await expect(sup.startRun(goalId, 'claude', msg('Fast haiku'), { model: 'claude-haiku-5-5', fast: true })).rejects.toThrow(
+      'Fast mode is not available on claude-haiku-5-5',
+    )
+    expect(listForGoal(db, goalId)).toHaveLength(before)
+  })
+
+  it('a fast run the CLI runs at standard speed is recorded standard, and resumes without asking for fast mode', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5', fast: true })
+    // A temporary fallback (a cooldown, credits run out) is recorded and said, and the run stays fast.
+    claude.emit(run.id, { type: 'speed.standard', message: 'standard speed for now', temporary: true })
+    expect(getRun(db, run.id)?.fast).toBe(true)
+    claude.emit(run.id, { type: 'speed.standard', message: 'standard speed' })
+    expect(getRun(db, run.id)?.fast).toBe(false)
+    expect(listEventsForRun(db, run.id).map((e) => e.type)).toContain('speed.standard')
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
+  })
+
+  it('setFast stores the speed, tells the adapter, and later resumes name it either way; refused where it cannot apply', async () => {
+    const calls: [string, boolean][] = []
+    claude.setFast = (runId, fast) => void calls.push([runId, fast])
+    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5' })
+    sup.setFast(run.id, true)
+    expect(getRun(db, run.id)?.fast).toBe(true)
+    sup.setFast(run.id, true) // no change: nothing to tell
+    sup.setFast(run.id, false)
+    expect(calls).toEqual([[run.id, true], [run.id, false]])
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    // An Orbit run names its speed on resume even when standard, so a speed turned off sticks.
+    expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
+
+    const haiku = await sup.startRun(goalId, 'claude', msg('Small'), { model: 'claude-haiku-5-5' })
+    expect(() => sup.setFast(haiku.id, true)).toThrow('Fast mode is not available on claude-haiku-5-5')
+    const outside = createStepAndRun(db, {
+      goalId, instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp', origin: 'external',
+    })
+    expect(() => sup.setFast(outside.id, true)).toThrow('Fast mode is not available')
+    expect(getRun(db, outside.id)?.fast).toBe(false)
+  })
+
+  it('a speed changed while the session is being started reaches it once the start returns', async () => {
+    const calls: [string, boolean][] = []
+    claude.setFast = (runId, fast) => void calls.push([runId, fast])
+    // Chad picks Fast while the adapter is still starting the session (an adapter with no session yet drops it).
+    claude.beforeStartResolves = (cfg) => sup.setFast(cfg.runId, true)
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    expect(getRun(db, run.id)?.fast).toBe(true)
+    // Once from setFast (dropped by a real adapter with no session), once more after the start made the session.
+    expect(calls).toEqual([[run.id, true], [run.id, true]])
+  })
+
+  it('a new run is heard from when it is created, so it can go stale before any event', () => {
+    const run = createStepAndRun(db, {
+      goalId, instruction: 'Bare', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp',
+    })
+    expect(run.lastEventAt).not.toBeNull()
+    expect(run.lastEventAt).toBe(run.startedAt)
+  })
+
+  it('turn.completed with final message marks run idle with output', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Here it is', final: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('idle')
+    expect(after.hasOutput).toBe(true)
+    expect(after.outputSeenAt).toBeNull()
+  })
+
+  it('hooks hear a started run and each completed turn after the writes, and a throwing hook never breaks the run', async () => {
+    const heard: string[] = []
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Own adapters: the beforeEach supervisor would otherwise also handle (and complete) the same events.
+    const own = new FakeAdapter('claude')
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+      onRunStarted: (r) => {
+        heard.push(`started:${r.status}`)
+        throw new Error('boom')
+      },
+      onTurnCompleted: (r) => {
+        heard.push(`completed:${r.status}`)
+        throw new Error('boom')
+      },
+    })
+    const run = await hooked.startRun(goalId, 'claude', msg('Draft it'))
+    own.emit(run.id, { type: 'turn.completed' })
+    // A repeated turn.completed, and a late one on an ended run, are only recorded: no hook.
+    own.emit(run.id, { type: 'turn.completed' })
+    await hooked.interrupt(run.id)
+    own.emit(run.id, { type: 'turn.completed' })
+    expect(heard).toEqual(['started:starting', 'completed:idle'])
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`onTurnCompleted hook failed for run ${run.id}: boom`))
+    err.mockRestore()
+  })
+
+  it("tells onCardMoved when a run's native ref takes its pinned card to a new key, and only then", async () => {
+    const moved: string[] = []
+    const own = new FakeAdapter('claude')
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+      onCardMoved: (r) => moved.push(r.id),
+    })
+    // The card is pinned under run:<id> before the ref arrives (an adapter that says no run.started).
+    own.emitRunStarted = false
+    own.beforeStartResolves = (cfg) => setPinned(db, `run:${cfg.runId}`, true)
+    const run = await hooked.startRun(goalId, 'claude', { text: 'Draft it', images: [] })
+    expect(boardLayout(db).pinned).toEqual([`claude:fake-${run.id}`])
+    expect(moved).toEqual([run.id])
+
+    // A run.started naming a new ref moves the card again, after the event's writes.
+    own.emit(run.id, { type: 'run.started', nativeRef: 'fresh-ref' })
+    expect(boardLayout(db).pinned).toEqual(['claude:fresh-ref'])
+    expect(moved).toEqual([run.id, run.id])
+
+    // The same ref again, and a run with nothing on the board, move nothing.
+    own.emit(run.id, { type: 'run.started', nativeRef: 'fresh-ref' })
+    own.emitRunStarted = true
+    own.beforeStartResolves = undefined
+    await hooked.startRun(goalId, 'claude', { text: 'Another', images: [] })
+    expect(moved).toEqual([run.id, run.id])
+  })
+
+  it('hooks get the last event sequence of the turn that ended; a run.failed on an idle run ends no turn', async () => {
+    const heard: string[] = []
+    const own = new FakeAdapter('claude')
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+      onTurnEnded: (r, seq) => heard.push(`ended:${r.status}:${seq}`),
+      onTurnCompleted: (r, seq) => heard.push(`completed:${r.status}:${seq}`),
+    })
+    const run = await hooked.startRun(goalId, 'claude', msg('Draft it'))
+    own.emit(run.id, { type: 'message', role: 'assistant', text: 'Here', final: true })
+    own.emit(run.id, { type: 'turn.completed' })
+    own.emit(run.id, { type: 'run.failed', message: 'child exited' })
+    await hooked.continueRun(run.id, msg('Again'))
+    await hooked.interrupt(run.id)
+    // Events: 1 user, 2 run.started, 3 assistant, 4 turn.completed, 5 run.failed (on an idle run), 6 user.
+    expect(heard).toEqual(['ended:idle:4', 'completed:idle:4', 'ended:interrupted:6'])
+  })
+
+  it('turn.completed without a final message leaves hasOutput false', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.hasOutput).toBe(false)
+  })
+
+  it('answer twice sends one adapter.answer call', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    codex.emit(run.id, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'ls' } })
+    const pending = listPendingForGoal(db, goalId)
+    expect(pending).toHaveLength(1)
+    const answer = { kind: 'approval', decision: 'accept' } as const
+    await Promise.all([sup.answer(pending[0]!.id, answer), sup.answer(pending[0]!.id, answer)])
+    await sup.answer(pending[0]!.id, answer)
+    expect(codex.callsOf('answer')).toHaveLength(1)
+    expect(codex.callsOf('answer')[0]).toMatchObject({ runId: run.id, providerRequestId: 'req-1' })
+  })
+
+  it('continueRun on a running run calls send, not start', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.emit(run.id, { type: 'tool.started', name: 'Bash', summary: 'ls' })
+    expect(getRun(db, run.id)?.status).toBe('running')
+    await sup.continueRun(run.id, msg('also do this'))
+    expect(claude.callsOf('start')).toHaveLength(1)
+    expect(claude.callsOf('send')).toEqual([{ method: 'send', runId: run.id, text: 'also do this' }])
+    // resume is always called first and is a no-op on the live session: no second session.
+    expect(claude.sessionsCreated).toBe(1)
+  })
+
+  it('continueRun on a failed run resumes then sends', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('try again'))
+    expect(claude.callsOf('resume')[0]?.cfg.nativeRef).toBe(`fake-${run.id}`)
+    expect(claude.callsOf('send')).toHaveLength(1)
+    expect(getRun(db, run.id)?.status).toBe('running')
+  })
+
+  it('run.failed stores message and broadcasts', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    broadcasts.length = 0
+    claude.emit(run.id, { type: 'run.failed', message: 'claude is not logged in' })
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('failed')
+    expect(after.error).toBe('claude is not logged in')
+    expect(after.endedAt).not.toBeNull()
+    expect(broadcasts).toContain(goalId)
+  })
+
+  it('a native fork only into its own provider; refused before anything is written', async () => {
+    await expect(sup.startRun(goalId, 'codex', msg('Do it'), { forkFrom: { provider: 'claude', nativeRef: 'n1' } })).rejects.toThrow(
+      'A session forks only into its own provider',
+    )
+    expect(listForGoal(db, goalId)).toEqual([])
+    expect(codex.calls).toEqual([])
+    await sup.startRun(goalId, 'codex', msg('Do it'), { forkFrom: { provider: 'codex', nativeRef: 'n1' } })
+    expect(codex.callsOf('start')[0]!.cfg.forkFrom).toBe('n1')
+  })
+
+  it('a start failure lands on the run instead of throwing', async () => {
+    claude.startError = new Error('claude not found at /x')
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    expect(run.status).toBe('failed')
+    expect(run.error).toBe('claude not found at /x')
+  })
+
+  it('interrupt calls the adapter and marks the run interrupted', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    await sup.interrupt(run.id)
+    expect(claude.callsOf('interrupt')).toHaveLength(1)
+    expect(getRun(db, run.id)?.status).toBe('interrupted')
+  })
+
+  it('listForGoal returns the goal runs', async () => {
+    await sup.startRun(goalId, 'claude', msg('One'))
+    await sup.startRun(goalId, 'codex', msg('Two'))
+    expect(listForGoal(db, goalId).map((r) => r.title).sort()).toEqual(['One', 'Two'])
+  })
+})
+
+describe('RunSupervisor fix round 1', () => {
+  const open = (adapter: FakeAdapter, runId: string) =>
+    adapter.emit(runId, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
+  const goalStatus = () => listGoals(db).find((g) => g.id === goalId)!
+
+  it('run.failed expires open requests so the goal reads failed, not needs_you', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    open(claude, run.id)
+    expect(goalStatus().status).toBe('needs_you')
+    claude.emit(run.id, { type: 'run.failed', message: 'died' })
+    expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
+    expect(goalStatus().status).not.toBe('needs_you')
+    expect(goalStatus().summary).toBe('Draft failed')
+  })
+
+  it('interrupt expires open requests', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    open(claude, run.id)
+    await sup.interrupt(run.id)
+    expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
+    expect(goalStatus().status).not.toBe('needs_you')
+  })
+
+  it('a start failure expires requests and marks the run failed', async () => {
+    claude.startError = new Error('nope')
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    expect(run.status).toBe('failed')
+    expect(listPendingForGoal(db, goalId)).toHaveLength(0)
+  })
+
+  it('turn.started sets an idle run back to running', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('idle')
+    claude.emit(run.id, { type: 'turn.started' })
+    expect(getRun(db, run.id)?.status).toBe('running')
+  })
+
+  it('an assistant message on an idle run sets running', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'hi', final: false })
+    expect(getRun(db, run.id)?.status).toBe('running')
+  })
+
+  it('Claude queued-message sequence ends running until its own turn.completed', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    await sup.continueRun(run.id, msg('and this'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('idle')
+    claude.emit(run.id, { type: 'turn.started' })
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'ok', final: false })
+    expect(getRun(db, run.id)?.status).toBe('running')
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('idle')
+  })
+
+  it('continueRun after interrupt does not create a second live session', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    await sup.interrupt(run.id)
+    await sup.continueRun(run.id, msg('carry on'))
+    expect(claude.callsOf('resume')).toHaveLength(1)
+    expect(claude.sessionsCreated).toBe(1)
+    expect(claude.live.size).toBe(1)
+    expect(getRun(db, run.id)?.status).toBe('running')
+  })
+
+  it('late turn.completed and message do not override failed', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'run.failed', message: 'died' })
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'x', final: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('failed')
+    expect(after.hasOutput).toBe(false)
+    expect(after.error).toBe('died')
+  })
+
+  it('a trailing turn.completed after interrupt keeps interrupted', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    await sup.interrupt(run.id)
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('interrupted')
+  })
+
+  it('interrupt clears a stale final message so the next turn has no output', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'partial', final: true })
+    await sup.interrupt(run.id)
+    await sup.continueRun(run.id, msg('again'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('idle')
+    expect(after.hasOutput).toBe(false)
+  })
+
+  it('continueRun marks the run failed when send rejects', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.sendError = new Error('stdin closed')
+    await sup.continueRun(run.id, msg('hello'))
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('failed')
+    expect(after.error).toBe('stdin closed')
+  })
+
+  it('start resolving sets running even without run.started', async () => {
+    claude.emitRunStarted = false
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    expect(run.status).toBe('running')
+    expect(run.nativeRef).toBe(`fake-${run.id}`)
+  })
+
+  it('run.failed after interrupt keeps interrupted', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    await sup.interrupt(run.id)
+    claude.emit(run.id, { type: 'run.failed', message: 'aborted' })
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('interrupted')
+    expect(after.error).toBeNull()
+  })
+
+  it('interrupt on a failed run keeps failed', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'run.failed', message: 'died' })
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)?.status).toBe('failed')
+    expect(getRun(db, run.id)?.error).toBe('died')
+  })
+
+  it('a user message the agent reports reopens an ended run, as a continue does; the turn.started before it is only recorded', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Draft'))
+    codex.emit(run.id, { type: 'run.failed', message: 'died' })
+    codex.emit(run.id, { type: 'turn.started' })
+    expect(getRun(db, run.id)?.status).toBe('failed')
+    codex.emit(run.id, { type: 'message', role: 'user', text: 'List the files', final: true })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    codex.emit(run.id, { type: 'message', role: 'assistant', text: 'Three files.', final: true })
+    codex.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message').map((e) => e.type === 'message' && e.role)).toEqual([
+      'user', 'user', 'assistant',
+    ])
+  })
+
+  it('a stray turn on an interrupted run, with no user message, leaves it interrupted', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Draft'))
+    await sup.interrupt(run.id)
+    codex.emit(run.id, { type: 'turn.started' })
+    codex.emit(run.id, { type: 'message', role: 'assistant', text: 'late', final: true })
+    codex.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)?.status).toBe('interrupted')
+  })
+})
+
+describe('models', () => {
+  it('catalog, defaults and picker order', () => {
+    expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
+      'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2',
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gemini-4-hydrogen',
+    ])
+    expect(DEFAULT_MODEL.codex.model).toBe('gpt-6.2-sol')
+    expect(DEFAULT_MODEL.gemini).toEqual({ model: 'gemini-4-hydrogen', effort: 'high' })
+    expect(findModel('gemini-4-hydrogen')).toEqual({ id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' })
+    expect(PICKER_ORDER).toEqual(['claude-opus-5-5', 'gpt-6.2-sol', 'gpt-6.2-astra'])
+  })
+})
+
+describe('Task 9 run surface', () => {
+  it('a new run starts in the goal most recent run folder, else its home folder', async () => {
+    const home = listGoals(db).find((g) => g.id === goalId)!.homeFolder
+    const first = await sup.startRun(goalId, 'codex', msg('First'))
+    expect(first.folder).toBe(home)
+    mkdirSync(join(root, 'repo'))
+    const elsewhere = await sup.startRun(goalId, 'codex', msg('Second'), { folder: join(root, 'repo') })
+    expect(elsewhere.folder).toBe(join(root, 'repo'))
+    const switched = await sup.startRun(goalId, 'claude', msg('Third'))
+    expect(switched.folder).toBe(join(root, 'repo'))
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ folder: join(root, 'repo') })
+  })
+
+  it('listEventsForGoal returns every run event in run then sequence order', async () => {
+    const a = await sup.startRun(goalId, 'claude', msg('A'))
+    const b = await sup.startRun(goalId, 'codex', msg('B'))
+    claude.emit(a.id, { type: 'message', role: 'assistant', text: 'from a', final: true })
+    codex.emit(b.id, { type: 'tool.started', name: 'shell', summary: 'ls' })
+    claude.emit(a.id, { type: 'turn.completed' })
+    const events = listEventsForGoal(db, goalId)
+    // The instruction is stored as the run's first user message, so the log shows what was asked.
+    expect(events.map((e) => [e.runId, e.event.type])).toEqual([
+      [a.id, 'message'],
+      [a.id, 'run.started'],
+      [a.id, 'message'],
+      [a.id, 'turn.completed'],
+      [b.id, 'message'],
+      [b.id, 'run.started'],
+      [b.id, 'tool.started'],
+    ])
+    expect(events[0]!.event).toEqual({ type: 'message', role: 'user', text: 'A', final: true })
+    expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 1, 2, 3])
+    expect(typeof events[0]!.at).toBe('string')
+  })
+
+  it('a heartbeat only touches the run: it never reads the run row, and an unknown run is harmless', async () => {
+    vi.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
+    try {
+      const run = await sup.startRun(goalId, 'claude', msg('Go'))
+      const runReads = vi.spyOn(StatementSync.prototype, 'get')
+      const readsOfRuns = () =>
+        runReads.mock.contexts.filter((s) => (s as StatementSync).sourceSQL === 'SELECT * FROM runs WHERE id = ?').length
+      broadcasts.length = 0
+      vi.setSystemTime(1_000_000 + TOUCH_EVERY_MS)
+      claude.emit(run.id, { type: 'heartbeat' })
+      expect(() => claude.emit('no-such-run', { type: 'heartbeat' })).not.toThrow()
+      expect(readsOfRuns()).toBe(0)
+      runReads.mockRestore()
+      expect(getRun(db, run.id)!.lastEventAt).toBe(new Date(1_000_000 + TOUCH_EVERY_MS).toISOString())
+      expect(getRun(db, 'no-such-run')).toBeNull()
+      expect(listEventsForGoal(db, goalId).some((e) => e.event.type === 'heartbeat')).toBe(false)
+      expect(broadcasts).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an event whose later write fails rolls back whole, and the next event keeps the sequence contiguous', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    const before = listEventsForGoal(db, goalId).map((e) => e.seq)
+    // The request row insert fails after the event row was written in the same transaction.
+    db.exec(`CREATE TRIGGER fail_pending BEFORE INSERT ON pending_requests WHEN NEW.provider_request_id = 'boom'
+             BEGIN SELECT RAISE(ABORT, 'pending write failed'); END`)
+    expect(() =>
+      claude.emit(run.id, { type: 'request.opened', providerRequestId: 'boom', kind: 'approval', prompt: {} }),
+    ).toThrow('pending write failed')
+    expect(listEventsForGoal(db, goalId).map((e) => e.seq)).toEqual(before)
+    claude.emit(run.id, { type: 'tool.started', name: 'Read', summary: 'a.md' })
+    const seqs = listEventsForGoal(db, goalId).map((e) => e.seq)
+    expect(seqs).toEqual([...before, before.length + 1])
+  })
+})
+
+describe('Fix round 1: broadcasts and seen output', () => {
+  it('run events broadcast the goal id they belong to', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    broadcasts.length = 0
+    claude.emit(run.id, { type: 'tool.started', name: 'Read', summary: 'a.md' })
+    expect(broadcasts).toEqual([goalId])
+  })
+
+  it('markOutputSeen moves a goal from ready_to_review to ready, once', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Here it is', final: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('ready_to_review')
+    expect(markOutputSeen(db, run.id)).toBe(true)
+    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('ready')
+    const seenAt = getRun(db, run.id)!.outputSeenAt
+    expect(seenAt).not.toBeNull()
+    expect(markOutputSeen(db, run.id)).toBe(false)
+    expect(getRun(db, run.id)!.outputSeenAt).toBe(seenAt)
+  })
+
+  it('markOutputSeen is a no-op on a run without output', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    expect(markOutputSeen(db, run.id)).toBe(false)
+    expect(getRun(db, run.id)!.outputSeenAt).toBeNull()
+  })
+
+  it('listEventsForGoal after a cursor returns only newer events', async () => {
+    const a = await sup.startRun(goalId, 'claude', msg('A'))
+    const all = listEventsForGoal(db, goalId)
+    const last = all.at(-1)!.cursor
+    claude.emit(a.id, { type: 'tool.started', name: 'Read', summary: 'x' })
+    const newer = listEventsForGoal(db, goalId, last)
+    expect(newer.map((e) => e.event.type)).toEqual(['tool.started'])
+    expect(newer[0]!.cursor).toBeGreaterThan(last)
+  })
+})
+
+describe('Final review: restart reconciliation', () => {
+  it('startup reconciliation marks starting and running runs interrupted and expires their requests', async () => {
+    const running = await sup.startRun(goalId, 'claude', msg('Running'))
+    claude.emit(running.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
+    const idle = await sup.startRun(goalId, 'codex', msg('Idle'))
+    codex.emit(idle.id, { type: 'turn.completed' })
+    const starting = await sup.startRun(goalId, 'claude', msg('Starting'))
+    db.prepare("UPDATE runs SET status = 'starting' WHERE id = ?").run(starting.id)
+
+    // Simulated relaunch: a fresh supervisor and fresh adapters on the same database.
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    await sup2.reconcileAfterRestart()
+
+    for (const id of [running.id, starting.id]) {
+      const r = getRun(db, id)!
+      expect(r.status).toBe('interrupted')
+      expect(r.error).toBe('Orbit was closed while this run was active')
+    }
+    expect(getRun(db, idle.id)!.status).toBe('idle')
+    expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['expired'])
+    expect(listGoals(db).find((g) => g.id === goalId)!.status).not.toBe('working')
+  })
+
+  it('continuing an idle run after a restart resumes the session, then delivers the message', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    claude.emit(run.id, { type: 'message', role: 'assistant', text: 'done', final: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)!.status).toBe('idle')
+
+    const claude2 = new FakeAdapter('claude')
+    const sup2 = new RunSupervisor(db, { claude: claude2, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    await sup2.reconcileAfterRestart()
+    await sup2.continueRun(run.id, msg('one more thing'))
+
+    expect(claude2.callsOf('resume').map((c) => c.cfg.nativeRef)).toEqual([`fake-${run.id}`])
+    expect(claude2.callsOf('send')).toEqual([{ method: 'send', runId: run.id, text: 'one more thing' }])
+    expect(claude2.calls.map((c) => c.method)).toEqual(['resume', 'send'])
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('running')
+    expect(after.error).toBeNull()
+  })
+
+  it('FakeAdapter.send rejects without a live session, like the real adapters', async () => {
+    const fake = new FakeAdapter('claude')
+    await expect(fake.send('nope', msg('hi'))).rejects.toThrow(/nope/)
+  })
+})
+
+describe('Final review: missing folder', () => {
+  it('startRun fails the run with Folder not found instead of spawning', async () => {
+    const gone = join(root, 'deleted-folder')
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { folder: gone })
+    expect(run.status).toBe('failed')
+    expect(run.error).toBe(`Folder not found: ${gone}`)
+    expect(claude.callsOf('start')).toHaveLength(0)
+  })
+
+  it('continueRun fails the run with Folder not found when the folder was removed', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { folder })
+    claude.emit(run.id, { type: 'turn.completed' })
+    rmSync(folder, { recursive: true })
+    await sup.continueRun(run.id, msg('again'))
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('failed')
+    expect(after.error).toBe(`Folder not found: ${folder}`)
+    expect(claude.callsOf('send')).toHaveLength(0)
+  })
+})
+
+describe('goal-less runs', () => {
+  const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n
+
+  it('startRun with no goal runs in the given folder with the given permissions and broadcasts no goal', async () => {
+    const folder = join(root, 'loose')
+    mkdirSync(folder)
+    const run = await sup.startRun(null, 'codex', msg('Placeholder loose ask'), { folder, permissionProfile: 'full', model: 'gpt-5.5' })
+    expect(run).toMatchObject({ goalId: null, folder, permissionProfile: 'full', status: 'running', nativeRef: `fake-${run.id}` })
+    expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ folder, permissionProfile: 'full', model: 'gpt-5.5' })
+    expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
+    expect(broadcasts.length).toBeGreaterThan(0)
+    expect(broadcasts.every((b) => b === null)).toBe(true)
+  })
+
+  it('its events, continues and interrupts broadcast no goal', async () => {
+    const folder = join(root, 'loose')
+    mkdirSync(folder)
+    const run = await sup.startRun(null, 'claude', msg('Go'), { folder })
+    broadcasts.length = 0
+    claude.emit(run.id, { type: 'turn.completed' })
+    await sup.continueRun(run.id, msg('again'))
+    await sup.interrupt(run.id)
+    expect(broadcasts.length).toBeGreaterThan(0)
+    expect(broadcasts.every((b) => b === null)).toBe(true)
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message').map((e) => e.type === 'message' && e.text)).toEqual(['Go', 'again'])
+  })
+
+  it('a goal-less start needs a folder that exists, refused before anything is written', async () => {
+    await expect(sup.startRun(null, 'claude', msg('Go'))).rejects.toThrow(/needs a folder/)
+    await expect(sup.startRun(null, 'claude', msg('Go'), { folder: join(root, 'missing') })).rejects.toThrow(/Folder not found/)
+    await expect(sup.startRun(null, 'claude', msg('Go'), { folder: 'relative/path' })).rejects.toThrow(/absolute/)
+    expect(runCount()).toBe(0)
+    expect(claude.callsOf('start')).toHaveLength(0)
+    expect(broadcasts).toEqual([])
+  })
+
+  it('a handoff needs a goal', async () => {
+    const folder = join(root, 'loose')
+    mkdirSync(folder)
+    await expect(
+      sup.startRun(null, 'claude', msg('Go'), { folder, handoff: { fromRunId: 'x', items: [], removed: [] } as never }),
+    ).rejects.toThrow(/handoff needs a goal/)
+    expect(runCount()).toBe(0)
+  })
+})
+
+describe('Final review: answer and interrupt races', () => {
+  it('an answer to a request the provider already closed expires the row instead of reopening it', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
+    const pending = listPendingForGoal(db, goalId)[0]!
+    claude.answerError = new RequestGoneError('No open Claude request r1')
+    const result = await sup.answer(pending.id, { kind: 'approval', decision: 'accept' })
+    expect(result).toEqual({ ok: false, reason: 'expired' })
+    expect(listPendingForGoal(db, goalId)[0]!.state).toBe('expired')
+    expect(listGoals(db).find((g) => g.id === goalId)!.status).not.toBe('needs_you')
+  })
+
+  it('any other answer failure reopens the row for a retry', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
+    const pending = listPendingForGoal(db, goalId)[0]!
+    claude.answerError = new Error('stdin closed')
+    await expect(sup.answer(pending.id, { kind: 'approval', decision: 'accept' })).rejects.toThrow('stdin closed')
+    expect(listPendingForGoal(db, goalId)[0]!.state).toBe('open')
+  })
+
+  it('interrupt does not overwrite a run that failed while the adapter call was pending', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    claude.onInterrupt = (runId) => claude.emit(runId, { type: 'run.failed', message: 'died mid interrupt' })
+    await sup.interrupt(run.id)
+    const after = getRun(db, run.id)!
+    expect(after.status).toBe('failed')
+    expect(after.error).toBe('died mid interrupt')
+  })
+})
+
+describe('Final review: run titles', () => {
+  it('cuts at a word boundary within 40 characters and adds an ellipsis', () => {
+    expect(runTitle('Check the workbook for broken formulas and summarize')).toBe('Check the workbook for broken formulas…')
+    expect(runTitle('Short instruction')).toBe('Short instruction')
+    expect(runTitle('x'.repeat(50))).toBe(`${'x'.repeat(40)}…`)
+  })
+
+  it('never splits a surrogate pair', () => {
+    const title = runTitle(`${'a'.repeat(39)}😀 more words here`)
+    expect(title).toBe(`${'a'.repeat(39)}😀…`)
+    expect(Array.from(title).length).toBe(41)
+  })
+
+  it('startRun stores the cut title', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Check the workbook for broken formulas and summarize'))
+    expect(run.title).toBe('Check the workbook for broken formulas…')
+  })
+})
+
+describe('resolveDelivery', () => {
+  /** A run interrupted by a restart, with its last send marked delivery uncertain. */
+  async function uncertainRun(text = 'Draft the memo') {
+    const run = await sup.startRun(goalId, 'claude', msg(text))
+    await sup.interrupt(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text })
+    claude.calls.length = 0
+    return run
+  }
+  const types = (runId: string) => listEventsForRun(db, runId).map((e) => e.type)
+
+  it('send again continues once and resolves', async () => {
+    const run = await uncertainRun()
+    broadcasts = []
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['Draft the memo'])
+    expect(types(run.id).slice(-2)).toEqual(['delivery.resolved', 'message'])
+    expect(getRun(db, run.id)?.status).toBe('running')
+    expect(broadcasts).toContain(goalId)
+  })
+
+  it('dismiss resolves without sending', async () => {
+    const run = await uncertainRun()
+    broadcasts = []
+    expect(await sup.resolveDelivery(run.id, 'dismiss')).toEqual({ ok: true })
+    expect(claude.callsOf('send')).toHaveLength(0)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+    expect(types(run.id).at(-1)).toBe('delivery.resolved')
+    expect(getRun(db, run.id)?.status).toBe('interrupted')
+    expect(broadcasts).toEqual([goalId])
+  })
+
+  it('resolveDelivery twice sends once', async () => {
+    const run = await uncertainRun()
+    // Concurrent and sequential repeats: only the first claims the delivery.
+    const results = await Promise.all([sup.resolveDelivery(run.id, 'resend'), sup.resolveDelivery(run.id, 'resend')])
+    expect(await sup.resolveDelivery(run.id, 'dismiss')).toEqual({ ok: false })
+    expect(results).toEqual([{ ok: true }, { ok: false }])
+    expect(claude.callsOf('send')).toHaveLength(1)
+    expect(types(run.id).filter((t) => t === 'delivery.resolved')).toHaveLength(1)
+  })
+
+  it('an adapter failure after the claim leaves the run failed with its error and the re-sent message stored', async () => {
+    const run = await uncertainRun()
+    claude.sendError = new Error('claude exited with code 1')
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'failed', error: 'claude exited with code 1' })
+    const events = listEventsForRun(db, run.id)
+    expect(events.slice(-2)).toEqual([
+      { type: 'delivery.resolved' },
+      { type: 'message', role: 'user', text: 'Draft the memo', final: true },
+    ])
+    expect(claude.callsOf('send')).toHaveLength(1)
+  })
+
+  it('a message Chad sends after the uncertain one closes it: nothing is open to send again', async () => {
+    const run = await uncertainRun()
+    await sup.continueRun(run.id, msg('Actually, make it shorter'))
+    claude.calls.length = 0
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: false })
+    expect(claude.calls).toHaveLength(0)
+    expect(types(run.id)).not.toContain('delivery.resolved')
+  })
+
+  it('a run with nothing uncertain is a no-op', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    claude.calls.length = 0
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: false })
+    expect(claude.calls).toHaveLength(0)
+    expect(types(run.id)).not.toContain('delivery.resolved')
+  })
+
+  it('send again on a run with no session to resume rejects and leaves the delivery open', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    await sup.interrupt(run.id)
+    db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Draft it' })
+    await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow('no native session to resume')
+    expect(listEventsForRun(db, run.id).at(-1)?.type).toBe('delivery.uncertain')
+    expect(await sup.resolveDelivery(run.id, 'dismiss')).toEqual({ ok: true })
+  })
+})
+
+describe('images', () => {
+  const a: StoredAttachment = { path: '/orbit/attachments/a.png', mediaType: 'image/png' }
+  const b: StoredAttachment = { path: '/orbit/attachments/b.jpg', mediaType: 'image/jpeg' }
+  const userMessages = (runId: string) => listEventsForRun(db, runId).filter((e) => e.type === 'message' && e.role === 'user')
+
+  it('records the saved images on the first message and starts the adapter with them', async () => {
+    const run = await sup.startRun(goalId, 'claude', { text: 'What is in these?', images: [a, b] })
+    expect(userMessages(run.id)).toEqual([{ type: 'message', role: 'user', text: 'What is in these?', final: true, images: [a, b] }])
+    expect(claude.callsOf('start').map((c) => [c.firstMessage, c.images])).toEqual([['What is in these?', [a, b]]])
+  })
+
+  it('records the images on a continued message and sends them with it; none leaves the field out', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Start'))
+    await sup.continueRun(run.id, { text: '', images: [b] })
+    await sup.continueRun(run.id, msg('Text only'))
+    expect(userMessages(run.id).slice(1)).toEqual([
+      { type: 'message', role: 'user', text: '', final: true, images: [b] },
+      { type: 'message', role: 'user', text: 'Text only', final: true },
+    ])
+    expect(codex.callsOf('send').map((c) => [c.text, c.images])).toEqual([['', [b]], ['Text only', undefined]])
+  })
+
+  it('Send again sends the uncertain message with the images it was sent with, resumed or fresh', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('First'))
+    await sup.continueRun(run.id, { text: 'Look', images: [a] })
+    await sup.interrupt(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Look' })
+    claude.calls.length = 0
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send').map((c) => [c.text, c.images])).toEqual([['Look', [a]]])
+    expect(userMessages(run.id).at(-1)).toEqual({ type: 'message', role: 'user', text: 'Look', final: true, images: [a] })
+
+    const fresh = await sup.startRun(goalId, 'claude', { text: 'Only these', images: [a, b] })
+    await sup.interrupt(fresh.id)
+    appendEvent(db, fresh.id, { type: 'delivery.uncertain', text: 'Only these', resend: 'fresh' })
+    claude.calls.length = 0
+    expect(await sup.resolveDelivery(fresh.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('start').map((c) => [c.firstMessage, c.images])).toEqual([['Only these', [a, b]]])
+    expect(userMessages(fresh.id).at(-1)).toEqual({ type: 'message', role: 'user', text: 'Only these', final: true, images: [a, b] })
+  })
+})

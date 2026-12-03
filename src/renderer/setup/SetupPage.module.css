@@ -1,0 +1,113 @@
+/*
+ * First-run setup: one column at the Settings page's measure and padding, on the base, no cards. The agents are rows
+ * with a hairline between each, as a Settings section's rows are.
+ */
+.page {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--padding-3xl);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-lg);
+  max-width: 640px;
+  margin: 0 auto;
+  /* Set down from the top edge, as a page that is the only thing on screen. */
+  padding-top: var(--padding-3xl);
+}
+
+.panel h1 {
+  margin: 0;
+}
+
+.lede {
+  max-width: 52ch;
+}
+
+/* The rows: the radio group's and the dimmed ones', as one list. */
+.list {
+  display: flex;
+  flex-direction: column;
+}
+
+.radios {
+  display: contents;
+}
+
+.list > * + * {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* A radio row spans the measure and grows with its two lines; scoped under the list to outweigh the fixed height. */
+.list .choice[data-variant][data-state] {
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  min-height: 52px;
+  padding-block: var(--padding-sm);
+  border-radius: 0;
+}
+
+/* The component paints its own (transparent) border on every side; between radio rows only the top one shows. */
+.list .radios > .choice[data-variant] + .choice[data-variant] {
+  border-top-width: var(--border-width-thin);
+  border-top-color: var(--border-primary);
+}
+
+/* On the base like the rest of the page: the dot shows the pick, so only hover tints a row. */
+.list .choice[data-state] {
+  --item-fill: transparent;
+}
+
+/* A row that cannot be picked: its name, then Install at the right. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--padding-md);
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: var(--padding-sm) var(--padding-md) var(--padding-sm) 0;
+}
+
+/* Under radios, the name starts where theirs do: the row's inset, the radio's hit area, and the gap after it. */
+.row[data-indent] {
+  padding-left: calc(var(--padding-md) + var(--size-height-contained-md) + var(--gap-lg));
+}
+
+.name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-md);
+  padding-top: var(--padding-sm);
+}
+
+/* The rows rise in, one beat apart, once. */
+.list .choice,
+.row {
+  animation: rise 280ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(var(--rise-index, 0) * 50ms + 60ms);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list .choice,
+  .row {
+    animation: none;
+  }
+}

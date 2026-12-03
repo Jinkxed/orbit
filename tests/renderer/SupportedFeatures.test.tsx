@@ -1,0 +1,55 @@
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { NOT_SUPPORTED, SUPPORTED, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
+
+/** The feature table's rows, header row first, each as its cells' text. */
+function rows(): string[][] {
+  render(<SupportedFeatures />)
+  return within(screen.getByRole('table', { name: 'Supported features' }))
+    .getAllByRole('row')
+    .map((row) => [...row.querySelectorAll('th, td')].map((c) => c.textContent ?? ''))
+}
+
+describe('Supported features', () => {
+  it('lists every feature with its Claude, ChatGPT and Gemini support under a Feature, Claude, ChatGPT, Gemini header', () => {
+    const [header, ...body] = rows()
+    expect(header).toEqual(['Feature', 'Claude', 'ChatGPT', 'Gemini'])
+    expect(body).toEqual(SUPPORTED.map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini]))
+  })
+
+  // Pinned: what the Gemini provider does and does not do in v1, as verified on this branch.
+  it('says what Gemini supports and what it does not', () => {
+    const gemini = new Map(rows().map((r) => [r[0], r[3]]))
+    expect(gemini.get('Start and resume sessions')).toBe('Yes')
+    expect(gemini.get('Answer approvals and questions')).toBe('Approvals, Allow or Deny only')
+    expect(gemini.get('! shell commands')).toBe('Yes')
+    expect(gemini.get('Sessions from other apps on the board')).toBe('No')
+    expect(gemini.get('Child sessions (fresh or fork)')).toBe('Fresh, or a fork into Claude or ChatGPT')
+    expect(gemini.get('Housekeeping (titles, update lines, decisions)')).toBe('Yes; connector lookups run on Claude')
+    expect(gemini.get('For You')).toBe('Yes')
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/For You|housekeeping/)
+  })
+
+  // Pinned on purpose: Chad confirmed computer use works on both providers, and the table must keep saying so.
+  it('computer use works with both Claude and ChatGPT', () => {
+    expect(rows()).toContainEqual(['Computer use', 'Yes', 'Yes', 'No'])
+  })
+
+  // Pinned: PDFs attach on every provider; Claude reads them inline, the others from the saved path.
+  it('PDFs attach on every provider, and only images and PDFs attach', () => {
+    expect(rows()).toContainEqual(['PDF attachments', "Yes; only a path into another app's session", 'Yes; read from its saved path', 'Yes; read from its saved path'])
+    expect(NOT_SUPPORTED).toContain('Attachments other than images and PDFs')
+  })
+
+  it('fast mode lists the Claude models that offer it, is Yes for ChatGPT, where every model does, and No for Gemini', () => {
+    expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
+  })
+
+  it('lists what Orbit does not support under its own heading, with the effort Claude runs at', () => {
+    render(<SupportedFeatures />)
+    expect(screen.getByRole('heading', { name: 'Not supported' })).toBeInTheDocument()
+    const items = within(screen.getByRole('list', { name: 'Not supported' })).getAllByRole('listitem')
+    expect(items.map((li) => li.textContent)).toEqual(NOT_SUPPORTED)
+    expect(items.map((li) => li.textContent)).toContain('An effort picker: Claude runs at high effort, ChatGPT at the model default, Gemini at high')
+  })
+})

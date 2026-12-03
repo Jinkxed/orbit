@@ -1,0 +1,119 @@
+# Orbit agent guide
+
+Orbit is Chad's macOS Electron app that drives the Claude Code, Codex and Gemini (Antigravity) CLIs, open source
+under the MIT license. This file is the guidance shared by every coding agent that works here.
+
+`main` is the integration branch, and the main checkout is `/Users/chadupton/Documents/github/orbit`. Its `origin`
+is the public `Jinkxed/orbit` on GitHub (Chad's personal account, never section4-ed). There are no PRs and no CI on
+it: changes merge locally through the lifecycle below.
+
+origin's `main` is a squashed public mirror of local `main`, never local `main` itself. Local `main` keeps the full
+history and is never pushed (never run `git push origin main`). `ship` publishes each merge as one new commit on
+origin's `main` whose tree is local `main`'s, with the ship summary as its message and Chad's GitHub noreply address as
+author (`ORBIT_PUBLIC_AUTHOR` overrides it); `node scripts/worktree.mjs publish "<summary>"` does the same by hand, a
+retry after a failed push.
+
+## Linear tickets
+
+Track Orbit development in Linear’s [Internal Tools team (TOOL)](https://linear.app/sectionai/team/TOOL/all).
+At the start of every new Orbit development session, open one new issue in TOOL describing the work for
+that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
+
+## Commands
+
+- `pnpm typecheck` and `pnpm test` (vitest) are the verification floor for every change.
+- `pnpm build`, `pnpm dev` build and run the app.
+- `pnpm test:live`, `pnpm acceptance`, `pnpm bakeoff` hit real CLIs and are slow; run them when the change
+  touches what they cover, not as a dev-loop gate.
+- A worktree `pnpm dev` on the real data root takes Orbit's single-instance lock, so while Chad's Orbit runs, check
+  worktree builds with `ORBIT_HOME=$(mktemp -d) pnpm dev` (or `pnpm smoke`, or the fixture preview), never against
+  the real root.
+- `pnpm codex:tidy` archives the Codex threads Orbit's checks left in Chad's Codex app (Orbit-made threads in temp
+  folders). `ship` runs it. Any check you run against real Codex must run in a temp folder, so it is tidied, never in
+  a real project.
+- `pnpm package:local` builds `dist/mac-arm64/Orbit.app`, ad hoc signed, to check packaging without a certificate.
+  Check it with `ORBIT_SMOKE=1 dist/mac-arm64/Orbit.app/Contents/MacOS/Orbit` (a temp data folder, never Chad's).
+
+## Releases
+
+Orbit ships as a signed, notarized Mac app (`com.jinkxed.orbit`, config in `electron-builder.yml`) that updates
+itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builder.yml`).
+
+- `pnpm release [patch|minor|major]` (default patch) refuses unless `origin/main`'s tree is local `main`'s (main is
+  published), tags `origin/main` (the public commit) with the next version and starts `.github/workflows/release.yml`
+  on origin's repo (read from origin's URL, so a fork releases to itself). The workflow checks out this repo at the
+  tag, stamps the version, builds, signs, notarizes, verifies the signature and notarization, then publishes the dmg,
+  zip, blockmap and `latest-mac.yml` as a GitHub Release here. Runners are free because the repo is public; its logs
+  are public, so nothing secret may be printed by the build. The version lives only in the tag: nothing is committed
+  for a release.
+- Without the signing secrets (a fork), a real release fails at its first step and publishes nothing; a dry run
+  (`dry_run`) needs no secrets and builds an unsigned dmg and zip.
+- Releasing is Chad's call: it publishes to every installed copy. Run it only when he asks.
+- The Developer ID certificate lives only in the workflow's secrets: no keychain holds a signing identity, and local
+  builds (`pnpm package:local`) are ad hoc. `node scripts/release-secrets.mjs` turns Apple's certificate, the private
+  key in `~/.orbit-signing` (owner-only) and the App Store Connect API key into those secrets on origin's repo (or
+  `--repo owner/name`), then deletes the key.
+  Renewal starts from a new key and CSR, uploaded to Apple for a new certificate:
+
+  ```sh
+  openssl genrsa -out ~/.orbit-signing/developer-id.key 2048
+  openssl req -new -key ~/.orbit-signing/developer-id.key -out ~/.orbit-signing/developer-id.csr -subj "/emailAddress=<apple id>/CN=Chad Upton/C=US"
+  ```
+- A release build must sign (`forceCodeSigning`), and needs macOS 26 (the speech helper's floor).
+- Orbit's data lives in `~/Library/Application Support/Orbit/Data` (dev and packaged alike). Orbit never reads
+  `~/Documents` at launch: an old `~/Documents/orbit` moves there once with `pnpm move-data-root`, run with Orbit quit
+  (it refuses while either database is open, or when the new root already exists; `pnpm move-data-root --replace`
+  sets that folder aside as `replaced-data-<time>` beside it, never deleting it). Orbit asks for no folder
+  access up front: macOS asks when a session first touches a protected folder, using the usage strings in
+  `electron-builder.yml`.
+
+## Lifecycle of a change
+
+A change is done when it is merged into `main` and its worktree and branch are gone. Until then it is
+unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step.
+
+1. **Start in a worktree.** Never edit in the main checkout, however small the change: several agent
+   sessions run against this repo at once and share it.
+
+   ```sh
+   node scripts/worktree.mjs new <slug>      # .claude/worktrees/<slug> on claude/<slug> from local main, deps installed
+   ```
+
+2. **Build and verify** in the worktree: `pnpm typecheck && pnpm test` green, plus the real behavior
+   exercised (for UI, run the app and look at it). Pick up newer `main` with `git merge main`, not a rebase.
+
+3. **Pass the quality gate** on the final diff (`git diff main...HEAD`), in this order:
+   - **Simplify pass** for reuse, simplification, efficiency and altitude. Apply the fixes, then re-verify
+     the target behavior: a cleanup that reverts the fix is a regression.
+   - **Correctness review.** Fix every confirmed finding. A finding that is really a product or architecture
+     decision goes to Chad instead of looping.
+   - Any later change (a fix, a scope change, a `git merge main` that needed conflict resolution) means both
+     passes run again on what will actually merge.
+
+4. **Ship** as soon as the gate is clear, without asking, unless the branch would ship a product decision
+   Chad has not made. Chad does not approve merges here; a finished branch waiting on him is a stall.
+
+   ```sh
+   node scripts/worktree.mjs ship <slug> "<what it does>"
+   ```
+
+   This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
+   file), removes the worktree, deletes the branch, prints
+   `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
+   process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
+   last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
+   no second test run on `main`. The main checkout may hold another session's uncommitted edits; leave them
+   alone (never stash, reset, commit or overwrite them). If git refuses the merge because of them, tell Chad.
+
+   The summary is also the public commit's message on GitHub, so write it for someone outside the project.
+
+   Report the merge commit and the `git worktree list` output.
+
+## Keeping the tree clean
+
+- **Session start:** run `node scripts/worktree.mjs clean`. It removes every worktree and branch already
+  merged into `main`, and keeps anything unmerged, freshly created, dirty, or in use. Mention what it kept.
+- **Subagent worktrees** follow the same lifecycle: merge the result into the parent branch, then remove the
+  worktree and branch when that task ends.
+- **Abandoned work** (Chad redirected, or the approach was dropped) is not parked. Confirm with Chad once
+  that nothing on it is wanted, then `git worktree remove` it and `git branch -D` the branch.

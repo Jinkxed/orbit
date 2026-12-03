@@ -1,0 +1,115 @@
+/* The message box after the Codex app's: one rounded raised surface with a hairline, the text on top and the pickers
+   and the round send button in a row under it. No box inside it. */
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  width: 100%;
+}
+
+.surface {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  padding: var(--padding-md) var(--padding-md) var(--padding-sm);
+  background: var(--bg-elevation-1);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-md);
+  transition: border-color 120ms ease;
+}
+
+.surface:hover {
+  border-color: var(--border-interactive-secondary-enabled);
+}
+
+.surface:focus-within {
+  border-color: var(--border-input-controls-primary-hover);
+}
+
+/* Grows with its text from one line to ten, then scrolls. */
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  max-height: calc(10 * var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  field-sizing: content;
+  padding: var(--padding-xs) var(--padding-xs);
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--fg-primary);
+  font-family: var(--font-font-family-body);
+  font-size: var(--type-body-md-size);
+  line-height: var(--type-body-md-line-height);
+}
+
+.input::placeholder {
+  color: var(--fg-placeholder);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--padding-sm);
+  min-width: 0;
+}
+
+.pickers {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.fact {
+  padding: 0 var(--padding-xs);
+  white-space: nowrap;
+}
+
+.round.round {
+  flex: none;
+  border-radius: var(--border-radius-rounded);
+}
+
+.line {
+  padding: 0 var(--padding-md);
+}
+
+/* What a child session starts under, and Cancel, above the box; lined up with the lines under it. */
+.lead {
+  padding: 0 var(--padding-xs) 0 var(--padding-md);
+}
+
+/* Pickers sit at the bottom of the window, so their menus open upward. */
+.menu {
+  top: auto;
+  bottom: calc(100% + var(--gap-sm));
+  min-width: 200px;
+}
+
+/* A folder's name reads exactly as on disk: the design system title-cases trigger labels. */
+.verbatim.verbatim,
+.verbatim.verbatim * {
+  text-transform: none;
+}
+
+/* The mic and Send (or Stop), side by side at the row's end. */
+.actions {
+  flex: none;
+}
+
+/* The row's controls (attach, model, folder, permissions, mic) take the theme's accent at rest; Send and Stop are filled
+   with it. Hovered, open and disabled keep the design system's colors: the accent misses 4.5:1 on its tints. Set on the
+   controls, not the row, so the menus and the Fresh/Fork toggle keep the theme's text. See composerTheme.test.ts. */
+.row :is([data-hierarchy='ghost'], [data-hierarchy='secondary']):not(:hover, [aria-expanded='true'], :disabled) {
+  --fg-primary: var(--fg-accent-blue);
+  --border-interactive-secondary-enabled: var(--fg-accent-blue);
+}
+
+/* Send's hover leans toward the theme's text (lighter on a dark theme, darker on a light one), so its glyph only gains
+   contrast. */
+.actions [data-hierarchy='primary'] {
+  --bg-interactive-primary-enabled: var(--fg-accent-blue);
+  --bg-interactive-primary-hover: color-mix(in srgb, var(--fg-accent-blue) 80%, var(--fg-primary));
+  --fg-inverse-primary: var(--bg-elevation-1);
+}

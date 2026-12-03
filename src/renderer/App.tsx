@@ -1,0 +1,445 @@
+import { Button, Tag, Text } from '@orbit/design-system'
+import { Settings as SettingsIcon } from 'lucide-react'
+import { isProvider, type OrbitBridge } from '../shared/types'
+import { Board, useBoardOrder, usePreviousFold } from './board/Board'
+import { HostFilter, useHostFilter } from './board/HostFilter'
+import { OpenExternal } from './openExternal'
+import { ClaudeVersionProvider } from './composer/claudeVersion'
+import type { BoardFocus } from './board/Board'
+import { WorktreeConfirm } from './board/WorktreeConfirm'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
+import { keptOnBoard, oneRowPerCard } from '../shared/board'
+import { familyOf, rowTitle, sessionFamilies } from '../shared/outside'
+import { sectionTodos } from '../shared/todos'
+import { ForYou } from './foryou/ForYou'
+import { GoalView } from './goal/GoalView'
+import { SearchBar } from './search/Search'
+import { SettingsPage } from './SettingsPage'
+import { UpdateBanner } from './UpdateBanner'
+import { SetupPage } from './setup/SetupPage'
+import { setupAsking, setupState } from '../shared/agents'
+import { Covered, SetupCovers } from './state/covered'
+import { AgentsProvider, useAgents } from './state/useAgents'
+import { useOrbit } from './state/useOrbit'
+import { useToday } from './state/useToday'
+import { GoalTabs } from './tabs/GoalTabs'
+import { PinnedRow } from './tabs/PinnedRow'
+import { pinnedTabs } from './tabs/pinnedTabs'
+import { SessionComposer } from './composer/SessionComposer'
+import { familyPanelProps } from './thread/FamilyTabs'
+import { ThreadView } from './thread/ThreadView'
+import { useAppliedThemes } from './theme/core/appearance'
+import { VoiceProvider } from './voice/VoiceProvider'
+import { BOARD, goalView, sessionView, viewKey } from './views'
+import styles from './App.module.css'
+
+/** The fixture bridge marks itself; checked here so the fixture module stays out of the production bundle. */
+const isFixture = (b: OrbitBridge) => (b as { fixture?: unknown }).fixture === true
+
+export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
+  if (!bridge) {
+    return (
+      <main className={styles.missing}>
+        <Text variant="body-md" tone="secondary">
+          The Orbit bridge did not load. Restart the app.
+        </Text>
+      </main>
+    )
+  }
+  return (
+    // The model picker reads the installed Claude Code version through it (the Fast row needs a recent enough CLI).
+    <ClaudeVersionProvider read={bridge.claudeVersion}>
+      <AgentsProvider bridge={bridge}>
+        <Shell bridge={bridge} />
+      </AgentsProvider>
+    </ClaudeVersionProvider>
+  )
+}
+
+/** Marks a part of the shell inert (no pointer, focus or keys) while setup shows. React 18 has no `inert` prop. */
+const inertWhen = (on: boolean) => (on ? ({ inert: '' } as object) : {})
+
+const HIDDEN: CSSProperties = { visibility: 'hidden' }
+/** A covered layer: still mounted and laid out, but unseen and inert. */
+const coverProps = (on: boolean) => (on ? { style: HIDDEN, ...inertWhen(true) } : {})
+
+function Shell({ bridge }: { bridge: OrbitBridge }) {
+  const orbit = useOrbit(bridge)
+  // Setup covers the content area until a preferred agent is chosen or one is installed; the tab strip waits under it.
+  const agents = useAgents()
+  const setup = setupState(agents.detected, agents.stored)
+  const setupShown = setupAsking(setup)
+  const asking = setupShown !== null
+  // With a preferred agent stored the board opens at once, and setup covers it only if detection then asks for it; a
+  // fresh install waits for detection.
+  const findingAgents = !agents.detected && !isProvider(agents.stored)
+  // The view mounts under setup, hidden, as under Settings: one already on screen keeps an unsent draft, and a fresh
+  // install's composers follow the preferred agent, so a new session starts on the one setup stores.
+  const viewReady = orbit.ready && !findingAgents
+  useAppliedThemes(bridge)
+  // Held here, not in the board, so returning to the board from a goal neither re-reads it nor flashes expanded.
+  const previousFold = usePreviousFold(bridge.settings)
+  // Held here too, so a return to the board from a session finds its cards where they were.
+  const boardOrder = useBoardOrder()
+  // The board's host filter, kept here so it sits beside search instead of in a row of its own above the columns.
+  const hostFilter = useHostFilter()
+  const [host, setHost] = hostFilter
+  const { layout, selected, detail, view } = orbit
+  // Command K focuses the search field at the end of the pinned row.
+  const searchRef = useRef<HTMLInputElement>(null)
+  // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
+  const today = useToday()
+  const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
+  // The board tracks outside sessions and goal-less runs side by side, one row per card.
+  const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
+  // A minute tick, so cards (and their pinned tabs) age into their next column with nothing else changing.
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setTick((t) => t + 1), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  // The board's families, computed once for the board, the pinned tabs and a viewed session's card. Pinned sessions
+  // stay on the board past 30 days, so their cards keep their tabs too.
+  const { families, now } = useMemo(() => {
+    const at = Date.now()
+    return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
+  }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
+  const viewedId = view.kind === 'session' ? view.ref.id : null
+  // A session just started from a card's thread view, until the board lists it: the card's tabs show it as pending.
+  const [joining, setJoining] = useState<{ id: string; top: string; title: string } | null>(null)
+  const { family, pending } = useMemo(() => {
+    const own = viewedId ? familyOf(families, viewedId) : null
+    if (own || !joining || joining.id !== viewedId) return { family: own, pending: null }
+    return { family: familyOf(families, joining.top), pending: { id: joining.id, title: joining.title } }
+  }, [families, viewedId, joining])
+  // The open session's title for the top strip, as its tab names it: from every tracked session (one gone quiet off the
+  // board too), or the prompt of one just started that is not listed yet.
+  const viewedRow = useMemo(() => (viewedId ? boardRows.find((r) => r.id === viewedId) : undefined), [boardRows, viewedId])
+  const sessionTitle = viewedRow ? rowTitle(viewedRow) : joining && joining.id === viewedId ? joining.title : undefined
+  // Only a card with side sessions (or one about to join) shows tabs.
+  const tabbed = family !== null && (family.children.length > 0 || pending !== null)
+
+  // Pinned cards as tabs, from the same cards the board shows; the one standing for what shows is the selected tab.
+  const pins = useMemo(() => pinnedTabs(orbit.goals, families, orbit.boardLayout, now), [orbit.goals, families, orbit.boardLayout, now])
+  const shownKey = viewKey(view)
+  const pinnedSelected = pins.find((p) => p.selects.includes(shownKey))?.card.key ?? null
+  // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
+  // and a live voice conversation are all still there on Back. Any change of view (a new goal, a search hit, closing
+  // the tab under it) leaves Settings for it, and so does picking a tab, a pin or a hit for the view already under it.
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  // The board is on screen (ready, the board view, Settings closed). Its host filter shows beside search only then, and
+  // holds its place otherwise so search stays put.
+  const boardShown = orbit.ready && view.kind === 'board' && !settingsOpen
+  useEffect(() => setSettingsOpen(false), [shownKey])
+  // Settings or setup over the content area: the view under it stays laid out, only unseen.
+  const covered = settingsOpen || asking
+  // Back and Escape hand focus back to the gear, which the page's controls held.
+  const gearRef = useRef<HTMLButtonElement>(null)
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false)
+    gearRef.current?.focus()
+  }, [])
+
+  // A pinned group with nobody waiting opens the board on its card; a new focus object flashes it again.
+  const [boardFocus, setBoardFocus] = useState<BoardFocus | null>(null)
+  const openPinned = (key: string) => {
+    setSettingsOpen(false)
+    const pin = pins.find((p) => p.card.key === key)
+    if (!pin) return
+    if (pin.opens) {
+      void orbit.select(pin.opens)
+      return
+    }
+    setBoardFocus({ cardKey: key })
+    void orbit.select(BOARD)
+  }
+
+  // Command K (Control K off the Mac) focuses search from anywhere in the window.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        // Another dialog (a goal form, a preview) keeps the keyboard; search waits for it to close.
+        if (document.querySelector('[role="dialog"]')) return
+        e.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const controls = (
+    <>
+      {isFixture(bridge) && (
+        <Tag color="warning">
+          Fixture data
+        </Tag>
+      )}
+      <UpdateBanner bridge={bridge} />
+      {/* The gear opens Settings, or, while Settings shows, goes back. */}
+      <Button
+        ref={gearRef}
+        hierarchy="ghost"
+        size="sm"
+        iconOnly
+        startIcon={<SettingsIcon />}
+        aria-label="Settings"
+        aria-pressed={settingsOpen}
+        onClick={() => setSettingsOpen((open) => !open)}
+      />
+    </>
+  )
+
+  // An action's error (a tab that would not close) shows on whichever page is in front, Settings included.
+  const errorLine = orbit.error && (
+    <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.error}>
+      {orbit.error}
+    </Text>
+  )
+
+  return (
+    // Ticket chips anywhere in the shell open their tickets through the bridge; a failure shows on the error line.
+    <OpenExternal.Provider value={orbit.openExternal}>
+      {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
+      <SetupCovers.Provider value={asking}>
+        <div className={styles.shell} data-layout={layout}>
+          <div className={styles.strip} {...inertWhen(asking)}>
+            <GoalTabs
+              goals={orbit.goals}
+              // A session's thread is the board's child: the Board tab stays lit while it shows. No tab is lit under
+              // Settings.
+              view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
+              forYouCount={forYouCount}
+              layout={layout}
+              onSelect={(next, intent) => {
+                setSettingsOpen(false)
+                void orbit.select(next, intent)
+              }}
+              onReorder={(ids) => void orbit.reorder(ids)}
+              onClose={(id) => void orbit.close(id)}
+              onCreate={orbit.create}
+              onUpdate={orbit.update}
+              controls={controls}
+              // The open session's title; none while Settings covers it.
+              title={settingsOpen ? undefined : sessionTitle}
+              titleTickets={settingsOpen ? undefined : viewedRow?.tickets}
+            />
+          </div>
+          <WorktreeConfirm kept={orbit.keptWorktree} onKeep={orbit.keepWorktree} onRemove={orbit.removeWorktree} />
+          <div className={styles.pane}>
+            <div className={styles.strip} {...inertWhen(asking)}>
+              <PinnedRow
+                pins={pins}
+                selected={settingsOpen ? null : pinnedSelected}
+                onOpen={openPinned}
+                onMove={(key, beforeKey) => void orbit.movePin(key, beforeKey)}
+                onUnpin={(key) => void orbit.unpin(key)}
+                end={
+                  <>
+                    <SearchBar
+                      ref={searchRef}
+                      search={bridge.search}
+                      goals={orbit.goals}
+                      sessions={boardRows}
+                      onSelect={(hit) => {
+                        setSettingsOpen(false)
+                        void orbit.openHit(hit)
+                      }}
+                      onOpenSession={(row) => {
+                        setSettingsOpen(false)
+                        void orbit.viewSession({ type: row.kind, id: row.id })
+                      }}
+                    />
+                    <HostFilter host={host} onChange={setHost} shown={boardShown} />
+                  </>
+                }
+                card={
+                  view.kind === 'session' && tabbed && !settingsOpen
+                    ? {
+                        family,
+                        activeId: view.ref.id,
+                        onSelect: (row) => void orbit.viewSession({ type: row.kind, id: row.id }),
+                        pending,
+                      }
+                    : undefined
+                }
+              />
+            </div>
+            <main className={styles.area}>
+              {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
+              <Covered.Provider value={covered}>
+                <div className={styles.content} {...coverProps(covered)}>
+                  {!covered && errorLine}
+                  {!viewReady ? (
+                    // Main answers once its launch check of the runs open when Orbit last closed is done, and once its
+                    // launch detection of the installed agents is.
+                    <Text variant="body-sm" tone="tertiary" className={styles.checking}>
+                      {orbit.ready ? 'Looking for installed agents' : 'Checking runs from last time'}
+                    </Text>
+                  ) : view.kind === 'for-you' ? (
+                    <ForYou
+                      todos={orbit.todos}
+                      suggestions={orbit.suggestions}
+                      goals={orbit.goals}
+                      today={today}
+                      focusQuickAdd={orbit.intent?.focus === 'quickAdd'}
+                      onFocused={orbit.consumeIntent}
+                      onCreate={orbit.createTodo}
+                      onUpdate={orbit.updateTodo}
+                      onClose={(id) => orbit.closeTodo(id)}
+                      onReopen={orbit.reopenTodo}
+                      onUndo={orbit.undoTodo}
+                      onOpenSource={orbit.openTodoSource}
+                      onAccept={orbit.acceptSuggestion}
+                      onDismiss={orbit.dismissSuggestion}
+                      onDismissTodo={(id) => orbit.closeTodo(id, 'dismissed')}
+                      onDeleteTodo={orbit.removeTodo}
+                      paused={orbit.forYouPaused}
+                      onTell={orbit.tellForYou}
+                      onResume={orbit.resumeForYou}
+                    />
+                  ) : selected ? (
+                    <GoalView
+                      goal={selected}
+                      runs={detail?.runs ?? []}
+                      events={detail?.events ?? []}
+                      pending={detail?.pending ?? []}
+                      decisions={detail?.decisions ?? []}
+                      files={detail?.files ?? []}
+                      comparisons={detail?.comparisons ?? []}
+                      onRecordDecision={orbit.recordDecision}
+                      onConfirmDecision={orbit.confirmDecision}
+                      onDismissDecision={orbit.dismissDecision}
+                      onOpenExternal={(url) => void orbit.openExternal(url)}
+                      onAnswer={orbit.answer}
+                      onSend={orbit.send}
+                      onPreviewHandoff={orbit.previewHandoff}
+                      onPreviewOpinion={orbit.previewOpinion}
+                      onPreviewReview={orbit.previewReview}
+                      onStartComparison={orbit.startComparison}
+                      onAdopt={orbit.adopt}
+                      onSnapshotText={orbit.snapshotText}
+                      onRevealSnapshot={(id) => void orbit.revealSnapshot(id)}
+                      onStop={(runId) => void orbit.stop(runId)}
+                      onResolveDelivery={orbit.resolveDelivery}
+                      imageUrl={bridge.attachments.url}
+                      onMarkSeen={(runId) => void orbit.markSeen(runId)}
+                      onMarkDone={orbit.markDone}
+                      onReopen={orbit.reopen}
+                      focus={detail ? orbit.focus : null}
+                      onFocused={orbit.clearFocus}
+                    />
+                  ) : view.kind === 'session' ? (
+                    <div className={styles.threadView}>
+                      <div
+                        className={styles.threadBody}
+                        {...(tabbed ? familyPanelProps(view.ref.id) : {})}
+                      >
+                        {/* Voice talks to the session on screen and outlives its thread view, which remounts when a reply moves it. */}
+                        <VoiceProvider
+                          bridge={bridge}
+                          session={view.ref}
+                          startedBy={orbit.intent?.voice ?? null}
+                          onStartedBy={orbit.consumeIntent}
+                        >
+                          <ThreadView
+                            key={viewKey(view)}
+                            bridge={bridge}
+                            sessionRef={view.ref}
+                            onBack={() => void orbit.select(BOARD)}
+                            onShow={(ref) => void orbit.select(sessionView(ref))}
+                            // New Child Session starts under the card's top session, so it joins this card's tabs.
+                            parent={family ? { type: family.row.kind, id: family.row.id } : null}
+                            onStarted={(ref, title, voice) => {
+                              if (family) setJoining({ id: ref.id, top: family.row.id, title })
+                              void orbit.select(sessionView(ref), voice ? { voice } : null)
+                            }}
+                            // Marking the card done goes back to the board once saved; reopening stays on the thread.
+                            card={
+                              family
+                                ? {
+                                    done: family.ownDone,
+                                    onSetDone: (done) => orbit.setRowDone(family.row, done, done ? () => void orbit.select(BOARD) : undefined),
+                                  }
+                                : null
+                            }
+                          />
+                        </VoiceProvider>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className={styles.boardView}>
+                      <div className={styles.boardScroll}>
+                        <Board
+                          goals={orbit.goals}
+                          onOpen={(id) => void orbit.select(goalView(id))}
+                          onMarkDone={(id) => void orbit.markDone(id)}
+                          onReopen={(id) => void orbit.reopen(id)}
+                          families={families}
+                          now={now}
+                          onFileRow={orbit.fileRow}
+                          onCreateGoalForOutside={orbit.createGoalForOutside}
+                          onOpenOutside={orbit.openOutside}
+                          onSetRowDone={orbit.setRowDone}
+                          onRenameRow={orbit.renameRow}
+                          onViewSession={(row) => void orbit.viewSession({ type: row.kind, id: row.id })}
+                          fold={previousFold}
+                          order={boardOrder}
+                          layout={orbit.boardLayout}
+                          board={orbit.board}
+                          focus={boardFocus}
+                          onFocused={() => setBoardFocus(null)}
+                          hostFilter={hostFilter}
+                        />
+                      </div>
+                      <div className={styles.dock}>
+                        <div className={styles.measure}>
+                          <SessionComposer
+                            mode={{
+                              kind: 'start',
+                              onStart: orbit.startSession,
+                              folders: bridge.sessions.folders,
+                              chooseFolder: bridge.sessions.chooseFolder,
+                              settings: bridge.settings,
+                            }}
+                            placeholder="Ask Claude, Codex or Gemini to do anything"
+                            voice={bridge}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </Covered.Provider>
+              {settingsOpen && (
+                // Under setup too, Settings stays mounted but unseen and out of reach, like the view under it.
+                <div className={styles.settingsLayer} {...coverProps(asking)}>
+                  {errorLine}
+                  <SettingsPage
+                    layout={layout}
+                    onLayout={orbit.setLayout}
+                    settings={bridge.settings}
+                    approvalHook={bridge.approvalHook}
+                    voice={bridge.voice}
+                    storage={bridge.storage}
+                    onBack={closeSettings}
+                  />
+                </div>
+              )}
+              {/* Setup covers the view (and Settings) the way Settings covers the view. */}
+              {setupShown && (
+                <div className={styles.settingsLayer}>
+                  {errorLine}
+                  <SetupPage state={setupShown} />
+                </div>
+              )}
+            </main>
+          </div>
+        </div>
+      </SetupCovers.Provider>
+    </OpenExternal.Provider>
+  )
+}

@@ -1,0 +1,27 @@
+/* The trigger is as wide as its parent gives it, so a row or a bar inside it keeps its width. */
+.trigger {
+  display: flex;
+  width: 100%;
+  border-radius: var(--border-radius-rounded);
+}
+
+.trigger:focus-visible {
+  outline: var(--border-width-thick) solid var(--fg-accent-blue);
+  outline-offset: var(--border-width-thick);
+}
+
+/* A raised chip with a hairline: Orbit's tooltip tokens, set per color theme. */
+.tooltip {
+  position: fixed;
+  z-index: 9999;
+  box-sizing: border-box;
+  max-width: 320px;
+  padding: var(--padding-xs) var(--padding-sm);
+  border: var(--border-width-thin) solid var(--tooltip-border);
+  border-radius: var(--border-radius-sm);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  box-shadow: var(--shadow-raised);
+  font: 500 12px / 1.4 var(--font-font-family-body);
+  pointer-events: none;
+}

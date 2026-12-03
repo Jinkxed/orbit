@@ -1,0 +1,118 @@
+import { EventHub } from './common'
+import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from './types'
+import { withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
+import type { Provider } from '../../shared/types'
+
+export type FakeCall =
+  | { method: 'start'; cfg: RunConfig; firstMessage: string; images?: readonly StoredAttachment[] }
+  | { method: 'send'; runId: string; text: string; images?: readonly StoredAttachment[] }
+  | { method: 'resume'; cfg: RunConfig & { nativeRef: string } }
+  | { method: 'interrupt'; runId: string }
+  | { method: 'answer'; runId: string; providerRequestId: string; answer: RequestAnswer }
+  | { method: 'stop'; runId: string }
+  | { method: 'readHistory'; nativeRef: string }
+
+/** In-memory adapter for tests: records every call and lets a test emit NormalizedEvents. */
+export class FakeAdapter implements ProviderAdapter {
+  readonly calls: FakeCall[] = []
+  /** Runs inside start() after run.started is emitted, before start resolves. */
+  beforeStartResolves?: (cfg: RunConfig) => void
+  /** When set, start() rejects with this error instead of emitting anything. */
+  startError?: Error
+  /** When set, send() rejects with this error. */
+  sendError?: Error
+  /** When set, answer() rejects with this error. */
+  answerError?: Error
+  /** When set, the supervisor tells it speed changes (ProviderAdapter.setFast). */
+  setFast?: (runId: string, fast: boolean) => void
+  /**
+   * Recorded history by nativeRef for readHistory(); a missing ref reads as no record (null). Precision defaults to
+   * 'ms'.
+   */
+  readonly history = new Map<string, (Omit<ProviderHistory, 'precision'> & Partial<Pick<ProviderHistory, 'precision'>>) | null>()
+  /** When set, readHistory() rejects with this error. */
+  historyError?: Error
+  /** Runs inside interrupt(), before it resolves. */
+  onInterrupt?: (runId: string) => void
+  /** Run ids that currently hold a live session. */
+  readonly live = new Set<string>()
+  /** When each run's last live session ended (hold's goneAt). */
+  readonly goneAt = new Map<string, number>()
+  /** How many live sessions were ever created (start, or resume without one). */
+  sessionsCreated = 0
+  /** Set false to simulate an adapter that does not emit run.started. */
+  emitRunStarted = true
+  private hub = new EventHub()
+
+  constructor(readonly provider: Provider = 'claude') {}
+
+  callsOf<M extends FakeCall['method']>(method: M): Extract<FakeCall, { method: M }>[] {
+    return this.calls.filter((c): c is Extract<FakeCall, { method: M }> => c.method === method)
+  }
+
+  emit(runId: string, e: NormalizedEvent): void {
+    this.hub.emit(runId, e)
+  }
+
+  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+    this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images) })
+    if (this.startError) throw this.startError
+    const nativeRef = `fake-${cfg.runId}`
+    this.live.add(cfg.runId)
+    this.sessionsCreated++
+    if (this.emitRunStarted) this.emit(cfg.runId, { type: 'run.started', nativeRef })
+    this.beforeStartResolves?.(cfg)
+    return { nativeRef }
+  }
+
+  async send(runId: string, message: UserMessage): Promise<void> {
+    this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images) })
+    if (this.sendError) throw this.sendError
+    // Like the real adapters: sending needs a live session from start() or resume().
+    if (!this.live.has(runId)) throw new Error(`No live fake session for run ${runId}`)
+  }
+
+  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    this.calls.push({ method: 'resume', cfg })
+    if (this.live.has(cfg.runId)) return // idempotent by contract
+    this.live.add(cfg.runId)
+    this.sessionsCreated++
+  }
+
+  async interrupt(runId: string): Promise<void> {
+    this.calls.push({ method: 'interrupt', runId })
+    this.onInterrupt?.(runId)
+  }
+
+  async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
+    this.calls.push({ method: 'answer', runId, providerRequestId, answer })
+    if (this.answerError) throw this.answerError
+  }
+
+  async stop(runId: string): Promise<void> {
+    this.calls.push({ method: 'stop', runId })
+    if (this.live.delete(runId)) this.goneAt.set(runId, Date.now())
+  }
+
+  /** Runs whose live session was asked to stop once idle (releaseWhenIdle). */
+  readonly releasing = new Set<string>()
+
+  releaseWhenIdle(runId: string): void {
+    if (this.live.has(runId)) this.releasing.add(runId)
+  }
+
+  async readHistory(nativeRef: string): Promise<ProviderHistory | null> {
+    this.calls.push({ method: 'readHistory', nativeRef })
+    if (this.historyError) throw this.historyError
+    const recorded = this.history.get(nativeRef)
+    return recorded ? { precision: 'ms', ...recorded } : null
+  }
+
+  hold(runId: string): AdapterHold {
+    return { live: this.live.has(runId), goneAt: this.goneAt.get(runId) ?? null }
+  }
+
+  onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {
+    return this.hub.onEvent(cb)
+  }
+}

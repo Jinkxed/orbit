@@ -1,0 +1,37 @@
+/* The box Chad answers from: the composer's raised surface and hairline (SessionComposer.module.css .surface), edged
+   in the Needs you color so it reads as waiting on him rather than as more of the thread. Shared with the outside
+   approval box. */
+.box {
+  padding: var(--padding-md);
+  background: var(--bg-elevation-1);
+  border: var(--border-width-thin) solid color-mix(in srgb, var(--status-needs-you) 45%, var(--border-primary));
+  border-radius: var(--border-radius-md);
+}
+
+/* Agent text, commands and paths render exactly as given: never title-cased, and long paths wrap. Shared with the
+   outside approval box. */
+.verbatim {
+  composes: verbatim from './shared.module.css';
+}
+
+/* The exact command, patch or paths: the thread's code block (Markdown.module.css .pre) on the page color, keeping
+   its lines; with .verbatim, long ones wrap instead of scrolling sideways. */
+.command {
+  composes: pre from '../thread/Markdown.module.css';
+  margin: 0;
+  background: var(--bg-base);
+  white-space: pre-wrap;
+}
+
+/* One question of several: a hairline and equal air above and below it, so each reads as its own decision. The
+   design system's gap scale tops out at 10px, so the separation uses the padding scale. */
+.question + .question {
+  margin-top: var(--padding-lg);
+  padding-top: var(--padding-lg);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* An option's label and description wrap: the design system's row label is a single nowrap line. */
+.optionText {
+  white-space: normal;
+}

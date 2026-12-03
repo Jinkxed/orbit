@@ -1,0 +1,332 @@
+import { describe, expect, it } from 'vitest'
+import { arrangeBoard, byPinThenNewest, EMPTY_LAYOUT, goalCardKey, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import type { BoardCard } from '../../src/shared/board'
+import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
+import type { BoardLayout, Goal, OutsideRow } from '../../src/shared/types'
+import { fakeJobs } from '../fakeJobs'
+import { goal as goalOf, outsideRow } from '../renderer/helpers'
+
+const NOW = Date.parse('2026-12-01T12:00:00Z')
+const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
+const row = (id: string, over: Partial<OutsideRow> = {}): OutsideRow =>
+  outsideRow({ id, title: id, lastActivityAt: at(60_000), recordActivityAt: at(60_000), seenAt: at(0), cardKey: `claude:${id}`, ...over })
+const goal = (id: string): Goal => goalOf({ id, title: id, lastActivityAt: at(60_000) })
+const layout = (over: Partial<BoardLayout> = {}): BoardLayout => ({ ...EMPTY_LAYOUT, ...over })
+/** One group `g` of the given session ids, labelled "Ops". */
+const grouped = (ids: string[], over: Partial<BoardLayout> = {}) =>
+  layout({ groups: [{ id: 'g', label: 'Ops' }], groupOf: Object.fromEntries(ids.map((id) => [`claude:${id}`, 'g'])), ...over })
+/** The board's cards as App builds them: one row per card, folded into families, arranged. */
+const arrange = (rows: OutsideRow[], l: BoardLayout, goals: Goal[] = []) => arrangeBoard(goals, sessionFamilies(oneRowPerCard(rows), NOW, keptOnBoard(l)), l, NOW)
+const groupCard = (cards: BoardCard[]) => {
+  const card = cards.find((c) => c.kind === 'group')
+  if (card?.kind !== 'group') throw new Error('no group card')
+  return card
+}
+
+describe('parseCardKey', () => {
+  it('reads each kind of card key', () => {
+    expect(parseCardKey('goal:g1')).toEqual({ kind: 'goal', goalId: 'g1' })
+    expect(parseCardKey('group:x')).toEqual({ kind: 'group', groupId: 'x' })
+    expect(parseCardKey('run:r1')).toEqual({ kind: 'run', runId: 'r1' })
+    expect(parseCardKey('codex:019a')).toEqual({ kind: 'session', provider: 'codex', nativeRef: '019a' })
+    expect(parseCardKey('folder:x')).toBeNull()
+  })
+
+  it('refuses a key with any JS line terminator in it', () => {
+    for (const end of ['\n', '\r', '\u2028', '\u2029']) {
+      expect(parseCardKey(`goal:${end}`)).toBeNull()
+      expect(parseCardKey(`goal:a${end}b`)).toBeNull()
+      expect(parseCardKey(`claude:ref${end}`)).toBeNull()
+      expect(parseCardKey(`${end}group:x`)).toBeNull()
+    }
+  })
+})
+
+describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
+  const ancient = { lastActivityAt: at(PREVIOUS_MS + 1), recordActivityAt: at(PREVIOUS_MS + 1), seenAt: null }
+
+  it('a kept row quiet past 30 days sits in Previous work, not done and not unseen; unkept it leaves the board', () => {
+    expect(sessionPlacement(row('a', ancient), NOW)).toBeNull()
+    expect(sessionPlacement(row('a', ancient), NOW, true)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: false, background: 0 })
+    // Marked done, it still reads done.
+    expect(sessionPlacement(row('a', { ...ancient, markedDoneAt: at(PREVIOUS_MS) }), NOW, true)).toMatchObject({ column: 'previous', done: true })
+    // Keep changes nothing for a row still inside 30 days.
+    expect(sessionPlacement(row('a'), NOW, true)).toEqual(sessionPlacement(row('a'), NOW))
+  })
+
+  it('sessionFamilies keeps only the rows keep holds', () => {
+    const rows = [row('old', ancient), row('older', ancient), row('new')]
+    expect(sessionFamilies(rows, NOW).map((f) => f.row.id)).toEqual(['new'])
+    expect(sessionFamilies(rows, NOW, (r) => r.id === 'old').map((f) => f.row.id).sort()).toEqual(['new', 'old'])
+  })
+
+  it('keptOnBoard holds a pinned session and every session in a pinned group', () => {
+    const keep = keptOnBoard(grouped(['m1', 'm2'], { pinned: ['claude:solo', groupCardKey('g')] }))
+    expect(['solo', 'm1', 'm2', 'other'].map((id) => keep(row(id)))).toEqual([true, true, true, false])
+    // A group that no longer exists keeps nothing.
+    expect(keptOnBoard(layout({ groupOf: { 'claude:m1': 'gone' }, pinned: [groupCardKey('gone')] }))(row('m1'))).toBe(false)
+  })
+})
+
+describe('arrangeBoard', () => {
+  it('puts grouped sessions on one group card and the rest on their own cards', () => {
+    const cards = arrange([row('a'), row('b'), row('c')], grouped(['a', 'b']), [goal('x')])
+    expect(cards.map((c) => c.key).sort()).toEqual([goalCardKey('x'), 'claude:c', groupCardKey('g')].sort())
+    const g = groupCard(cards)
+    expect(g.group).toEqual({ id: 'g', label: 'Ops' })
+    expect(g.members.map((m) => m.row.id).sort()).toEqual(['a', 'b'])
+  })
+
+  it('lifts a group to its most pressing member: Needs you, then Working, then Recent, then Previous', () => {
+    const old = { lastActivityAt: at(RECENT_MS + 1), recordActivityAt: at(RECENT_MS + 1) }
+    const column = (rows: OutsideRow[]) => groupCard(arrange(rows, grouped(['a', 'b', 'c']))).column
+    expect(column([row('a', old), row('b', { needsYou: true }), row('c', { lastTurn: 'in_progress' })])).toBe('needs_you')
+    expect(column([row('a', old), row('b'), row('c', { lastTurn: 'in_progress' })])).toBe('working')
+    expect(column([row('a', old), row('b'), row('c', old)])).toBe('recent')
+    expect(column([row('a', old), row('b', old), row('c', old)])).toBe('previous')
+  })
+
+  it('a working group is last seen working or in background only when every working member is, jobs summed and named', () => {
+    const stale = { lastTurn: 'in_progress' as const, recordActivityAt: at(45 * 60_000) }
+    const named = (n: number, name: string) => ({ jobs: fakeJobs(n).map((j) => ({ ...j, name })) })
+    expect(groupCard(arrange([row('a', stale), row('b', stale)], grouped(['a', 'b'])))).toMatchObject({ column: 'working', lastSeenWorking: true })
+    expect(groupCard(arrange([row('a', stale), row('b', { lastTurn: 'in_progress' })], grouped(['a', 'b'])))).toMatchObject({ lastSeenWorking: false })
+    const bg = groupCard(arrange([row('a', named(1, 'suite')), row('b', named(2, 'review'))], grouped(['a', 'b'])))
+    expect(bg).toMatchObject({ column: 'working', background: 3 })
+    expect([...bg.jobs!].sort()).toEqual(['review', 'review', 'suite'])
+    expect(groupCard(arrange([row('a', named(1, 'suite')), row('b', { lastTurn: 'in_progress' })], grouped(['a', 'b'])))).toMatchObject({ background: 0 })
+  })
+
+  it('a group is unseen when a member in its column is, and sits at its newest member activity', () => {
+    const g = groupCard(arrange([row('a', { seenAt: null, recordActivityAt: at(5_000), lastActivityAt: at(5_000) }), row('b')], grouped(['a', 'b'])))
+    expect(g).toMatchObject({ column: 'recent', unseen: true, at: NOW - 5_000 })
+    expect(g.members.map((m) => m.row.id)).toEqual(['a', 'b'])
+  })
+
+  it("names the session waiting on Chad: the member itself, or that member's side session", () => {
+    const own = groupCard(arrange([row('a', { needsYou: true }), row('b')], grouped(['a', 'b'])))
+    expect(own.waitingOn?.id).toBe('a')
+    const side = groupCard(arrange([row('a'), row('a1', { parentId: 'a', needsYou: true }), row('b')], grouped(['a', 'b'])))
+    expect(side).toMatchObject({ column: 'needs_you' })
+    expect(side.waitingOn?.id).toBe('a1')
+    expect(groupCard(arrange([row('a'), row('b')], grouped(['a', 'b']))).waitingOn).toBeNull()
+  })
+
+  it('a group in Needs you takes the reason of the member it opens, and a goal or session card keeps its own', () => {
+    // `a` is newer and asked in text; the older `b` holds an approval: the more explicit reason wins the chip and the click.
+    const rows = [
+      row('a', { needsYou: true, waitingReason: 'text', lastActivityAt: at(1_000), recordActivityAt: at(1_000) }),
+      row('b', { needsYou: true, waitingReason: 'approval' }),
+    ]
+    const g = groupCard(arrange(rows, grouped(['a', 'b'])))
+    expect(g.members.map((m) => m.row.id)).toEqual(['a', 'b'])
+    expect(g).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(g.waitingOn?.id).toBe('b')
+    expect(sessionToOpen(g)?.id).toBe('b')
+    // Equally explicit: the newest member. A member with no known reason (Claude desktop's flag) comes after one with a reason.
+    const tie = groupCard(arrange([row('a', { needsYou: true, waitingReason: 'question', lastActivityAt: at(1_000), recordActivityAt: at(1_000) }), row('b', { needsYou: true, waitingReason: 'question' })], grouped(['a', 'b'])))
+    expect(tie.waitingOn?.id).toBe('a')
+    const flagOnly = groupCard(arrange([row('a', { needsYou: true, lastActivityAt: at(1_000), recordActivityAt: at(1_000) }), row('b', { needsYou: true, waitingReason: 'text' })], grouped(['a', 'b'])))
+    expect(flagOnly).toMatchObject({ reason: 'text', waitingOn: { id: 'b' } })
+    // Through a side session: an older member's side session holding an approval beats a newer member's question.
+    const deep = groupCard(
+      arrange(
+        [row('a', { needsYou: true, waitingReason: 'question', lastActivityAt: at(1_000), recordActivityAt: at(1_000) }), row('b'), row('b1', { parentId: 'b', needsYou: true, waitingReason: 'approval' })],
+        grouped(['a', 'b']),
+      ),
+    )
+    expect(deep).toMatchObject({ reason: 'approval', waitingOn: { id: 'b1' } })
+    // Through a member's side session.
+    const side = groupCard(arrange([row('a'), row('a1', { parentId: 'a', needsYou: true, waitingReason: 'question' }), row('b')], grouped(['a', 'b'])))
+    expect(side).toMatchObject({ column: 'needs_you', reason: 'question' })
+    // Not in Needs you: no reason.
+    expect(groupCard(arrange([row('a', { lastTurn: 'in_progress' }), row('b')], grouped(['a', 'b'])))).not.toHaveProperty('reason')
+    const cards = arrange([row('s', { needsYou: true, waitingReason: 'approval' })], layout(), [
+      goalOf({ id: 'gl', title: 'gl', status: 'needs_you', waitingReason: 'question', lastActivityAt: at(0) }),
+    ])
+    expect(cards.find((c) => c.kind === 'session')).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(cards.find((c) => c.kind === 'goal')).toMatchObject({ column: 'needs_you', reason: 'question' })
+  })
+
+  it('flags pinned goal, session and group cards by their keys', () => {
+    const cards = arrange([row('a'), row('b'), row('c'), row('d')], grouped(['a', 'b'], { pinned: [goalCardKey('x'), 'claude:c', groupCardKey('g')] }), [goal('x'), goal('y')])
+    expect(Object.fromEntries(cards.map((c) => [c.key, c.pinned]))).toEqual({
+      [goalCardKey('x')]: true,
+      [goalCardKey('y')]: false,
+      'claude:c': true,
+      'claude:d': false,
+      [groupCardKey('g')]: true,
+    })
+  })
+
+  it('leaves out a group with no member on the board, and one that is not in the layout', () => {
+    expect(arrange([row('c')], grouped(['a', 'b'])).map((c) => c.kind)).toEqual(['session'])
+    // A membership naming a dissolved group: the session is on its own card.
+    expect(arrange([row('a')], layout({ groupOf: { 'claude:a': 'gone' } })).map((c) => c.key)).toEqual(['claude:a'])
+  })
+
+  it('never makes a side session a member, even when its key is stored in a group', () => {
+    const cards = arrange([row('p'), row('c', { parentId: 'p' }), row('b')], grouped(['c', 'b']))
+    const g = groupCard(cards)
+    expect(g.members.map((m) => m.row.id)).toEqual(['b'])
+    const parent = cards.find((c) => c.key === 'claude:p')
+    expect(parent?.kind === 'session' && parent.family.children.map((ch) => ch.row.id)).toEqual(['c'])
+  })
+
+  it('places a group by the families it is given, so a host filter lists and lifts only matching members', () => {
+    const rows = [row('a'), row('b', { provider: 'codex', cardKey: 'claude:b', needsYou: true })]
+    const families = sessionFamilies(rows, NOW)
+    const all = groupCard(arrangeBoard([], families, grouped(['a', 'b']), NOW))
+    expect(all).toMatchObject({ column: 'needs_you' })
+    const claudeOnly = groupCard(arrangeBoard([], families.filter((f) => f.row.provider === 'claude'), grouped(['a', 'b']), NOW))
+    expect(claudeOnly.members.map((m) => m.row.id)).toEqual(['a'])
+    expect(claudeOnly).toMatchObject({ column: 'recent', waitingOn: null })
+  })
+
+  it('makes one card of an outside row and the run it became while both list under one key, the run\'s', () => {
+    for (const order of ['outside first', 'run first']) {
+      const outsideRow = row('o', { cardKey: 'claude:native-o' })
+      const runRow = row('r', { kind: 'run', cardKey: 'claude:native-o' })
+      const cards = arrange(order === 'outside first' ? [outsideRow, runRow, row('c')] : [runRow, outsideRow, row('c')], layout())
+      expect(cards.map((c) => c.key).sort()).toEqual(['claude:c', 'claude:native-o'])
+      const card = cards.find((c) => c.key === 'claude:native-o')
+      expect(card?.kind === 'session' && card.family.row.id).toBe('r')
+    }
+    // In a group, it is one member: the run.
+    const g = groupCard(arrange([row('o', { cardKey: 'claude:a' }), row('r', { kind: 'run', cardKey: 'claude:a' }), row('b')], grouped(['a', 'b'])))
+    expect(g.members.map((m) => m.row.id).sort()).toEqual(['b', 'r'])
+  })
+
+  it('a side session whose parent is the outside row a run replaced stays on the run\'s card, still waiting on Chad', () => {
+    for (const order of ['outside first', 'run first']) {
+      const outsideRow = row('o', { cardKey: 'claude:native-o' })
+      const runRow = row('r', { kind: 'run', cardKey: 'claude:native-o' })
+      const child = row('kid', { parentId: 'o', needsYou: true })
+      const rows = order === 'outside first' ? [outsideRow, child, runRow] : [runRow, child, outsideRow]
+      const cards = arrange(rows, layout())
+      expect(cards.map((c) => c.key)).toEqual(['claude:native-o'])
+      const card = cards[0]!
+      if (card.kind !== 'session') throw new Error('no session card')
+      expect(card.family.row.id).toBe('r')
+      expect(card.family.children.map((c) => c.row.id)).toEqual(['kid'])
+      expect(card.family.waitingOn?.id).toBe('kid')
+      expect(card.column).toBe('needs_you')
+    }
+    // Rows with a key each pass through as they are.
+    const rows = [row('a'), row('b', { parentId: 'a' })]
+    expect(oneRowPerCard(rows)).toBe(rows)
+  })
+
+  it('sorts pinned cards first, then newest activity, pinned among themselves too', () => {
+    const cards = arrange(
+      [row('old', { recordActivityAt: at(600_000) }), row('new', { recordActivityAt: at(1_000) }), row('pinOld', { recordActivityAt: at(900_000) }), row('pinNew', { recordActivityAt: at(300_000) })],
+      layout({ pinned: ['claude:pinOld', 'claude:pinNew'] }),
+    )
+    expect(cards.map((c) => c.key)).toEqual(['claude:pinNew', 'claude:pinOld', 'claude:new', 'claude:old'])
+    expect(byPinThenNewest({ pinned: false, at: 2 }, { pinned: true, at: 1 })).toBeGreaterThan(0)
+  })
+})
+
+describe('steadyOrder', () => {
+  const working = (id: string, msAgo: number, over: Partial<OutsideRow> = {}) => row(id, { lastTurn: 'in_progress', recordActivityAt: at(msAgo), lastActivityAt: at(msAgo), ...over })
+  const keys = (cards: BoardCard[]) => cards.map((c) => c.key)
+  const working3 = [working('a', 1_000), working('b', 2_000), working('c', 3_000)]
+
+  it('with nothing shown yet is arrangeBoard order', () => {
+    const cards = arrange(working3, EMPTY_LAYOUT)
+    expect(keys(steadyOrder([], cards))).toEqual(keys(cards))
+    expect(keys(cards)).toEqual(['claude:a', 'claude:b', 'claude:c'])
+  })
+
+  it('keeps cards in place while new activity lands in the same column', () => {
+    const shown = steadyOrder([], arrange(working3, EMPTY_LAYOUT))
+    // c makes a tool call, then b: by newest activity alone the column would read c, a, b and then b, c, a.
+    const afterC = steadyOrder(shown, arrange([working('a', 1_000), working('b', 2_000), working('c', 10)], EMPTY_LAYOUT))
+    expect(keys(afterC)).toEqual(['claude:a', 'claude:b', 'claude:c'])
+    const afterB = steadyOrder(afterC, arrange([working('a', 1_000), working('b', 5), working('c', 10)], EMPTY_LAYOUT))
+    expect(keys(afterB)).toEqual(['claude:a', 'claude:b', 'claude:c'])
+    expect(afterB.every((c) => c.column === 'working')).toBe(true)
+  })
+
+  it('puts a card that moved column at the top of its new column, and keeps the rest in place', () => {
+    const idle = { recordActivityAt: at(60_000), lastActivityAt: at(60_000) }
+    const shown = steadyOrder([], arrange([...working3, row('d', idle), row('e', { recordActivityAt: at(90_000), lastActivityAt: at(90_000) })], EMPTY_LAYOUT))
+    expect(keys(shown.filter((c) => c.column === 'recent'))).toEqual(['claude:d', 'claude:e'])
+    // e starts working (its activity older than a's, yet it arrives on top), and b finishes and goes idle.
+    const next = steadyOrder(shown, arrange([working('a', 1_000), row('b', { recordActivityAt: at(500), lastActivityAt: at(500) }), working('c', 3_000), row('d', idle), working('e', 4_000)], EMPTY_LAYOUT))
+    expect(keys(next.filter((c) => c.column === 'working'))).toEqual(['claude:e', 'claude:a', 'claude:c'])
+    expect(keys(next.filter((c) => c.column === 'recent'))).toEqual(['claude:b', 'claude:d'])
+  })
+
+  it('a brand new card arrives at the top of its column, newest first among arrivals', () => {
+    const shown = steadyOrder([], arrange(working3, EMPTY_LAYOUT))
+    const next = steadyOrder(shown, arrange([...working3, working('old', 9_000), working('new', 8_000)], EMPTY_LAYOUT))
+    expect(keys(next)).toEqual(['claude:new', 'claude:old', 'claude:a', 'claude:b', 'claude:c'])
+  })
+
+  it('pinning or unpinning moves a card: pinned cards stay first, an arrival tops its band', () => {
+    const shown = steadyOrder([], arrange(working3, EMPTY_LAYOUT))
+    const pinnedC = steadyOrder(shown, arrange(working3, layout({ pinned: ['claude:c'] })))
+    expect(keys(pinnedC)).toEqual(['claude:c', 'claude:a', 'claude:b'])
+    // Unpinned again, c arrives at the top of the unpinned cards; then it stays there through new activity elsewhere.
+    const unpinned = steadyOrder(pinnedC, arrange(working3, EMPTY_LAYOUT))
+    expect(keys(unpinned)).toEqual(['claude:c', 'claude:a', 'claude:b'])
+    expect(keys(steadyOrder(unpinned, arrange([working('a', 1), working('b', 2), working('c', 3_000)], EMPTY_LAYOUT)))).toEqual(['claude:c', 'claude:a', 'claude:b'])
+  })
+
+  it("holds a group card's members in their rows until a member changes column", () => {
+    const members = (cards: BoardCard[]) => groupCard(cards).members.map((m) => m.row.id)
+    const ops = grouped(['a', 'b', 'c'])
+    const shown = steadyOrder([], arrange(working3, ops))
+    expect(members(shown)).toEqual(['a', 'b', 'c'])
+    // c makes a tool call: by newest activity alone it would lead the group.
+    const afterC = steadyOrder(shown, arrange([working('a', 1_000), working('b', 2_000), working('c', 10)], ops))
+    expect(members(afterC)).toEqual(['a', 'b', 'c'])
+    // b finishes and goes idle: it changed column, so it moves to the top; a and c keep their order.
+    const afterB = steadyOrder(afterC, arrange([working('a', 1_000), row('b', { recordActivityAt: at(500), lastActivityAt: at(500) }), working('c', 10)], ops))
+    expect(members(afterB)).toEqual(['b', 'a', 'c'])
+    // A member that joins the group arrives at the top too.
+    const joined = steadyOrder(afterB, arrange([working('a', 1_000), row('b', { recordActivityAt: at(500), lastActivityAt: at(500) }), working('c', 10), working('d', 9_000)], grouped(['a', 'b', 'c', 'd'])))
+    expect(members(joined)).toEqual(['d', 'b', 'a', 'c'])
+  })
+
+  it("holds a session card's side sessions in their rows, a group member's too, until one changes column", () => {
+    const sides = (cards: BoardCard[], key: string) => {
+      const card = cards.find((c) => c.key === key)
+      if (card?.kind !== 'session') throw new Error(`no session card ${key}`)
+      return card.family.children.map((c) => c.row.id)
+    }
+    const kids = (c2Ago: number, c3: Partial<OutsideRow> = {}) => [working('p', 5_000), working('c1', 1_000, { parentId: 'p' }), working('c2', c2Ago, { parentId: 'p' }), working('c3', 3_000, { parentId: 'p', ...c3 })]
+    const shown = steadyOrder([], arrange(kids(2_000), EMPTY_LAYOUT))
+    expect(sides(shown, 'claude:p')).toEqual(['c1', 'c2', 'c3'])
+    // c2 makes a tool call: by newest activity alone it would lead.
+    const afterC2 = steadyOrder(shown, arrange(kids(10), EMPTY_LAYOUT))
+    expect(sides(afterC2, 'claude:p')).toEqual(['c1', 'c2', 'c3'])
+    // c3 finishes: it changed column, so it moves to the top.
+    const afterC3 = steadyOrder(afterC2, arrange(kids(10, { lastTurn: undefined, recordActivityAt: at(3_000), lastActivityAt: at(3_000) }), EMPTY_LAYOUT))
+    expect(sides(afterC3, 'claude:p')).toEqual(['c3', 'c1', 'c2'])
+    // In a group, a member's side sessions are held the same way.
+    const inGroup = grouped(['p', 'q'])
+    const groupShown = steadyOrder([], arrange([...kids(2_000), working('q', 4_000)], inGroup))
+    const memberSides = (cards: BoardCard[]) => groupCard(cards).members.find((m) => m.row.id === 'p')!.children.map((c) => c.row.id)
+    expect(memberSides(steadyOrder(groupShown, arrange([...kids(10), working('q', 4_000)], inGroup)))).toEqual(['c1', 'c2', 'c3'])
+  })
+
+  it('drops a card that left the board, and is stable when shown its own output', () => {
+    const shown = steadyOrder([], arrange(working3, EMPTY_LAYOUT))
+    const next = steadyOrder(shown, arrange([working('a', 1_000), working('c', 1)], EMPTY_LAYOUT))
+    expect(keys(next)).toEqual(['claude:a', 'claude:c'])
+    expect(keys(steadyOrder(next, next))).toEqual(keys(next))
+  })
+})
+
+describe('sessionToOpen', () => {
+  it('opens the session that needs Chad: a waiting side session, else the card itself; a group its waiting member', () => {
+    const open = (rows: OutsideRow[], l: BoardLayout = EMPTY_LAYOUT) => arrange(rows, l).map((c) => [c.key, sessionToOpen(c)?.id ?? null])
+    expect(open([row('p'), row('c', { parentId: 'p', needsYou: true })])).toEqual([['claude:p', 'c']])
+    expect(open([row('p'), row('c', { parentId: 'p' })])).toEqual([['claude:p', 'p']])
+    expect(open([row('a'), row('b', { needsYou: true })], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), 'b']])
+    expect(open([row('a'), row('b')], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), null]])
+    expect(sessionToOpen(arrangeBoard([goal('x')], [], EMPTY_LAYOUT, NOW)[0]!)).toBeNull()
+  })
+})

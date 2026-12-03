@@ -1,0 +1,148 @@
+/* The bordered box every field shares: its line brightens on hover and turns the focus color while focused. */
+.box {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  width: 100%;
+  padding: 0 var(--padding-md);
+  border: var(--border-width-control) solid var(--border-input-controls-primary-enabled);
+  border-radius: var(--border-radius-xs);
+  background: transparent;
+}
+
+.box:hover:not([data-disabled], :disabled) {
+  border-color: var(--border-input-controls-primary-hover);
+}
+
+/* A text box while its text has focus; Select, a button, only while focused from the keyboard. */
+:is(.input, .search):focus-within:not([data-disabled]),
+.select:focus-visible:not(:disabled) {
+  border-color: var(--border-input-controls-primary-focus);
+  outline: none;
+}
+
+.box:is([data-disabled], :disabled) {
+  background: var(--bg-disabled);
+  cursor: not-allowed;
+}
+
+.box[data-size='xs'] {
+  height: var(--size-height-standard-xs);
+  font-size: var(--type-body-xs-size);
+  font-weight: var(--type-body-xs-weight);
+  line-height: var(--type-body-xs-line-height);
+  letter-spacing: var(--type-body-xs-tracking);
+}
+
+.box[data-size='sm'] {
+  height: var(--size-height-standard-sm);
+  font-size: var(--type-body-sm-size);
+  font-weight: var(--type-body-sm-weight);
+  line-height: var(--type-body-sm-line-height);
+  letter-spacing: var(--type-body-sm-tracking);
+}
+
+.glyph {
+  flex-shrink: 0;
+}
+
+/* The text inside a box: no frame of its own. */
+.entry {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+}
+
+.entry::placeholder {
+  color: var(--fg-placeholder);
+}
+
+.entry:disabled {
+  cursor: not-allowed;
+}
+
+.input {
+  font-family: var(--font-font-family-input);
+}
+
+.search {
+  display: inline-flex;
+  border-radius: var(--border-radius-rounded);
+  font-family: var(--type-body-xs-font-family);
+}
+
+.search .glyph {
+  color: var(--fg-primary);
+}
+
+.search .entry::-webkit-search-cancel-button,
+.search .entry::-webkit-search-decoration {
+  appearance: none;
+}
+
+.select {
+  display: inline-flex;
+  margin: 0;
+  color: var(--fg-placeholder);
+  font-family: var(--type-body-sm-font-family);
+  text-align: left;
+  cursor: pointer;
+}
+
+.select[data-state='filled'] {
+  color: var(--fg-primary);
+}
+
+.value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: calc(2 * var(--padding-md) + 3 * var(--type-body-sm-line-height));
+  padding: var(--padding-md);
+  border: var(--border-width-control) solid var(--border-input-controls-primary-enabled);
+  border-radius: var(--border-radius-xs);
+  background: transparent;
+  color: var(--fg-primary);
+  font-family: var(--font-font-family-input);
+  font-size: var(--type-body-sm-size);
+  font-weight: var(--type-body-sm-weight);
+  line-height: var(--type-body-sm-line-height);
+  letter-spacing: var(--type-body-sm-tracking);
+  resize: vertical;
+  transition: border-color var(--motion-quick);
+}
+
+.textarea::placeholder {
+  color: var(--fg-placeholder);
+}
+
+.textarea:hover:not(:disabled) {
+  border-color: var(--border-input-controls-primary-hover);
+}
+
+.textarea:focus:not(:disabled) {
+  border-color: var(--border-input-controls-primary-focus);
+  outline: none;
+}
+
+.textarea:disabled {
+  background: var(--bg-disabled);
+  color: var(--fg-placeholder);
+  cursor: not-allowed;
+  resize: none;
+}

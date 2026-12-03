@@ -1,0 +1,165 @@
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { createInterface } from 'node:readline'
+import type { ChildLike } from '../../../src/main/providers/common'
+
+type Json = Record<string, unknown>
+
+export function loadClaudeFixture(name: string): Json[] {
+  const raw = readFileSync(join(__dirname, '../../fixtures/claude', `${name}.jsonl`), 'utf8')
+  return raw
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l) as Json)
+}
+
+const isInit = (m: Json) => m['type'] === 'system' && m['subtype'] === 'init'
+const isResult = (m: Json) => m['type'] === 'result'
+const isCanUseTool = (m: Json) =>
+  m['type'] === 'control_request' && (m['request'] as Json | undefined)?.['subtype'] === 'can_use_tool'
+
+/**
+ * A fake `claude -p --input-format stream-json` child that replays a recorded stdout fixture.
+ * The initialize request gets the recorded preamble (everything before the first turn).
+ * A user message written while no turn is replaying starts the next recorded turn: the
+ * lines through its result, plus trailing lines up to the next turn's system init.
+ * A user message written mid-turn joins the turn, as the real CLI does. Replay pauses at
+ * can_use_tool requests until the client answers them, and at an optional hold point
+ * until release() is called.
+ */
+let nextPid = 90_000
+
+export class FakeClaude extends EventEmitter implements ChildLike {
+  /** A pid of its own, as a started process has. */
+  readonly pid = ++nextPid
+  readonly stdin = new PassThrough()
+  readonly stdout = new PassThrough()
+  readonly stderr = new PassThrough()
+  /** Every message the client wrote, in order. */
+  readonly received: Json[] = []
+  killed = false
+  /** When false the fake never acknowledges interrupt requests. */
+  ackInterrupts = true
+  private cursor = 0
+  private queue: Json[] = []
+  private waitingFor: string | undefined = undefined
+  private held = false
+  private pumping = false
+
+  constructor(
+    private fixture: Json[],
+    private opts: { holdAfter?: (m: Json) => boolean } = {},
+  ) {
+    super()
+    createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
+  }
+
+  get userMessages(): Json[] {
+    return this.received.filter((m) => m['type'] === 'user')
+  }
+
+  controlResponses(requestId: string): Json[] {
+    return this.received.filter(
+      (m) => m['type'] === 'control_response' && (m['response'] as Json)['request_id'] === requestId,
+    )
+  }
+
+  controlRequests(subtype: string): Json[] {
+    return this.received.filter(
+      (m) => m['type'] === 'control_request' && (m['request'] as Json)['subtype'] === subtype,
+    )
+  }
+
+  get turnActive(): boolean {
+    return this.queue.length > 0 || this.waitingFor !== undefined || this.held
+  }
+
+  release(): void {
+    this.held = false
+    void this.pump()
+  }
+
+  emitLine(m: Json): void {
+    this.stdout.write(`${JSON.stringify(m)}\n`)
+  }
+
+  /**
+   * Simulate the process dying the way node reports it: 'exit' first, then the
+   * remaining stderr drains (lastPartial has no trailing newline), then 'close'.
+   */
+  die(code: number, stderrLines: string[] = [], lastPartial = ''): void {
+    setImmediate(() => {
+      this.emit('exit', code, null)
+      setImmediate(() => {
+        for (const l of stderrLines) this.stderr.write(`${l}\n`)
+        if (lastPartial) this.stderr.write(lastPartial)
+        this.stderr.end()
+        this.stdout.end()
+        setImmediate(() => this.emit('close', code, null))
+      })
+    })
+  }
+
+  kill(): boolean {
+    this.killed = true
+    this.die(0)
+    return true
+  }
+
+  private onClientLine(m: Json): void {
+    this.received.push(m)
+    if (m['type'] === 'control_response') {
+      const id = (m['response'] as Json)['request_id']
+      if (this.waitingFor !== undefined && id === this.waitingFor) {
+        this.waitingFor = undefined
+        void this.pump()
+      }
+      return
+    }
+    if (m['type'] === 'control_request') {
+      const request = m['request'] as Json
+      if (request['subtype'] === 'initialize') {
+        const first = this.fixture.findIndex(isInit)
+        this.cursor = first === -1 ? this.fixture.length : first
+        this.queue.push(...this.fixture.slice(0, this.cursor))
+      } else if (request['subtype'] === 'interrupt' && this.ackInterrupts) {
+        // The CLI acknowledges at once, even while the turn's output is still streaming.
+        this.emitLine({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: m['request_id'], response: { still_queued: [] } },
+        })
+      }
+      void this.pump()
+      return
+    }
+    if (m['type'] === 'user' && !this.turnActive && this.cursor < this.fixture.length) {
+      const result = this.fixture.findIndex((l, i) => i >= this.cursor && isResult(l))
+      let end = this.fixture.findIndex((l, i) => i > result && isInit(l))
+      if (result === -1 || end === -1) end = this.fixture.length
+      this.queue.push(...this.fixture.slice(this.cursor, end))
+      this.cursor = end
+      void this.pump()
+    }
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) return
+    this.pumping = true
+    try {
+      while (this.queue.length && this.waitingFor === undefined && !this.held) {
+        const next = this.queue.shift()!
+        this.emitLine(next)
+        if (isCanUseTool(next)) this.waitingFor = String(next['request_id'])
+        if (this.opts.holdAfter?.(next)) {
+          this.held = true
+          this.opts = {}
+        }
+        await new Promise((r) => setImmediate(r))
+      }
+    } finally {
+      this.pumping = false
+    }
+  }
+}

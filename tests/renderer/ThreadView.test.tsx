@@ -1,0 +1,1228 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { OpenExternal } from '../../src/renderer/openExternal'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
+import { ThreadView } from '../../src/renderer/thread/ThreadView'
+import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
+import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
+import type { ChangeEvent, OrbitBridge, PendingRequest } from '../../src/shared/types'
+import { run } from './helpers'
+import { Covered } from '../../src/renderer/state/covered'
+import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
+
+const RUN_REF: SessionRef = { type: 'run', id: 'r1' }
+const OUTSIDE_REF: SessionRef = { type: 'outside', id: 'o1' }
+
+function thread(over: Partial<SessionThread> = {}): SessionThread {
+  return {
+    ref: RUN_REF,
+    provider: 'claude',
+    title: 'Tidy the release script',
+    sync: null,
+    renamable: true,
+    folder: '~/work/vale',
+    status: { text: 'Finished', tone: 'tertiary' },
+    working: false,
+    thread: {
+      truncated: false,
+      items: [
+        { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
+        {
+          kind: 'tools',
+          id: 't1',
+          calls: [
+            { name: 'Read', summary: 'scripts/release.sh' },
+            { name: 'Bash', summary: 'pnpm test' },
+            { name: 'Edit', summary: 'scripts/release.sh' },
+          ],
+        },
+        { kind: 'assistant', id: 'a1', text: 'Done: the script now checks the tag first.', at: null },
+        { kind: 'tools', id: 't2', calls: [{ name: 'Read', summary: 'README.md' }] },
+      ],
+    },
+    run: run({ id: 'r1', goalId: null, provider: 'claude' }),
+    pending: [],
+    approvals: [],
+    opensIn: null,
+    resumeCommand: 'claude --resume 1234',
+    reply: { mode: 'continue', message: null },
+    held: null,
+    shells: [],
+    shellsKey: 'run:r1',
+    queued: [],
+    tasks: null,
+    ...over,
+  }
+}
+
+function fakeBridge(first: SessionThread) {
+  let listener: ((e: ChangeEvent) => void) | null = null
+  let current = first
+  const bridge = {
+    sessions: {
+      thread: vi.fn(async () => current),
+      watch: vi.fn(async () => {}),
+      unwatch: vi.fn(async () => {}),
+      reply: vi.fn(async (ref: SessionRef) => ref),
+      shell: vi.fn(async () => {}),
+      stopShell: vi.fn(async () => {}),
+      warmShell: vi.fn(async () => {}),
+      rename: vi.fn(async (_ref: SessionRef, _title: string) => ({ orbitOnly: false })),
+    },
+    pending: { answer: vi.fn(async () => ({ ok: true as const })) },
+    approvals: {
+      answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
+      full: vi.fn(async (): Promise<string | null> => null),
+    },
+    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}) },
+    outside: { open: vi.fn(async () => {}) },
+    openExternal: vi.fn(async () => {}),
+    openPrivacySettings: vi.fn(async () => {}),
+    onChange: (cb: (e: ChangeEvent) => void) => {
+      listener = cb
+      return () => {
+        listener = null
+      }
+    },
+  }
+  return {
+    bridge: bridge as unknown as OrbitBridge,
+    fake: bridge,
+    emit: (e: ChangeEvent) => listener?.(e),
+    set: (next: SessionThread) => (current = next),
+  }
+}
+
+const show = (t: SessionThread, ref: SessionRef = t.ref) => {
+  const f = fakeBridge(t)
+  const onBack = vi.fn()
+  const onShow = vi.fn()
+  const view = render(<ThreadView bridge={f.bridge} sessionRef={ref} onBack={onBack} onShow={onShow} />)
+  return { ...f, onBack, onShow, view }
+}
+
+describe('ThreadView', () => {
+  it('names each folder macOS blocked and opens Privacy settings through main; none shows without blocks', async () => {
+    const { fake, view } = show(thread({ blockedFolders: ['~/Documents', '~/Downloads'] }))
+    const notice = await screen.findByRole('region', { name: 'Folder access' })
+    expect(within(notice).getByText('macOS blocked Orbit from reading ~/Documents. Allow it in Privacy & Security > Files and Folders.')).toBeInTheDocument()
+    expect(within(notice).getByText('macOS blocked Orbit from reading ~/Downloads. Allow it in Privacy & Security > Files and Folders.')).toBeInTheDocument()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Open Privacy settings' }))
+    await waitFor(() => expect(fake.openPrivacySettings).toHaveBeenCalledTimes(1))
+    view.unmount()
+    show(thread())
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('region', { name: 'Folder access' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open Privacy settings' })).toBeNull()
+  })
+
+  it('says why Privacy settings did not open', async () => {
+    const { fake } = show(thread({ blockedFolders: ['~/Desktop'] }))
+    fake.openPrivacySettings.mockRejectedValueOnce(new Error('System Settings did not open'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Privacy settings' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('System Settings did not open')
+  })
+
+  it('an Orbit run on a model with fast mode turns it on from the composer; it applies from the next message', async () => {
+    const { fake } = show(thread())
+    const picker = await screen.findByRole('button', { name: 'Model: Opus 5.5' })
+    fireEvent.click(picker)
+    // Only the Fast row: the session's model is fixed.
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    const fast = screen.getByRole('option', { name: /^Fast.*From the next turn/ })
+    fireEvent.click(fast)
+    await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', true))
+  })
+
+  it('a speed change that fails says why beside the picker, and the box still sends', async () => {
+    const { fake } = show(thread())
+    fake.runs.setFast.mockRejectedValueOnce(new Error('Fast mode is not available on claude-opus-5-5'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fast mode is not available on claude-opus-5-5')
+  })
+
+  it('a run that is fast shows it, and turning it off sends false', async () => {
+    const { fake } = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', fast: true }) }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Fast' }))
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    await waitFor(() => expect(fake.runs.setFast).toHaveBeenCalledWith('r1', false))
+  })
+
+  it('a model without fast mode, or a session started outside Orbit, shows the model as words', async () => {
+    const haiku = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', model: 'claude-haiku-5-5' }) }))
+    expect(await screen.findByText('Haiku 5.5')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    haiku.view.unmount()
+    show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', origin: 'external' }) }))
+    expect(await screen.findByText('Opus 5.5')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+  })
+
+  it('a session started in a worktree shows the branch mark first in the host corner; one outside a worktree has none', async () => {
+    const { view } = show(thread({ worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' } }))
+    const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
+    const mark = header.querySelector('[data-worktree="fix-login"]')!
+    expect(mark.parentElement!.firstElementChild).toBe(mark)
+    expect(mark.parentElement).toHaveTextContent('Anthropic')
+    view.unmount()
+    show(thread())
+    expect((await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!.querySelector('[data-worktree]')).toBeNull()
+  })
+
+  it('a session that created tickets leads its title with the ticket chip, whose items open the ticket', async () => {
+    const tickets = (['INT-1', 'INT-2'] as const).map((id) => ({
+      id,
+      title: `${id} title`,
+      description: null,
+      url: `https://linear.app/sectionai/issue/${id}/x`,
+      status: 'Done',
+      statusType: 'completed' as const,
+      updatedAt: null,
+    }))
+    // The shell provides how a ticket opens (App: the bridge's, its failure on the error line).
+    const open = vi.fn()
+    const f = fakeBridge(thread({ tickets }))
+    render(
+      <OpenExternal.Provider value={open}>
+        <ThreadView bridge={f.bridge} sessionRef={thread({ tickets }).ref} onBack={vi.fn()} onShow={vi.fn()} />
+      </OpenExternal.Provider>,
+    )
+    const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
+    const chip = within(heading.closest('header')!).getByRole('button', { name: '2 Linear tickets, 2 done' })
+    expect(chip.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(chip)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'INT-2 · Done · INT-2 title' }))
+    expect(open).toHaveBeenCalledWith('https://linear.app/sectionai/issue/INT-2/x')
+  })
+
+  it('a session with no tickets has no chip', async () => {
+    show(thread())
+    const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(within(heading.closest('header')!).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+  })
+
+  it('a session outside a worktree has no branch mark', async () => {
+    show(thread())
+    const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(heading.closest('header')!.querySelector('[data-worktree]')).toBeNull()
+  })
+
+  it('shows the header, the user and assistant text, and tool calls folded into one line that expands', async () => {
+    const { onBack } = show(thread())
+    expect(await screen.findByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+    expect(screen.getByText('Finished')).toBeInTheDocument()
+    expect(screen.getByText('Anthropic')).toBeInTheDocument()
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBeInTheDocument()
+    const fold = screen.getByRole('button', { name: 'Read 1 file, edited 1 file, ran 1 command' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('pnpm test')).not.toBeInTheDocument()
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute('aria-expanded', 'true')
+    const calls = screen.getByRole('list', { name: 'Tools' })
+    expect(within(calls).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Readscripts/release.sh',
+      'Bashpnpm test',
+      'Editscripts/release.sh',
+    ])
+    // Tool rows take the text theme's colors: Text sets no tone color of its own, so the class's --text-color wins.
+    for (const el of [within(calls).getByText('Read'), within(calls).getByText('pnpm test')]) {
+      expect(el.className).toMatch(/callName|mono/)
+      expect(el.style.getPropertyValue('--text-color')).toBe('')
+    }
+    expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    expect(onBack).toHaveBeenCalled()
+  })
+
+  it("renders the agent's Markdown, keeps Chad's text as typed, and opens web links in the browser", async () => {
+    const { fake } = show(
+      thread({
+        thread: {
+          truncated: false,
+          items: [
+            { kind: 'user', id: 'u', text: 'Keep **this** as typed', at: null },
+            {
+              kind: 'assistant',
+              id: 'a',
+              text: '**Reading:** it works.\n\n- first `step`\n- see [the docs](https://example.com/docs) and [a file](src/a.ts)\n\n```sh\npnpm test\n```',
+              at: null,
+            },
+          ],
+        },
+      }),
+    )
+    expect(await screen.findByText('Keep **this** as typed')).toBeInTheDocument()
+    expect(screen.getByText('Reading:').tagName).toBe('STRONG')
+    expect(screen.queryByText(/\*\*Reading/)).not.toBeInTheDocument()
+    expect(screen.getByText('step').tagName).toBe('CODE')
+    expect(screen.getByRole('generic', { name: 'sh code' }).tagName).toBe('PRE')
+    expect(screen.getByRole('generic', { name: 'sh code' })).toHaveTextContent('pnpm test')
+    fireEvent.click(screen.getByRole('link', { name: 'the docs' }))
+    expect(fake.openExternal).toHaveBeenCalledWith('https://example.com/docs')
+    // A file path has nowhere to open: its text shows without a link.
+    expect(screen.queryByRole('link', { name: 'a file' })).not.toBeInTheDocument()
+    expect(screen.getByText('a file')).toBeInTheDocument()
+  })
+
+  it("a shell block runs its command in the session's folder through the ! shell and copies its text; other code only copies", async () => {
+    const writeText = vi.fn(async () => {})
+    Object.assign(navigator, { clipboard: { writeText } })
+    const t = thread({
+      thread: {
+        truncated: false,
+        items: [{ kind: 'assistant', id: 'a', text: '```sh\npnpm build\n```\n\n```console\n$ ls\n```\n\n```ts\nconst a = 1\n```', at: null }],
+      },
+    })
+    const { fake } = show(t)
+    const runs = await screen.findAllByRole('button', { name: 'Run command' })
+    expect(runs).toHaveLength(1)
+    fireEvent.click(runs[0]!)
+    expect(fake.sessions.shell).toHaveBeenCalledWith(t.ref, 'pnpm build')
+    const copies = screen.getAllByRole('button', { name: 'Copy code' })
+    expect(copies).toHaveLength(3)
+    fireEvent.click(copies[2]!)
+    expect(writeText).toHaveBeenCalledWith('const a = 1')
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+  })
+
+  it('offers no Run for a shell block holding characters that would make it run other than it reads, or a $ prompt', async () => {
+    const text = '```sh\nls \u202e-la\n```\n\n```bash\n$ pnpm test\n42 passed\n```'
+    const t = thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text, at: null }] } })
+    show(t)
+    expect(await screen.findAllByRole('button', { name: 'Copy code' })).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument()
+  })
+
+  it("says why a shell block's command did not start", async () => {
+    const t = thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: '```bash\nmake\n```', at: null }] } })
+    const { fake } = show(t)
+    fake.sessions.shell.mockRejectedValueOnce(new Error('The session folder is gone'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run command' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The session folder is gone')
+  })
+
+  it("drops the blank lines around Chad's text but keeps its indent, and shows no text for whitespace alone", async () => {
+    show(
+      thread({
+        thread: {
+          truncated: false,
+          items: [
+            { kind: 'user', id: 'u0', text: '\r\n  \r\n    const x = 1\n  y\n\n', at: null },
+            { kind: 'user', id: 'u1', text: '\n\n', at: null, images: ['data:image/png;base64,AAAA'] },
+          ],
+        },
+      }),
+    )
+    const exact = (want: string) => (_: string, el: Element | null) => el?.children.length === 0 && el.textContent === want
+    expect(await screen.findByText(exact('    const x = 1\n  y'))).toBeInTheDocument()
+    const imageOnly = screen.getByRole('img', { name: 'Attached image 1' }).closest('li')!
+    expect(imageOnly.textContent).toBe('')
+  })
+
+  it("shows a Codex reply's file citations as file names", async () => {
+    const text = ':codex-file-citation{path="/out/Marsh - Responses.xlsx" artifact_kind="workbook" purpose="output"}\n\n1. **Reports.** Done.'
+    show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
+    const file = await screen.findByText('Marsh - Responses.xlsx')
+    expect(file.tagName).toBe('CODE')
+    expect(file).toHaveAttribute('title', '/out/Marsh - Responses.xlsx')
+    expect(screen.getByText('Reports.')).toBeInTheDocument()
+    expect(screen.queryByText(/codex-file-citation/)).not.toBeInTheDocument()
+  })
+
+  it('says why a link did not open', async () => {
+    const { fake } = show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: 'See https://example.com/x', at: null }] } }))
+    fake.openExternal.mockRejectedValueOnce(new Error('Only http and https links open externally'))
+    fireEvent.click(await screen.findByRole('link', { name: 'https://example.com/x' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only http and https links open externally')
+  })
+
+  it("a slow earlier link's failure does not show after a later click", async () => {
+    const { fake } = show(thread({ thread: { truncated: false, items: [{ kind: 'assistant', id: 'a', text: 'https://a.example/x and https://b.example/y', at: null }] } }))
+    let fail: (err: Error) => void = () => {}
+    fake.openExternal.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
+    fireEvent.click(await screen.findByRole('link', { name: 'https://a.example/x' }))
+    fireEvent.click(screen.getByRole('link', { name: 'https://b.example/y' }))
+    await act(async () => fail(new Error('Refused')))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it("shows a Codex thread's tool calls in the Codex app's words", async () => {
+    show(
+      thread({
+        provider: 'codex',
+        thread: {
+          truncated: false,
+          items: [
+            {
+              kind: 'tools',
+              id: 't',
+              calls: [
+                { name: 'shell', summary: 'rg -n "release" scripts' },
+                { name: 'shell', summary: 'sed -n 1,80p scripts/release.sh' },
+                { name: 'apply_patch', summary: 'scripts/release.sh' },
+                { name: 'shell', summary: 'pnpm test' },
+              ],
+            },
+          ],
+        },
+      }),
+    )
+    const fold = await screen.findByRole('button', { name: 'Explored 1 file, 1 search, edited 1 file, ran 1 command' })
+    fireEvent.click(fold)
+    expect(within(screen.getByRole('list', { name: 'Tools' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Searchrg -n "release" scripts',
+      'Readsed -n 1,80p scripts/release.sh',
+      'Editedscripts/release.sh',
+      'Ranpnpm test',
+    ])
+  })
+
+  it('says how many images a message had that the thread leaves out, and keeps an image-only message', async () => {
+    show(
+      thread({
+        provider: 'gemini',
+        thread: {
+          truncated: false,
+          items: [
+            { kind: 'user', id: 'u0', text: '', at: null, imagesOmitted: 1 },
+            { kind: 'user', id: 'u1', text: 'And these', at: null, images: ['data:image/png;base64,AAAA'], imagesOmitted: 2 },
+          ],
+        },
+      }),
+    )
+    expect(await screen.findByText('Image not shown')).toBeInTheDocument()
+    expect(screen.getByText('2 images not shown')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Attached image 1' })).toBeInTheDocument()
+  })
+
+  it("shows a message's attached images, and a reply held until the turn ends", async () => {
+    show(
+      thread({
+        thread: { truncated: false, items: [{ kind: 'user', id: 'u', text: 'This screen', at: null, images: ['data:image/png;base64,AAAA'] }] },
+        reply: { mode: 'hold', message: 'Still working in Claude: your reply sends when this turn ends' },
+        held: { text: 'Then fix the reply box', images: [], shells: [], error: null },
+      }),
+    )
+    expect(await screen.findByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', 'data:image/png;base64,AAAA')
+    const held = screen.getByRole('region', { name: 'Held reply' })
+    expect(within(held).getByText('Then fix the reply box')).toBeInTheDocument()
+    expect(within(held).getByText('Still working in Claude: your reply sends when this turn ends')).toBeInTheDocument()
+    // Holding is not blocking: the box still sends.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'And this' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('shows a message queued into the running turn after the thread, marked queued, until the turn takes it', async () => {
+    const items = [{ kind: 'user' as const, id: 'u', text: 'Fix the login bug', at: null }]
+    const f = show(thread({ thread: { truncated: false, items }, queued: [{ id: 'q', text: 'Also check logout', at: null }] }))
+    const queued = await screen.findByRole('region', { name: 'Queued message' })
+    expect(within(queued).getByText('Also check logout')).toBeInTheDocument()
+    expect(within(queued).getByText('Queued: the session reads it when its current step ends')).toBeInTheDocument()
+    // Beside the thread, never one of its items.
+    expect(within(screen.getByRole('list', { name: 'Thread' })).queryByText('Also check logout')).toBeNull()
+    // Taken by the turn: the record now holds it as a message, and nothing is queued.
+    f.set(thread({ thread: { truncated: false, items: [...items, { kind: 'user', id: 'u2', text: 'Also check logout', at: null }] }, queued: [] }))
+    act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Queued message' })).toBeNull())
+    expect(within(screen.getByRole('list', { name: 'Thread' })).getByText('Also check logout')).toBeInTheDocument()
+  })
+
+  it('moves to where a held reply went once it is sent', async () => {
+    const { emit, onShow } = show(thread({ ref: OUTSIDE_REF, held: { text: 'x', images: [], shells: [], error: null } }), OUTSIDE_REF)
+    await screen.findByRole('region', { name: 'Held reply' })
+    act(() => emit({ kind: 'thread', key: 'outside:o1', movedTo: { type: 'run', id: 'fork1' } }))
+    expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'fork1' })
+  })
+
+  it('says when earlier messages are cut, and when the record cannot be read', async () => {
+    show(thread({ thread: { truncated: true, items: [{ kind: 'assistant', id: 'a', text: 'Tail only', at: null }] } }))
+    expect(await screen.findByText('Earlier messages are not shown')).toBeInTheDocument()
+    expect(screen.getByText('Tail only')).toBeInTheDocument()
+    show(thread({ title: 'Unreadable', thread: null }))
+    expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
+  })
+
+  it('shows an open approval and answers it', async () => {
+    const approval: PendingRequest = {
+      id: 'p1',
+      runId: 'r1',
+      providerRequestId: '7',
+      kind: 'approval',
+      prompt: { tool_name: 'Bash', input: { command: 'rm -rf build' } },
+      state: 'open',
+      createdAt: '2026-11-30T10:00:00.000Z',
+      answeredAt: null,
+    } as unknown as PendingRequest
+    const { fake } = show(thread({ pending: [approval], status: { text: 'Waiting for you', tone: 'tertiary' } }))
+    const card = await screen.findByRole('group', { name: 'Needs you' })
+    fireEvent.click(within(card).getByRole('button', { name: 'Allow' }))
+    await waitFor(() => expect(fake.pending.answer).toHaveBeenCalledWith('p1', { kind: 'approval', decision: 'accept' }))
+  })
+
+  it('watches the record while shown and re-reads on its thread broadcast only', async () => {
+    const { fake, emit, set, view } = show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(fake.sessions.watch).toHaveBeenCalledWith(RUN_REF)
+    expect(fake.sessions.thread).toHaveBeenCalledTimes(1)
+    set(
+      thread({
+        thread: { truncated: false, items: [{ kind: 'assistant', id: 'a2', text: 'A newer answer', at: null }] },
+      }),
+    )
+    act(() => emit({ kind: 'thread', key: 'run:other' }))
+    expect(fake.sessions.thread).toHaveBeenCalledTimes(1)
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    expect(await screen.findByText('A newer answer')).toBeInTheDocument()
+    view.unmount()
+    expect(fake.sessions.unwatch).toHaveBeenCalledWith(RUN_REF)
+  })
+
+  it('replies from the composer and follows the ref the reply resolves to', async () => {
+    const forked: SessionRef = { type: 'run', id: 'filed1' }
+    const { fake, onShow } = show(
+      thread({ ref: OUTSIDE_REF, run: null, opensIn: 'claude', reply: { mode: 'continue', message: 'Sends into the session open in Claude' } }),
+      OUTSIDE_REF,
+    )
+    fake.sessions.reply.mockResolvedValueOnce(forked)
+    expect(await screen.findByText('Sends into the session open in Claude')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go on' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Go on', []))
+    await waitFor(() => expect(onShow).toHaveBeenCalledWith(forked))
+  })
+
+  it('a blocked reply says why; a working run offers Stop', async () => {
+    show(thread({ reply: { mode: 'blocked', message: 'Open in the Codex app to reply' } }))
+    expect(await screen.findByText('Open in the Codex app to reply')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Hello' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    const { fake } = show(thread({ title: 'Busy one', working: true, status: { text: 'Working', tone: 'tertiary' } }))
+    await screen.findByRole('heading', { name: 'Busy one' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
+  })
+
+  it('`!cmd` runs the command in the session instead of replying, and it shows in the thread', async () => {
+    const { fake, emit } = show(thread())
+    const box = await screen.findByRole('textbox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: '! curl -fsSL https://example/install.sh | bash' } })
+    expect(screen.getByText("Runs as a shell command in this session's folder; your next message carries its output")).toBeInTheDocument()
+    // Typing a `!` gets the shell ready, once.
+    await waitFor(() => expect(fake.sessions.warmShell).toHaveBeenCalledTimes(1))
+    fireEvent.change(box, { target: { value: '! curl -fsSL https://example/install.sh | bash ' } })
+    expect(fake.sessions.warmShell).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.shell).toHaveBeenCalledWith(RUN_REF, 'curl -fsSL https://example/install.sh | bash'))
+    expect(fake.sessions.reply).not.toHaveBeenCalled()
+    // Main hands the view the command as it runs; the thread is not re-read for it.
+    const reads = fake.sessions.thread.mock.calls.length
+    act(() =>
+      emit({
+        kind: 'shells',
+        key: 'run:r1',
+        shells: [
+          { id: 's1', command: 'curl -fsSL https://example/install.sh | bash', stdout: 'Installing\n', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true },
+        ],
+      }),
+    )
+    expect(await screen.findByText('! curl -fsSL https://example/install.sh | bash')).toBeInTheDocument()
+    expect(fake.sessions.thread.mock.calls.length).toBe(reads)
+    expect(screen.getByRole('region', { name: 'Command output' })).toHaveTextContent('Installing')
+    expect(screen.getByRole('status')).toHaveTextContent('Running')
+    await waitFor(() => expect(box).toHaveValue(''))
+    // While it runs, the empty box offers Stop, and Stop ends the command, not a turn.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    // The composer's Stop stops every command running here.
+    await waitFor(() => expect(fake.sessions.stopShell).toHaveBeenCalledWith(RUN_REF, undefined))
+    expect(fake.runs.interrupt).not.toHaveBeenCalled()
+  })
+
+  it("a filed outside session's view shows the commands kept under its run, and ignores other sessions'", async () => {
+    const { emit } = show(thread(), OUTSIDE_REF)
+    await screen.findByRole('textbox', { name: 'Message' })
+    const run = (id: string, command: string) => ({ id, command, stdout: 'ok', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false })
+    act(() => emit({ kind: 'shells', key: 'run:other', shells: [run('s0', 'not this one')] }))
+    act(() => emit({ kind: 'shells', key: 'run:r1', shells: [run('s1', 'git status')] }))
+    expect(await screen.findByText('! git status')).toBeInTheDocument()
+    expect(screen.queryByText('! not this one')).not.toBeInTheDocument()
+  })
+
+  it("Stop interrupts the agent's turn while one runs, and stops the shell commands otherwise", async () => {
+    const sleeping = { id: 's1', command: 'sleep 30', stdout: '', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
+    const { fake, set, emit } = show(thread({ working: true, status: { text: 'Working', tone: 'tertiary' }, shells: [sleeping] }))
+    await screen.findByText('! sleep 30')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
+    expect(fake.sessions.stopShell).not.toHaveBeenCalled()
+    // While the turn runs, the command still stops from its own block.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop command' }))
+    await waitFor(() => expect(fake.sessions.stopShell).toHaveBeenCalledWith(RUN_REF, 's1'))
+    set(thread({ shells: [sleeping] }))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await waitFor(() => expect(screen.getByText('Finished')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fake.sessions.stopShell).toHaveBeenCalledTimes(2))
+    expect(fake.sessions.stopShell).toHaveBeenLastCalledWith(RUN_REF, undefined)
+  })
+
+  it("a thread read that started before a command's latest change does not put the older state back", async () => {
+    const run = (running: boolean) => ({ id: 's1', command: 'make', stdout: 'built', stderr: '', exitCode: running ? null : 0, signal: null, error: null, stopped: false, running })
+    const { fake, emit } = show(thread({ shells: [run(true)] }))
+    await screen.findByRole('status')
+    // A read is under way with the command still running when the event saying it ended arrives.
+    let finish!: (t: SessionThread) => void
+    fake.sessions.thread.mockImplementationOnce(() => new Promise<SessionThread>((r) => (finish = r)))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    act(() => emit({ kind: 'shells', key: 'run:r1', shells: [run(false)] }))
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+    await act(async () => finish(thread({ shells: [run(true)] })))
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('a queued reply shows the shell commands it carries as commands, apart from its words', async () => {
+    show(thread({ queued: [{ id: 'q1', text: '<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nWhich is new?', at: null }] }))
+    const queued = await screen.findByRole('region', { name: 'Queued message' })
+    expect(within(queued).getByText('! ls')).toBeInTheDocument()
+    expect(within(queued).getByText('Which is new?')).toBeInTheDocument()
+    expect(within(queued).queryByText(/bash-input/)).not.toBeInTheDocument()
+  })
+
+  it('a queued reply shows the PDFs it carries as chips by name', async () => {
+    show(thread({ queued: [{ id: 'q1', text: 'Read this', at: null, files: ['Q3 report.pdf'] }] }))
+    const queued = await screen.findByRole('region', { name: 'Queued message' })
+    const chips = within(queued).getByRole('list', { name: 'Attached PDFs' })
+    expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Q3 report.pdf'])
+    expect(within(queued).getByText('Read this')).toBeInTheDocument()
+  })
+
+  it("shows commands run in a session whose record Orbit cannot read", async () => {
+    show(thread({ thread: null, shells: [{ id: 's1', command: 'ls', stdout: 'a.ts', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }] }))
+    expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
+    expect(screen.getByText('! ls')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Command output' })).toHaveTextContent('a.ts')
+  })
+
+  it('a failed command shows its stderr and exit code; a bare ! says what is missing', async () => {
+    const { fake } = show(
+      thread({
+        shells: [
+          { id: 's1', command: 'nope', stdout: '', stderr: 'zsh:1: command not found: nope\n', exitCode: 127, signal: null, error: null, stopped: false, running: false },
+        ],
+      }),
+    )
+    const output = await screen.findByRole('region', { name: 'Command output' })
+    expect(output).toHaveTextContent('zsh:1: command not found: nope Exit code 127')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: '!' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Type a command after !')
+    expect(fake.sessions.shell).not.toHaveBeenCalled()
+  })
+
+  it('shows recorded shell commands, and those a held reply carries, as commands with their output', async () => {
+    show(
+      thread({
+        thread: { truncated: false, items: [{ kind: 'shell', id: 'u1:sh0', at: null, command: 'git status', stdout: 'On branch main', stderr: '' }] },
+        reply: { mode: 'hold', message: 'Still working' },
+        held: {
+          text: 'Which is new?',
+          images: [],
+          shells: [{ id: 's1', command: 'ls', stdout: 'a.ts\n', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }],
+          error: null,
+        },
+      }),
+    )
+    expect(await screen.findByText('! git status')).toBeInTheDocument()
+    const outputs = screen.getAllByRole('region', { name: 'Command output' })
+    expect(outputs.map((o) => o.textContent)).toEqual(['On branch main', 'a.ts'])
+    const held = screen.getByRole('region', { name: 'Held reply' })
+    expect(within(held).getByText('! ls')).toBeInTheDocument()
+    expect(within(held).getByText('Which is new?')).toBeInTheDocument()
+    expect(within(held).queryByText(/bash-input/)).not.toBeInTheDocument()
+  })
+
+  it('the out-arrow opens the session in its app; the resume command copies', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, opensIn: 'codex', provider: 'codex' }), OUTSIDE_REF)
+    const out = await screen.findByRole('button', { name: 'Open in Codex' })
+    fireEvent.click(out)
+    await waitFor(() => expect(fake.outside.open).toHaveBeenCalledWith('o1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy claude --resume 1234' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('claude --resume 1234'))
+  })
+
+  it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
+    const t = thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', hasOutput: true, outputSeenAt: null }) })
+    const f = fakeBridge(t)
+    const view = (covered: boolean) => (
+      <Covered.Provider value={covered}>
+        <ThreadView bridge={f.bridge} sessionRef={t.ref} onBack={vi.fn()} onShow={vi.fn()} />
+      </Covered.Provider>
+    )
+    const { rerender } = render(view(true))
+    expect(await screen.findByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(f.fake.runs.markSeen).not.toHaveBeenCalled()
+    rerender(view(false))
+    await waitFor(() => expect(f.fake.runs.markSeen).toHaveBeenCalledWith('r1'))
+  })
+
+  it("marks a run's new output seen while shown", async () => {
+    const { fake } = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', hasOutput: true, outputSeenAt: null }) }))
+    await waitFor(() => expect(fake.runs.markSeen).toHaveBeenCalledWith('r1'))
+  })
+
+  it('pins the session\'s task list above the composer, and has none when the session made none', async () => {
+    const steps = [
+      { text: 'Read the script', status: 'completed' as const },
+      { text: 'Fix the tag check', status: 'in_progress' as const },
+      { text: 'Run the tests', status: 'pending' as const },
+    ]
+    show(thread({ tasks: { steps, turnOpen: true, jobs: [] } }))
+    const list = await screen.findByRole('list', { name: 'Task list' })
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['DoneRead the script', 'In progressFix the tag check', 'To doRun the tests'])
+    // Pinned above the composer, outside the scrolling thread.
+    const region = screen.getByRole('region', { name: 'Tasks' })
+    expect(region.compareDocumentPosition(screen.getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(region.closest('ol[aria-label="Thread"]')).toBeNull()
+  })
+
+  it('shows the background jobs of a session with no task list above the composer, under Running in background', async () => {
+    const jobs = [{ id: 'a1', kind: 'agent' as const, name: 'Build approval box', startedAt: null, activity: { tool: { name: 'Read', summary: 'src/a.ts' }, text: null, at: '2026-12-01T10:00:00.000Z' } }]
+    show(thread({ tasks: { steps: [], turnOpen: false, jobs } }))
+    const region = await screen.findByRole('region', { name: 'Background jobs' })
+    expect(region).toHaveTextContent('Running in background')
+    expect(within(region).getByRole('list', { name: '1 job running in background' })).toHaveTextContent('Build approval boxRead src/a.ts')
+    expect(region.compareDocumentPosition(screen.getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows no task list for a session without one', async () => {
+    show(thread())
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
+  })
+
+  it('shows why a session cannot load', async () => {
+    const f = fakeBridge(thread())
+    f.fake.sessions.thread.mockRejectedValueOnce(new Error('Unknown session'))
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unknown session')
+  })
+})
+
+describe('ThreadView: where you left off', () => {
+  const marker = () => screen.queryByRole('listitem', { name: 'Where you left off' })
+  const answer = (id: string, text: string) => ({ kind: 'assistant' as const, id, text, at: null })
+  const base = () => thread().thread!.items
+  const withItems = (...extra: ThreadItem[]) => thread({ thread: { truncated: false, items: [...base(), ...extra] } })
+  // The fixture's last item is t2, one Read call.
+  const AT_END = { item: 't2', size: 1 }
+  const visibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  }
+  // The window starts shown and focused (jsdom's document never has focus on its own).
+  let focus: MockInstance<() => boolean>
+  beforeEach(() => {
+    focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  })
+  afterEach(() => {
+    focus.mockRestore()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+  })
+
+  it('a first visit shows no marker, and records the newest item and its size as seen', async () => {
+    show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(marker()).toBeNull()
+    await waitFor(() => expect(readLeftOff('run:r1')).toEqual(AT_END))
+  })
+
+  it('marks the place under the last item seen, with what came since below it, and keeps it there for the visit', async () => {
+    saveLeftOff('run:r1', AT_END)
+    show(withItems(answer('a2', 'Tagged and pushed.'), answer('a3', 'CI is green.')))
+    await screen.findByText('CI is green.')
+    const mark = marker()!
+    expect(mark).toHaveTextContent('Where you left off')
+    expect(mark.previousElementSibling).toHaveTextContent('Read 1 file')
+    expect(mark.nextElementSibling).toHaveTextContent('Tagged and pushed.')
+    // The visit itself counts as seen for next time, while the marker stays where it was for this one.
+    await waitFor(() => expect(readLeftOff('run:r1')).toEqual({ item: 'a3', size: 'CI is green.'.length }))
+    expect(marker()!.nextElementSibling).toHaveTextContent('Tagged and pushed.')
+  })
+
+  it('an item that grew under its id since (more tool calls joined it) has the marker above it', async () => {
+    saveLeftOff('run:r1', AT_END)
+    const items = base().map((i) => (i.id === 't2' ? { ...i, calls: [{ name: 'Read', summary: 'README.md' }, { name: 'Bash', summary: 'pnpm build' }] } : i))
+    show(thread({ thread: { truncated: false, items } }))
+    await screen.findByText('Read 1 file, ran 1 command')
+    expect(marker()!.nextElementSibling).toHaveTextContent('Read 1 file, ran 1 command')
+    await waitFor(() => expect(readLeftOff('run:r1')).toEqual({ item: 't2', size: 2 }))
+  })
+
+  it('shows no marker when nothing came after the last item seen', async () => {
+    saveLeftOff('run:r1', AT_END)
+    show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(marker()).toBeNull()
+  })
+
+  it('a place cut from the thread marks the top of a truncated thread, and nothing on a whole one', async () => {
+    saveLeftOff('run:r1', { item: 'gone', size: 1 })
+    const { view } = show(thread({ thread: { truncated: true, items: base() } }))
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(marker()!.previousElementSibling).toHaveTextContent('Earlier messages are not shown')
+    expect(marker()!.nextElementSibling).toHaveTextContent('Tidy the release script')
+    view.unmount()
+    saveLeftOff('run:r1', { item: 'gone', size: 1 })
+    show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(marker()).toBeNull()
+  })
+
+  it('keeps each session to its own place', async () => {
+    saveLeftOff('run:other', { item: 'a1', size: 3 })
+    show(withItems(answer('a2', 'Tagged and pushed.')))
+    await screen.findByText('Tagged and pushed.')
+    expect(marker()).toBeNull()
+    expect(readLeftOff('run:other')).toEqual({ item: 'a1', size: 3 })
+  })
+
+  it('what arrives while Chad is scrolled up is not seen until he scrolls back to the end', async () => {
+    saveLeftOff('run:r1', AT_END)
+    const { emit, set } = show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    const scroller = screen.getByRole('list', { name: 'Thread' }).parentElement!.parentElement!
+    const size = { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 }
+    for (const k of Object.keys(size) as (keyof typeof size)[]) {
+      Object.defineProperty(scroller, k, { configurable: true, get: () => size[k], set: (v: number) => (size[k] = k === 'scrollTop' ? v : size[k]) })
+    }
+    fireEvent.scroll(scroller)
+    set(withItems(answer('a2', 'Tagged and pushed.')))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText('Tagged and pushed.')
+    expect(readLeftOff('run:r1')).toEqual(AT_END)
+    size.scrollTop = 1500
+    fireEvent.scroll(scroller)
+    expect(readLeftOff('run:r1')).toEqual({ item: 'a2', size: 'Tagged and pushed.'.length })
+  })
+
+  it('what arrives while the window is away (hidden, or another app focused) is not seen, and coming back marks where Chad was', async () => {
+    const { emit, set } = show(thread())
+    await screen.findByText('Done: the script now checks the tag first.')
+    await waitFor(() => expect(readLeftOff('run:r1')).toEqual(AT_END))
+    focus.mockReturnValue(false)
+    act(() => void window.dispatchEvent(new Event('blur')))
+    set(withItems(answer('a2', 'Tagged and pushed.')))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText('Tagged and pushed.')
+    expect(readLeftOff('run:r1')).toEqual(AT_END)
+    expect(marker()).toBeNull()
+    focus.mockReturnValue(true)
+    act(() => void window.dispatchEvent(new Event('focus')))
+    expect(marker()!.nextElementSibling).toHaveTextContent('Tagged and pushed.')
+    expect(readLeftOff('run:r1')).toEqual({ item: 'a2', size: 'Tagged and pushed.'.length })
+    // A hidden window is away too.
+    visibility('hidden')
+    set(withItems(answer('a2', 'Tagged and pushed.'), answer('a3', 'CI is green.')))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText('CI is green.')
+    expect(readLeftOff('run:r1')).toEqual({ item: 'a2', size: 'Tagged and pushed.'.length })
+    visibility('visible')
+    expect(marker()!.nextElementSibling).toHaveTextContent('CI is green.')
+  })
+
+  it('coming back with nothing new keeps the marker where it was', async () => {
+    saveLeftOff('run:r1', AT_END)
+    show(withItems(answer('a2', 'Tagged and pushed.')))
+    await screen.findByText('Tagged and pushed.')
+    expect(marker()!.nextElementSibling).toHaveTextContent('Tagged and pushed.')
+    focus.mockReturnValue(false)
+    act(() => void window.dispatchEvent(new Event('blur')))
+    focus.mockReturnValue(true)
+    act(() => void window.dispatchEvent(new Event('focus')))
+    expect(marker()!.nextElementSibling).toHaveTextContent('Tagged and pushed.')
+  })
+
+  it('nothing counts as seen while Settings covers the thread', async () => {
+    const f = fakeBridge(thread())
+    const view = (covered: boolean) => (
+      <Covered.Provider value={covered}>
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />
+      </Covered.Provider>
+    )
+    const { rerender } = render(view(true))
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(readLeftOff('run:r1')).toBeNull()
+    rerender(view(false))
+    await waitFor(() => expect(readLeftOff('run:r1')).toEqual(AT_END))
+  })
+
+  it('keeps the most recent 500 sessions, and reads a damaged store as nothing seen, saying so', () => {
+    for (let i = 0; i < 501; i++) saveLeftOff(`run:${i}`, { item: `item${i}`, size: i })
+    expect(readLeftOff('run:0')).toBeNull()
+    expect(readLeftOff('run:1')).toEqual({ item: 'item1', size: 1 })
+    expect(readLeftOff('run:500')).toEqual({ item: 'item500', size: 500 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem('orbit.thread.leftOff', '{not json')
+    expect(readLeftOff('run:1')).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('cannot be read'))
+    localStorage.setItem('orbit.thread.leftOff', '[]')
+    expect(readLeftOff('run:1')).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('damaged'))
+    warn.mockRestore()
+  })
+})
+
+describe('markBefore', () => {
+  const items: ThreadItem[] = [
+    { kind: 'user', id: 'u1', text: 'Go', at: null },
+    { kind: 'tools', id: 't1', calls: [{ name: 'Read', summary: 'a.ts' }] },
+    { kind: 'assistant', id: 'a1', text: 'Done', at: null },
+  ]
+  it('is the item after the place, none at the end or without a place', () => {
+    expect(markBefore({ item: 'u1', size: 2 }, items, false)).toBe('t1')
+    expect(markBefore({ item: 'a1', size: 4 }, items, false)).toBeNull()
+    expect(markBefore(null, items, false)).toBeNull()
+  })
+  it('is the place itself when it grew since, even at the end', () => {
+    expect(markBefore({ item: 't1', size: 0 }, items, false)).toBe('t1')
+    expect(markBefore({ item: 'a1', size: 2 }, items, false)).toBe('a1')
+  })
+  it('is the first item when the place is cut from a truncated thread, none on a whole or empty one', () => {
+    expect(markBefore({ item: 'gone', size: 1 }, items, true)).toBe('u1')
+    expect(markBefore({ item: 'gone', size: 1 }, items, false)).toBeNull()
+    expect(markBefore({ item: 'gone', size: 1 }, [], true)).toBeNull()
+  })
+})
+
+describe('ThreadView: a new session in this card', () => {
+  const TOP: SessionRef = { type: 'outside', id: 'top' }
+  function showWithParent(parent: SessionRef | null = TOP, over: Partial<SessionThread> = {}) {
+    const f = fakeBridge(thread(over))
+    const extra = {
+      childDefaults: vi.fn(async (ref: SessionRef) => ({
+        parent: ref,
+        provider: 'claude' as const,
+        model: 'claude-opus-5-5',
+        folder: '/Users/me/work/vale',
+        forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it" },
+        live: false,
+      })),
+      start: vi.fn(async () => run({ id: 'child-1', goalId: null, provider: 'claude' })),
+      folders: vi.fn(async () => ['/Users/me/notes']),
+      chooseFolder: vi.fn(async () => null),
+    }
+    Object.assign(f.fake.sessions, extra)
+    Object.assign(f.fake, { settings: { get: vi.fn(async () => null), set: vi.fn(async () => {}) } })
+    const onShow = vi.fn()
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} />)
+    return { ...f, extra, onShow }
+  }
+
+  it('shows no New Child Session button when the session is on no card', async () => {
+    showWithParent(null)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
+  })
+
+  it('keeps New Child Session out of the scrolling thread, so a long thread pinned to its end never hides it', async () => {
+    showWithParent()
+    const button = await screen.findByRole('button', { name: 'New child session' })
+    const scroller = (el: Element) => el.closest('[class*="scroll"]')
+    expect(scroller(await screen.findByRole('list', { name: 'Thread' }))).not.toBeNull()
+    expect(scroller(button)).toBeNull()
+  })
+
+  it("hides this session's task list while the composer starts a new session", async () => {
+    const steps = [{ text: 'Only step', status: 'in_progress' as const }]
+    showWithParent(TOP, { tasks: { steps, turnOpen: true, jobs: [] } })
+    expect(await screen.findByRole('region', { name: 'Tasks' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Start a new child session in this card'))
+    expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
+  })
+
+  it('opens the composer on the card top session, sends under it, and switches to the new tab', async () => {
+    const { extra, fake, onShow } = showWithParent()
+    fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
+    await screen.findByText('New child session in this card')
+    expect(extra.childDefaults).toHaveBeenCalledWith(TOP)
+    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Fix the flaky test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(extra.start).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'Fix the flaky test', folder: '/Users/me/work/vale', parent: { ref: TOP, fork: true } }),
+      ),
+    )
+    expect(fake.sessions.reply).not.toHaveBeenCalled()
+    await waitFor(() => expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'child-1' }))
+  })
+
+  it('Cancel goes back to replying; a failed load says why', async () => {
+    const { extra } = showWithParent()
+    fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
+    extra.childDefaults.mockRejectedValueOnce(new Error('Unknown outside session top'))
+    fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unknown outside session top')
+  })
+
+  describe('an approval the session waits on where it runs', () => {
+    const approval = (over: Partial<OutsideApproval> = {}): OutsideApproval => ({
+      id: 'ap1',
+      provider: 'claude',
+      sessionId: 'sess-1',
+      tool: 'Bash',
+      details: ['rm -rf node_modules'],
+      reason: 'Remove node_modules directory',
+      cwd: '~/work/vale',
+      always: 'Bash(rm -rf node_modules) in this project (local settings)',
+      cut: null,
+      expandable: false,
+      at: '2026-12-01T12:00:00.000Z',
+      expiresAt: '2026-12-01T12:30:00.000Z',
+      ...over,
+    })
+
+    it('shows the box above the composer with the exact command, and Always allow spelled out', async () => {
+      show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
+      const box = await screen.findByRole('region', { name: 'Approvals in the session' })
+      expect(within(box).getByText('rm -rf node_modules')).toBeInTheDocument()
+      expect(within(box).getByText('Remove node_modules directory')).toBeInTheDocument()
+      expect(within(box).getByTestId('always-scope')).toHaveTextContent('Always allow: Bash(rm -rf node_modules) in this project (local settings)')
+      expect(within(box).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(within(box).getByRole('button', { name: 'Always allow' })).toBeInTheDocument()
+      expect(within(box).getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+      // Above the composer: in the dock, before the reply box.
+      const composer = screen.getByRole('textbox')
+      expect(box.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('answers once: the choice goes to main, every button locks, and it says it was sent', async () => {
+      const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
+      fireEvent.click(await screen.findByRole('button', { name: 'Always allow' }))
+      expect(await screen.findByText('Sent')).toBeInTheDocument()
+      expect(fake.approvals.answer).toHaveBeenCalledWith('ap1', 'always', false)
+      for (const name of ['Allow once', 'Always allow', 'Deny']) expect(screen.getByRole('button', { name })).toBeDisabled()
+    })
+
+    it('a Codex approval offers Allow once and Deny only; one no longer waiting says where to answer it', async () => {
+      const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, provider: 'codex', approvals: [approval({ provider: 'codex', always: null })] }), OUTSIDE_REF)
+      expect(await screen.findByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Always allow' })).toBeNull()
+      fake.approvals.answer.mockResolvedValueOnce({ ok: false, reason: 'gone' })
+      fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+      expect(await screen.findByText('No longer waiting: answer it in Codex')).toBeInTheDocument()
+      expect(fake.approvals.answer).toHaveBeenCalledWith('ap1', 'deny', false)
+    })
+
+    it('a cut input says so, and Allow stays off until the full input is open; Deny works at once', async () => {
+      const { fake } = show(
+        thread({
+          ref: OUTSIDE_REF,
+          run: null,
+          approvals: [approval({ details: ['x'.repeat(20)], cut: 'Input truncated, 1000 more characters', expandable: true })],
+        }),
+        OUTSIDE_REF,
+      )
+      fake.approvals.full.mockResolvedValueOnce(`${'x'.repeat(1020)}\n\nRemove node_modules directory`)
+      expect(await screen.findByRole('note')).toHaveTextContent('Input truncated, 1000 more characters')
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Always allow' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Show full input' }))
+      // Fetched from main only now, not with every thread read.
+      const fullInput = await screen.findByTestId('full-input')
+      expect(fullInput.textContent).toBe(`${'x'.repeat(1020)}\n\nRemove node_modules directory`)
+      // Shown as code in a box that scrolls from the keyboard, read as the input itself (no label over it).
+      expect(fullInput.tagName).toBe('PRE')
+      expect(fullInput).toHaveAttribute('tabindex', '0')
+      expect(fullInput).not.toHaveAttribute('aria-label')
+      expect(fake.approvals.full).toHaveBeenCalledWith('ap1')
+      expect(screen.queryByRole('note')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+      expect(await screen.findByText('Sent')).toBeInTheDocument()
+      expect(fake.approvals.answer).toHaveBeenCalledWith('ap1', 'allow', true)
+    })
+
+    it('an input too long to show offers only Deny, and says to allow it in the app', async () => {
+      show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval({ cut: 'Input too long to show in full (300000 more characters)', expandable: false })] }), OUTSIDE_REF)
+      expect(await screen.findByRole('note')).toHaveTextContent('Input too long to show in full (300000 more characters). Allow it in Claude')
+      expect(screen.queryByRole('button', { name: 'Show full input' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
+    })
+
+    it('a full input that is gone by the time it is asked for says so, and Allow stays off', async () => {
+      const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval({ cut: 'Input truncated, 5 more characters', expandable: true })] }), OUTSIDE_REF)
+      fake.approvals.full.mockResolvedValueOnce(null)
+      fireEvent.click(await screen.findByRole('button', { name: 'Show full input' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('No longer waiting: answer it in Claude')
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeDisabled()
+    })
+
+    it('a failed send unlocks the box to try again', async () => {
+      const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
+      fake.approvals.answer.mockRejectedValueOnce(new Error('ipc down'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Allow once' }))
+      expect(await screen.findByText('Could not send. Try again.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+    })
+
+    it('shows untrusted text as text, never as markup', async () => {
+      show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval({ details: ['echo <img src=x onerror=alert(1)>'] })] }), OUTSIDE_REF)
+      expect(await screen.findByText('echo <img src=x onerror=alert(1)>')).toBeInTheDocument()
+      expect(document.querySelector('img[src="x"]')).toBeNull()
+    })
+
+    it('goes when the session moves on (main stops listing it)', async () => {
+      const { emit, set } = show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
+      expect(await screen.findByRole('region', { name: 'Approvals in the session' })).toBeInTheDocument()
+      set(thread({ ref: OUTSIDE_REF, run: null, approvals: [] }))
+      act(() => emit({ kind: 'sessions' }))
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Approvals in the session' })).toBeNull())
+    })
+  })
+})
+
+describe('ThreadView rename', () => {
+  const SYNC_TEXT = /Syncs to|Renaming in|Not renamed in|Renamed in Orbit only/
+
+  /** Clicks the title and returns the field it turned into. */
+  const openEdit = async (title = 'Tidy the release script') => {
+    const heading = await screen.findByRole('heading', { name: title })
+    fireEvent.click(within(heading).getByRole('button', { name: title }))
+    return screen.getByRole('textbox', { name: 'Session name' }) as HTMLInputElement
+  }
+
+  it('clicking the title opens a field holding it, all selected, at the heading type; Enter saves through the bridge', async () => {
+    const { fake } = show(thread())
+    const field = await openEdit()
+    expect(field.value).toBe('Tidy the release script')
+    expect(document.activeElement).toBe(field)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'Tidy the release script'.length])
+    expect(field.closest('[data-size]')!.className).toMatch(/titleField/)
+    // The heading is gone while the field is open.
+    expect(screen.queryByRole('heading', { name: 'Tidy the release script' })).toBeNull()
+    fireEvent.change(field, { target: { value: '  Release script cleanup  ' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.rename).toHaveBeenCalledTimes(1))
+    expect(fake.sessions.rename).toHaveBeenCalledWith(RUN_REF, 'Release script cleanup')
+    expect(screen.queryByRole('textbox', { name: 'Session name' })).toBeNull()
+  })
+
+  it('leaving the field saves too, once', async () => {
+    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null }), OUTSIDE_REF)
+    const field = await openEdit()
+    fireEvent.change(field, { target: { value: 'Release script cleanup' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(fake.sessions.rename).toHaveBeenCalledWith(OUTSIDE_REF, 'Release script cleanup'))
+    expect(fake.sessions.rename).toHaveBeenCalledTimes(1)
+  })
+
+  it('Escape cancels: no rename, and the heading is back with the old title', async () => {
+    const { fake } = show(thread())
+    const field = await openEdit()
+    fireEvent.change(field, { target: { value: 'Something else' } })
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Session name' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+    expect(fake.sessions.rename).not.toHaveBeenCalled()
+  })
+
+  it('an empty, blank or unchanged name cancels without calling rename', async () => {
+    const { fake } = show(thread())
+    for (const value of ['', '   ', 'Tidy the release script', '  Tidy the release script ']) {
+      const field = await openEdit()
+      fireEvent.change(field, { target: { value } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      expect(screen.getByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+    }
+    expect(fake.sessions.rename).not.toHaveBeenCalled()
+  })
+
+  it('a rename that fails says why under the header', async () => {
+    const { fake } = show(thread())
+    fake.sessions.rename.mockRejectedValueOnce(new Error('A session name is at most 200 characters'))
+    const field = await openEdit()
+    fireEvent.change(field, { target: { value: 'New name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('A session name is at most 200 characters')
+    // The title stays a button to try again.
+    expect(within(screen.getByRole('heading', { name: 'Tidy the release script' })).getByRole('button')).toBeEnabled()
+  })
+
+  it('a session with no provider session yet has a plain title, not a rename button', async () => {
+    show(thread({ renamable: false }))
+    const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(within(heading).queryByRole('button')).toBeNull()
+  })
+
+  it.each([
+    ['claude', { state: 'queued', error: null }, 'Syncs to Claude when the session is next open', 'tertiary'],
+    ['claude', { state: 'sending', error: null }, 'Renaming in Claude\u2026', 'tertiary'],
+    ['codex', { state: 'sending', error: null }, 'Renaming in Codex\u2026', 'tertiary'],
+    ['claude', { state: 'failed', error: 'Claude did not confirm the rename' }, 'Not renamed in Claude: Claude did not confirm the rename', 'destructive'],
+    ['codex', { state: 'failed', error: 'app-server closed' }, 'Not renamed in Codex: app-server closed', 'destructive'],
+  ] as const)('a %s session whose rename is %o reads "%s" under the title', async (provider, sync, text, tone) => {
+    show(thread({ provider, sync }))
+    const line = await screen.findByText(text)
+    expect(line.tagName).toBe('P')
+    expect(line.style.getPropertyValue('--text-color')).toContain(tone)
+    // One line only, between the title row and the status line.
+    expect(screen.getAllByText(SYNC_TEXT)).toHaveLength(1)
+    const header = line.closest('header')!
+    const lines = Array.from(header.querySelectorAll(':scope > p')).map((p) => p.textContent)
+    expect(lines[0]).toBe(text)
+    expect(lines[1]).toMatch(/^Finished/)
+  })
+
+  it('no sync line when the name is where it should be', async () => {
+    show(thread())
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByText(SYNC_TEXT)).toBeNull()
+  })
+
+  it('says Orbit only right after a rename that returned orbitOnly, and only then', async () => {
+    const { fake } = show(thread())
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByText(SYNC_TEXT)).toBeNull()
+    // A rename the app took says nothing.
+    let field = await openEdit()
+    fireEvent.change(field, { target: { value: 'First name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.rename).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(SYNC_TEXT)).toBeNull()
+    // One kept in Orbit says so.
+    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true })
+    field = await openEdit()
+    fireEvent.change(field, { target: { value: 'Second name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(await screen.findByText('Renamed in Orbit only: this session is not in Claude desktop')).toBeInTheDocument()
+    // The next rename that reaches the app clears it.
+    field = await openEdit()
+    fireEvent.change(field, { target: { value: 'Third name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.rename).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByText(SYNC_TEXT)).toBeNull())
+  })
+
+  it('a Gemini rename kept in Orbit names Gemini, not Claude desktop', async () => {
+    const { fake } = show(thread({ provider: 'gemini' }))
+    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true })
+    const field = await openEdit()
+    fireEvent.change(field, { target: { value: 'Second name' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(await screen.findByText('Renamed in Orbit only: Gemini takes no renames from Orbit')).toBeInTheDocument()
+  })
+})

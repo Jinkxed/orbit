@@ -1,0 +1,374 @@
+/* The columns at the board's own padding. */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-3xl);
+  padding: var(--padding-3xl) var(--padding-2xl);
+  min-width: 0;
+}
+
+/* Four equal columns on the white page; no column fills. Cards are white with a thin rule. The columns' widths come
+   from BOARD_COLUMNS (Board.tsx): a folded column takes only its strip's width and the others share the rest.
+   Positioned so the cards' visually hidden labels stay inside its sideways scroll instead of widening the page's. */
+.board {
+  position: relative;
+  display: grid;
+  gap: var(--padding-2xl);
+  min-width: 0;
+  overflow-x: auto;
+}
+
+/* The folded column: its expand icon, column icon and count stacked, then its name running up the strip. The whole
+   strip is the button, quiet at rest (no fill) and brightening on hover. */
+.strip {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.stripButton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap-lg);
+  padding: var(--padding-xs) 0;
+  border: none;
+  border-radius: var(--border-radius-2xs);
+  background: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+}
+
+.stripButton:hover {
+  color: var(--fg-primary);
+}
+
+.stripLabel {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+}
+
+/* A column head's own action (Previous work's collapse) sits at its right edge. */
+.headAction {
+  display: inline-flex;
+  margin-left: auto;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+  min-width: 0;
+}
+
+.columnHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-lg);
+  padding-bottom: var(--padding-sm);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.columnHead h2 {
+  margin: 0;
+}
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The card list fills its column, so a member can be dropped on the column's empty space to leave its group. */
+.column > .cards {
+  flex: 1;
+  min-height: var(--padding-3xl);
+  border-radius: var(--border-radius-sm);
+}
+
+/* Where a dragged session card would land: the card (or the column's space) takes the focus ring's color. */
+.dropTarget.dropTarget {
+  border-color: var(--border-input-controls-primary-focus);
+  box-shadow: 0 0 0 var(--border-width-thin) var(--border-input-controls-primary-focus);
+}
+
+.dropSpace {
+  outline: var(--border-width-thin) dashed var(--border-input-controls-primary-focus);
+  outline-offset: var(--padding-xs);
+}
+
+/* A session card drags onto another to group them. */
+.card[draggable='true'] {
+  cursor: grab;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  padding: var(--padding-md);
+  border: var(--border-width-thin) solid var(--border-cards);
+  border-radius: var(--border-radius-sm);
+}
+
+.card:hover {
+  border-color: var(--border-input-controls-primary-hover);
+}
+
+.open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--padding-xs);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.open:focus-visible,
+.stripButton:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.cardTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  max-width: 100%;
+  min-width: 0;
+}
+
+
+/* Every card's title is one line; the full text is its tooltip. */
+.titleLine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status: the column's icon in its color. Cards carry their column's color in --card-status. */
+.statusIcon {
+  flex-shrink: 0;
+}
+
+/* Holds an icon that names itself on hover, without changing how it sits in its row. */
+.iconWrap {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.spin {
+  flex-shrink: 0;
+  animation: spin 1.2s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
+.columnHead > svg {
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.columnHead:has(> svg) {
+  align-items: center;
+}
+
+/* A card active in the last hour shows its title on a band of its status color (stepped, not faded: a faded hue
+   would read as another status); older cards are plain. */
+.fresh .band {
+  /* Past the card's padding on both sides, so the band fills the card's width. */
+  max-width: none;
+  margin: calc(-1 * var(--padding-md)) calc(-1 * var(--padding-md)) 0;
+  padding: var(--padding-sm) var(--padding-md);
+  border-radius: var(--border-radius-sm) var(--border-radius-sm) 0 0;
+  background: color-mix(in srgb, var(--card-status) 18%, transparent);
+}
+
+.band {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-md);
+  /* Stretch (not width: 100%) so a fresh band's negative margins reach both card edges. */
+  align-self: stretch;
+}
+
+/* A session's title opens its thread in Orbit: the button takes the band's width up to the host mark and out-arrow,
+   which are their own buttons beside it. */
+.bandOpen.bandOpen {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.bandOpen:hover .titleLine {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bandOpen > svg {
+  flex-shrink: 0;
+}
+
+/* The out-arrow: opens the session in its own app. Quiet until the card is hovered, like the other icon actions. */
+.outWrap.outWrap {
+  flex: none;
+  width: auto;
+  margin: calc(-1 * var(--padding-xs)) 0;
+  opacity: 0.55;
+}
+
+.card:hover .outWrap,
+.card:focus-within .outWrap {
+  opacity: 1;
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+.meta > svg {
+  flex-shrink: 0;
+}
+
+/* Icon actions: quiet until the card is hovered or focused. */
+.iconActions {
+  display: flex;
+  gap: var(--gap-xs);
+  margin-left: auto;
+  opacity: 0.55;
+}
+
+.card:hover .iconActions,
+.card:focus-within .iconActions {
+  opacity: 1;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  min-width: 0;
+}
+
+.menu {
+  left: auto;
+  right: 0;
+  min-width: 200px;
+}
+
+.statusLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  vertical-align: middle;
+}
+
+/* Where a session is hosted: the Anthropic or OpenAI mark at the right of its title bar (after a branch mark when it
+   started in a git worktree), quiet until hovered. Its tooltip trigger (and the folder button's) takes its child's
+   size, not the design system's full width. */
+.host.host > *,
+.hostFilter.hostFilter > *,
+.headAction.headAction > *,
+.iconActions.iconActions > * {
+  width: auto;
+}
+
+/* A done check's tooltip wrapper takes the check's size wherever it sits (a card's actions, a For You row). */
+.checkWrap.checkWrap {
+  flex: none;
+  width: auto;
+}
+
+.host {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--fg-tertiary);
+}
+
+.card:hover .host {
+  color: var(--fg-secondary);
+}
+
+/* A session marked done: its check stays lit green, so the state reads without hovering. */
+.marked.marked {
+  color: var(--status-recent);
+}
+
+/* A page action's icon (ACCENT_ICON) in the theme's accent while it can be clicked; disabled, the disabled grey. */
+.accent.accent:not(:disabled) {
+  color: var(--fg-accent-blue);
+}
+
+/* A pinned card: its pin stays filled and bright, so the state reads without hovering. */
+.pinned.pinned {
+  color: var(--fg-primary);
+}
+
+/* A goal card's actions, right-aligned under its text like a session card's. */
+.goalActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+
+/* A Needs you card's reason chip keeps its words whole beside the line it leads. */
+.reason {
+  flex-shrink: 0;
+}
+
+/* On a goal card it leads the actions row, at the left like a session card's foot. */
+.goalReason {
+  margin-right: auto;
+}
+
+.goalActions.goalActions > * {
+  width: auto;
+}
+
+/* A board drawn without the shell's host filter (used on its own): the filter at its top right. */
+.toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: calc(-1 * var(--padding-xl));
+}
+
+.hostFilter {
+  display: flex;
+  flex: none;
+  gap: var(--gap-sm);
+}
+
+.hostOff.hostOff {
+  opacity: 0.4;
+}

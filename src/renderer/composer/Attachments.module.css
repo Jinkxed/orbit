@@ -1,0 +1,63 @@
+/* Attached files sit above the text inside the composer surface: small rounded tiles of one height, lined up with the
+   text's inset, each with a remove button on its corner. An image is a square thumbnail; a PDF is its icon and name. */
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-sm);
+  margin: 0;
+  padding: var(--padding-xs) var(--padding-xs) 0;
+  list-style: none;
+}
+
+.thumb {
+  position: relative;
+  flex: none;
+  height: var(--size-height-standard-lg);
+}
+
+.image {
+  display: block;
+  box-sizing: border-box;
+  width: var(--size-height-standard-lg);
+  height: 100%;
+  object-fit: cover;
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-sm);
+}
+
+/* A solid chip in the theme's inverted colors, so it reads over any image in light and dark alike. */
+.remove {
+  position: absolute;
+  top: calc(-1 * var(--gap-xs));
+  right: calc(-1 * var(--gap-xs));
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: var(--border-width-thin) solid var(--bg-elevation-1);
+  border-radius: var(--border-radius-rounded);
+  background: var(--fg-primary);
+  color: var(--bg-base);
+  cursor: pointer;
+}
+
+.remove:hover {
+  background: var(--fg-secondary);
+}
+
+.remove:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+}
+
+.remove:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* Files dragged over a composer: its hairline turns to the focus color and dashes, to say a drop attaches them. */
+.dropping.dropping {
+  border-style: dashed;
+  border-color: var(--border-input-controls-primary-hover);
+}

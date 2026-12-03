@@ -1,0 +1,153 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { dbPath } from '../../../src/main/paths'
+import { openDb } from '../../../src/main/store/db'
+import { createGoal } from '../../../src/main/store/goals'
+import {
+  appendEvent, createStepAndRun, getRun, latestRunFolder, listEventsForGoal, listEventsForRun, listPendingForGoal, openPending, setRunStatus, touch,
+  TOUCH_EVERY_MS,
+} from '../../../src/main/store/runs'
+import type { RunStatus } from '../../../src/shared/types'
+
+let root: string
+let db: DatabaseSync
+let goalId: string
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-runs-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+  goalId = createGoal(db, { title: 'Runs', icon: 'rocket', color: 'blue' }).id
+})
+afterEach(() => {
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+const newRun = () =>
+  createStepAndRun(db, {
+    goalId, instruction: 'Do it', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    permissionProfile: 'auto', folder: '/tmp',
+  }).id
+const open = (runId: string, id = 'r1') => openPending(db, runId, { providerRequestId: id, kind: 'approval', prompt: {} })
+const states = () => listPendingForGoal(db, goalId).map((p) => p.state)
+
+describe('setRunStatus transition guard', () => {
+  for (const terminal of ['failed', 'completed', 'interrupted'] as RunStatus[]) {
+    it(`a ${terminal} run never moves without allowTerminal`, () => {
+      const id = newRun()
+      expect(setRunStatus(db, id, terminal, { error: 'first' })).toBe(true)
+      for (const next of ['running', 'idle', 'failed', 'interrupted', 'completed'] as RunStatus[]) {
+        expect(setRunStatus(db, id, next, { error: 'late' })).toBe(false)
+      }
+      expect(getRun(db, id)).toMatchObject({ status: terminal, error: 'first' })
+    })
+  }
+
+  it('allowTerminal reopens an ended run', () => {
+    const id = newRun()
+    setRunStatus(db, id, 'failed', { error: 'boom' })
+    expect(setRunStatus(db, id, 'running', { error: null, allowTerminal: true })).toBe(true)
+    expect(getRun(db, id)).toMatchObject({ status: 'running', error: null })
+  })
+
+  it('ending a run expires open requests in the same call; staying active keeps them', () => {
+    const id = newRun()
+    open(id)
+    setRunStatus(db, id, 'running')
+    expect(states()).toEqual(['open'])
+    setRunStatus(db, id, 'interrupted')
+    expect(states()).toEqual(['expired'])
+  })
+
+  it('going idle keeps open requests open: only an ended run expires them', () => {
+    const id = newRun()
+    setRunStatus(db, id, 'running')
+    open(id)
+    expect(setRunStatus(db, id, 'idle')).toBe(true)
+    expect(states()).toEqual(['open'])
+    setRunStatus(db, id, 'completed')
+    expect(states()).toEqual(['expired'])
+  })
+
+  it('a refused move expires nothing', () => {
+    const id = newRun()
+    setRunStatus(db, id, 'failed')
+    open(id, 'late')
+    expect(setRunStatus(db, id, 'interrupted')).toBe(false)
+    expect(states()).toEqual(['open'])
+  })
+})
+
+describe('event sequence and last_event_at', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('numbers events per run from 1, and a reopened database continues from the stored maximum', () => {
+    const a = newRun()
+    const b = newRun()
+    expect(appendEvent(db, a, { type: 'turn.started' })).toBe(1)
+    expect(appendEvent(db, a, { type: 'turn.completed' })).toBe(2)
+    expect(appendEvent(db, b, { type: 'turn.started' })).toBe(1)
+    db.close()
+    db = openDb(dbPath())
+    expect(appendEvent(db, a, { type: 'turn.started' })).toBe(3)
+    expect(listEventsForGoal(db, goalId).filter((e) => e.runId === a).map((e) => e.seq)).toEqual([1, 2, 3])
+  })
+
+  it('listEventsForRun reads a sequence window, optionally of one type', () => {
+    const id = newRun()
+    appendEvent(db, id, { type: 'message', role: 'user', text: 'go', final: true })
+    appendEvent(db, id, { type: 'tool.started', name: 'Write', summary: 'a.md', paths: ['a.md'] })
+    appendEvent(db, id, { type: 'message', role: 'assistant', text: 'done', final: true })
+    appendEvent(db, id, { type: 'turn.completed' })
+    expect(listEventsForRun(db, id).map((e) => e.type)).toEqual(['message', 'tool.started', 'message', 'turn.completed'])
+    expect(listEventsForRun(db, id, { uptoSeq: 3, type: 'message' }).map((e) => e.type === 'message' && e.text)).toEqual(['go', 'done'])
+    expect(listEventsForRun(db, id, { afterSeq: 1, type: 'tool.started' })).toHaveLength(1)
+    expect(listEventsForRun(db, id, { afterSeq: 2, type: 'tool.started' })).toEqual([])
+  })
+
+  it('an event sets last_event_at; a heartbeat within TOUCH_EVERY_MS of the last write skips the database', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const id = newRun()
+    const lastEventAt = () => getRun(db, id)!.lastEventAt
+    vi.setSystemTime(2_000_000)
+    appendEvent(db, id, { type: 'turn.started' })
+    expect(lastEventAt()).toBe(new Date(2_000_000).toISOString())
+    vi.setSystemTime(2_000_000 + TOUCH_EVERY_MS - 1)
+    touch(db, id)
+    expect(lastEventAt()).toBe(new Date(2_000_000).toISOString())
+    vi.setSystemTime(2_000_000 + TOUCH_EVERY_MS)
+    touch(db, id)
+    expect(lastEventAt()).toBe(new Date(2_000_000 + TOUCH_EVERY_MS).toISOString())
+  })
+})
+
+describe('latestRunFolder', () => {
+  const run = (folder: string, action: string | null) =>
+    createStepAndRun(db, {
+      goalId, instruction: 'Do it', action, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder,
+    })
+
+  it('skips second opinions and reviews, which run in comparison folders', () => {
+    run('/repo', null)
+    run('/orbit/comparisons/a', 'review')
+    run('/orbit/comparisons/b', 'second_opinion')
+    expect(latestRunFolder(db, goalId)).toBe('/repo')
+  })
+
+  it('keeps an adopt, which runs in the reviewed run\'s folder', () => {
+    run('/repo', null)
+    run('/repo2', 'adopt')
+    expect(latestRunFolder(db, goalId)).toBe('/repo2')
+  })
+
+  it('is null when only comparisons ran', () => {
+    run('/orbit/comparisons/a', 'review')
+    expect(latestRunFolder(db, goalId)).toBeNull()
+  })
+})

@@ -1,0 +1,208 @@
+import { Button } from '@orbit/design-system'
+import { Check, Copy, Play } from 'lucide-react'
+import { memo, useContext, useMemo } from 'react'
+import type { ReactNode } from 'react'
+import { highlight } from './highlight'
+import { isOpenableHref, parseInline, parseMarkdown } from './parseMarkdown'
+import type { Block, Inline } from './parseMarkdown'
+import shared from '../goal/shared.module.css'
+import { OpenExternal } from '../openExternal'
+import { useCopy } from '../state/useCopy'
+import styles from './Markdown.module.css'
+
+export interface MarkdownProps {
+  text: string
+  /** Opens a web link in the browser; the shell's opener (OpenExternal) when not given. */
+  onOpenLink?: ((href: string) => void) | undefined
+  /** Runs a shell code block's command in the session's folder (Orbit's `!` shell); without it, blocks only copy. */
+  onRunCommand?: ((command: string) => void) | undefined
+  /** A step's interim note: smaller and quieter than an answer. */
+  compact?: boolean
+}
+
+/** An agent's message as formatted text: its Markdown rendered as elements, never as HTML. */
+export const Markdown = memo(function Markdown({ text, onOpenLink, onRunCommand, compact = false }: MarkdownProps) {
+  const blocks = useMemo(() => parseMarkdown(text), [text])
+  const shellOpen = useContext(OpenExternal)
+  return (
+    <div className={compact ? `${styles.markdown} ${styles.compact}` : styles.markdown}>
+      {renderBlocks(blocks, { open: onOpenLink ?? shellOpen, run: onRunCommand })}
+    </div>
+  )
+})
+
+interface Ctx {
+  open: (href: string) => void
+  run: ((command: string) => void) | undefined
+}
+
+/** Fenced languages whose block is a command to run; `console` holds prompts and output, so it only copies. */
+const RUNNABLE = new Set(['bash', 'sh', 'shell', 'zsh'])
+/**
+ * Characters that make a command run other than it reads (controls, zero-width and direction marks): a block holding
+ * one only copies, so Run never executes text that differs from what shows.
+ */
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/
+
+/** A line that starts with a `$ ` prompt: the block shows a session (prompts and output), not a command to run. */
+const PROMPT = /^\s*\$ /m
+
+/** The command a shell block runs, or null when it is not one Run should offer. */
+function runnable(lang: string, code: string): string | null {
+  const command = code.trim()
+  return RUNNABLE.has(lang.toLowerCase()) && command && !HIDDEN.test(command) && !PROMPT.test(command) ? command : null
+}
+
+function renderBlocks(blocks: Block[], ctx: Ctx): ReactNode[] {
+  return blocks.map((b, i) => renderBlock(b, i, ctx))
+}
+
+function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
+  const { open, run } = ctx
+  switch (b.t) {
+    case 'p':
+      return <p key={key}>{renderInline(b.c, open)}</p>
+    case 'h': {
+      // A message's headings sit inside the thread's own: h1 reads as the thread's section level, never above it.
+      const Tag = (`h${Math.min(6, b.level + 1)}` as 'h2')
+      return <Tag key={key}>{renderInline(b.c, open)}</Tag>
+    }
+    case 'code': {
+      const command = run && runnable(b.lang, b.v)
+      return <CodeBlock key={key} code={b.v} lang={b.lang} onRun={command ? () => run(command) : undefined} />
+    }
+    case 'list': {
+      const items = b.items.map((item, k) => <li key={k}>{renderBlocks(item, ctx)}</li>)
+      return b.ordered ? (
+        <ol key={key} start={b.start === 1 ? undefined : b.start}>
+          {items}
+        </ol>
+      ) : (
+        <ul key={key}>{items}</ul>
+      )
+    }
+    case 'quote':
+      return <blockquote key={key}>{renderBlocks(b.c, ctx)}</blockquote>
+    case 'hr':
+      return <hr key={key} />
+    case 'table':
+      return (
+        <div key={key} className={styles.tableScroll} tabIndex={0} role="region" aria-label="Table">
+          <table>
+            <thead>
+              <tr>
+                {b.head.map((cell, k) => (
+                  <th key={k} style={{ textAlign: b.align[k] ?? undefined }}>
+                    {renderInline(cell, open)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {b.rows.map((row, r) => (
+                <tr key={r}>
+                  {row.map((cell, k) => (
+                    <td key={k} style={{ textAlign: b.align[k] ?? undefined }}>
+                      {renderInline(cell, open)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+  }
+}
+
+/**
+ * A fenced block as Claude shows one: the code in a rounded frame, with Copy and, for a shell command the session can
+ * run, Run (Orbit's `!` shell, its output following in the thread) at its top right.
+ */
+function CodeBlock({ code, lang, onRun }: { code: string; lang: string; onRun: (() => void) | undefined }) {
+  const { copied, copy } = useCopy(code)
+  return (
+    <div className={styles.codeBlock}>
+      <pre className={styles.pre} tabIndex={0} aria-label={lang ? `${lang} code` : 'Code'}>
+        <code>
+          <Highlighted code={code} lang={lang} />
+        </code>
+      </pre>
+      <div className={styles.codeActions}>
+        {onRun && (
+          <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Play />} aria-label="Run command" title="Run in the session's folder" onClick={onRun} />
+        )}
+        <Button
+          hierarchy="ghost"
+          size="xs"
+          iconOnly
+          startIcon={copied === 'yes' ? <Check /> : <Copy />}
+          aria-label={copied === 'yes' ? 'Copied' : copied === 'failed' ? 'Could not copy' : 'Copy code'}
+          title={copied === 'failed' ? 'Could not copy' : 'Copy'}
+          onClick={copy}
+        />
+      </div>
+    </div>
+  )
+}
+
+/** Inline Markdown alone (a finding's line, say), with the same code, file and link rendering as a message. */
+export const InlineMarkdown = memo(function InlineMarkdown({ text, onOpenLink }: Pick<MarkdownProps, 'text' | 'onOpenLink'>) {
+  const nodes = useMemo(() => parseInline(text), [text])
+  const shellOpen = useContext(OpenExternal)
+  return <span className={styles.inline}>{renderInline(nodes, onOpenLink ?? shellOpen)}</span>
+})
+
+function renderInline(nodes: Inline[], open: Ctx['open']): ReactNode[] {
+  return nodes.map((n, i) => {
+    switch (n.t) {
+      case 'text':
+        return n.v
+      case 'br':
+        return <br key={i} />
+      case 'code':
+        return (
+          <code key={i} className={styles.code} title={n.title}>
+            {n.v}
+          </code>
+        )
+      case 'strong':
+      case 'em':
+      case 'del': {
+        const Tag = n.t
+        return <Tag key={i}>{renderInline(n.c, open)}</Tag>
+      }
+      case 'link':
+        // A file path or custom scheme has nowhere to open from here: its text shows, without a link.
+        return isOpenableHref(n.href) ? (
+          <a
+            key={i}
+            href={n.href}
+            className={shared.link}
+            title={n.href}
+            onClick={(e) => {
+              // Not the click of a control around it either (a finding's checkbox label).
+              e.preventDefault()
+              e.stopPropagation()
+              open(n.href)
+            }}
+          >
+            {renderInline(n.c, open)}
+          </a>
+        ) : (
+          <span key={i} className={styles.unlinked} title={n.href}>
+            {renderInline(n.c, open)}
+          </span>
+        )
+    }
+  })
+}
+
+/**
+ * A fenced block's code, each token in its text theme color; plain runs stay bare text. Memoized, so a streaming
+ * message re-renders only the block still growing.
+ */
+const Highlighted = memo(function Highlighted({ code, lang }: { code: string; lang: string }) {
+  const tokens = useMemo(() => highlight(code, lang), [code, lang])
+  return <>{tokens.map((tok, i) => (tok.k ? <span key={i} className={styles[tok.k]}>{tok.v}</span> : tok.v))}</>
+})

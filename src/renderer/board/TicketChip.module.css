@@ -1,0 +1,88 @@
+/* A ticket prefix before a session's title: its mark and id in the ticket's state color, no fill or border, so it
+   reads as part of the title line. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  flex: none;
+  color: var(--ticket-color);
+  white-space: nowrap;
+}
+
+.chip > svg {
+  flex-shrink: 0;
+}
+
+/* The chip as a control: the pointer, hover underline and focus ring of the title button beside it. */
+.button {
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.button:not([aria-disabled]) {
+  cursor: pointer;
+}
+
+.button:not([aria-disabled]):hover .id {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.button:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.struck,
+.button:not([aria-disabled]):hover .struck {
+  text-decoration: line-through;
+}
+
+.menu {
+  left: 0;
+  right: auto;
+  min-width: 260px;
+  max-width: 420px;
+}
+
+/* The hover list: one ticket per row, its id and state on a line, its description clamped to two lines under it. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  max-width: 360px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  min-width: 0;
+}
+
+.head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+}
+
+.head > svg {
+  flex-shrink: 0;
+}
+
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* The id or count takes the chip's state color wherever it sits, even inside a text block that sets its own. */
+.chip .id {
+  color: inherit;
+}

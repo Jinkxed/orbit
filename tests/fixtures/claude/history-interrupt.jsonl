@@ -1,0 +1,30 @@
+{"type":"queue-operation","operation":"enqueue","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.041Z"}
+{"type":"queue-operation","operation":"dequeue","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.043Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:47.777Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:47.897Z"}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000001","parentUuid":"00000000-0000-4000-8000-000000000002","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:38:48.437Z","promptSource":"sdk","turnOrigin":"sdk","message":{"role":"user","content":"User message 1"}}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:48.437Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.362Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.362Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.363Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.363Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.364Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:38:49.365Z"}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000003","parentUuid":"00000000-0000-4000-8000-000000000004","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:02.623Z","message":{"id":"msg_fixture_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":""}],"stop_reason":null}}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000005","parentUuid":"00000000-0000-4000-8000-000000000003","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:02.636Z","message":{"id":"msg_fixture_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Assistant reply 1"}],"stop_reason":null}}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000006","parentUuid":"00000000-0000-4000-8000-000000000005","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:02.638Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"queue-operation","operation":"enqueue","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:02.644Z"}
+{"type":"queue-operation","operation":"dequeue","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:02.644Z"}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000007","parentUuid":"00000000-0000-4000-8000-000000000006","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:02.656Z","promptSource":"sdk","turnOrigin":"sdk","message":{"role":"user","content":"User message 2"}}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:02.656Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:02.656Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:02.656Z"}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000008","parentUuid":"00000000-0000-4000-8000-000000000009","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:04.008Z","message":{"id":"msg_fixture_2","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":""}],"stop_reason":"end_turn"}}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000010","parentUuid":"00000000-0000-4000-8000-000000000008","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-25T17:39:04.030Z","message":{"id":"msg_fixture_2","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Assistant reply 2"}],"stop_reason":"end_turn"}}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:04.057Z"}
+{"type":"system","subtype":"stop_hook_summary","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","timestamp":"2026-11-25T17:39:05.208Z"}

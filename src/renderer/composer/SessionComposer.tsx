@@ -1,0 +1,521 @@
+import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
+import { ArrowUp, AudioLines, Mic, Square } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
+import { findModel, modelLabel } from '../../shared/models'
+import { withImages } from '../../shared/attachments'
+import type { Attachment } from '../../shared/attachments'
+import { EMPTY_COMMAND, shellCommand } from '../../shared/shell'
+import { FORK_CONTEXT_AS_OF } from '../../shared/thread'
+import type { ChildDefaults, NewSession, SessionRef } from '../../shared/thread'
+import { isPermissionProfile } from '../../shared/types'
+import type { AgentChoice, OrbitBridge, PermissionProfile, Provider } from '../../shared/types'
+import { folderName } from '../board/folders'
+import { useAction } from '../state/useAction'
+import { useAgents } from '../state/useAgents'
+import { SettingsError } from '../HousekeepingPicker'
+import { useSettingsChoice } from '../state/useSettingsChoice'
+import type { VoiceStart } from '../views'
+import type { VoiceAnswer } from '../voice/useTurnVoice'
+import { useEndSessionVoice, useVoiceFor } from '../voice/VoiceProvider'
+import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
+import { FolderPicker } from './FolderPicker'
+import { ModelPicker } from './ModelPicker'
+import { PermissionPicker } from './PermissionPicker'
+import { choiceForModel, newSessionChoice, PROVIDER_LABEL } from './send'
+import styles from './SessionComposer.module.css'
+import { useAttachments } from './useAttachments'
+
+export const FOLDER_KEY = 'composer.folder'
+/** What a `!` message does, under the box while one is typed. */
+const SHELL_NOTE = "Runs as a shell command in this session's folder; your next message carries its output"
+
+export const PERMISSION_KEY = 'composer.permission'
+
+/**
+ * Starting a session (the board): model, folder and permission pickers. Replying (a thread view): the session's model
+ * and folder are fixed, so they show as words.
+ */
+export type ComposerMode =
+  | {
+      kind: 'start'
+      /**
+       * Resolves once started; a rejection keeps the text and shows the error. `voice` when it was started by voice: its
+       * thread opens whatever Settings say, and its voice carries on there.
+       */
+      onStart(input: NewSession, voice?: VoiceStart): Promise<unknown>
+      /** Recent working folders, newest first. */
+      folders(): Promise<string[]>
+      /** The native folder dialog; null when cancelled. */
+      chooseFolder(): Promise<string | null>
+      /** Where the last folder and permission picked are remembered. */
+      settings: OrbitBridge['settings']
+      /**
+       * A new session under a board card (from its thread view): starts on the card's top session's model and folder,
+       * offers Fresh or Fork, sends with the parent, and Cancel goes back to replying. The folder picked here is not
+       * remembered as the board's.
+       */
+      child?: { defaults: ChildDefaults; onCancel(): void }
+    }
+  | {
+      kind: 'reply'
+      /** The session's model; null when unknown (an outside session), and then its provider shows instead. */
+      model: string | null
+      provider: Provider
+      /** Home-relative or absolute; null when unknown. */
+      folder: string | null
+      /** Sends the reply with any attached files (empty when none). */
+      onReply(text: string, images: Attachment[]): Promise<unknown>
+      /**
+       * Runs a `!` message's command in the session's folder, starting no turn; the next reply carries it and its
+       * output. Without it, a `!` message is sent as typed.
+       */
+      onShell?(command: string): Promise<unknown>
+      /** A `!` was typed: gets the shell ready, so the command does not wait when sent. */
+      warmShell?(): void
+      /** The session the mic talks to; without it the mic dictates into the box. */
+      session?: SessionRef
+      /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
+      answer?: VoiceAnswer | null
+      /**
+       * The run's speed, which can change mid-session (an Orbit run on a model that offers fast mode): the model then
+       * shows as a picker with only its Fast row. Absent: the model shows as words.
+       */
+      speed?: { fast: boolean; onChange(fast: boolean): Promise<unknown> }
+    }
+
+export interface SessionComposerProps {
+  mode: ComposerMode
+  placeholder?: string
+  /** The session works right now: an empty box offers Stop instead of Send. */
+  working?: boolean
+  onStop?(): void
+  /** Why it may not send now; shown under the box, and Send stays off. */
+  blocked?: string | null
+  /** A quiet line under the box, such as how a reply will be sent. */
+  note?: string | null
+  /** Voice through the mic button beside Send; no button without it. */
+  voice?: Pick<OrbitBridge, 'voice' | 'settings'>
+}
+
+type StartComposerMode = Extract<ComposerMode, { kind: 'start' }>
+type ReplyComposerMode = Extract<ComposerMode, { kind: 'reply' }>
+type Settings = OrbitBridge['settings']
+type ShellProps = Omit<SessionComposerProps, 'mode'>
+
+/** Spoken words after what is already there: one space between, nothing before them when it is empty. */
+const joinWords = (before: string, words: string): string => (before.trim() ? `${before.trimEnd()} ${words}` : words)
+
+/**
+ * The message box pinned at the bottom of the board and of a thread view, after the Codex app's: a rounded raised
+ * surface that grows with the text (one to ten lines), a row of pickers under it, and a round send button that turns
+ * into Stop while the session works. Enter sends, Shift+Enter breaks the line, and Enter while an input method is
+ * composing never sends. Files (images and PDFs) attach by paste, drop or the paperclip, and a message may be files
+ * alone. One send at a time; a rejection keeps the text and the files and shows why.
+ */
+export function SessionComposer({ mode, ...shell }: SessionComposerProps) {
+  return mode.kind === 'start' ? <StartComposer mode={mode} {...shell} /> : <ReplyComposer mode={mode} {...shell} />
+}
+
+type StartHow = 'fresh' | 'fork'
+
+/** The board's composer: model, folder and permission pickers; sends start a session (under a card, in child mode). */
+function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellProps & { mode: StartComposerMode }) {
+  const action = useAction()
+  const picks = useStartPicks(mode)
+  const sending = action.busy
+  useEndSessionVoice()
+  const child = mode.child ?? null
+  const [how, setHow] = useState<StartHow>('fresh')
+  // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session.
+  const forkBlocked = child?.defaults.forkBlocked[picks.choice.provider] ?? null
+  const forking = how === 'fork' && !forkBlocked
+  // Across providers a fork carries the parent's context, read from its record as it stands: while the parent works,
+  // that is as of its last finished turn.
+  const forkNote = forking && child?.defaults.live && child.defaults.provider !== picks.choice.provider ? FORK_CONTEXT_AS_OF : null
+  // A provider that cannot fork puts the choice back to Fresh, so returning to one that can does not fork unasked.
+  useEffect(() => {
+    if (forkBlocked) setHow('fresh')
+  }, [forkBlocked])
+  const newSession = (text: string, images: Attachment[]): NewSession => ({
+    ...picks.choice, folder: picks.folder!, permissionProfile: picks.permission, text,
+    ...withImages(images),
+    ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
+  })
+  return (
+    <ComposerShell
+      {...shell}
+      action={action}
+      blocked={blocked ?? (picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      note={note ?? forkBlocked ?? forkNote}
+      canSend={picks.folder !== null}
+      settingsError={picks.error}
+      lead={
+        child && (
+          <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
+            <Text variant="body-sm" tone="secondary" as="span">
+              New child session in this card
+            </Text>
+            <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
+              Cancel
+            </Button>
+          </HStack>
+        )
+      }
+      onSend={(text, images) => mode.onStart(newSession(text, images))}
+      onVoiceStart={(text, images) => mode.onStart(newSession(text, images), { said: text })}
+      pickers={
+        <>
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} />
+          <FolderPicker
+            value={picks.folder}
+            recent={picks.recent}
+            disabled={sending}
+            onChange={picks.setFolder}
+            onChoose={() =>
+              void action.run(async () => {
+                const picked = await mode.chooseFolder()
+                if (picked) picks.setFolder(picked)
+              })
+            }
+          />
+          <PermissionPicker value={picks.permission} disabled={sending} onChange={picks.setPermission} />
+          {child && (
+            <ToggleGroup
+              aria-label="Start from"
+              items={[
+                { value: 'fresh', label: 'Fresh', disabled: sending },
+                { value: 'fork', label: 'Fork', disabled: sending || forkBlocked !== null },
+              ]}
+              value={forking ? 'fork' : 'fresh'}
+              onValueChange={(v) => setHow(v as StartHow)}
+            />
+          )}
+        </>
+      }
+    />
+  )
+}
+
+/** A thread view's composer: the session's model and folder are fixed, so they show as words; sends reply. */
+function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComposerMode }) {
+  const action = useAction()
+  return (
+    <ComposerShell
+      {...shell}
+      action={action}
+      onSend={mode.onReply}
+      onShell={mode.onShell}
+      warmShell={mode.warmShell}
+      session={mode.session ?? null}
+      answer={mode.answer ?? null}
+      pickers={<ReplyFacts mode={mode} />}
+    />
+  )
+}
+
+interface ComposerShellProps extends ShellProps {
+  action: ReturnType<typeof useAction>
+  pickers: ReactNode
+  /** A line above the box, such as what a child session starts under. */
+  lead?: ReactNode
+  /** Sends the trimmed text and the attached files (empty when none); a rejection keeps both. */
+  onSend(text: string, images: Attachment[]): Promise<unknown>
+  /** Runs a `!` message's command instead of sending it (replying); the attached files stay for the next send. */
+  onShell?: ((command: string) => Promise<unknown>) | undefined
+  warmShell?: (() => void) | undefined
+  /** False while the mode is not ready to send, without a reason to show. */
+  canSend?: boolean
+  /** The line from `useSettingsChoice` when a remembered pick could not be read or saved. */
+  settingsError?: string | null
+  /** The session voice talks to (replying); null with no `onVoiceStart` dictates into the box. */
+  session?: SessionRef | null
+  answer?: VoiceAnswer | null
+  /** A new-session box: what is said (after anything typed) starts the session, as Send would, and voice carries on there. */
+  onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
+}
+
+function ComposerShell({
+  action,
+  pickers,
+  lead = null,
+  onSend,
+  onShell,
+  warmShell,
+  canSend: modeReady = true,
+  settingsError = null,
+  placeholder = 'Reply',
+  working = false,
+  onStop,
+  blocked = null,
+  note = null,
+  voice: voiceBridge,
+  session = null,
+  answer = null,
+  onVoiceStart,
+}: ComposerShellProps) {
+  const [text, setText] = useState('')
+  const attachments = useAttachments()
+  const { run, busy: sending, error } = action
+  const empty = text.trim().length === 0 && attachments.files.length === 0
+  const canSend = attachments.canSend(text) && !sending && !blocked && modeReady
+  const showStop = working && !!onStop && empty
+  const addToBox = (words: string) => setText((t) => joinWords(t, words))
+
+  /**
+   * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
+   * and voice awaits the answer (a no-op in a new-session box, whose start hands the words to its thread instead).
+   * Resolves false when it did not go, keeping both.
+   */
+  const submit = (message: string, go: (text: string, images: Attachment[]) => Promise<unknown>, withFiles = true) => {
+    const showing = voice.showing()
+    const { images, done } = withFiles ? attachments.take() : { images: [], done: () => {} }
+    return run(async () => {
+      await go(message, images)
+      if (withFiles) setText('')
+      voice.expectAnswer(message, showing)
+      done()
+    })
+  }
+
+  // Spoken words: replying sends them as typed text would go (files stay attached for a typed send); a new-session box
+  // starts the session with them, after anything typed and with the attached files once they are read, its mic closing
+  // as the start goes out (the new thread's voice takes over) and listening again if it fails; with neither they are
+  // dictated into the box. When they cannot go now (blocked, not ready, another send out) or the send fails, they wait
+  // in the box instead of being lost.
+  const onSpoken = async (words: string) => {
+    const ready = !sending && !blocked && modeReady
+    if (ready && session) {
+      if (!(await submit(words, onSend, false))) addToBox(words)
+      return
+    }
+    const message = joinWords(text, words).trim()
+    if (!ready || !onVoiceStart || !attachments.canSend(message)) return addToBox(words)
+    voice.end()
+    if (await submit(message, onVoiceStart)) return
+    addToBox(words)
+    void voice.start()
+  }
+  const voice = useVoiceFor({ bridge: voiceBridge ?? null, session, answer, onFinal: onSpoken })
+
+  // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it.
+  const command = onShell ? shellCommand(text) : null
+  const typingShell = command !== null
+  useEffect(() => {
+    if (typingShell) warmShell?.()
+  }, [typingShell]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const send = () => {
+    if (!canSend) return
+    const message = text.trim()
+    if (command !== null) {
+      void run(async () => {
+        if (!command) throw new Error(EMPTY_COMMAND)
+        await onShell!(command)
+        setText('')
+      })
+      return
+    }
+    void submit(message, onSend)
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter' || e.shiftKey) return
+    // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    send()
+  }
+
+  return (
+    <div className={styles.wrap}>
+      {lead}
+      <div {...attachments.surfaceProps(styles.surface)}>
+        <AttachmentStrip attachments={attachments} disabled={sending} />
+        <textarea
+          aria-label="Message"
+          rows={1}
+          className={styles.input}
+          placeholder={placeholder}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <div className={styles.row}>
+          <HStack gap="gap-xs" align="center" className={styles.pickers}>
+            <AttachButton attachments={attachments} disabled={sending} />
+            {pickers}
+          </HStack>
+          <HStack gap="gap-xs" align="center" className={styles.actions}>
+            {voice.available && (
+              <Button
+                hierarchy={voice.on ? 'secondary' : 'ghost'}
+                size="sm"
+                iconOnly
+                startIcon={voice.on ? <AudioLines /> : <Mic />}
+                aria-label={voice.speaking ? 'Stop speaking' : 'Voice'}
+                aria-pressed={voice.on}
+                className={styles.round}
+                onClick={() => void voice.toggle()}
+              />
+            )}
+            {showStop ? (
+              <Button hierarchy="primary" size="sm" iconOnly startIcon={<Square />} aria-label="Stop" className={styles.round} onClick={onStop} />
+            ) : (
+              <Button
+                hierarchy="primary"
+                size="sm"
+                iconOnly
+                startIcon={<ArrowUp />}
+                aria-label="Send"
+                className={styles.round}
+                disabled={!canSend}
+                onClick={send}
+              />
+            )}
+          </HStack>
+        </div>
+      </div>
+      {voice.line && (
+        <Text variant="body-xs" tone={voice.line.tone} role="status" className={styles.line}>
+          {voice.line.text}
+        </Text>
+      )}
+      {voice.problem && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.line}>
+          {voice.problem}
+        </Text>
+      )}
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.line}>
+          {error}
+        </Text>
+      )}
+      <AttachmentProblem attachments={attachments} className={styles.line} />
+      {settingsError && <SettingsError error={settingsError} className={styles.line} />}
+      {blocked ? (
+        <Text variant="body-sm" tone="secondary" className={styles.line}>
+          {blocked}
+        </Text>
+      ) : (
+        (command !== null || note) && (
+          <Text variant="body-xs" tone="tertiary" className={styles.line}>
+            {command !== null ? SHELL_NOTE : note}
+          </Text>
+        )
+      )}
+    </div>
+  )
+}
+
+/** A reply's fixed model (or provider, when the model is unknown) and folder, as quiet words. */
+function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
+  const model = mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
+  return (
+    <>
+      {mode.speed && mode.model ? (
+        <SpeedPicker provider={mode.provider} model={mode.model} speed={mode.speed} />
+      ) : (
+        <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact}>
+          {model}
+        </Text>
+      )}
+      {mode.folder && (
+        <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact} title={mode.folder}>
+          {folderName(mode.folder)}
+        </Text>
+      )}
+    </>
+  )
+}
+
+/**
+ * A running session's speed: the model picker with only its Fast row. Each pick flips the speed. It has its own action,
+ * so a change and a send never refuse each other, and a change that fails says why beside it.
+ */
+function SpeedPicker({
+  provider,
+  model,
+  speed,
+}: {
+  provider: Provider
+  model: string
+  speed: NonNullable<ReplyComposerMode['speed']>
+}) {
+  const { fast, onChange } = speed
+  const { run, error } = useAction()
+  const choice = useMemo(() => ({ provider, model, effort: null, fast }), [provider, model, fast])
+  const change = useCallback((next: AgentChoice) => void run(() => onChange(next.fast)), [run, onChange])
+  return (
+    <>
+      <ModelPicker speedOnly choice={choice} onChange={change} />
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" as="span" role="alert">
+          {error}
+        </Text>
+      )}
+    </>
+  )
+}
+
+const readFolder = (settings: Settings) => settings.get(FOLDER_KEY)
+const noFolder = async () => null
+const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
+  const stored = await settings.get(PERMISSION_KEY)
+  return isPermissionProfile(stored) ? stored : 'auto'
+}
+
+/**
+ * The board composer's picks: the model (the preferred agent's default to begin), the folder (the remembered one, else
+ * the newest recent one) and the permission profile (remembered, else Auto). Folder and permission are saved as they
+ * change; a failed save puts the pick back; `error` is why a remembered pick could not be read or saved.
+ */
+function useStartPicks(mode: StartComposerMode) {
+  const child = mode.child?.defaults ?? null
+  const { preferred } = useAgents()
+  // Follows the preferred agent (detection can settle it after mount, and Settings can change it under a covered
+  // board) until a model is picked here; a pick then stays.
+  const [picked, setPicked] = useState<AgentChoice | null>(null)
+  const choice =
+    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast) : newSessionChoice(preferred, child?.fast))
+  // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
+  // board's remembered folder.
+  const [childFolder, setChildFolder] = useState(child?.folder ?? null)
+  const [recent, setRecent] = useState<string[]>([])
+  const [recentLoaded, setRecentLoaded] = useState(false)
+  const folder = useSettingsChoice<string | null>(mode.settings, null, child ? noFolder : readFolder)
+  const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
+
+  // Loaded once on mount: the caller may pass a fresh mode object, and fresh functions, each render.
+  useEffect(() => {
+    let live = true
+    mode.folders().then(
+      (folders) => {
+        if (!live) return
+        setRecent(child?.folder && !folders.includes(child.folder) ? [child.folder, ...folders] : folders)
+        setRecentLoaded(true)
+      },
+      () => live && setRecentLoaded(true),
+    )
+    return () => {
+      live = false
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  return {
+    choice,
+    setPicked,
+    // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick).
+    folder: child ? (childFolder ?? recent[0] ?? null) : ((folder.value !== null && recent.includes(folder.value) ? folder.value : null) ?? recent[0] ?? null),
+    recent,
+    permission: permission.value,
+    ready: recentLoaded && folder.ready,
+    error: folder.error ?? permission.error,
+    setFolder: (next: string) => {
+      setRecent((list) => (list.includes(next) ? list : [next, ...list]))
+      if (child) setChildFolder(next)
+      else folder.write(next, [[FOLDER_KEY, next]])
+    },
+    setPermission: (next: PermissionProfile) => permission.write(next, [[PERMISSION_KEY, next]]),
+  }
+}

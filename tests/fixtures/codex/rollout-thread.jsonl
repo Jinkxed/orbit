@@ -1,0 +1,24 @@
+{"timestamp":"2026-11-30T11:00:00.000Z","type":"session_meta","payload":{"id":"01a20000-0000-7000-8000-000000000001","cwd":"/Users/placeholder/fixture","originator":"codex_cli_rs","source":"cli"}}
+{"timestamp":"2026-11-30T11:00:01.000Z","type":"response_item","payload":{"type":"message","id":"msg_dev","role":"developer","content":[{"type":"input_text","text":"<permissions instructions>sandboxed</permissions instructions>"}]}}
+{"timestamp":"2026-11-30T11:00:02.000Z","type":"response_item","payload":{"type":"message","id":"msg_env","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/Users/placeholder/fixture</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-11-30T11:00:03.000Z","type":"response_item","payload":{"type":"message","id":"msg_agents","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /Users/placeholder/fixture\n\nBe nice."}]}}
+{"timestamp":"2026-11-30T11:00:04.000Z","type":"turn_context","payload":{"cwd":"/Users/placeholder/fixture"}}
+{"timestamp":"2026-11-30T11:00:05.000Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-11-30T11:00:06.000Z","type":"response_item","payload":{"type":"message","id":"msg_u1","role":"user","content":[{"type":"input_text","text":"Add a health check"}]}}
+{"timestamp":"2026-11-30T11:00:07.000Z","type":"response_item","payload":{"type":"reasoning","id":"rs_1","summary":[]}}
+{"timestamp":"2026-11-30T11:00:08.000Z","type":"response_item","payload":{"type":"message","id":"msg_a1","role":"assistant","content":[{"type":"output_text","text":"I will add it."}],"phase":"commentary"}}
+{"timestamp":"2026-11-30T11:00:09.000Z","type":"response_item","payload":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls src\"],\"workdir\":\"/repo\"}"}}
+{"timestamp":"2026-11-30T11:00:10.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"health.ts"}}
+{"timestamp":"2026-11-30T11:00:11.000Z","type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_2","name":"apply_patch","input":"*** Begin Patch\n*** Add File: src/health.ts\n+export const ok = true\n*** End Patch\n"}}
+{"timestamp":"2026-11-30T11:00:12.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_2","output":"Done"}}
+{"timestamp":"2026-11-30T11:00:13.000Z","type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_2","call_id":"call_3","name":"exec","input":"\nconst r = await tools.exec_command({ cmd: \"pnpm test\" })\nreturn r\n"}}
+{"timestamp":"2026-11-30T11:00:14.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_3","output":"ok"}}
+{"timestamp":"2026-11-30T11:00:15.000Z","type":"response_item","payload":{"type":"local_shell_call","call_id":"call_4","status":"completed","action":{"type":"exec","command":["git","status"]}}}
+{"timestamp":"2026-11-30T11:00:16.000Z","type":"response_item","payload":{"type":"function_call","id":"fc_2","call_id":"call_5","name":"view_image","arguments":"{\"path\":\"/repo/shot.png\"}"}}
+{"timestamp":"2026-11-30T11:00:17.000Z","type":"response_item","payload":{"type":"message","id":"msg_a2","role":"assistant","content":[{"type":"output_text","text":"Added the health check."}],"phase":"final_answer"}}
+{"timestamp":"2026-11-30T11:00:18.000Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-11-30T11:00:19.000Z","type":"response_item","payload":{"type":"message","id":"msg_empty","role":"user","content":[{"type":"input_text","text":""}]}}
+{"timestamp":"2026-11-30T11:00:20.000Z","type":"response_item","payload":{"type":"message","id":"msg_abort","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted.\n</turn_aborted>"}]}}
+{"timestamp":"2026-11-30T11:00:21.000Z","type":"compacted","payload":{"message":"summary"}}
+{"timestamp":"2026-11-30T11:00:22.000Z","type":"response_item","payload":{"type":"message","id":"msg_u2","role":"user","content":[{"type":"input_text","text":"Now run it"},{"type":"input_text","text":"with coverage"}]}}
+{"timestamp":"2026-11-30T11:00:23.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_6","name":"shell","arguments":"not json"}}

@@ -1,0 +1,6 @@
+/* A row spans the menu even inside its tooltip's flex wrapper, so its highlight does too, and shrinks to it there so a
+   long label ellipsizes instead of scrolling the menu sideways. Inert elsewhere: the list is not a flex container. */
+.fill {
+  flex: 1;
+  min-width: 0;
+}

@@ -1,0 +1,18 @@
+{"type":"queue-operation","operation":"enqueue","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.673Z"}
+{"type":"queue-operation","operation":"dequeue","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.675Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.514Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.605Z"}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000001","parentUuid":"00000000-0000-4000-8000-000000000002","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000004","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-26T17:21:54.781Z","promptSource":"sdk","turnOrigin":"sdk","message":{"role":"user","content":"User message 1"}}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.780Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.780Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.780Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.781Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.781Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:54.781Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.131Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.131Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.131Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.132Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.133Z"}
+{"type":"attachment","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","timestamp":"2026-11-26T17:21:55.134Z"}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000003","parentUuid":"00000000-0000-4000-8000-000000000004","isSidechain":false,"sessionId":"aaaaaaaa-0000-4000-8000-000000000004","cwd":"/Users/placeholder/fixture","timestamp":"2026-11-26T17:21:55.157Z","isApiErrorMessage":true,"error":"authentication_failed","message":{"id":"msg_fixture_1","type":"message","role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Failed to authenticate."}],"stop_reason":"stop_sequence"}}

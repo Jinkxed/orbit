@@ -1,0 +1,862 @@
+import { randomUUID } from 'node:crypto'
+import { splitShellBlocks } from '../../shared/shell'
+import { pdfNames, type StoredAttachment } from '../../shared/attachments'
+import { withFiles } from '../../shared/thread'
+import type { DatabaseSync } from 'node:sqlite'
+import { sessionCardKey } from '../../shared/board'
+import { startedIn } from '../../shared/outside'
+import { isFinalAnswer } from '../../shared/runs'
+import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
+import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus } from '../../shared/types'
+import type { NormalizedEvent, StoredTurn } from '../providers/types'
+import { dropCard, rekeyCard } from './board'
+import { iso, onRollback, sqlList, stmt, transaction } from './db'
+import { liveJobs, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import type { SyncState } from './sessionTitles'
+
+interface RunRow {
+  id: string
+  step_id: string
+  goal_id: string | null
+  provider: string
+  model: string | null
+  effort: string | null
+  fast: number
+  permission_profile: string | null
+  folder: string | null
+  native_ref: string | null
+  origin: string
+  status: string
+  error: string | null
+  has_output: number
+  title: string | null
+  generated_title: string | null
+  update_line: string | null
+  files_truncated: number
+  /** RUN_WAITS_ON_YOU_SQL: its own turn's judgment, or, observed, its session's. */
+  waits_on_you: number
+  handed_off_from: string | null
+  step_action: string | null
+  /** Joined from the run's session row (external_sessions); null when it has none. */
+  outside_started_in: string | null
+  outside_last_turn: string | null
+  outside_record_activity_at: number | null
+  outside_driven_at: number | null
+  outside_id: string | null
+  outside_session_started_at: number | null
+  outside_job_list: string | null
+  outside_desktop_running: number | null
+  /** Joined from session_titles: the session's own name and where its push to the app stands; null when it has none. */
+  session_title: string | null
+  session_sync: SyncState | null
+  session_sync_error: string | null
+  started_at: number | null
+  last_event_at: number | null
+  ended_at: number | null
+  output_seen_at: number | null
+}
+
+interface PendingRow {
+  id: string
+  run_id: string
+  provider_request_id: string
+  kind: string
+  prompt: string | null
+  state: string
+}
+
+function toRun(r: RunRow): Run {
+  return {
+    id: r.id,
+    stepId: r.step_id,
+    goalId: r.goal_id,
+    provider: r.provider as Provider,
+    model: r.model ?? '',
+    effort: r.effort,
+    fast: r.fast === 1,
+    permissionProfile: (r.permission_profile ?? 'auto') as PermissionProfile,
+    folder: r.folder ?? '',
+    nativeRef: r.native_ref,
+    origin: r.origin as Run['origin'],
+    status: r.status as RunStatus,
+    error: r.error,
+    startedAt: iso(r.started_at) ?? '',
+    lastEventAt: iso(r.last_event_at),
+    endedAt: iso(r.ended_at),
+    hasOutput: r.has_output === 1,
+    outputSeenAt: iso(r.output_seen_at),
+    title: r.title ?? '',
+    generatedTitle: r.generated_title,
+    sessionTitle: r.session_title,
+    sessionSync: r.session_sync === null ? null : { state: r.session_sync, error: r.session_sync_error },
+    updateLine: r.update_line,
+    filesTruncated: r.files_truncated === 1,
+    waitsOnYou: r.waits_on_you === 1,
+    handedOffFrom: r.handed_off_from,
+    stepAction: r.step_action,
+    // The run's session row: a filed outside session, or a Claude session Orbit started (driven until continued
+    // elsewhere). Its jobs count while its record is read (recordRead): observed, or driven with no turn in Orbit.
+    outside:
+      r.outside_id !== null
+        ? {
+            startedIn: (r.outside_started_in as StartedIn | null) ?? startedIn(r.provider as Provider),
+            driven: r.outside_driven_at !== null,
+            lastTurn: r.outside_last_turn as RunOutside['lastTurn'],
+            recordActivityAt: iso(r.outside_record_activity_at),
+            sessionStartedAt: iso(r.outside_session_started_at),
+            jobs: recordRead(r.outside_driven_at, r.status as RunStatus) ? liveJobs(r.outside_job_list, r.outside_desktop_running, r.outside_driven_at !== null) : [],
+          }
+        : null,
+  }
+}
+
+function toPending(r: PendingRow): PendingRequest {
+  return {
+    id: r.id,
+    runId: r.run_id,
+    providerRequestId: r.provider_request_id,
+    kind: r.kind as PendingRequest['kind'],
+    prompt: r.prompt === null ? null : JSON.parse(r.prompt),
+    state: r.state as PendingRequest['state'],
+  }
+}
+
+export interface NewStepAndRun {
+  /** Null for a goal-less run (a session started from the board, or an outside session replied to in Orbit). */
+  goalId: string | null
+  instruction: string
+  /** What the run is called while its instruction is empty (a message of files alone): attachmentsTitle. */
+  untitled?: string
+  action: string | null
+  /** The step this one continues from: a handoff's source run's step. */
+  parentStepId?: string | null
+  provider: Provider
+  model: string
+  effort: string | null
+  /** Fast mode; standard speed when omitted. */
+  fast?: boolean
+  permissionProfile: PermissionProfile
+  folder: string
+  /** A run id chosen ahead (a comparison names its folder after it); a fresh one when omitted. */
+  runId?: string
+  /** 'external' for a session started outside Orbit and filed under the goal; 'orbit' when omitted. */
+  origin?: Run['origin']
+  /** The provider session, when known at creation (a filed outside session). */
+  nativeRef?: string | null
+  /** The session it was started under, as provider:native_ref (parentRefKey); null when none. */
+  parentRef?: string | null
+  /** 'starting' when omitted. */
+  status?: RunStatus
+}
+
+/**
+ * SQL true for a run of alias `r` that is a filed outside session Orbit only observes (not continued in Orbit): its
+ * provider's record, not Orbit, says what it is doing, so restart reconcile and the changed-files scan leave it be.
+ */
+export const OBSERVED_RUN_SQL = `EXISTS (SELECT 1 FROM external_sessions es2 WHERE es2.run_id = r.id AND es2.state = 'filed' AND es2.driven_at IS NULL)`
+
+/** SQL true when run `r` is one Orbit itself drives through a starting or running turn. */
+const DRIVEN_ACTIVE_SQL = `r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT ${OBSERVED_RUN_SQL}`
+
+/** SQL true when the session row `es` joined to a run (RUN_SESSION_JOIN) is a filed outside session Orbit only observes. */
+export const observedSessionSql = (es: string): string => `(${es}.state = 'filed' AND ${es}.driven_at IS NULL)`
+
+/** SQL true for a step (alias `s`) on the goal's main line: not a second opinion or review, which weigh in on a run. */
+const mainLineStepSql = (s: string): string => `(${s}.action IS NULL OR ${s}.action NOT IN (${sqlList(COMPARISON_ACTIONS)}))`
+
+/**
+ * SQL true when Chad moved on in the goal of run `r` at or after `at` (ms): he started a main-line step there (a run
+ * Orbit started, a second opinion or review aside), so what `r` asked before it no longer waits on him.
+ */
+const movedOnSinceSql = (r: string, at: string): string => `EXISTS (SELECT 1 FROM runs later JOIN steps ls ON ls.id = later.step_id
+   WHERE later.goal_id = ${r}.goal_id AND later.id != ${r}.id AND later.origin = 'orbit' AND later.started_at >= ${at} AND ${mainLineStepSql('ls')})`
+
+/**
+ * movedOnSinceSql for a turn its provider's record dates at `at`: some keep whole seconds, so only a step a full second
+ * later counts as after it.
+ */
+const movedOnSinceRecordSql = (r: string, at: string): string => movedOnSinceSql(r, `${at} + 1000`)
+
+/**
+ * Whether Chad moved on in the goal of run `runId` since a turn its record dates at `at` (movedOnSinceRecordSql). False
+ * for a run in no goal.
+ */
+export function goalMovedOnSince(db: DatabaseSync, runId: string, at: number): boolean {
+  return stmt(db, `SELECT ${movedOnSinceRecordSql('r', '?')} AS moved FROM runs r WHERE r.id = ?`).get(at, runId)?.['moved'] === 1
+}
+
+/**
+ * SQL 1 when a run (alias `r`, its session row `es` by RUN_SESSION_JOIN) waits on Chad in text (Run.waitsOnYou), else 0,
+ * by whoever owns its turns now: observed, its record judged so (waitsOnYouSql; Orbit's judgment of its own earlier
+ * turn was answered or overtaken where it runs); otherwise its own latest turn was judged so as it ended. Either stops
+ * counting once Chad moved on in the goal since that turn ended, however late the judgment landed.
+ */
+export const RUN_WAITS_ON_YOU_SQL = `COALESCE(CASE WHEN ${observedSessionSql('es')}
+    THEN ${waitsOnYouSql('es')} AND NOT ${movedOnSinceRecordSql('r', 'es.waiting_turn_ended_at')}
+    ELSE r.waits_on_you_at IS NOT NULL AND NOT ${movedOnSinceSql('r', 'r.waits_on_you_at')} END, 0)`
+
+/**
+ * A run row plus the run it was handed off from (a step has at most one handoff), its step's action, whether it waits
+ * on Chad in text (RUN_WAITS_ON_YOU_SQL), and its session's own name (session_titles, by provider and native ref), so
+ * every read of a run names it the same way.
+ */
+const RUN_COLUMNS = `r.*, h.from_run_id AS handed_off_from, s.action AS step_action, ${RUN_WAITS_ON_YOU_SQL} AS waits_on_you,
+    es.id AS outside_id, es.started_in AS outside_started_in, es.last_turn AS outside_last_turn,
+    es.record_activity_at AS outside_record_activity_at, es.driven_at AS outside_driven_at,
+    es.session_started_at AS outside_session_started_at, es.background_job_list AS outside_job_list, es.desktop_running AS outside_desktop_running,
+    st.title AS session_title, st.sync AS session_sync, st.sync_error AS session_sync_error`
+const RUN_FROM = `FROM runs r
+  LEFT JOIN handoffs h ON h.step_id = r.step_id LEFT JOIN steps s ON s.id = r.step_id
+  LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
+  LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref`
+const RUN_SELECT = `SELECT ${RUN_COLUMNS} ${RUN_FROM}`
+
+export const RUN_TITLE_LENGTH = 40
+
+const oneLineChars = (instruction: string): string[] => Array.from(instruction.replace(/\s+/g, ' ').trim())
+
+/** True when the plain run title shows the whole instruction, so nothing is cut and no generated title is needed. */
+export const fitsRunTitle = (instruction: string): boolean => oneLineChars(instruction).length <= RUN_TITLE_LENGTH
+
+/**
+ * The run's title: the instruction on one line, cut at a word boundary within RUN_TITLE_LENGTH characters (code
+ * points, so an emoji is never split) with an ellipsis when cut.
+ */
+export function runTitle(instruction: string): string {
+  const chars = oneLineChars(instruction)
+  if (chars.length <= RUN_TITLE_LENGTH) return chars.join('')
+  const head = chars.slice(0, RUN_TITLE_LENGTH)
+  const space = chars[RUN_TITLE_LENGTH] === ' ' ? RUN_TITLE_LENGTH : head.lastIndexOf(' ')
+  return `${(space > 0 ? head.slice(0, space) : head).join('').trimEnd()}…`
+}
+
+export function createStepAndRun(db: DatabaseSync, input: NewStepAndRun): Run {
+  const stepId = randomUUID()
+  const runId = input.runId ?? randomUUID()
+  const now = Date.now()
+  transaction(db, () => {
+    stmt(db, 'INSERT INTO steps(id, goal_id, instruction, action, parent_step_id, created_at) VALUES(?,?,?,?,?,?)').run(
+      stepId, input.goalId, input.instruction, input.action, input.parentStepId ?? null, now,
+    )
+    stmt(
+      db,
+      `INSERT INTO runs(id, step_id, goal_id, provider, model, effort, fast, permission_profile, folder, native_ref, origin, status, title,
+         started_at, last_event_at, parent_ref)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      runId, stepId, input.goalId, input.provider, input.model, input.effort, input.fast ? 1 : 0, input.permissionProfile,
+      input.folder, input.nativeRef ?? null, input.origin ?? 'orbit', input.status ?? 'starting', runTitle(input.instruction.trim() ? input.instruction : (input.untitled ?? '')), now, now,
+      input.parentRef ?? null,
+    )
+  })
+  return getRun(db, runId)!
+}
+
+export function getRun(db: DatabaseSync, id: string): Run | null {
+  const row = stmt(db, `${RUN_SELECT} WHERE r.id = ?`).get(id) as unknown as RunRow | undefined
+  return row ? toRun(row) : null
+}
+
+export function listForGoal(db: DatabaseSync, goalId: string): Run[] {
+  return listRunsByGoals(db, [goalId]).get(goalId) ?? []
+}
+
+/** The model a run continues on (an outside session Orbit takes over with an unknown model gets the default). */
+export function setRunModel(db: DatabaseSync, runId: string, model: string): void {
+  stmt(db, 'UPDATE runs SET model = ? WHERE id = ?').run(model, runId)
+}
+
+/** The speed the CLI really runs the session at (a fast run it runs at standard speed is recorded standard). */
+export function setRunFast(db: DatabaseSync, runId: string, fast: boolean): void {
+  stmt(db, 'UPDATE runs SET fast = ? WHERE id = ?').run(fast ? 1 : 0, runId)
+}
+
+/** Housekeeping writes: a generated title, a generated update line, or a truncated file scan. */
+export function setGeneratedTitle(db: DatabaseSync, runId: string, title: string): void {
+  stmt(db, 'UPDATE runs SET generated_title = ? WHERE id = ?').run(title, runId)
+}
+
+export function setUpdateLine(db: DatabaseSync, runId: string, line: string): void {
+  stmt(db, 'UPDATE runs SET update_line = ? WHERE id = ?').run(line, runId)
+}
+
+export function setFilesTruncated(db: DatabaseSync, runId: string): void {
+  stmt(db, 'UPDATE runs SET files_truncated = 1 WHERE id = ?').run(runId)
+}
+
+/**
+ * Records that the run's latest turn, ended at `endedAt` (ms), waits on Chad in text (see Run.waitsOnYou); null: it
+ * does not. Returns true when it changed.
+ */
+export function setWaitsOnYou(db: DatabaseSync, runId: string, endedAt: number | null): boolean {
+  return Number(stmt(db, 'UPDATE runs SET waits_on_you_at = ?1 WHERE id = ?2 AND waits_on_you_at IS NOT ?1').run(endedAt, runId).changes) === 1
+}
+
+/**
+ * Records that the run's files were scanned for everything up to `at` (when its turn ended) and its events up to
+ * sequence `seq`. Neither mark ever moves back.
+ */
+export function setArtifactsScanned(db: DatabaseSync, runId: string, at: number, seq: number): void {
+  stmt(
+    db,
+    `UPDATE runs SET artifacts_scanned_at = MAX(COALESCE(artifacts_scanned_at, 0), ?),
+       artifacts_scanned_seq = MAX(artifacts_scanned_seq, ?) WHERE id = ?`,
+  ).run(at, seq, runId)
+}
+
+/** Where the run's last file scan reached: its turn-end time (null before any scan) and event sequence. */
+export function artifactsScanMark(db: DatabaseSync, runId: string): { at: number | null; seq: number } {
+  const row = stmt(db, 'SELECT artifacts_scanned_at AS at, artifacts_scanned_seq AS seq FROM runs WHERE id = ?').get(runId) as
+    | { at: number | null; seq: number }
+    | undefined
+  return row ?? { at: null, seq: 0 }
+}
+
+/**
+ * Runs not active now whose last turn ended at or after `sinceMs` with no file scan recorded since: the scan job
+ * was lost (a quit before it ran). An observed outside run is never scanned: Orbit did not do that work. Nor is a
+ * goal-less run: its files belong to no goal.
+ */
+export function runsNeedingScan(db: DatabaseSync, sinceMs: number): Run[] {
+  const ids = stmt(
+    db,
+    `SELECT r.id FROM runs r
+     WHERE r.status NOT IN (${sqlList(ACTIVE_STATUSES)})
+       AND COALESCE(r.ended_at, r.last_event_at) >= ?
+       AND (r.artifacts_scanned_at IS NULL OR r.artifacts_scanned_at < r.last_event_at)
+       AND r.goal_id IS NOT NULL
+       AND NOT ${OBSERVED_RUN_SQL}
+     ORDER BY r.started_at, r.rowid`,
+  ).all(sinceMs) as { id: string }[]
+  return ids.map((r) => getRun(db, r.id)!)
+}
+
+/** The step instruction a run was started with. */
+export function runInstruction(db: DatabaseSync, runId: string): string | null {
+  const row = stmt(db, 'SELECT s.instruction FROM steps s JOIN runs r ON r.step_id = s.id WHERE r.id = ?').get(runId) as
+    | { instruction: string }
+    | undefined
+  return row?.instruction ?? null
+}
+
+/** The run's highest stored event sequence (0 when it has none): a bound that later reads stop at. */
+export function lastEventSeq(db: DatabaseSync, runId: string): number {
+  return (stmt(db, 'SELECT COALESCE(MAX(seq), 0) AS n FROM events WHERE run_id = ?').get(runId) as { n: number }).n
+}
+
+/** The event types housekeeping reads; the others never reach it. */
+export type HousekeepingEventType = 'message' | 'tool.started'
+
+/**
+ * The sequence of the turn.completed event before the one that ended the turn at `uptoSeq` (0 when none): where that
+ * turn's own events start, as stored, for a turn whose start Orbit did not see this launch.
+ */
+export function previousTurnEndSeq(db: DatabaseSync, runId: string, uptoSeq: number): number {
+  const row = stmt(
+    db,
+    `SELECT max(seq) AS seq FROM events WHERE run_id = ?1 AND type = 'turn.completed'
+       AND seq < (SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'turn.completed' AND seq <= ?2)`,
+  ).get(runId, uptoSeq) as { seq: number | null }
+  return row.seq ?? 0
+}
+
+/**
+ * A run's stored events in order, after sequence `afterSeq` and up to and including `uptoSeq`, optionally only
+ * those of one type.
+ */
+export function listEventsForRun(
+  db: DatabaseSync,
+  runId: string,
+  opts: { afterSeq?: number; uptoSeq?: number; type?: HousekeepingEventType } = {},
+): NormalizedEvent[] {
+  const bounds = [runId, opts.afterSeq ?? 0, opts.uptoSeq ?? Number.MAX_SAFE_INTEGER] as const
+  const rows = (
+    opts.type
+      ? stmt(db, 'SELECT payload FROM events WHERE run_id = ? AND seq > ? AND seq <= ? AND type = ? ORDER BY seq').all(...bounds, opts.type)
+      : stmt(db, 'SELECT payload FROM events WHERE run_id = ? AND seq > ? AND seq <= ? ORDER BY seq').all(...bounds)
+  ) as { payload: string }[]
+  return rows.map((r) => JSON.parse(r.payload) as NormalizedEvent)
+}
+
+/** A message Orbit sent into a session: its text as the session got it, and when (epoch ms). */
+export interface SentMessage {
+  text: string
+  at: number
+  /** The names of the PDFs it carried. */
+  files?: string[]
+  /** Posted into a live session's inbox (inboxText), rather than sent into Orbit's own process. */
+  inbox?: true
+}
+
+/** The run's latest user messages (what Orbit sent into it), newest first, at most `limit`. */
+export function recentUserMessages(db: DatabaseSync, runId: string, limit = 20): SentMessage[] {
+  const rows = stmt(
+    db,
+    "SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.images') AS images, at FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' ORDER BY seq DESC LIMIT ?",
+  ).all(runId, limit) as { text: unknown; images: string | null; at: number }[]
+  return rows.flatMap((r) =>
+    typeof r.text === 'string' ? [{ text: r.text, at: r.at, ...withFiles(r.images ? pdfNames(JSON.parse(r.images) as StoredAttachment[]) : []) }] : [],
+  )
+}
+
+/** The run's last user message at or before sequence `uptoSeq` and time `uptoAt` (epoch ms); null when there is none. */
+export function lastUserEvent(
+  db: DatabaseSync,
+  runId: string,
+  bound: { uptoSeq?: number; uptoAt?: number } = {},
+): Extract<NormalizedEvent, { type: 'message' }> | null {
+  const row = stmt(
+    db,
+    `SELECT payload FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+       AND seq <= ? AND at <= ? ORDER BY seq DESC LIMIT 1`,
+  ).get(runId, bound.uptoSeq ?? Number.MAX_SAFE_INTEGER, bound.uptoAt ?? Number.MAX_SAFE_INTEGER) as { payload: string } | undefined
+  if (!row) return null
+  const e = JSON.parse(row.payload) as NormalizedEvent
+  return e.type === 'message' ? e : null
+}
+
+/**
+ * The text of the run's last user message within `bound` (as lastUserEvent); for a handoff message only its
+ * instruction part, never the packet. Null when there is none.
+ */
+export function lastUserMessage(db: DatabaseSync, runId: string, bound: { uptoSeq?: number; uptoAt?: number }): string | null {
+  const e = lastUserEvent(db, runId, bound)
+  // Chad's words only: shell commands he ran and their output (withShellContext) are not what he asked.
+  return e ? (e.handoff?.instruction ?? splitShellBlocks(e.text).text) : null
+}
+
+/**
+ * What Orbit stored about the run's last turn, for reconciling after a restart: the full text the agent received
+ * with the last user message, when it was stored, and whether any event other than run.started or a heartbeat was
+ * stored after it.
+ */
+export function lastUserTurn(db: DatabaseSync, runId: string): StoredTurn {
+  const row = stmt(
+    db,
+    `SELECT seq, at, payload FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+     ORDER BY seq DESC LIMIT 1`,
+  ).get(runId) as { seq: number; at: number; payload: string } | undefined
+  if (!row) return { lastUserText: null, lastUserAt: null, hasLaterEvent: false, isFirst: false }
+  const e = JSON.parse(row.payload) as NormalizedEvent
+  // A resume emits run.started and a live CLI heartbeats before it reads anything: neither proves the message arrived,
+  // and neither does Orbit's own note on the record after a restart.
+  const later = stmt(
+    db,
+    "SELECT 1 FROM events WHERE run_id = ? AND seq > ? AND type NOT IN ('run.started', 'heartbeat', 'recovery.record') LIMIT 1",
+  ).get(runId, row.seq)
+  const earlier = stmt(
+    db,
+    "SELECT 1 FROM events WHERE run_id = ? AND seq < ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' LIMIT 1",
+  ).get(runId, row.seq)
+  return {
+    lastUserText: e.type === 'message' ? e.text : null,
+    lastUserAt: iso(row.at),
+    hasLaterEvent: later !== undefined,
+    isFirst: earlier === undefined,
+  }
+}
+
+/**
+ * The runs to reconcile at launch: every starting or running run (a crash leaves them so), plus runs an earlier
+ * launch interrupted with `closedError` that ended since `sinceMs` and were never checked against their record. An
+ * observed outside run is left out: the outside watcher reads its record instead.
+ */
+export function runsToReconcile(db: DatabaseSync, closedError: string, sinceMs: number): Run[] {
+  return (
+    stmt(
+      db,
+      `${RUN_SELECT} WHERE (r.status IN (${sqlList(ACTIVE_STATUSES)})
+         OR (r.status = 'interrupted' AND r.error = ? AND r.recovery_checked_at IS NULL
+             AND COALESCE(r.ended_at, r.last_event_at) >= ?))
+         AND NOT ${OBSERVED_RUN_SQL}
+       ORDER BY r.started_at, r.rowid`,
+    ).all(closedError, sinceMs) as unknown as RunRow[]
+  ).map(toRun)
+}
+
+/** How many runs Orbit itself drives through a turn now; a filed outside session it only observes is left out. */
+export function drivenActiveCount(db: DatabaseSync): number {
+  return (stmt(db, `SELECT count(*) AS n FROM runs r WHERE ${DRIVEN_ACTIVE_SQL}`).get() as { n: number }).n
+}
+
+/** The run was checked against the provider's record after a restart; a later launch does not check it again. */
+export function markRecoveryChecked(db: DatabaseSync, runId: string): void {
+  stmt(db, 'UPDATE runs SET recovery_checked_at = ? WHERE id = ?').run(Date.now(), runId)
+}
+
+/** The run's latest note on its provider record after a restart; null when it has none. */
+export function lastRecoveryRecord(db: DatabaseSync, runId: string): RecoveryRecord | null {
+  const row = stmt(db, "SELECT payload FROM events WHERE run_id = ? AND type = 'recovery.record' ORDER BY seq DESC LIMIT 1").get(
+    runId,
+  ) as { payload: string } | undefined
+  if (!row) return null
+  const e = JSON.parse(row.payload) as NormalizedEvent
+  return e.type === 'recovery.record' ? e.record : null
+}
+
+/**
+ * The run's open uncertain delivery, or null: its newest `delivery.uncertain` event, unless a `delivery.resolved`
+ * or a user message came after it (the rule of openDeliveryIndex in shared/runs).
+ */
+export function openDelivery(db: DatabaseSync, runId: string): Extract<NormalizedEvent, { type: 'delivery.uncertain' }> | null {
+  const row = stmt(
+    db,
+    `SELECT payload FROM events WHERE run_id = ?
+       AND (type IN ('delivery.uncertain', 'delivery.resolved') OR (type = 'message' AND json_extract(payload, '$.role') = 'user'))
+     ORDER BY seq DESC LIMIT 1`,
+  ).get(runId) as { payload: string } | undefined
+  if (!row) return null
+  const e = JSON.parse(row.payload) as NormalizedEvent
+  return e.type === 'delivery.uncertain' ? e : null
+}
+
+/** The run's last stored final assistant message, with its sequence number; null when it has none. */
+export function finalAnswer(db: DatabaseSync, runId: string): { text: string; seq: number } | null {
+  const row = stmt(
+    db,
+    `SELECT seq, payload FROM events WHERE run_id = ? AND type = 'message'
+       AND json_extract(payload, '$.role') = 'assistant' AND json_extract(payload, '$.final') = 1
+     ORDER BY seq DESC LIMIT 1`,
+  ).get(runId) as { seq: number; payload: string } | undefined
+  if (!row) return null
+  const e = JSON.parse(row.payload) as NormalizedEvent
+  return isFinalAnswer(e) ? { text: e.text, seq: row.seq } : null
+}
+
+/**
+ * Records the run's native ref and moves its board card key with it (from `run:<id>`, or from its old ref when a fresh
+ * start replaced it), so a group or pin made before the ref arrived stays with the card. Returns whether a card moved,
+ * so the caller can tell the board. Orbit's own Claude runs keep their tracked session row (trackOrbitSession) on every
+ * call.
+ */
+export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string): boolean {
+  return transaction(db, () => {
+    const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
+    if (!run) return false
+    if (run.native_ref !== nativeRef) stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
+    trackOrbitSession(db, runId)
+    // The same ref gives the same key, which rekeyCard leaves alone.
+    return rekeyCard(db, sessionCardKey(run.provider, run.native_ref, runId), sessionCardKey(run.provider, nativeRef))
+  })
+}
+
+/** Per database: each run's next event sequence, seeded once from MAX(seq), and when it was last heard from. */
+const runClocks = new WeakMap<DatabaseSync, { nextSeq: Map<string, number>; touchedAt: Map<string, number> }>()
+
+function clocks(db: DatabaseSync) {
+  let c = runClocks.get(db)
+  if (!c) runClocks.set(db, (c = { nextSeq: new Map(), touchedAt: new Map() }))
+  return c
+}
+
+/** A heartbeat within this long of the run's last write does not touch the database again. */
+export const TOUCH_EVERY_MS = 5000
+
+/** Appends an event and bumps last_event_at, in one transaction. Returns the event's sequence number (1-based). */
+export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent): number {
+  const now = Date.now()
+  const { nextSeq, touchedAt } = clocks(db)
+  return transaction(db, () => {
+    const seq =
+      nextSeq.get(runId) ??
+      (stmt(db, 'SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events WHERE run_id = ?').get(runId) as { n: number }).n
+    stmt(db, 'INSERT INTO events(run_id, seq, type, payload, at) VALUES(?,?,?,?,?)').run(runId, seq, e.type, JSON.stringify(e), now)
+    stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
+    nextSeq.set(runId, seq + 1)
+    touchedAt.set(runId, now)
+    // A caller's transaction can still roll this write back: forget the clocks so they re-seed from the database.
+    onRollback(db, () => {
+      nextSeq.delete(runId)
+      touchedAt.delete(runId)
+    })
+    return seq
+  })
+}
+
+/** Records that the run was heard from, without storing an event; skipped when it was within TOUCH_EVERY_MS. */
+export function touch(db: DatabaseSync, runId: string): void {
+  const now = Date.now()
+  const { touchedAt } = clocks(db)
+  if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return
+  // An observed run's last activity is its record's, never a heartbeat from a child of Orbit's still holding it.
+  stmt(
+    db,
+    "UPDATE runs SET last_event_at = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE run_id = ?2 AND state = 'filed' AND driven_at IS NULL)",
+  ).run(now, runId)
+  touchedAt.set(runId, now)
+}
+
+/**
+ * Moves a run to `status` and returns whether it moved. A run that ended (failed, completed, interrupted) never
+ * moves, so late events cannot resurrect it; `allowTerminal` is for the caller that legitimately reopens one
+ * (continuing a failed or interrupted run). Ending (failed, completed, interrupted) expires the run's open requests
+ * in the same transaction: nothing is left to answer them. Going idle keeps them, since the session lives on.
+ */
+export function setRunStatus(
+  db: DatabaseSync,
+  runId: string,
+  status: RunStatus,
+  opts: { error?: string | null; hasOutput?: boolean; allowTerminal?: boolean } = {},
+): boolean {
+  const ended = status === 'failed' || status === 'completed' ? Date.now() : null
+  return transaction(db, () => {
+    const res = stmt(
+        db,
+        `UPDATE runs SET status = ?,
+           error = CASE WHEN ? THEN ? ELSE error END,
+           has_output = CASE WHEN ? THEN 1 ELSE has_output END,
+           output_seen_at = CASE WHEN ? THEN NULL ELSE output_seen_at END,
+           ended_at = ?
+         WHERE id = ? AND (? OR status NOT IN (${sqlList(TERMINAL_STATUSES)}))`,
+      )
+      .run(
+        status,
+        opts.error !== undefined ? 1 : 0,
+        opts.error ?? null,
+        opts.hasOutput ? 1 : 0,
+        opts.hasOutput ? 1 : 0,
+        ended,
+        runId,
+        opts.allowTerminal ? 1 : 0,
+      )
+    const moved = Number(res.changes) === 1
+    if (moved && isTerminal(status)) expirePending(db, runId)
+    return moved
+  })
+}
+
+export function openPending(
+  db: DatabaseSync,
+  runId: string,
+  req: { providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown },
+): PendingRequest {
+  const id = randomUUID()
+  // A redelivered request keeps its original row and state.
+  stmt(
+    db,
+    'INSERT OR IGNORE INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,?,?)',
+  ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), 'open', Date.now())
+  const row = stmt(db, 'SELECT * FROM pending_requests WHERE run_id = ? AND provider_request_id = ?')
+    .get(runId, req.providerRequestId) as unknown as PendingRow
+  return toPending(row)
+}
+
+export function getPending(db: DatabaseSync, id: string): PendingRequest | null {
+  const row = stmt(db, 'SELECT * FROM pending_requests WHERE id = ?').get(id) as unknown as PendingRow | undefined
+  return row ? toPending(row) : null
+}
+
+/** Atomically moves an open request to answered. Returns false when it was not open. */
+export function answerPending(db: DatabaseSync, id: string): boolean {
+  const res = stmt(db, "UPDATE pending_requests SET state = 'answered', answered_at = ? WHERE id = ? AND state = 'open'")
+    .run(Date.now(), id)
+  return Number(res.changes) === 1
+}
+
+/** Puts an answered request back to open, after the adapter failed to deliver the answer. */
+export function reopenPending(db: DatabaseSync, id: string): void {
+  stmt(db, "UPDATE pending_requests SET state = 'open', answered_at = NULL WHERE id = ?").run(id)
+}
+
+/** The provider closed the request itself (answered in another surface, or the turn ended). */
+export function closePendingByProviderId(db: DatabaseSync, runId: string, providerRequestId: string): void {
+  stmt(
+    db,
+    "UPDATE pending_requests SET state = 'answered', answered_at = ? WHERE run_id = ? AND provider_request_id = ? AND state = 'open'",
+  ).run(Date.now(), runId, providerRequestId)
+}
+
+export function listPendingForGoal(db: DatabaseSync, goalId: string): PendingRequest[] {
+  return listPendingByGoals(db, [goalId]).get(goalId) ?? []
+}
+
+/** A run's open approvals and questions, oldest first. */
+export function listOpenPendingForRun(db: DatabaseSync, runId: string): PendingRequest[] {
+  const rows = stmt(db, "SELECT * FROM pending_requests WHERE run_id = ? AND state = 'open' ORDER BY created_at, rowid").all(runId) as unknown as PendingRow[]
+  return rows.map(toPending)
+}
+
+/** One request the provider no longer holds, so it can never be answered. */
+export function expirePendingById(db: DatabaseSync, id: string): void {
+  stmt(db, "UPDATE pending_requests SET state = 'expired' WHERE id = ?").run(id)
+}
+
+/** Open requests of a run that can no longer be answered (run failed or was interrupted). */
+export function expirePending(db: DatabaseSync, runId: string): void {
+  stmt(db, "UPDATE pending_requests SET state = 'expired' WHERE run_id = ? AND state = 'open'").run(runId)
+}
+
+const marks = (n: number): string => Array(n).fill('?').join(',')
+
+/** One query for the runs of many goals, grouped by goal id. */
+export function listRunsByGoals(db: DatabaseSync, goalIds: string[]): Map<string, Run[]> {
+  const out = new Map<string, Run[]>()
+  if (goalIds.length === 0) return out
+  const rows = stmt(db, `${RUN_SELECT} WHERE r.goal_id IN (${marks(goalIds.length)}) ORDER BY r.started_at, r.rowid`)
+    .all(...goalIds) as unknown as RunRow[]
+  for (const r of rows) {
+    // Only goal runs match the IN list; a goal-less run never reaches here.
+    const goalId = r.goal_id!
+    const list = out.get(goalId) ?? []
+    list.push(toRun(r))
+    out.set(goalId, list)
+  }
+  return out
+}
+
+/** One query for the pending requests of many goals, grouped by goal id. */
+export function listPendingByGoals(db: DatabaseSync, goalIds: string[]): Map<string, PendingRequest[]> {
+  const out = new Map<string, PendingRequest[]>()
+  if (goalIds.length === 0) return out
+  const rows = stmt(
+      db,
+      `SELECT p.*, r.goal_id AS goal_id FROM pending_requests p JOIN runs r ON r.id = p.run_id
+       WHERE r.goal_id IN (${marks(goalIds.length)}) ORDER BY p.created_at, p.rowid`,
+    )
+    .all(...goalIds) as unknown as (PendingRow & { goal_id: string })[]
+  for (const r of rows) {
+    const list = out.get(r.goal_id) ?? []
+    list.push(toPending(r))
+    out.set(r.goal_id, list)
+  }
+  return out
+}
+
+/**
+ * The folder of the goal's most recent run that is not a second opinion or review (those run in comparison folders
+ * outside the work), or null when it has none.
+ */
+export function latestRunFolder(db: DatabaseSync, goalId: string): string | null {
+  const row = stmt(
+    db,
+    `SELECT r.folder FROM runs r JOIN steps s ON s.id = r.step_id
+     WHERE r.goal_id = ? AND r.folder IS NOT NULL AND r.folder != '' AND ${mainLineStepSql('s')}
+     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`,
+  ).get(goalId) as { folder: string } | undefined
+  return row?.folder ?? null
+}
+
+/**
+ * A goal's stored events with cursor (the events rowid, insertion order across runs) above `after`, in run start
+ * order then sequence. Events are append-only, so a client holding the highest cursor it has seen pages forward.
+ */
+export function listEventsForGoal(db: DatabaseSync, goalId: string, after = 0): RunEvent[] {
+  const rows = stmt(
+      db,
+      `SELECT e.rowid AS cursor, e.run_id, e.seq, e.payload, e.at FROM events e JOIN runs r ON r.id = e.run_id
+       WHERE r.goal_id = ? AND e.rowid > ? ORDER BY r.started_at, r.rowid, e.seq`,
+    )
+    .all(goalId, after) as { cursor: number; run_id: string; seq: number; payload: string; at: number }[]
+  return rows.map((r) => ({
+    runId: r.run_id,
+    seq: r.seq,
+    cursor: Number(r.cursor),
+    at: new Date(r.at).toISOString(),
+    event: JSON.parse(r.payload),
+  }))
+}
+
+/** Records that a run's final output was seen. Returns false when there was no unseen output. */
+export function markOutputSeen(db: DatabaseSync, runId: string): boolean {
+  const res = stmt(db, 'UPDATE runs SET output_seen_at = ? WHERE id = ? AND has_output = 1 AND output_seen_at IS NULL')
+    .run(Date.now(), runId)
+  return Number(res.changes) === 1
+}
+
+/** A goal-less run as the board lists it: the run, what it was asked, and what the card needs beyond the Run. */
+export interface LooseRun {
+  run: Run
+  instruction: string
+  /** When Chad marked it done (ISO); null when he has not. */
+  doneAt: string | null
+  /** Why it needs Chad (runWaitingReason): an open approval or question, or a question written as text; absent when it does not. */
+  waitingReason?: NeedsYouReason
+  /** The session it was started under, as provider:native_ref; null when none. */
+  parentRef: string | null
+  /** The first message of the outside session it continues (whole, for search); null for a run Orbit started (origin 'orbit'). */
+  originMessage: string | null
+}
+
+/** Every goal-less run, newest activity first. */
+export function listLooseRuns(db: DatabaseSync): LooseRun[] {
+  const rows = stmt(
+    db,
+    `SELECT ${RUN_COLUMNS}, s.instruction AS step_instruction,
+       -- Only a session started outside Orbit has its own first message there; Orbit's own runs keep only their title.
+       CASE WHEN r.origin = 'external' THEN es.first_message END AS origin_message,
+       EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
+       EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question
+     ${RUN_FROM} WHERE r.goal_id IS NULL ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
+  ).all() as unknown as (RunRow & {
+    step_instruction: string
+    origin_message: string | null
+    done_at: number | null
+    open_approval: number
+    open_question: number
+    parent_ref: string | null
+  })[]
+  return rows.map((r) => {
+    const run = toRun(r)
+    const open: PendingRequest['kind'][] = []
+    if (r.open_approval) open.push('approval')
+    if (r.open_question) open.push('question')
+    const waitingReason = runWaitingReason(run, open)
+    return {
+      run,
+      instruction: r.step_instruction,
+      doneAt: iso(r.done_at),
+      ...(waitingReason ? { waitingReason } : {}),
+      parentRef: r.parent_ref,
+      originMessage: r.origin_message,
+    }
+  })
+}
+
+
+/** Chad is done with a goal-less run (it moves to Previous work), or not after all; false when it is no goal-less run. */
+export function setRunDone(db: DatabaseSync, runId: string, done: boolean, at = Date.now()): boolean {
+  return Number(stmt(db, 'UPDATE runs SET done_at = ? WHERE id = ? AND goal_id IS NULL').run(done ? at : null, runId).changes) === 1
+}
+
+/**
+ * Moves a goal-less run and its step into a goal; from then it is that goal's run like any other. Its search rows
+ * follow it (search_run_upd fires on goal_id). Its card leaves the board, so it leaves its group and pins (dropCard).
+ * Refuses an unknown run or goal, and a run already in a goal.
+ */
+export function fileLooseRun(db: DatabaseSync, runId: string, goalId: string): void {
+  transaction(db, () => {
+    const run = getRun(db, runId)
+    if (!run) throw new Error(`Unknown run ${runId}`)
+    if (run.goalId !== null) throw new Error('That run is already in a goal')
+    if (!stmt(db, 'SELECT 1 FROM goals WHERE id = ?').get(goalId)) throw new Error(`Unknown goal ${goalId}`)
+    stmt(db, 'UPDATE runs SET goal_id = ?, done_at = NULL WHERE id = ?').run(goalId, runId)
+    stmt(db, 'UPDATE steps SET goal_id = ? WHERE id = ?').run(goalId, run.stepId)
+    dropCard(db, sessionCardKey(run.provider, run.nativeRef, run.id))
+  })
+}
+
+/**
+ * Whether Orbit itself drives this provider session right now: a run under its native ref is starting or running and
+ * is not a filed outside session Orbit only observes. Its tool approvals come to Orbit through the run, not a hook.
+ */
+export function drivenNow(db: DatabaseSync, provider: Provider, nativeRef: string): boolean {
+  return (
+    stmt(
+      db,
+      `SELECT 1 FROM runs r WHERE r.provider = ? AND r.native_ref = ? AND ${DRIVEN_ACTIVE_SQL} LIMIT 1`,
+    ).get(provider, nativeRef) !== undefined
+  )
+}
+
+/**
+ * Where Orbit shows a provider session: its outside rows still awaiting filing, and the runs under its native ref
+ * (with their goal, null for a goal-less run). Both empty when Orbit has not listed it yet.
+ */
+export function refsOfSession(db: DatabaseSync, provider: Provider, nativeRef: string): { outside: string[]; runs: { id: string; goalId: string | null }[] } {
+  const outside = (stmt(db, "SELECT id FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new'").all(provider, nativeRef) as { id: string }[]).map((r) => r.id)
+  const runs = (stmt(db, 'SELECT id, goal_id FROM runs WHERE provider = ? AND native_ref = ?').all(provider, nativeRef) as { id: string; goal_id: string | null }[]).map((r) => ({
+    id: r.id,
+    goalId: r.goal_id,
+  }))
+  return { outside, runs }
+}

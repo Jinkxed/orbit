@@ -1,0 +1,130 @@
+/* A card's side sessions: a quiet disclosure line under the card's foot, and plain rows when open (no fills, no
+   nested cards; a hairline sets them off from the card above). */
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  padding-top: var(--padding-xs);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  min-width: 0;
+}
+
+.toggle {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--gap-sm);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+}
+
+/* Under a card it sits at the left; inside a row (a group member's "+N") the row centers it. */
+.side > .toggle {
+  align-self: flex-start;
+}
+
+.toggle:hover {
+  color: var(--fg-secondary);
+}
+
+.toggle:focus-visible,
+.title:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.chevron,
+.chevronOpen {
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .chevronOpen {
+    transition: none;
+  }
+}
+
+.icons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Rows nested under a row (a group member's side sessions), indented under its title: past the 14px status icon
+   (CardIcon in status.tsx) and the row's gap. */
+.nested {
+  padding-top: var(--padding-xs);
+  padding-left: calc(14px + var(--gap-md));
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  min-width: 0;
+}
+
+/* A row that drags (a group member's own row; its unfolded side sessions do not). */
+.row[draggable='true'] {
+  cursor: grab;
+}
+
+.row > svg {
+  flex-shrink: 0;
+}
+
+.title {
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.title:not(:disabled) {
+  cursor: pointer;
+}
+
+.title:not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.age {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+/* A row's icon actions (a group member's): quiet until the row is hovered or focused, like a card's. */
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--gap-xs);
+  opacity: 0.55;
+}
+
+.row:hover .actions,
+.row:focus-within .actions {
+  opacity: 1;
+}

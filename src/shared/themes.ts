@@ -1,0 +1,106 @@
+import { errorMessage } from './errors'
+import { isRecord } from './guards'
+import { TEXT_VAR_NAMES } from './textTheme'
+
+/**
+ * The theme framework's data, shared by main (which reads theme files and paints the window) and the renderer
+ * (which applies themes). A theme is data only, the same shape built in or read from a file; no code runs from it.
+ */
+export const THEME_LEVELS = ['color', 'text', 'icon'] as const
+export type ThemeLevel = (typeof THEME_LEVELS)[number]
+export type ThemeKind = 'light' | 'dark'
+
+/** One theme for one level. color/text: data maps CSS custom properties to values; icon: the icon map. */
+export interface ThemeDef<D = unknown> {
+  id: string
+  label: string
+  level: ThemeLevel
+  kind?: ThemeKind
+  data: D
+}
+
+/** The chosen theme id per level. */
+export type Appearance = Record<ThemeLevel, string>
+
+/** The one settings row holding the Appearance, as JSON. Levels it does not name use their default. */
+export const APPEARANCE_KEY = 'appearance'
+
+const isLevel = (v: unknown): v is ThemeLevel => THEME_LEVELS.includes(v as ThemeLevel)
+
+/** The stored row: the levels it names. Unset names none; a row that is not a JSON object throws, so it is shown. */
+export function parseAppearance(raw: string | null): Partial<Appearance> {
+  if (raw === null) return {}
+  const parsed: unknown = JSON.parse(raw)
+  if (!isRecord(parsed)) throw new Error('Appearance is not an object')
+  return Object.fromEntries(Object.entries(parsed).filter(([level, id]) => isLevel(level) && typeof id === 'string' && id))
+}
+
+/** Theme files: `*.json` in Orbit's themes folder, each one ThemeDef or an array of them. */
+export interface ThemeFileError {
+  file: string
+  message: string
+}
+export interface ThemeFiles {
+  themes: { file: string; def: ThemeDef }[]
+  errors: ThemeFileError[]
+}
+
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/**
+ * Levels that own a fixed set of variables. A text theme colors only the thread viewer, so any other variable (an
+ * app token, the design system's --text-color) would restyle the whole window.
+ */
+const LEVEL_VARS: Partial<Record<ThemeLevel, ReadonlySet<string>>> = { text: TEXT_VAR_NAMES }
+
+/** Checks one theme from a file: the ThemeDef shape, and data that is a map of strings (CSS custom properties for color and text). */
+export function checkThemeDef(value: unknown): ThemeDef {
+  if (!isRecord(value)) throw new Error('a theme is not an object')
+  const { id, label, level, kind, data } = value
+  if (typeof id !== 'string' || !ID.test(id)) throw new Error(`id ${JSON.stringify(id)} is not lowercase letters, digits and dashes`)
+  if (typeof label !== 'string' || !label.trim()) throw new Error(`theme "${id}" has no label`)
+  if (!isLevel(level)) throw new Error(`theme "${id}" has unknown level ${JSON.stringify(level)} (color, text or icon)`)
+  if (kind !== undefined && kind !== 'light' && kind !== 'dark') throw new Error(`theme "${id}" kind must be light or dark`)
+  // The native chrome follows a color theme's kind, so a color theme must say which it is.
+  if (level === 'color' && kind === undefined) throw new Error(`color theme "${id}" needs a kind, light or dark`)
+  if (!isRecord(data)) throw new Error(`theme "${id}" data is not an object`)
+  for (const [key, v] of Object.entries(data)) {
+    if (typeof v !== 'string') throw new Error(`theme "${id}" data "${key}" is not a string`)
+    if (level !== 'icon' && !key.startsWith('--')) throw new Error(`theme "${id}" data "${key}" is not a CSS custom property`)
+    const allowed = LEVEL_VARS[level]
+    if (allowed && !allowed.has(key)) throw new Error(`${level} theme "${id}" data "${key}" is not a ${level} theme variable`)
+  }
+  return { id, label: label.trim(), level, ...(kind ? { kind } : {}), data }
+}
+
+/** A theme file's themes. Any defect rejects the whole file, with why. */
+export function checkThemeFile(text: string): ThemeDef[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    throw new Error(`not valid JSON (${errorMessage(err)})`)
+  }
+  const defs = (Array.isArray(parsed) ? parsed : [parsed]).map(checkThemeDef)
+  if (defs.length === 0) throw new Error('holds no themes')
+  return defs
+}
+
+/**
+ * The window's ground as the renderer last drew it: light or dark (native scrollbars, menus and controls follow) and
+ * the page background, painted before the page loads. Saved so the next launch opens on it.
+ */
+export interface WindowGround {
+  kind: ThemeKind
+  background: string
+}
+export const WINDOW_GROUND_KEY = 'window.ground'
+export const DEFAULT_GROUND: WindowGround = { kind: 'dark', background: '#181818' }
+/** The color forms the window's background takes (Electron's setBackgroundColor): hex, rgb() or rgba(). */
+export const GROUND_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d.,\s%]+\))$/i
+
+export function checkWindowGround(value: unknown): WindowGround {
+  if (!isRecord(value) || (value.kind !== 'light' && value.kind !== 'dark') || typeof value.background !== 'string' || !GROUND_COLOR.test(value.background))
+    throw new Error('Invalid window ground')
+  return { kind: value.kind, background: value.background }
+}

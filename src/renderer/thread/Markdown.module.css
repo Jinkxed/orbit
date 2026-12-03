@@ -1,0 +1,288 @@
+/*
+ * An agent's message: body text with the spacing of a chat answer, no fills; code and tables get hairlines only. Each
+ * element takes its color from the text theme (`--text-*`, src/renderer/theme/text), as syntax highlighting does, so
+ * a long answer's headings, emphasis, code and links read apart from its body.
+ */
+.markdown {
+  font-family: var(--type-body-md-font-family), sans-serif;
+  font-weight: var(--type-body-md-weight);
+  font-size: var(--type-body-md-size);
+  line-height: var(--type-body-md-line-height);
+  letter-spacing: var(--type-body-md-tracking);
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+/* An interim note: the body-sm size and the secondary tone the run log gives it, evenly over its words (a code
+   block keeps its highlighting). */
+.markdown.compact {
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-line-height);
+  color: var(--fg-secondary);
+}
+
+.markdown.compact :not(pre, pre *) {
+  color: inherit;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown .pre,
+.markdown .tableScroll {
+  margin: 0 0 var(--padding-md);
+}
+
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: var(--padding-lg) 0 var(--padding-xs);
+  font-family: var(--type-body-title-md-font-family), sans-serif;
+  font-weight: var(--type-body-title-md-weight);
+  font-size: var(--type-body-title-md-size);
+  line-height: var(--type-body-title-md-line-height);
+  letter-spacing: var(--type-body-title-md-tracking);
+  color: var(--text-subheading);
+}
+
+.markdown h2,
+.markdown h3 {
+  color: var(--text-heading);
+}
+
+.markdown h2 {
+  font-family: var(--type-body-title-lg-font-family), sans-serif;
+  font-weight: var(--type-body-title-lg-weight);
+  font-size: var(--type-body-title-lg-size);
+  line-height: var(--type-body-title-lg-line-height);
+  letter-spacing: var(--type-body-title-lg-tracking);
+}
+
+/* Bold at the title weight: the emphasis weight (500) barely differs from body text in this face. */
+.markdown strong {
+  font-weight: var(--type-body-title-md-weight);
+  color: var(--text-strong);
+}
+
+.markdown em {
+  color: var(--text-em);
+}
+
+.markdown del {
+  color: var(--text-del);
+}
+
+/* Outranks the shared link style's `color: inherit`. */
+.markdown a {
+  color: var(--text-link);
+}
+
+.markdown li::marker {
+  color: var(--text-list-marker);
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: var(--padding-xl);
+}
+
+/* Items sit a short step apart, so a list of multi-sentence points reads as separate points; a sublist stays tight
+   under its item. */
+.markdown li + li {
+  margin-top: var(--padding-sm);
+}
+
+.markdown li li + li {
+  margin-top: var(--gap-xs);
+}
+
+/* An item's paragraphs and sublists sit tight inside it. */
+.markdown li > p,
+.markdown li > ul,
+.markdown li > ol {
+  margin: 0;
+}
+
+.markdown li > p + p,
+.markdown li > p + ul,
+.markdown li > p + ol {
+  margin-top: var(--gap-xs);
+}
+
+.markdown blockquote {
+  padding-left: var(--padding-md);
+  border-left: var(--border-width-thin) solid var(--text-quote-rule);
+  color: var(--text-quote);
+}
+
+.markdown hr {
+  margin: var(--padding-lg) 0;
+  border: none;
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.pre:focus-visible,
+.tableScroll:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+  border-radius: var(--border-radius-2xs);
+}
+
+.unlinked {
+  text-decoration: underline dotted var(--fg-tertiary);
+  text-underline-offset: var(--border-width-thick);
+}
+
+/* Commands and paths read as typed: monospace with no ligatures. */
+.code,
+.pre {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-size: var(--type-body-sm-size);
+}
+
+.code {
+  color: var(--text-code);
+}
+
+/* Inline code as Claude shows it: a soft pill around the words, so a command or path stands apart from prose. */
+.markdown .code,
+.inline .code {
+  padding: 0 var(--padding-xs);
+  border-radius: var(--border-radius-2xs);
+  background: var(--bg-elevation-1);
+  box-decoration-break: clone;
+}
+
+/* A fenced block in a rounded frame, its Copy (and Run) at the top right, over the code's last characters only when
+   the line runs that far. */
+.codeBlock {
+  position: relative;
+  margin: 0 0 var(--padding-md);
+}
+
+.markdown .codeBlock .pre {
+  margin: 0;
+  padding-right: calc(var(--padding-md) + 2 * var(--size-height-standard-xs));
+  background: var(--bg-elevation-1);
+}
+
+.codeActions {
+  position: absolute;
+  /* Centered on the first line of code, so a one-line command's buttons sit in the middle of its frame. */
+  top: calc(var(--padding-sm) + (var(--type-body-sm-line-height) - var(--size-height-standard-xs)) / 2);
+  right: var(--padding-xs);
+  display: flex;
+  gap: var(--gap-xs);
+}
+
+/* In a heading, code is as large as the words around it. */
+.markdown h2 .code,
+.markdown h3 .code,
+.markdown h4 .code,
+.markdown h5 .code,
+.markdown h6 .code {
+  font-size: inherit;
+}
+
+.pre {
+  overflow-x: auto;
+  padding: var(--padding-sm) var(--padding-md);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-sm);
+  line-height: var(--type-body-sm-line-height);
+  white-space: pre;
+  color: var(--text-code-block);
+}
+
+/* A fenced block's tokens, by the kind the highlighter (highlight.ts) gave them. */
+.keyword {
+  color: var(--text-syn-keyword);
+}
+
+.string {
+  color: var(--text-syn-string);
+}
+
+.number {
+  color: var(--text-syn-number);
+}
+
+.comment {
+  color: var(--text-syn-comment);
+  font-style: italic;
+}
+
+.function {
+  color: var(--text-syn-function);
+}
+
+.type {
+  color: var(--text-syn-type);
+}
+
+.property {
+  color: var(--text-syn-property);
+}
+
+.variable {
+  color: var(--text-syn-variable);
+}
+
+.tag {
+  color: var(--text-syn-tag);
+}
+
+.attr {
+  color: var(--text-syn-attr);
+}
+
+.meta {
+  color: var(--text-syn-meta);
+}
+
+.added {
+  color: var(--text-syn-added);
+}
+
+.removed {
+  color: var(--text-syn-removed);
+}
+
+.pre code {
+  font: inherit;
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-line-height);
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--padding-xs) var(--padding-md) var(--padding-xs) 0;
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  font-weight: var(--type-body-emphasis-md-weight);
+  color: var(--text-table-head);
+}

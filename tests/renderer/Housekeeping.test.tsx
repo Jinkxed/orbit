@@ -1,0 +1,131 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { App } from '../../src/renderer/App'
+import { HousekeepingPicker } from '../../src/renderer/HousekeepingPicker'
+import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { openSettingsSection } from './settingsPage'
+import { everyAgent } from '../../src/shared/agents'
+
+const ALL = everyAgent('installed')
+
+/** The housekeeping select lives in the settings page's General section. */
+const trigger = async () => within(await openSettingsSection('General')).findByRole('button', { name: /^Housekeeping:/ })
+
+describe('Housekeeping control', () => {
+  it("sits in the settings page's General section, not the tab strip", async () => {
+    render(<App bridge={createFixtureBridge({ settings: {} })} />)
+    await screen.findByRole('button', { name: 'Settings' })
+    expect(screen.queryByRole('button', { name: /^Housekeeping:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: 'Left' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(within(screen.getByRole('tablist', { name: 'Settings sections' })).getByRole('tab', { name: /^General/ })).toHaveAttribute('aria-selected', 'true')
+    const panel = screen.getByRole('tabpanel')
+    expect(within(panel).getByRole('button', { name: 'Housekeeping: Haiku' })).toBeInTheDocument()
+    expect(within(panel).getByRole('radio', { name: 'Left' })).toBeInTheDocument()
+    fireEvent.keyDown(panel, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Settings' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /^Housekeeping:/ })).not.toBeInTheDocument()
+  })
+
+  it('shows Haiku when the setting is unset: housekeeping is on by default', async () => {
+    render(<App bridge={createFixtureBridge({ settings: {} })} />)
+    expect(await trigger()).toHaveAccessibleName('Housekeeping: Haiku')
+    expect(screen.queryByText(/plain text are not detected/)).not.toBeInTheDocument()
+  })
+
+  it('Off says new plain-text questions are not detected; a model pick drops the note', async () => {
+    const bridge = createFixtureBridge({ settings: { 'housekeeping.backend': 'off' } })
+    render(<App bridge={bridge} />)
+    const panel = await openSettingsSection('General')
+    expect(
+      within(panel).getByText(
+        'New questions asked in plain text are not detected, so those sessions stay in Recent. Question cards and approvals still show in Needs you.',
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(await trigger())
+    fireEvent.click(screen.getByRole('option', { name: 'Haiku' }))
+    await waitFor(() => expect(within(panel).queryByText(/plain text are not detected/)).not.toBeInTheDocument())
+  })
+
+  it('shows the stored backend', async () => {
+    render(<App bridge={createFixtureBridge({ settings: { 'housekeeping.backend': 'codex' } })} />)
+    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+  })
+
+  it('picking Haiku writes claude, Terra writes codex, Off writes off', async () => {
+    const bridge = createFixtureBridge({ settings: {} })
+    render(<App bridge={bridge} />)
+    const pick = async (label: string) => {
+      fireEvent.click(await trigger())
+      fireEvent.click(screen.getByRole('option', { name: label }))
+    }
+    await pick('Haiku')
+    await waitFor(async () => expect(await bridge.settings.get('housekeeping.backend')).toBe('claude'))
+    expect(await trigger()).toHaveAccessibleName('Housekeeping: Haiku')
+    await pick('Terra')
+    await waitFor(async () => expect(await bridge.settings.get('housekeeping.backend')).toBe('codex'))
+    await pick('Off')
+    await waitFor(async () => expect(await bridge.settings.get('housekeeping.backend')).toBe('off'))
+    expect(await trigger()).toHaveAccessibleName('Housekeeping: Off')
+  })
+
+  it('unset, it shows the preferred agent: Terra when that is Codex, Hydrogen when Gemini', async () => {
+    const { unmount } = render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'codex' }, agents: ALL })} />)
+    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+    unmount()
+    render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'gemini' }, agents: ALL })} />)
+    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Hydrogen'))
+    fireEvent.click(await trigger())
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Haiku', 'Terra', 'Hydrogen', 'Off'])
+  })
+
+  it('lists installed backends plus Off', async () => {
+    render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'claude' }, agents: { claude: 'installed', codex: 'missing', gemini: 'installed' } })} />)
+    fireEvent.click(await trigger())
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Haiku', 'Hydrogen', 'Off'])
+    expect(screen.queryByText(/is not installed/)).not.toBeInTheDocument()
+  })
+
+  it('an explicit Codex with the ChatGPT app gone stays shown and says Claude runs instead', async () => {
+    const bridge = createFixtureBridge({
+      settings: { 'agent.preferred': 'claude', 'housekeeping.backend': 'codex' },
+      agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
+    })
+    render(<App bridge={bridge} />)
+    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+    const panel = screen.getByRole('tabpanel')
+    expect(within(panel).getByText('ChatGPT is not installed; using Claude')).toBeInTheDocument()
+    // The stored value is kept, so reinstalling restores it.
+    expect(await bridge.settings.get('housekeeping.backend')).toBe('codex')
+    fireEvent.click(await trigger())
+    fireEvent.click(screen.getByRole('option', { name: 'Haiku' }))
+    await waitFor(() => expect(within(panel).queryByText(/is not installed/)).not.toBeInTheDocument())
+  })
+
+  it('a failed read says so, distinct from a failed save', async () => {
+    const bridge = createFixtureBridge({ settings: {} })
+    const settings = { get: async () => Promise.reject(new Error('locked')), set: bridge.settings.set }
+    render(<HousekeepingPicker settings={settings} />)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^Could not read: locked$/))
+    // What main reads when nothing is stored: the default.
+    expect(screen.getByRole('button', { name: /^Housekeeping:/ })).toHaveAccessibleName('Housekeeping: Haiku')
+  })
+
+  it('a failed write shows the backend as it still is, and why; the next pick clears it', async () => {
+    const bridge = createFixtureBridge({ settings: { 'housekeeping.backend': 'claude' } })
+    let fail = true
+    const settings = { get: bridge.settings.get, set: async (key: string, value: string) => (fail ? Promise.reject(new Error('disk full')) : bridge.settings.set(key, value)) }
+    render(<HousekeepingPicker settings={settings} />)
+    const select = () => screen.getByRole('button', { name: /^Housekeeping:/ })
+    await waitFor(() => expect(select()).toHaveAccessibleName('Housekeeping: Haiku'))
+    fireEvent.click(select())
+    fireEvent.click(screen.getByRole('option', { name: 'Terra' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Not saved: disk full'))
+    expect(select()).toHaveAccessibleName('Housekeeping: Haiku')
+    fail = false
+    fireEvent.click(select())
+    fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+    await waitFor(async () => expect(await bridge.settings.get('housekeeping.backend')).toBe('off'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})

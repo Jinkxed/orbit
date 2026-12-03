@@ -1,0 +1,505 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  ArtifactVersion, BoardLayout, CompareRequest, CompareTarget, Comparison, Decision, Goal, GoalPatch, NewGoal, NewTodo, OrbitBridge,
+  OutsideRow, PendingRequest, RequestAnswer, Run, RunEvent, SearchHit, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
+} from '../../shared/types'
+import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
+import { sessionPlacement } from '../../shared/outside'
+import type { Attachment } from '../../shared/attachments'
+import { errorMessage } from '../../shared/errors'
+import { opensStarted, sendMessage } from '../composer/send'
+import type { SendAction } from '../composer/send'
+import type { NewSession, SessionRef } from '../../shared/thread'
+import { sessionFromKey } from '../../shared/thread'
+import { BOARD, goalView, sessionView, viewFromKey, viewKey } from '../views'
+import type { Layout, View, ViewIntent, VoiceStart } from '../views'
+
+export const LAYOUT_KEY = 'ui.layout'
+export const SELECTED_KEY = 'ui.selected'
+/** Status summaries carry "last seen working" times, so the view refreshes even when nothing broadcasts. */
+const REFRESH_EVERY_MS = 60_000
+
+export interface GoalDetail {
+  goalId: string
+  runs: Run[]
+  events: RunEvent[]
+  pending: PendingRequest[]
+  decisions: Decision[]
+  files: ArtifactVersion[]
+  /** The goal's second opinions, reviews and adopted findings, oldest first. */
+  comparisons: Comparison[]
+  /** The highest event cursor held; the next load asks only for events after it. */
+  lastCursor: number
+}
+
+/** A search hit inside a goal that the goal view scrolls to and highlights once its rows load. */
+export interface SearchFocus {
+  goalId: string
+  kind: 'decision' | 'file' | 'run'
+  refId: string
+}
+
+/** The value already held when the new one is the same, so an unchanged array or object keeps its identity. */
+export function keep<T>(old: T | undefined, next: T): T {
+  // Lists of different lengths differ: no need to serialize them.
+  if (old === undefined || (Array.isArray(old) && Array.isArray(next) && old.length !== next.length)) return next
+  return JSON.stringify(old) === JSON.stringify(next) ? old : next
+}
+
+/**
+ * Whether another card still open on the board works in the same worktree as `row`: the board's own cards (one row per
+ * card, a pinned card kept past its age) that are neither done nor aged off. `doneAt` holds when cards were marked done
+ * here, for rows that do not show it yet: two cards marked done in quick succession would otherwise each still see the
+ * other open, and neither would clean up.
+ */
+export function worktreeShared(row: OutsideRow, rows: OutsideRow[], layout: BoardLayout, doneAt: ReadonlyMap<string, string>, now: number): boolean {
+  const kept = keptOnBoard(layout)
+  return oneRowPerCard(rows).some((card) => {
+    if (card.cardKey === row.cardKey || card.worktree?.path !== row.worktree?.path) return false
+    const marked = doneAt.get(card.cardKey)
+    const other = marked && !(card.markedDoneAt && Date.parse(card.markedDoneAt) >= Date.parse(marked)) ? { ...card, markedDoneAt: marked } : card
+    const placement = sessionPlacement(other, now, kept(other))
+    return placement !== null && !placement.done
+  })
+}
+
+/** A board row as the bridge names it. */
+const rowRef = (row: OutsideRow): RowRef => ({ kind: row.kind, id: row.id })
+
+/** Whether a worktree now holds more than the confirm showed: more files, commits or processes. */
+const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
+  now.uncommitted > shown.uncommitted || now.unsaved > shown.unsaved || now.running > shown.running
+
+/**
+ * The app's state, read through the bridge: goals, layout, selection and the selected goal's runs, events and
+ * requests. Main's change broadcasts trigger a refresh; overlapping refreshes collapse into one more pass.
+ */
+export function useOrbit(bridge: OrbitBridge) {
+  const [ready, setReady] = useState(false)
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [layout, setLayoutState] = useState<Layout>('top')
+  /** The stored view key ('board', 'for-you' or a goal id); see views.ts. */
+  const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
+  /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
+  const [intent, setIntent] = useState<{ key: string; intent: ViewIntent } | null>(null)
+  const [detail, setDetail] = useState<GoalDetail | null>(null)
+  // Kept apart: a successful refresh clears its own error, never an action's.
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [focus, setFocus] = useState<SearchFocus | null>(null)
+  const [outside, setOutside] = useState<OutsideRow[]>([])
+  /** Goal-less runs as board rows (kind 'run'). */
+  const [sessionRows, setSessionRows] = useState<OutsideRow[]>([])
+  const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
+  const [forYouPaused, setForYouPaused] = useState<string | null>(null)
+  /** Chad's groups and pins on the board. */
+  const [boardLayout, setBoardLayout] = useState<BoardLayout>(EMPTY_LAYOUT)
+  /**
+   * Worktrees cards marked done left behind because removing them would lose work, with each card's row, oldest first.
+   * The confirm asks about the first; a card marked done while it is open waits its turn.
+   */
+  const [keptWorktrees, setKeptWorktrees] = useState<{ row: OutsideRow; cleanup: KeptWorktree }[]>([])
+
+  // The selection only counts while its goal exists and its tab is open; otherwise the board shows. For You and a
+  // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
+  // through `view`.
+  const stored = viewFromKey(selectedSetting)
+  const selected = (stored.kind === 'goal' && goals.find((g) => g.id === stored.id && g.tabOpen)) || null
+  const shownKey = stored.kind === 'for-you' || stored.kind === 'session' ? viewKey(stored) : selected ? selected.id : 'board'
+  const view = useMemo<View>(() => (selected ? goalView(selected.id) : viewFromKey(shownKey)), [shownKey, selected?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** When each card was marked done here (by card key), until reopened: the rows may not show it yet. */
+  const doneAt = useRef(new Map<string, string>())
+  /** Worktrees a cleanup is running for, by path: a second done in the same worktree waits for none and starts none. */
+  const cleaning = useRef(new Set<string>())
+  const selectedRef = useRef<string | null>(null)
+  selectedRef.current = selected?.id ?? selectedSetting
+  const detailRef = useRef<GoalDetail | null>(null)
+
+  const running = useRef(false)
+  /** The refresh still owed: whether it must reload the selected goal's detail. */
+  const queued = useRef<{ detail: boolean } | null>(null)
+
+  /**
+   * Reloads goals and, when asked, the selected goal's runs, requests and new events. Events load incrementally:
+   * after the first load only events past the highest cursor held are fetched and appended. Requests that arrive
+   * while one runs fold into a single further pass.
+   */
+  const refresh = useCallback(
+    async (opts: { detail: boolean } = { detail: true }) => {
+      queued.current = { detail: (queued.current?.detail ?? false) || opts.detail }
+      if (running.current) return
+      running.current = true
+      try {
+        while (queued.current) {
+          const wantDetail = queued.current.detail
+          queued.current = null
+          const list = await bridge.goals.list()
+          setGoals(list)
+          const id = selectedRef.current
+          const goal = id ? list.find((g) => g.id === id) : undefined
+          if (!goal) {
+            detailRef.current = null
+            setDetail(null)
+            continue
+          }
+          const loaded = detailRef.current?.goalId === goal.id ? detailRef.current : null
+          if (loaded && !wantDetail) continue
+          const after = loaded?.lastCursor ?? 0
+          // Files are read on every detail load: main rereads only those whose stat moved since recorded.
+          const [runs, fresh, pending, decisions, files, comparisons] = await Promise.all([
+            bridge.runs.listForGoal(goal.id),
+            bridge.runs.events(goal.id, after),
+            bridge.pending.list(goal.id),
+            bridge.decisions.list(goal.id),
+            bridge.artifacts.current(goal.id),
+            bridge.comparisons.list(goal.id),
+          ])
+          // The selection moved while this loaded: drop it and load the new goal instead.
+          if (selectedRef.current !== goal.id) {
+            queued.current = { detail: true }
+            continue
+          }
+          const next: GoalDetail = {
+            goalId: goal.id,
+            runs: keep(loaded?.runs, runs),
+            pending: keep(loaded?.pending, pending),
+            decisions: keep(loaded?.decisions, decisions),
+            files: keep(loaded?.files, files),
+            comparisons: keep(loaded?.comparisons, comparisons),
+            events: loaded && fresh.length > 0 ? loaded.events.concat(fresh) : (loaded?.events ?? fresh),
+            lastCursor: fresh.reduce((max, e) => Math.max(max, e.cursor), after),
+          }
+          // Nothing new: keep the state as it is, so nothing re-renders.
+          const same = (k: 'runs' | 'pending' | 'decisions' | 'files' | 'comparisons') => next[k] === loaded?.[k]
+          const unchanged = same('runs') && same('pending') && same('decisions') && same('files') && same('comparisons')
+          if (loaded && fresh.length === 0 && unchanged) continue
+          detailRef.current = next
+          setDetail(next)
+        }
+        setRefreshError(null)
+      } catch (err) {
+        setRefreshError(errorMessage(err))
+      } finally {
+        running.current = false
+      }
+    },
+    [bridge],
+  )
+
+  useEffect(() => {
+    let live = true
+    void Promise.all([bridge.settings.get(LAYOUT_KEY), bridge.settings.get(SELECTED_KEY)]).then(async ([l, s]) => {
+      if (!live) return
+      setLayoutState(l === 'left' ? 'left' : 'top')
+      const key = viewKey(viewFromKey(s))
+      setSelectedSetting(key)
+      selectedRef.current = key
+      await refresh()
+      if (live) setReady(true)
+    })
+    // Outside sessions tracked on the board: loaded now and again whenever main lists, reads, files or updates one.
+    const loadOutside = () =>
+      bridge.outside.list().then(
+        (rows) => live && setOutside((old) => keep(old, rows)),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadOutside()
+    // Goal-less runs on the board: loaded now and again whenever one starts, changes state, is filed or marked done.
+    const loadSessions = () =>
+      bridge.sessions.list().then(
+        (rows) => live && setSessionRows((old) => keep(old, rows)),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadSessions()
+    // Follow-ups: loaded now and again whenever main (or For You) changes one.
+    const loadTodos = () =>
+      bridge.todos.list().then(
+        (next) => live && setFollowUps((old) => ({ todos: keep(old.todos, next.todos), suggestions: keep(old.suggestions, next.suggestions) })),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadTodos()
+    // Whether the For You session is paused: loaded now and again whenever it pauses or resumes.
+    const loadForYou = () =>
+      bridge.foryou.status().then(
+        (status) => live && setForYouPaused(status.paused),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadForYou()
+    // Chad's groups and pins: loaded now and again whenever he groups, renames, ungroups or pins.
+    const loadBoard = () =>
+      bridge.board.layout().then(
+        (next) => live && setBoardLayout((old) => keep(old, next)),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadBoard()
+    // A run change for another goal only moves the board and tabs; the open goal's detail stays as loaded.
+    const off = bridge.onChange((e) => {
+      if (e.kind === 'goals') void refresh({ detail: !e.goalId || e.goalId === selectedRef.current })
+      if (e.kind === 'outside') void loadOutside()
+      // Replying to an outside session files it as a goal-less run, so outside changes can move rows between the two.
+      if (e.kind === 'sessions' || e.kind === 'outside') void loadSessions()
+      // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
+      if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
+      if (e.kind === 'foryou') void loadForYou()
+      if (e.kind === 'board') void loadBoard()
+    })
+    // Only the goals' summaries carry times; a hidden window has nobody to show them to.
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh({ detail: false })
+    }, REFRESH_EVERY_MS)
+    return () => {
+      live = false
+      off()
+      clearInterval(timer)
+    }
+  }, [bridge, refresh])
+
+  /**
+   * Shows a view: the board, For You, or a goal (opening its tab if it was closed). Persists the choice. An intent
+   * rides along once (For You focuses quick add); a navigation without one clears any not yet consumed.
+   */
+  const select = useCallback(
+    async (next: View, withIntent: ViewIntent | null = null) => {
+      const key = viewKey(next)
+      setSelectedSetting(key)
+      setIntent(withIntent ? { key, intent: withIntent } : null)
+      selectedRef.current = key
+      if (detailRef.current?.goalId !== key) {
+        detailRef.current = null
+        setDetail(null)
+      }
+      const goal = next.kind === 'goal' ? goals.find((g) => g.id === next.id) : undefined
+      if (goal && !goal.tabOpen) await bridge.goals.setTabOpen(goal.id, true)
+      await bridge.settings.set(SELECTED_KEY, key)
+      await refresh()
+    },
+    [bridge, goals, refresh],
+  )
+
+  const setLayout = useCallback(
+    (next: Layout) => {
+      setLayoutState(next)
+      void bridge.settings.set(LAYOUT_KEY, next)
+    },
+    [bridge],
+  )
+
+  /**
+   * Runs an action; its error stays on screen until the next action starts. Main broadcasts every change an
+   * action makes, and that broadcast refreshes the view, so an action does not refresh on its own.
+   */
+  const act = useCallback(async (fn: () => Promise<unknown>) => {
+    setActionError(null)
+    try {
+      await fn()
+    } catch (err) {
+      setActionError(errorMessage(err))
+    }
+  }, [])
+
+  // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
+  // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
+  // selectLatest keeps that to one take per load rather than one per goals change.
+  const selectLatest = useRef(select)
+  selectLatest.current = select
+  useEffect(() => {
+    if (!ready) return
+    const take = (): void =>
+      void act(async () => {
+        const key = await bridge.pendingNavigate()
+        if (key === null) return
+        const ref = sessionFromKey(key)
+        if (ref) await selectLatest.current(sessionView(ref))
+        else console.warn(`[orbit] ignored a link to ${key}: not a session key`)
+      })
+    const off = bridge.onNavigate(take)
+    take()
+    return off
+  }, [ready, bridge, act])
+
+  const clearFocus = useCallback(() => setFocus(null), [])
+  const consumeIntent = useCallback(() => setIntent(null), [])
+
+  /** Calls fn with the selected goal's id; rejects when no goal is selected. */
+  const withGoal = <T,>(fn: (goalId: string) => Promise<T>): Promise<T> =>
+    selected ? fn(selected.id) : Promise.reject(new Error('No goal selected'))
+
+  /** Whether another card open on the board, as it stands now, works in `row`'s worktree. */
+  const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
+
+  return {
+    ready,
+    error: actionError ?? refreshError,
+    goals,
+    outside,
+    sessionRows,
+    todos: followUps.todos,
+    suggestions: followUps.suggestions,
+    layout,
+    selected,
+    /** What the content area shows: the board, For You, or the selected goal (only while its tab is open). */
+    view,
+    /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
+    intent: intent && intent.key === viewKey(view) ? intent.intent : null,
+    consumeIntent,
+    detail: detail && selected && detail.goalId === selected.id ? detail : null,
+    select,
+    /** The hit the open goal should scroll to, while it has not yet. */
+    focus: focus && selected?.id === focus.goalId ? focus : null,
+    /** Opens a search hit's goal (reopening a closed tab) and, for anything but the goal itself, marks the hit. */
+    openHit: (hit: SearchHit) => {
+      setFocus(hit.kind === 'goal' ? null : { goalId: hit.goalId, kind: hit.kind, refId: hit.refId })
+      return act(() => select({ kind: 'goal', id: hit.goalId }))
+    },
+    clearFocus,
+    setLayout,
+    close: (id: string) =>
+      act(async () => {
+        await bridge.goals.setTabOpen(id, false)
+        if (selectedRef.current === id) await select(BOARD)
+      }),
+    reorder: (ids: string[]) => {
+      // Show the new order at once; main's broadcast confirms it, and a failure reloads the real order.
+      setGoals((list) => list.map((g) => (ids.includes(g.id) ? { ...g, tabPosition: ids.indexOf(g.id) } : g)))
+      return act(() =>
+        bridge.goals.reorder(ids).catch((err: unknown) => {
+          void refresh({ detail: false })
+          throw err
+        }),
+      )
+    },
+    create: async (input: NewGoal) => {
+      const goal = await bridge.goals.create(input)
+      await select({ kind: 'goal', id: goal.id })
+    },
+    update: (id: string, patch: GoalPatch) => bridge.goals.update(id, patch),
+    /** Opening resolves or rejects to the card, which shows its own error. */
+    openOutside: (id: string) => bridge.outside.open(id),
+    /** Opens a board session's thread. */
+    viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
+    /**
+     * Starts a session from the board's composer; opens its thread unless Settings says to run it in the background.
+     * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.
+     */
+    startSession: async (input: NewSession, voice?: VoiceStart) => {
+      const open = await opensStarted(bridge.settings, voice)
+      const run = await bridge.sessions.start(input)
+      if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
+    },
+    /** Files a board session (an outside session or a goal-less run) under a goal; resolves or rejects to its card. */
+    fileRow: (row: OutsideRow, goalId: string) => (row.kind === 'run' ? bridge.sessions.file(row.id, goalId) : bridge.outside.file(row.id, goalId)),
+    /**
+     * Marks a board session done, or not done; resolves or rejects to its card. Done also cleans up the worktree the
+     * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):
+     * removed when nothing would be lost, else kept for the confirm. By the time cleanup settles the done card has
+     * moved to Previous work as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
+     * mark itself is saved, before any cleanup (the thread view leaves for the board then, not seconds later).
+     */
+    setRowDone: async (row: OutsideRow, done: boolean, recorded?: () => void) => {
+      await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
+      recorded?.()
+      if (!done) {
+        // Reopened: it holds its worktree again, and a confirm still waiting on it no longer applies.
+        doneAt.current.delete(row.cardKey)
+        setKeptWorktrees((q) => q.filter((k) => k.row.id !== row.id))
+        return
+      }
+      doneAt.current.set(row.cardKey, new Date().toISOString())
+      const path = row.worktree?.path
+      if (!path || cleaning.current.has(path) || shared(row)) return
+      cleaning.current.add(path)
+      try {
+        const cleanup = await bridge.board.cleanUpWorktree(rowRef(row), false)
+        // Reopened while the cleanup ran (possible once the thread view has left for the board): nothing to confirm.
+        if (cleanup.status === 'kept' && doneAt.current.has(row.cardKey)) setKeptWorktrees((q) => [...q.filter((k) => k.row.id !== row.id), { row, cleanup }])
+      } catch (err) {
+        setActionError(errorMessage(err))
+      } finally {
+        cleaning.current.delete(path)
+      }
+    },
+    /** What the first kept worktree still holds, while the confirm asks about it; null when none waits. */
+    keptWorktree: keptWorktrees[0]?.cleanup ?? null,
+    /** Keeps the asked-about worktree as it is and moves the confirm on to the next, if any. */
+    keepWorktree: () => setKeptWorktrees((q) => q.slice(1)),
+    /**
+     * Removes the asked-about worktree and moves the confirm on; rejects to the confirm, which stays open. It checks
+     * again first: a card opened in the worktree since refuses it, and a worktree that now holds more than the confirm
+     * showed asks again with the new counts.
+     */
+    removeWorktree: async () => {
+      const head = keptWorktrees[0]
+      if (!head) return
+      if (shared(head.row)) throw new Error('A card open on the board works in this worktree now, so it stays.')
+      const now = await bridge.board.cleanUpWorktree(rowRef(head.row), false)
+      if (now.status === 'kept') {
+        if (grew(head.cleanup, now)) {
+          setKeptWorktrees((q) => [{ row: head.row, cleanup: now }, ...q.slice(1)])
+          throw new Error('The worktree changed since this asked. Check what it holds now before removing it.')
+        }
+        await bridge.board.cleanUpWorktree(rowRef(head.row), true)
+      }
+      setKeptWorktrees((q) => q.slice(1))
+    },
+    /** Renames a board session; resolves or rejects to its card. */
+    renameRow: (row: OutsideRow, title: string) => bridge.sessions.rename({ type: row.kind, id: row.id }, title),
+    /** Chad's groups and pins on the board. */
+    boardLayout,
+    /** Board arrangement actions resolve or reject to the card (or the board, for a drop), which shows its own error; main's broadcast reloads the layout. */
+    board: bridge.board,
+    /** Moves a pinned tab before another (or to the end); from the tabs, so a failure shows as the app's error. */
+    movePin: (cardKey: string, beforeKey: string | null) => act(() => bridge.board.movePin(cardKey, beforeKey)),
+    /** Unpins a card from its pinned tab; a failure shows as the app's error. */
+    unpin: (cardKey: string) => act(() => bridge.board.pin(cardKey, false)),
+    /** A new goal for a folder of outside sessions; unlike create, stays on the board to keep sorting. */
+    createGoalForOutside: (input: NewGoal) => bridge.goals.create(input),
+    /** Follow-up actions resolve or reject to the tab, which shows its own error beside the row; main's broadcast refreshes the list. */
+    createTodo: (input: NewTodo) => bridge.todos.create(input),
+    updateTodo: (id: string, patch: TodoPatch) => bridge.todos.update(id, patch),
+    closeTodo: (id: string, kind?: 'closed' | 'dismissed') => bridge.todos.close(id, kind),
+    reopenTodo: (id: string) => bridge.todos.reopen(id),
+    undoTodo: (eventId: string) => bridge.todos.undo(eventId),
+    removeTodo: (id: string) => bridge.todos.remove(id),
+    openTodoSource: (id: string) => bridge.todos.openSource(id),
+    acceptSuggestion: (id: string) => bridge.todos.acceptSuggestion(id),
+    dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
+    /** Why the For You session is paused, or null while it runs. */
+    forYouPaused,
+    /** Tell For You and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
+    tellForYou: (text: string) => bridge.foryou.tell(text),
+    resumeForYou: () => bridge.foryou.resume(),
+    markDone: (id: string) => act(() => bridge.goals.markDone(id)),
+    reopen: (id: string) => act(() => bridge.goals.reopen(id)),
+    answer: (pendingId: string, answer: RequestAnswer) => bridge.pending.answer(pendingId, answer),
+    send: async (action: SendAction, text: string, images: Attachment[]) => {
+      if (!selected) throw new Error('No goal selected')
+      await sendMessage(bridge.runs, selected, action, text, images)
+    },
+    /** Resolves or rejects to the composer, which shows its own error. */
+    previewHandoff: (fromRunId: string) => withGoal((goalId) => bridge.runs.previewHandoff(goalId, fromRunId)),
+    /** Comparison previews and starts resolve or reject to the caller, which shows its own error. */
+    previewOpinion: (runId: string) => withGoal((goalId) => bridge.comparisons.previewOpinion(goalId, runId)),
+    previewReview: (target: CompareTarget) => withGoal((goalId) => bridge.comparisons.previewReview(goalId, target)),
+    startComparison: (req: CompareRequest) =>
+      withGoal(async (goalId) => {
+        await bridge.comparisons.start(goalId, req)
+      }),
+    /** Adopting findings resolves or rejects to the panel, which shows its own error. */
+    adopt: async (reviewRunId: string, findingIds: string[], requestId: string) => {
+      await bridge.comparisons.adopt(reviewRunId, findingIds, requestId)
+    },
+    snapshotText: bridge.comparisons.snapshotText,
+    revealSnapshot: (comparisonId: string) => act(() => bridge.comparisons.revealSnapshot(comparisonId)),
+    stop: (runId: string) => act(() => bridge.runs.interrupt(runId)),
+    /** Resolves or rejects to the run log, which locks its buttons and shows its own error. */
+    resolveDelivery: bridge.runs.resolveDelivery,
+    /** Decision actions resolve or reject to the caller, which shows its own error beside the decision. */
+    recordDecision: (text: string) => withGoal((goalId) => bridge.decisions.addOwn(goalId, text)),
+    confirmDecision: (id: string, text?: string) => bridge.decisions.confirm(id, text),
+    dismissDecision: (id: string) => bridge.decisions.dismiss(id),
+    openExternal: (url: string) => act(() => bridge.openExternal(url)),
+    /** Records that the run's final output was seen; a failure shows like any action error. */
+    markSeen: (runId: string) =>
+      bridge.runs.markSeen(runId).catch((err: unknown) => setActionError(errorMessage(err))),
+  }
+}

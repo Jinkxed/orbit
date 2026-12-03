@@ -1,0 +1,232 @@
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SCAN_CHUNK_BYTES } from '../../../src/main/providers/claude/background'
+import { CLAUDE_TAIL_BYTES, pendingClaudeJobs, readClaudeHistory } from '../../../src/main/providers/claude/history'
+import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
+
+const T = '2026-12-01T10:00:00.000Z'
+const line = (o: object) => `${JSON.stringify(o)}\n`
+
+/** A Bash call run with run_in_background, as the CLI records its result. */
+const shellStarted = (id: string) =>
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: `Command running in background with ID: ${id}.` }] },
+    toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id },
+  })
+/** An Agent call run in the background. */
+const agentStarted = (id: string) =>
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: 'Async agent launched successfully.' }] },
+    toolUseResult: { isAsync: true, status: 'async_launched', agentId: id, description: 'Review' },
+  })
+const notificationText = (id: string, status: string) =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_${id}</tool-use-id>\n<status>${status}</status>\n<summary>done</summary>\n</task-notification>`
+/** The report of a finished job, delivered to the session as a system prompt. */
+const notified = (id: string, status = 'completed') =>
+  line({ type: 'user', timestamp: T, promptSource: 'system', origin: { kind: 'task-notification' }, message: { role: 'user', content: notificationText(id, status) } })
+/** The same report as the CLI queues it, before it is delivered. */
+const queued = (id: string, status = 'completed') => line({ type: 'queue-operation', operation: 'enqueue', timestamp: T, content: notificationText(id, status) })
+/** SendMessage resuming a subagent that reported back. */
+const resumed = (id: string) =>
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_r_${id}`, content: `Resuming agent ${id}` }] },
+    toolUseResult: { success: true, message: `Resuming agent ${id}`, resumedAgentId: id, revivedAgentId: id },
+  })
+/** Claude stopping a job itself: no notification follows. */
+const stopped = (id: string) =>
+  line({ type: 'assistant', timestamp: T, message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_s_${id}`, name: 'TaskStop', input: { task_id: id } }], stop_reason: 'tool_use' } })
+const ended = line({ type: 'assistant', timestamp: T, message: { id: 'msg_end', role: 'assistant', content: [{ type: 'text', text: 'Started the review.' }], stop_reason: 'end_turn' } })
+const prompt = line({ type: 'user', timestamp: T, promptSource: 'sdk', message: { role: 'user', content: 'Run the review' } })
+
+describe('background jobs in a Claude history read', () => {
+  let root: string
+  let dir: string
+  let n = 0
+  const env = () => ({ CLAUDE_PROJECTS_DIR: root })
+  /** A fresh session per test: the scan state is kept by transcript path for the life of the process. */
+  let session: string
+  let path: string
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'orbit-background-'))
+    dir = join(root, '-Users-someone-work')
+    mkdirSync(dir)
+    session = `cccccccc-0000-4000-8000-${String(n++).padStart(12, '0')}`
+    path = join(dir, `${session}.jsonl`)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const jobs = async (ref = session) => (await readClaudeHistory(ref, env()))!.jobs?.length ?? 0
+  /** Every read made through a file handle while `run` runs: [position, length]. */
+  async function readsDuring(run: () => Promise<unknown>): Promise<[number, number][]> {
+    const probe = await open(path, 'r')
+    const proto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => unknown }
+    await probe.close()
+    const spy = vi.spyOn(proto, 'read')
+    await run()
+    const reads = spy.mock.calls.map((c) => [c[3] as number, c[2] as number] as [number, number])
+    spy.mockRestore()
+    return reads
+  }
+
+  it('pendingClaudeJobs counts the running jobs from where the last scan stopped, reading only what was written since', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + agentStarted('a1') + ended)
+    // Written just now: the jobs count without reading any agent's own transcript.
+    const now = Date.now()
+    expect((await pendingClaudeJobs(session, env(), now)).map((j) => j.id).sort()).toEqual(['a1', 'b1'])
+    const before = statSync(path).size
+    appendFileSync(path, notified('b1'))
+    const reads = await readsDuring(() => pendingClaudeJobs(session, env(), Date.now()))
+    expect(reads.every(([at]) => at >= before)).toBe(true)
+    expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id)).toEqual(['a1'])
+    // Gone quiet past the staleness bound, with nothing written by the agent itself: it no longer counts.
+    expect(await pendingClaudeJobs(session, env(), Date.now() + BACKGROUND_STALE_AFTER_MS + 60_000)).toEqual([])
+    appendFileSync(path, notified('a1'))
+    expect(await pendingClaudeJobs(session, env(), Date.now())).toEqual([])
+    // No transcript: none.
+    expect(await pendingClaudeJobs('dddddddd-0000-4000-8000-000000000999', env(), Date.now())).toEqual([])
+  })
+
+  it('counts background shells and subagents started and not yet reported', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + agentStarted('a1') + ended)
+    expect(await jobs()).toBe(2)
+  })
+
+  it('a task notification of any status ends a job, queued or delivered; a subagent is named by its agentId', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + shellStarted('b2') + agentStarted('a1') + agentStarted('a2') + ended)
+    appendFileSync(path, queued('b1', 'completed') + notified('a1', 'failed') + notified('b2', 'killed'))
+    expect(await jobs()).toBe(1)
+  })
+
+  it('SendMessage resuming a subagent that reported back starts it again, until its next report', async () => {
+    writeFileSync(path, prompt + agentStarted('a1') + notified('a1'))
+    expect(await jobs()).toBe(0)
+    appendFileSync(path, resumed('a1'))
+    expect(await jobs()).toBe(1)
+    appendFileSync(path, queued('a1'))
+    expect(await jobs()).toBe(0)
+    // The same, read in one first scan.
+    const other = `cccccccc-0000-4000-9000-${String(n++).padStart(12, '0')}`
+    writeFileSync(join(dir, `${other}.jsonl`), prompt + agentStarted('a2') + notified('a2') + resumed('a2'))
+    expect(await jobs(other)).toBe(1)
+  })
+
+  it('Claude stopping a job (TaskStop, which writes no notification) ends it', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + stopped('b1'))
+    expect(await jobs()).toBe(0)
+  })
+
+  it('text quoted in a tool result and sidechain lines never start or end a job', async () => {
+    const quoted = line({
+      type: 'user',
+      timestamp: T,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_q', content: `"backgroundTaskId":"bX" ${notificationText('b1', 'completed')}` }] },
+      toolUseResult: { stdout: `"backgroundTaskId":"bX" ${notificationText('b1', 'completed')}` },
+    })
+    const sidechain = JSON.parse(shellStarted('bS')) as Record<string, unknown>
+    writeFileSync(path, prompt + shellStarted('b1') + quoted + line({ ...sidechain, isSidechain: true }))
+    expect(await jobs()).toBe(1)
+    // The same lines read by a resumed scan count the same.
+    appendFileSync(path, quoted + line({ ...sidechain, isSidechain: true }))
+    expect(await jobs()).toBe(1)
+  })
+
+  it('a later read reads only what was written since, and nothing more when nothing was', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + ended)
+    await jobs()
+    const before = statSync(path).size
+    const more = agentStarted('a1')
+    appendFileSync(path, more)
+    let count: number | undefined
+    // The history's own tail read, then the scan of the new bytes alone.
+    expect(await readsDuring(async () => (count = await jobs()))).toEqual([
+      [0, before + Buffer.byteLength(more)],
+      [before, Buffer.byteLength(more)],
+    ])
+    expect(count).toBe(2)
+    expect(await readsDuring(() => jobs())).toEqual([[0, before + Buffer.byteLength(more)]])
+  })
+
+  it('a long stretch written since is read in fixed chunks', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + ended)
+    await jobs()
+    const before = statSync(path).size
+    const filler = line({ type: 'api-request-blob', blob: 'x'.repeat(64 * 1024) })
+    appendFileSync(path, filler.repeat(Math.ceil((SCAN_CHUNK_BYTES * 1.5) / filler.length)) + notified('b1'))
+    let count: number | undefined
+    const reads = await readsDuring(async () => (count = await jobs()))
+    const scanReads = reads.filter(([at]) => at >= before)
+    expect(scanReads.length).toBeGreaterThan(1)
+    for (const [, length] of scanReads) expect(length).toBeLessThanOrEqual(SCAN_CHUNK_BYTES)
+    expect(count).toBe(0)
+  })
+
+  it('a line still being written waits for the next read', async () => {
+    const notice = notified('b1')
+    writeFileSync(path, prompt + shellStarted('b1') + notice.slice(0, 40))
+    expect(await jobs()).toBe(1)
+    appendFileSync(path, notice.slice(40))
+    expect(await jobs()).toBe(0)
+  })
+
+  it('a job started before the tail window is not seen at first; one seen stays known as the record grows past it', async () => {
+    const filler = line({ type: 'api-request-blob', blob: 'x'.repeat(64 * 1024) })
+    const bulk = filler.repeat(Math.ceil((CLAUDE_TAIL_BYTES * 1.5) / filler.length))
+    writeFileSync(path, prompt + shellStarted('b0') + bulk + agentStarted('a1'))
+    expect(await jobs()).toBe(1)
+    appendFileSync(path, bulk + bulk)
+    expect(await jobs()).toBe(1)
+  })
+
+  it('a tail window inside one long unfinished line finishes at its start, and the lines after it still count', async () => {
+    const huge = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(CLAUDE_TAIL_BYTES + 4096) })
+    writeFileSync(path, prompt + shellStarted('b1') + huge.slice(0, CLAUDE_TAIL_BYTES + 1024))
+    const windowStart = statSync(path).size - CLAUDE_TAIL_BYTES
+    expect(await jobs()).toBe(0)
+    appendFileSync(path, `${huge.slice(CLAUDE_TAIL_BYTES + 1024)}\n${agentStarted('a1')}`)
+    const reads = await readsDuring(() => jobs())
+    // The scan resumes where the window started, not part way into the line it cut.
+    expect(reads.some(([at]) => at === windowStart)).toBe(true)
+    expect(await jobs()).toBe(1)
+  })
+
+  it('reads at once scan one after another: the new bytes are read once, and every read sees the jobs', async () => {
+    writeFileSync(path, prompt + shellStarted('b1'))
+    await jobs()
+    const before = statSync(path).size
+    appendFileSync(path, agentStarted('a1') + notified('b1'))
+    let counts: (number | undefined)[] = []
+    const reads = await readsDuring(async () => (counts = await Promise.all([jobs(), jobs(), jobs()])))
+    expect(counts).toEqual([1, 1, 1])
+    expect(reads.filter(([at]) => at === before)).toHaveLength(1)
+    appendFileSync(path, agentStarted('a2'))
+    expect(await jobs()).toBe(2)
+  })
+
+  it('a transcript replaced by a smaller one is scanned afresh', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + shellStarted('b2') + ended)
+    expect(await jobs()).toBe(2)
+    writeFileSync(path, prompt + agentStarted('a1'))
+    expect(await jobs()).toBe(1)
+  })
+
+  it('a turn that ended with a job still running reports it; the report ends it', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + ended)
+    const first = await readClaudeHistory(session, env())
+    expect(first?.turns.at(-1)?.status).toBe('completed')
+    expect(first?.jobs).toHaveLength(1)
+    appendFileSync(path, notified('b1'))
+    expect((await readClaudeHistory(session, env()))?.jobs).toBeUndefined()
+  })
+})

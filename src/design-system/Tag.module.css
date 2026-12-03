@@ -1,0 +1,45 @@
+.tag {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--size-height-standard-xs);
+  padding-inline: var(--padding-xs);
+  border: var(--border-width-thin) solid transparent;
+  border-radius: var(--border-radius-2xs);
+  background: var(--tag-fill);
+  color: var(--tag-ink);
+  white-space: nowrap;
+  font-family: var(--type-body-xs-font-family);
+  font-weight: var(--type-body-xs-weight);
+  font-size: var(--type-body-xs-size);
+  line-height: var(--type-body-xs-line-height);
+  letter-spacing: var(--type-body-xs-tracking);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag[data-color='default'] {
+  --tag-fill: var(--bg-accent-sand);
+  --tag-ink: var(--fg-accent-sand);
+}
+
+.tag[data-color='warning'] {
+  --tag-fill: var(--bg-system-light-warning);
+  --tag-ink: var(--fg-system-warning);
+}
+
+.tag[data-color='lilac'] {
+  --tag-fill: var(--bg-accent-light-lilac);
+  --tag-ink: var(--fg-accent-lilac);
+}
+
+/* A hairline and no fill. */
+.tag[data-color='outline'] {
+  --tag-fill: transparent;
+  --tag-ink: var(--fg-accent-sand);
+  border-color: var(--tag-outline-border);
+}

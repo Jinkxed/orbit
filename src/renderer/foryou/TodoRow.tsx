@@ -1,0 +1,243 @@
+import { Button, HoverTooltip, Input, Text, useDropdown } from '@orbit/design-system'
+import { CalendarPlus, Circle, CircleCheck, MoreHorizontal } from 'lucide-react'
+import { useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
+import { dueLabel } from '../../shared/dates'
+import type { Goal, Todo, TodoPatch } from '../../shared/types'
+import { HostBadge } from '../board/brands'
+import { DoneCheck } from '../board/status'
+import { PROVIDER_LABEL } from '../composer/send'
+import dialogStyles from '../dialog.module.css'
+import { GoalGlyph } from '../goal/look'
+import { MenuList } from '../MenuList'
+import type { MenuItem } from '../MenuList'
+import { useAction } from '../state/useAction'
+import { useInlineEdit } from '../state/useInlineEdit'
+import { TabMenu } from '../tabs/TabMenu'
+import styles from './ForYou.module.css'
+
+export interface TodoRowProps {
+  todo: Todo
+  /** The goal it is linked to, when it is and that goal is still listed. */
+  goal: Goal | undefined
+  today: string
+  onUpdate(id: string, patch: TodoPatch): Promise<unknown>
+  onClose(id: string): Promise<unknown>
+  onReopen(id: string): Promise<unknown>
+  onUndo(eventId: string): Promise<unknown>
+  onOpenSource(id: string): Promise<unknown>
+  /** Dismisses an open follow-up: it moves to Done this week, marked dismissed, and its check reopens it. */
+  onDismiss(id: string): Promise<unknown>
+  /** Deletes it (soft); the tab offers Undo. */
+  onDelete(id: string): Promise<unknown>
+}
+
+/**
+ * One follow-up on one line: a check that closes it (or reopens it from Done this week), its text (click to edit in
+ * place: Enter or leaving the field saves, Escape cancels), then its due day (click to set, change or clear it), where it
+ * came from when a session left it, its goal, a quiet "by For You" with Undo when For You made the latest change, and
+ * a More menu (Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a right-click.
+ */
+export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo, onOpenSource, onDismiss, onDelete }: TodoRowProps) {
+  const { run, busy, error } = useAction()
+  const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
+  const [pointerMenu, setPointerMenu] = useState<{ x: number; y: number } | null>(null)
+  const open = todo.state === 'open'
+  const overdue = open && todo.dueOn !== null && todo.dueOn < today
+
+  const actions: MenuItem[] = [
+    ...(open ? [{ label: 'Dismiss', onSelect: () => void run(() => onDismiss(todo.id)) }] : []),
+    { label: 'Delete', onSelect: () => void run(() => onDelete(todo.id)) },
+  ]
+  const menuLabel = `Actions for ${todo.text}`
+
+  // A right-click opens the row's menu at the pointer (under the row's start, from the keyboard's menu key); the text
+  // editor keeps the native menu for copy and paste.
+  const onContextMenu = (e: MouseEvent<HTMLLIElement>) => {
+    if ((e.target as HTMLElement).closest('input')) return
+    e.preventDefault()
+    const box = e.currentTarget.getBoundingClientRect()
+    const fromKeyboard = e.clientX === 0 && e.clientY === 0
+    setPointerMenu({ x: fromKeyboard ? box.left : e.clientX, y: fromKeyboard ? box.bottom : e.clientY })
+  }
+
+  return (
+    <li className={styles.row} aria-label={todo.text} data-state={todo.state} onContextMenu={onContextMenu}>
+      <div className={styles.line}>
+        <DoneCheck
+          title={todo.text}
+          done={!open}
+          icon={open ? <Circle /> : <CircleCheck />}
+          tooltip={open ? 'Done' : 'Reopen'}
+          label={`${open ? 'Close' : 'Reopen'} ${todo.text}`}
+          className={open ? styles.check : undefined}
+          onToggle={() => void run(() => (open ? onClose(todo.id) : onReopen(todo.id)))}
+        />
+        {!edit.editing ? (
+          <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
+            <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
+              {todo.text}
+            </Text>
+          </button>
+        ) : (
+          <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps} />
+        )}
+        <div className={styles.meta}>
+          {todo.state === 'dismissed' && (
+            <Text variant="body-xs" tone="tertiary" as="span">
+              dismissed
+            </Text>
+          )}
+          {open ? (
+            <DueDate todo={todo} today={today} overdue={overdue} onSet={(dueOn) => void run(() => onUpdate(todo.id, { dueOn }))} />
+          ) : (
+            todo.dueOn && (
+              <Text variant="body-sm" as="span" tone="secondary" className={styles.due}>
+                {dueLabel(todo.dueOn, today)}
+              </Text>
+            )
+          )}
+          <Source todo={todo} onOpen={() => void run(() => onOpenSource(todo.id))} />
+          {goal && (
+            <span role="img" aria-label={`Goal: ${goal.title}`} title={goal.title} className={styles.goal}>
+              <GoalGlyph icon={goal.icon} color={goal.color} size={14} />
+            </span>
+          )}
+          {todo.lastEvent?.by === 'for_you' && (
+            <span className={styles.byForYou}>
+              <Text variant="body-xs" tone="tertiary" as="span">
+                by For You
+              </Text>
+              <Button hierarchy="ghost" size="xs" onClick={() => void run(() => onUndo(todo.lastEvent!.id))}>
+                Undo
+              </Button>
+            </span>
+          )}
+          <MoreMenu text={todo.text} label={menuLabel} items={actions} />
+        </div>
+      </div>
+      {pointerMenu && <TabMenu x={pointerMenu.x} y={pointerMenu.y} label={menuLabel} items={actions} onClose={() => setPointerMenu(null)} />}
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.rowError}>
+          {error}
+        </Text>
+      )}
+    </li>
+  )
+}
+
+/**
+ * The row's quiet "..." button and its menu. It shows on the row's hover or focus (and while its menu is open), but it
+ * is always in the tab order and the accessibility tree.
+ */
+function MoreMenu({ text, label, items }: { text: string; label: string; items: MenuItem[] }) {
+  const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
+  return (
+    <div ref={rootRef} className={`${dialogStyles.menuRoot} ${styles.more}`} data-open={open || undefined}>
+      {/* The button names itself to keyboard and screen-reader users; the tooltip is for the pointer. */}
+      <HoverTooltip content="More" focusable={false}>
+        <Button
+          ref={triggerRef}
+          hierarchy="ghost"
+          size="xs"
+          iconOnly
+          startIcon={<MoreHorizontal />}
+          className={styles.moreButton}
+          aria-label={`More actions for ${text}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        />
+      </HoverTooltip>
+      {open && <MenuList label={label} items={items} onClose={close} className={styles.menu} />}
+    </div>
+  )
+}
+
+/**
+ * An open follow-up's due day: its label (Today, Thu, an overdue date in amber) or, with none, a quiet calendar mark.
+ * Either opens the native date picker of a hidden date field under it; picking a day sets it, clearing it removes it.
+ */
+function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; overdue: boolean; onSet(dueOn: string | null): void }) {
+  const field = useRef<HTMLInputElement>(null)
+  const pick = () => {
+    const input = field.current
+    if (!input) return
+    // showPicker opens the calendar where the browser has it (Electron's Chromium does); where it is missing or refuses,
+    // the field takes focus and its own picker key opens it.
+    try {
+      if (typeof input.showPicker !== 'function') throw new Error('no picker')
+      input.showPicker()
+    } catch {
+      input.focus()
+    }
+  }
+  return (
+    <span className={styles.dueSlot}>
+      <HoverTooltip content={todo.dueOn ? 'Change the due date' : 'Add a due date'} focusable={false} className={styles.dueTip}>
+        {todo.dueOn ? (
+          <button
+            type="button"
+            className={`${styles.dueButton} ${overdue ? styles.overdue : styles.due}`}
+            aria-label={`Change the due date of ${todo.text}`}
+            onClick={pick}
+          >
+            <Text variant="body-sm" as="span" tone={overdue ? 'inherit' : 'secondary'}>
+              {dueLabel(todo.dueOn, today)}
+            </Text>
+          </button>
+        ) : (
+          <Button
+            hierarchy="ghost"
+            size="xs"
+            iconOnly
+            startIcon={<CalendarPlus />}
+            className={styles.addDue}
+            aria-label={`Add a due date to ${todo.text}`}
+            onClick={pick}
+          />
+        )}
+      </HoverTooltip>
+      <input
+        ref={field}
+        type="date"
+        tabIndex={-1}
+        className={styles.dueField}
+        aria-label={`Due date for ${todo.text}`}
+        value={todo.dueOn ?? ''}
+        onChange={(e) => {
+          const next = e.target.value || null
+          if (next !== todo.dueOn) onSet(next)
+        }}
+      />
+    </span>
+  )
+}
+
+/**
+ * Where a follow-up came from when a session left it: the session's host mark and title, which opens the session in
+ * its app when it has one and is plain text when it does not (a terminal session). One Chad added names no source; its
+ * due date takes the slot.
+ */
+function Source({ todo, onOpen }: { todo: Todo; onOpen(): void }) {
+  const { source } = todo
+  if (!source) return null
+  const title = source.title ?? `${PROVIDER_LABEL[source.provider]} session`
+  const body = (
+    <>
+      <HostBadge provider={source.provider} size={12} />
+      <Text variant="body-sm" tone="inherit" as="span" className={styles.sourceTitle}>
+        {title}
+      </Text>
+    </>
+  )
+  return source.opens ? (
+    <button type="button" className={`${styles.source} ${styles.sourceLink}`} aria-label={`Open ${title}`} title={`Open ${title} in its app`} onClick={onOpen}>
+      {body}
+    </button>
+  ) : (
+    <span className={styles.source} title={title}>
+      {body}
+    </span>
+  )
+}

@@ -1,0 +1,406 @@
+import { describe, expect, it } from 'vitest'
+import { formatElapsed, jobNames } from '../../src/shared/jobs'
+import { continueBlock, familyOf, familyOpens, goalPlacement, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
+import { BACKGROUND_STALE_AFTER_MS, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
+import type { Goal, OutsideRow, Run, RunOutside } from '../../src/shared/types'
+import { fakeJobs } from '../fakeJobs'
+
+describe('outsideLine', () => {
+  it('keeps plain text, on one line', () => {
+    expect(outsideLine('  Draft the  summary\n\nfor the board  ')).toBe('Draft the summary for the board')
+  })
+
+  it('reads a slash-command echo as the command and its arguments', () => {
+    expect(
+      outsideLine('<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>PR 12</command-args>'),
+    ).toBe('/review PR 12')
+    expect(outsideLine('<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>')).toBe('/clear')
+    expect(outsideLine('<command-name>compact</command-name>')).toBe('/compact')
+  })
+
+  it('keeps text after the echo and leaves markup it does not know as written', () => {
+    expect(outsideLine('<command-name>/plan</command-name>\nthen the rest')).toBe('/plan then the rest')
+    expect(outsideLine('Fix <div> rendering in <command-name>')).toBe('Fix <div> rendering in <command-name>')
+  })
+
+  it('falls back to the command message when no command name is given', () => {
+    expect(outsideLine('<command-message>init is running…</command-message>')).toBe('init is running…')
+  })
+})
+
+describe('homeRelative', () => {
+  it('shows folders under home with ~ and leaves the rest', () => {
+    expect(homeRelative('/Users/placeholder', '/Users/placeholder')).toBe('~')
+    expect(homeRelative('/Users/placeholder/a/b', '/Users/placeholder')).toBe('~/a/b')
+    expect(homeRelative('/Users/placeholder/a/b', '/Users/placeholder/')).toBe('~/a/b')
+    expect(homeRelative('/Users/placeholderx/a', '/Users/placeholder')).toBe('/Users/placeholderx/a')
+    expect(homeRelative('/opt/app', '/Users/placeholder')).toBe('/opt/app')
+    expect(homeRelative('/opt/app', '')).toBe('/opt/app')
+  })
+})
+
+describe('continueBlock', () => {
+  const NOW = Date.parse('2026-11-26T12:00:00Z')
+  const outside = (over: Partial<RunOutside> = {}): Pick<Run, 'origin' | 'outside'> => ({
+    origin: 'external',
+    outside: { startedIn: 'codex_app', driven: false, lastTurn: 'completed', recordActivityAt: new Date(NOW - 10 * 60_000).toISOString(), sessionStartedAt: null, jobs: [], ...over },
+  })
+
+  it('names why a continue must wait with a reason code and its copy', () => {
+    expect(continueBlock(outside({ lastTurn: 'in_progress' }), NOW)).toEqual({ reason: 'working', message: 'Still working in the Codex app' })
+    expect(continueBlock(outside({ recordActivityAt: new Date(NOW - OUTSIDE_QUIET_MS + 1000).toISOString() }), NOW)).toEqual({
+      reason: 'recent',
+      message: 'Active in the last 2 minutes',
+    })
+    expect(continueBlock(outside({ lastTurn: null }), NOW)).toEqual({ reason: 'unreadable', message: "Orbit cannot read this session's record" })
+    expect(continueBlock(outside({ recordActivityAt: null }), NOW)).toMatchObject({ reason: 'unreadable' })
+  })
+
+  it('a finished turn with background jobs still running blocks as working, until 6 h without a write', () => {
+    expect(continueBlock(outside({ startedIn: 'terminal', jobs: fakeJobs(2) }), NOW)).toEqual({ reason: 'working', message: 'Working in background in a terminal' })
+    expect(continueBlock(outside({ jobs: fakeJobs(1), recordActivityAt: new Date(NOW - BACKGROUND_STALE_AFTER_MS).toISOString() }), NOW)).toBeNull()
+    expect(continueBlock(outside({ jobs: [] }), NOW)).toBeNull()
+  })
+
+  it('lets a quiet session, a driven one and an Orbit run continue', () => {
+    expect(continueBlock(outside(), NOW)).toBeNull()
+    expect(continueBlock(outside({ driven: true, lastTurn: 'in_progress' }), NOW)).toBeNull()
+    const orbitRun: Pick<Run, 'origin' | 'outside'> = { origin: 'orbit', outside: null }
+    expect(continueBlock(orbitRun, NOW)).toBeNull()
+  })
+})
+
+describe('sessionPlacement', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00Z')
+  const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
+  const row = (over: Partial<OutsideRow>): OutsideRow => ({
+    id: 's1',
+    kind: 'outside',
+    provider: 'claude',
+    title: null,
+    sync: null,
+    firstMessage: 'Placeholder ask',
+    folder: null,
+    lastActivityAt: at(60_000),
+    suggestion: null,
+    lastTurn: 'completed',
+    recordActivityAt: at(60_000),
+    opensIn: 'claude',
+    resumeCommand: null,
+    needsYou: false,
+    seenAt: null,
+    markedDoneAt: null,
+    parentId: null,
+    cardKey: 'claude:s1',
+    ...over,
+  })
+
+  const col = (r: OutsideRow) => sessionPlacement(r, NOW)?.column ?? null
+
+  it('a turn in progress is working, last seen working after the quiet window, then recent or previous work', () => {
+    expect(sessionPlacement(row({ lastTurn: 'in_progress' }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 0 })
+    expect(sessionPlacement(row({ lastTurn: 'in_progress', recordActivityAt: at(OUTSIDE_STALE_AFTER_MS) }), NOW)).toMatchObject({ column: 'working', lastSeenWorking: true })
+    expect(col(row({ lastTurn: 'in_progress', recordActivityAt: at(RECENT_MS) }))).toBe('previous')
+  })
+
+  it('finished work is Recent for a day, Previous for 30 days, then off the board', () => {
+    expect(col(row({}))).toBe('recent')
+    expect(col(row({ recordActivityAt: at(RECENT_MS + 1) }))).toBe('previous')
+    expect(col(row({ recordActivityAt: at(PREVIOUS_MS), lastActivityAt: at(PREVIOUS_MS) }))).toBeNull()
+  })
+
+  it('looking at a session never moves it: unseen output is a marker, not a column', () => {
+    expect(sessionPlacement(row({}), NOW)).toMatchObject({ column: 'recent', unseen: true })
+    expect(sessionPlacement(row({ seenAt: at(30_000) }), NOW)).toMatchObject({ column: 'recent', unseen: false })
+    // Looked at before it finished: the new output is still unseen.
+    expect(sessionPlacement(row({ seenAt: at(120_000) }), NOW)).toMatchObject({ column: 'recent', unseen: true })
+  })
+
+  it('a session marked done is previous work until it is active again', () => {
+    expect(sessionPlacement(row({ markedDoneAt: at(0) }), NOW)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 })
+    // Marked done while still running: Chad is finished with it, so it moves too.
+    expect(col(row({ lastTurn: 'in_progress', markedDoneAt: at(0) }))).toBe('previous')
+    // Active after it was marked done (resumed in its app): back where its activity puts it.
+    expect(sessionPlacement(row({ markedDoneAt: at(120_000) }), NOW)).toMatchObject({ column: 'recent', done: false })
+  })
+
+  it('a record not read yet goes by its listed activity', () => {
+    expect(col(row({ lastTurn: null, recordActivityAt: null, lastActivityAt: at(5_000) }))).toBe('recent')
+  })
+
+  it('a session waiting on Chad is Needs you, until a day of quiet says it was left', () => {
+    expect(col(row({ lastTurn: 'in_progress', needsYou: true }))).toBe('needs_you')
+    expect(col(row({ lastTurn: 'in_progress', needsYou: true, recordActivityAt: at(RECENT_MS) }))).toBe('previous')
+  })
+
+  it('carries why it waits only while in Needs you, and only when a reason is known', () => {
+    expect(sessionPlacement(row({ needsYou: true, waitingReason: 'question' }), NOW)).toEqual({
+      column: 'needs_you', lastSeenWorking: false, unseen: false, done: false, background: 0, reason: 'question',
+    })
+    // Claude desktop's own waiting flag names no reason: Needs you without one.
+    expect(sessionPlacement(row({ needsYou: true }), NOW)).not.toHaveProperty('reason')
+    // Left a day: no longer in Needs you, so no reason either.
+    const left = sessionPlacement(row({ needsYou: true, waitingReason: 'text', lastActivityAt: at(RECENT_MS), recordActivityAt: at(RECENT_MS) }), NOW)
+    expect(left?.column).toBe('previous')
+    expect(left).not.toHaveProperty('reason')
+  })
+
+  it('a finished turn with background jobs still running is Working in background, until 6 h without a write', () => {
+    expect(sessionPlacement(row({ jobs: fakeJobs(2) }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 2 })
+    // A turn in progress is plain Working, whatever runs beside it.
+    expect(sessionPlacement(row({ lastTurn: 'in_progress', jobs: fakeJobs(1) }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 0 })
+    // Quiet past OUTSIDE_STALE_AFTER_MS but under 6 h: still in background (a long job writes nothing until it ends).
+    expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(OUTSIDE_STALE_AFTER_MS * 4) }), NOW)).toMatchObject({ column: 'working', background: 1 })
+    // 6 h without a write: the process is presumably gone, so the jobs no longer count.
+    expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(BACKGROUND_STALE_AFTER_MS) }), NOW)).toMatchObject({ column: 'recent', unseen: true })
+    expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(BACKGROUND_STALE_AFTER_MS) }), NOW)).toMatchObject({ background: 0 })
+  })
+
+  it('needs you wins over background jobs, and marked done wins over both', () => {
+    expect(col(row({ jobs: fakeJobs(1), needsYou: true }))).toBe('needs_you')
+    expect(sessionPlacement(row({ jobs: fakeJobs(1), markedDoneAt: at(0) }), NOW)).toMatchObject({ column: 'previous', done: true })
+  })
+
+})
+
+describe('goalPlacement', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00Z')
+  const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
+  const g = (over: Partial<Goal>): Goal => ({
+    id: 'g', title: 'Placeholder goal', slug: 'g', icon: 'target', color: 'fg-data-blue', tabPosition: 0, tabOpen: true,
+    homeFolder: '/x', doneAt: null, status: 'ready', summary: '', updateLine: null, lastActivityAt: at(60_000), providers: [], background: 0, ...over,
+  })
+
+  it('needs you and working by status; otherwise recent or previous by latest activity; done is previous work', () => {
+    expect(goalPlacement(g({ status: 'needs_you' }), NOW)?.column).toBe('needs_you')
+    expect(goalPlacement(g({ status: 'working' }), NOW)?.column).toBe('working')
+    expect(goalPlacement(g({}), NOW)?.column).toBe('recent')
+    expect(goalPlacement(g({ lastActivityAt: at(RECENT_MS + 1) }), NOW)?.column).toBe('previous')
+    expect(goalPlacement(g({ status: 'done', doneAt: at(0) }), NOW)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 })
+    // Hidden earlier, active since: back on the board by its activity.
+    expect(goalPlacement(g({ status: 'done', doneAt: at(120_000), lastActivityAt: at(60_000) }), NOW)?.column).toBe('recent')
+  })
+
+  it('a goal in Needs you carries its waiting reason; one marked done does not', () => {
+    expect(goalPlacement(g({ status: 'needs_you', waitingReason: 'approval' }), NOW)).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(goalPlacement(g({ status: 'needs_you' }), NOW)).not.toHaveProperty('reason')
+    expect(goalPlacement(g({ status: 'needs_you', waitingReason: 'text', doneAt: at(0) }), NOW)).not.toHaveProperty('reason')
+  })
+
+  it('a goal with output to review is marked unseen where it sits, and stays even when old', () => {
+    expect(goalPlacement(g({ status: 'ready_to_review' }), NOW)).toEqual({ column: 'recent', lastSeenWorking: false, unseen: true, done: false, background: 0 })
+    expect(goalPlacement(g({ lastActivityAt: at(PREVIOUS_MS * 2) }), NOW)?.column).toBe('previous')
+  })
+})
+
+describe('sessionFamilies', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00Z')
+  const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
+  const row = (id: string, over: Partial<OutsideRow> = {}): OutsideRow => ({
+    id,
+    kind: 'outside',
+    provider: 'claude',
+    title: id,
+    sync: null,
+    firstMessage: 'Placeholder ask',
+    folder: null,
+    lastActivityAt: at(60_000),
+    suggestion: null,
+    lastTurn: 'completed',
+    recordActivityAt: at(60_000),
+    opensIn: 'claude',
+    resumeCommand: null,
+    needsYou: false,
+    seenAt: at(0),
+    markedDoneAt: null,
+    parentId: null,
+    cardKey: `claude:${id}`,
+    ...over,
+  })
+  const shape = (rows: OutsideRow[]) =>
+    sessionFamilies(rows, NOW).map((f) => ({ id: f.row.id, column: f.placement.column, children: f.children.map((c) => c.row.id), waitingOn: f.waitingOn?.id ?? null }))
+
+  it('a side session folds under its parent, and a grandchild under the top ancestor, newest child first', () => {
+    const rows = [
+      row('p'),
+      row('c1', { parentId: 'p', lastActivityAt: at(120_000), recordActivityAt: at(120_000) }),
+      row('c2', { parentId: 'p', lastActivityAt: at(30_000), recordActivityAt: at(30_000) }),
+      row('g', { parentId: 'c1', lastActivityAt: at(90_000), recordActivityAt: at(90_000) }),
+      row('solo'),
+    ]
+    expect(shape(rows)).toEqual([
+      { id: 'p', column: 'recent', children: ['c2', 'g', 'c1'], waitingOn: null },
+      { id: 'solo', column: 'recent', children: [], waitingOn: null },
+    ])
+  })
+
+  it('familyOf finds the card a session sits on, from its top or from any side session', () => {
+    const families = sessionFamilies([row('p'), row('c', { parentId: 'p' }), row('g', { parentId: 'c' }), row('solo')], NOW)
+    expect(familyOf(families, 'g')?.row.id).toBe('p')
+    expect(familyOf(families, 'p')?.children.map((c) => c.row.id).sort()).toEqual(['c', 'g'])
+    expect(familyOf(families, 'solo')?.children).toEqual([])
+    expect(familyOf(families, 'missing')).toBeNull()
+  })
+
+  it('a child whose parent is not on the board, or not tracked, is its own card', () => {
+    const quietParent = row('p', { lastActivityAt: at(PREVIOUS_MS), recordActivityAt: at(PREVIOUS_MS) })
+    expect(shape([quietParent, row('c', { parentId: 'p' }), row('o', { parentId: 'missing' })])).toEqual([
+      { id: 'c', column: 'recent', children: [], waitingOn: null },
+      { id: 'o', column: 'recent', children: [], waitingOn: null },
+    ])
+  })
+
+  it('a child off the board leaves the family', () => {
+    expect(shape([row('p'), row('c', { parentId: 'p', lastActivityAt: at(PREVIOUS_MS), recordActivityAt: at(PREVIOUS_MS) })])).toEqual([
+      { id: 'p', column: 'recent', children: [], waitingOn: null },
+    ])
+  })
+
+  it('a child waiting on Chad lifts its family to Needs you and is named, even when the parent is marked done', () => {
+    const rows = [row('p', { markedDoneAt: at(0) }), row('c', { parentId: 'p', needsYou: true }), row('w', { parentId: 'p', lastTurn: 'in_progress' })]
+    const [family] = sessionFamilies(rows, NOW)
+    expect(family).toMatchObject({ placement: { column: 'needs_you', done: false }, waitingOn: { id: 'c' } })
+  })
+
+  it("a family lifted to Needs you by a child takes that child's reason; the most explicit reason names, opens and labels the card", () => {
+    const lifted = sessionFamilies([row('p', { lastTurn: 'in_progress' }), row('c', { parentId: 'p', needsYou: true, waitingReason: 'question' })], NOW)[0]!
+    expect(lifted.placement).toMatchObject({ column: 'needs_you', reason: 'question' })
+    expect(lifted.ownPlacement).not.toHaveProperty('reason')
+    // The session asked in text; its side session holds an approval: the approval wins the chip and the click.
+    const both = sessionFamilies([row('p', { needsYou: true, waitingReason: 'text' }), row('c', { parentId: 'p', needsYou: true, waitingReason: 'approval' })], NOW)[0]!
+    expect(both.placement).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(familyOpens(both).id).toBe('c')
+    // Equally explicit: the session itself.
+    const own = sessionFamilies([row('p', { needsYou: true, waitingReason: 'question' }), row('c', { parentId: 'p', needsYou: true, waitingReason: 'question' })], NOW)[0]!
+    expect(own.waitingOn).toBeNull()
+    expect(familyOpens(own).id).toBe('p')
+    // Among side sessions: an older one holding an approval beats a newer one asked in text.
+    const older = sessionFamilies(
+      [
+        row('p', { lastTurn: 'in_progress' }),
+        row('new', { parentId: 'p', needsYou: true, waitingReason: 'text', lastActivityAt: at(1_000), recordActivityAt: at(1_000) }),
+        row('old', { parentId: 'p', needsYou: true, waitingReason: 'approval' }),
+      ],
+      NOW,
+    )[0]!
+    expect(older.children.map((c) => c.row.id)).toEqual(['new', 'old'])
+    expect(older.placement).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(familyOpens(older).id).toBe('old')
+    // Waiting by Claude desktop's flag alone comes after a known reason.
+    const flag = sessionFamilies([row('p', { needsYou: true }), row('c', { parentId: 'p', needsYou: true, waitingReason: 'text' })], NOW)[0]!
+    expect(flag).toMatchObject({ placement: { reason: 'text' }, waitingOn: { id: 'c' } })
+    // A child waiting with no known reason lifts the family without one.
+    expect(sessionFamilies([row('p'), row('c', { parentId: 'p', needsYou: true })], NOW)[0]!.placement).not.toHaveProperty('reason')
+  })
+
+  it('a working child lifts its family to Working; last seen working only when every working member is quiet', () => {
+    const quiet = { lastTurn: 'in_progress' as const, recordActivityAt: at(OUTSIDE_STALE_AFTER_MS), lastActivityAt: at(OUTSIDE_STALE_AFTER_MS) }
+    expect(sessionFamilies([row('p'), row('c', { parentId: 'p', ...quiet })], NOW)[0]!.placement).toMatchObject({ column: 'working', lastSeenWorking: true })
+    expect(sessionFamilies([row('p', { lastTurn: 'in_progress', recordActivityAt: at(0) }), row('c', { parentId: 'p', ...quiet })], NOW)[0]!.placement).toMatchObject({
+      column: 'working',
+      lastSeenWorking: false,
+    })
+  })
+
+  it('a family whose working members all run only in background is in background, with their jobs summed', () => {
+    const bg = (n: number) => ({ jobs: fakeJobs(n) })
+    expect(sessionFamilies([row('p', bg(1)), row('c', { parentId: 'p', ...bg(2) })], NOW)[0]!.placement).toEqual({
+      column: 'working',
+      lastSeenWorking: false,
+      unseen: false,
+      done: false,
+      background: 3,
+    })
+    // Names known travel with the count, every working member's.
+    const named = (n: number, name: string) => ({ jobs: [{ id: name, kind: 'shell' as const, name, startedAt: null, activity: null }] })
+    expect(sessionFamilies([row('p', named(1, 'suite')), row('c', { parentId: 'p', ...named(1, 'review') })], NOW)[0]!.placement).toMatchObject({
+      background: 2,
+      jobs: ['suite', 'review'],
+    })
+    // One member working a live turn: the family is plain Working.
+    const live = sessionFamilies([row('p', bg(1)), row('c', { parentId: 'p', lastTurn: 'in_progress' })], NOW)[0]!
+    expect(live.placement).toMatchObject({ column: 'working', background: 0 })
+    expect(live.ownPlacement).toMatchObject({ column: 'working', background: 1 })
+    // A child waiting on Chad still wins.
+    expect(sessionFamilies([row('p', bg(1)), row('c', { parentId: 'p', needsYou: true })], NOW)[0]!.placement.column).toBe('needs_you')
+  })
+
+  it('a done parent stays done itself but its family returns to Recent · Idle when a child has worked since', () => {
+    const [family] = sessionFamilies([row('p', { markedDoneAt: at(0), lastActivityAt: at(600_000), recordActivityAt: at(600_000) }), row('c', { parentId: 'p', seenAt: null })], NOW)
+    expect(family).toMatchObject({ ownDone: true, placement: { column: 'recent', done: false, unseen: true } })
+    const [quiet] = sessionFamilies([row('p', { markedDoneAt: at(0) }), row('c', { parentId: 'p', markedDoneAt: at(0) })], NOW)
+    expect(quiet).toMatchObject({ ownDone: true, placement: { column: 'previous', done: true } })
+  })
+
+  it('a parent waiting on Chad itself stays in Needs you without naming a child', () => {
+    expect(shape([row('p', { needsYou: true }), row('c', { parentId: 'p', lastTurn: 'in_progress' })])).toEqual([
+      { id: 'p', column: 'needs_you', children: ['c'], waitingOn: null },
+    ])
+  })
+
+  it('a family sorts by its newest member, and a parent cycle never hangs', () => {
+    const [family] = sessionFamilies([row('p'), row('c', { parentId: 'p', lastActivityAt: at(1_000), recordActivityAt: at(1_000) })], NOW)
+    expect(family!.at).toBe(NOW - 1_000)
+    expect(shape([row('a', { parentId: 'b' }), row('b', { parentId: 'a' })]).map((f) => f.id).sort()).toEqual(['a', 'b'])
+  })
+})
+
+describe('liveBackgroundJobs', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00Z')
+  const row = (over: Partial<OutsideRow>): OutsideRow => ({
+    id: 's1',
+    kind: 'outside',
+    provider: 'claude',
+    title: null,
+    sync: null,
+    firstMessage: 'Placeholder ask',
+    folder: null,
+    lastActivityAt: new Date(NOW - 60_000).toISOString(),
+    suggestion: null,
+    lastTurn: 'completed',
+    recordActivityAt: null,
+    opensIn: 'claude',
+    resumeCommand: null,
+    needsYou: false,
+    seenAt: null,
+    markedDoneAt: null,
+    parentId: null,
+    cardKey: 'claude:s1',
+    ...over,
+  })
+  it("counts a session's jobs while its record or any agent was written within 6 h, the newest of them", () => {
+    const at = (ms: number) => new Date(NOW - ms).toISOString()
+    const agent = (ms: number) => ({ id: 'a', kind: 'agent' as const, name: null, startedAt: null, activity: { tool: null, text: null, at: at(ms) } })
+    expect(liveBackgroundJobs(fakeJobs(2), at(60_000), NOW)).toHaveLength(2)
+    expect(liveBackgroundJobs(fakeJobs(2), at(BACKGROUND_STALE_AFTER_MS), NOW)).toEqual([])
+    expect(liveBackgroundJobs([agent(60_000)], at(BACKGROUND_STALE_AFTER_MS * 2), NOW)).toHaveLength(1)
+    expect(liveBackgroundJobs([agent(BACKGROUND_STALE_AFTER_MS)], null, NOW)).toEqual([])
+    expect(liveBackgroundJobs([], at(0), NOW)).toEqual([])
+    // A card placed by it: an agent writing keeps a session with an old record Working in background, named.
+    expect(sessionPlacement(row({ jobs: [{ ...agent(60_000), name: 'Long review' }], recordActivityAt: at(BACKGROUND_STALE_AFTER_MS * 2), lastActivityAt: at(BACKGROUND_STALE_AFTER_MS * 2) }), NOW)).toMatchObject({
+      column: 'working',
+      background: 1,
+      jobs: ['Long review'],
+    })
+  })
+})
+
+describe('jobNames and formatElapsed', () => {
+  it('names one job, or the count and every name; null with no name known', () => {
+    expect(jobNames(1, ['Build approval box'])).toBe('Build approval box')
+    expect(jobNames(2, ['Build approval box', 'codex review'])).toBe('2 jobs: Build approval box, codex review')
+    // More jobs than names known: the count stays the true one.
+    expect(jobNames(3, ['Build approval box'])).toBe('3 jobs: Build approval box')
+    expect(jobNames(2, [])).toBeNull()
+  })
+
+  it('says how long a job has run, briefly; null without a start', () => {
+    const now = Date.parse('2026-12-01T12:00:00Z')
+    const ago = (ms: number) => new Date(now - ms).toISOString()
+    expect(formatElapsed(ago(40_000), now)).toBe('40s')
+    expect(formatElapsed(ago(12 * 60_000 + 5_000), now)).toBe('12m')
+    expect(formatElapsed(ago(65 * 60_000), now)).toBe('1h 5m')
+    expect(formatElapsed(null, now)).toBeNull()
+    expect(formatElapsed('not a time', now)).toBeNull()
+  })
+})

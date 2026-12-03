@@ -1,0 +1,63 @@
+/* A column of rows that run edge to edge, square. */
+.tabs {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.tab {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-md);
+  width: 100%;
+  margin: 0;
+  padding: var(--padding-md);
+  border: 0;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tab:not([aria-selected='true'], :disabled):is(:hover, :focus-visible) {
+  background: var(--tab-tint, var(--bg-interactive-ghost-light-hover));
+}
+
+.tab:focus-visible {
+  --tab-tint: var(--bg-interactive-ghost-light-focus);
+  /* Drawn inside: the row has no room around it. */
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: calc(-1 * var(--border-width-thick));
+}
+
+.tab:disabled {
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+/* The chosen row's tint, one layer that glides from row to row. */
+.highlight {
+  composes: highlight from './slide.module.css';
+  background: var(--bg-interactive-ghost-light-selected);
+}
+
+/* The line under a label never wraps: a text is cut with an ellipsis, chips each give way. */
+.line,
+.summary > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.summary {
+  display: flex;
+  gap: var(--gap-sm);
+  min-width: 0;
+  max-width: 100%;
+}

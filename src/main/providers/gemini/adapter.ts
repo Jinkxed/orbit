@@ -1,0 +1,802 @@
+import { spawn as spawnChild } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { isPdf, withPdfLines, type UserMessage } from '../../../shared/attachments'
+import { GEMINI_PERMISSION_METHOD } from '../../../shared/pendingPrompt'
+import { acpEditPath } from '../../../shared/toolTarget'
+import { loadAttachments } from '../../attachments'
+import { withDeadline } from '../../timeout'
+import { collectStderr, EventHub, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import type { ChildLike } from '../common'
+import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
+import type { RequestId } from '../jsonrpc'
+import { RequestGoneError } from '../types'
+import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
+import { autoAllowsEdit } from './autoAllow'
+import { assertGeminiBin, resolveGeminiBin } from './binary'
+import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkdown, ToollessGuard, writeAgent } from './agentDef'
+import { readGeminiHistory } from './transcript'
+
+export interface GeminiAdapterOptions {
+  /** Defaults to ORBIT_GEMINI_BIN, then the first `agy` on Orbit's PATH. */
+  binPath?: string
+  env?: NodeJS.ProcessEnv
+  /** `cwd` is set for the tool-less child only (its agent home); the other child runs where Orbit does. */
+  spawn?: (bin: string, args: string[], cwd?: string) => ChildLike
+  /** How long the handshake, session and config calls may go unanswered. A prompt is never timed: it lasts the turn. */
+  callTimeoutMs?: number
+  /** How long a message waits on a stopped turn's prompts to resolve before it is refused. */
+  drainTimeoutMs?: number
+  /** The session record reader; defaults to agy's transcript under ~/.gemini/antigravity-cli. */
+  readHistory?: (nativeRef: string) => Promise<ProviderHistory | null>
+  /** Tags this adapter's provider request ids; defaults to a random token, so ids never repeat across Orbit launches. */
+  instanceId?: string
+  /** The folder the tool-less child runs in, holding its agent definition; defaults to defaultToollessHome(). */
+  toollessHome?: string
+  /** How long a new tool-less session may go without reporting its commands; defaults to AGENT_CHECK_MS. */
+  agentCheckMs?: number
+}
+
+/** `agy acp` speaks the Agent Client Protocol on stdio; telemetry stays off (Orbit's privacy floor). */
+export const AGY_ACP_ARGS = ['acp', '--disable-telemetry']
+/** The tool-less child: the same server, running every session as Orbit's tool-less agent. */
+const AGY_ACP_TOOLLESS_ARGS = [...AGY_ACP_ARGS, '--agent', TOOLLESS_AGENT]
+export const NOT_SIGNED_IN = 'Sign in to the Antigravity CLI: run `agy` in a terminal'
+
+/** What Orbit tells agy about itself: no file system and no terminal of its own (agy uses its own tools). */
+export const GEMINI_INITIALIZE = {
+  protocolVersion: 1,
+  clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+  clientInfo: { name: 'orbit', title: 'Orbit', version: '0.1.0' },
+}
+
+const CALL_TIMEOUT_MS = 30_000
+/** How long a new turn waits on a cancelled turn's prompts to resolve (agy resolves them within milliseconds). */
+const DRAIN_MS = 5_000
+/** How long a stopped turn holds its session at most, should agy never resolve its prompts. */
+const DRAIN_CAP_MS = 60_000
+const AUTH_REQUIRED_RE = /authentication required/i
+/** agy's sign-in refusal. */
+export const notSignedIn = (err: unknown): boolean => err instanceof JsonRpcError && AUTH_REQUIRED_RE.test(err.message)
+
+/** Orbit's effort names as agy's thought_level values; one not listed passes through as is. */
+const THOUGHT_LEVEL: Record<string, string> = { max: 'xhigh' }
+
+/** One ACP select option as agy lists it in session/new, session/resume and set_config_option results. */
+export interface ConfigOption {
+  id: string
+  type?: string
+  currentValue?: unknown
+  options?: { value: string; name?: string }[]
+}
+
+/** The tool call a permission request asks about, as far as Orbit reads it. */
+interface PermissionToolCall {
+  kind?: unknown
+}
+
+interface PermissionOption {
+  optionId: string
+  kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+export interface SessionUpdate {
+  sessionUpdate: string
+  content?: { type?: string; text?: string }
+  name?: string
+  kind?: string
+  title?: string
+  locations?: { path?: string }[]
+  availableCommands?: { name?: unknown }[]
+}
+
+/** ACP content blocks Orbit sends in a prompt. */
+type PromptBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
+
+/**
+ * One Orbit turn: from the prompt that found the session idle until the last prompt sent into it resolves. agy treats a
+ * prompt sent mid-turn as steering: the earlier prompt resolves end_turn at once and the turn goes on under the new one.
+ */
+interface Turn {
+  /** Prompts sent in this turn whose session/prompt has not resolved. */
+  prompts: number
+  /** Resolves once every prompt sent in this turn has resolved or failed. */
+  settled: Promise<void>
+  settle: () => void
+  /** Interrupted, stopped or failed: its late updates and resolutions are dropped. */
+  over: boolean
+  /** Agent message text since the last flush. */
+  text: string
+}
+
+interface Session {
+  runId: string
+  sessionId: string
+  conn: Connection
+  cfg: RunConfig
+  turn: Turn | null
+  /** The message being prepared or sent; the next one waits on it, so messages reach agy in the order sent. */
+  sending: Promise<void>
+  /**
+   * A cancelled or failed turn whose prompts agy has not resolved yet. ACP updates name the session, not the turn, so
+   * the next turn waits on this: the old turn's late text and requests are dropped instead of landing in the new one.
+   */
+  draining: Promise<void> | null
+}
+
+interface OpenRequest {
+  runId: string
+  conn: Connection
+  rpcId: RequestId
+  options: PermissionOption[]
+}
+
+/** Which agy child a session runs in: the one with agy's tools, or the tool-less one (cfg.tools 'none'). */
+type Kind = 'tools' | 'none'
+const kindOf = (cfg: RunConfig): Kind => (cfg.tools === 'none' ? 'none' : 'tools')
+
+interface Connection {
+  kind: Kind
+  /**
+   * Server request ids restart in every child, so provider request ids carry the adapter's instance and this
+   * generation: a resumed run's request ids are stored (pending_requests is unique per run and id), and a repeat
+   * after a relaunch would be taken for the old, answered request and never shown.
+   */
+  tag: string
+  child: ChildLike
+  rpc: JsonRpcClient
+  ready: Promise<void>
+  gone: boolean
+  /** Rejects with why the child is gone, once it is. */
+  ended: Promise<never>
+  end: (err: Error) => void
+  stderrTail: string[]
+  /** Tool-less child only: each session's guard, made on first use, since a commands report can beat session/new's answer. */
+  guards: Map<string, ToollessGuard>
+}
+
+const providerRequestIdFor = (conn: Connection, id: RequestId): string => `g${conn.tag}:${String(id)}`
+
+/** Whether `p` (which never rejects) settles within `ms`. */
+const settledWithin = (p: Promise<void>, ms: number): Promise<boolean> =>
+  withDeadline(p, ms, 'not settled').then(
+    () => true,
+    () => false,
+  )
+
+/** Answers a server request once and for all: the id is forgotten, so the client keeps no record of it. */
+function settle(rpc: JsonRpcClient, id: RequestId, result: unknown): void {
+  rpc.respond(id, result)
+  rpc.forget(id)
+}
+
+function timeoutMessage(method: string, ms: number): string {
+  const span = ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`
+  return `agy acp did not respond to ${method} within ${span}`
+}
+
+/**
+ * A user message as ACP content: each attached image inline, then one text block: the PDFs as pdfLine lines naming
+ * their saved paths, ahead of the text, for agy to read from disk (it records the block as sent, so the thread reads
+ * the PDFs back by name; a resource_link would be recorded as a bare `@[path]`). The block is left out when both are
+ * empty and images carry the message.
+ */
+async function promptBlocks(message: UserMessage): Promise<PromptBlock[]> {
+  const { images } = message
+  const pictures = images.filter((i) => !isPdf(i))
+  const loaded = pictures.length ? await loadAttachments(pictures) : []
+  const said = withPdfLines(message)
+  return [
+    ...loaded.map((i): PromptBlock => ({ type: 'image', mimeType: i.mediaType, data: i.data })),
+    ...(said || images.length === 0 ? [{ type: 'text' as const, text: said }] : []),
+  ]
+}
+
+/** The values a select option offers, or null when agy did not list it. */
+export function offered(options: ConfigOption[] | undefined, id: string): string[] | null {
+  const opt = options?.find((o) => o.id === id)
+  return opt?.options ? opt.options.map((o) => o.value) : null
+}
+
+/**
+ * Drives the Antigravity CLI (`agy acp`) over the Agent Client Protocol: one long-lived child per Orbit process, one ACP
+ * session per run. Permission profiles are applied per session. `full` answers every permission request with its
+ * allow-once option. `auto` leaves agy in its default mode, where it asks for every edit, and answers a known edit tool's
+ * request allow-once itself when every file it names is inside the run's folder and none is a protected config or hook
+ * location (`autoAllowsEdit`), as Codex's auto lets workspace writes through; commands and anything else still ask.
+ * agy's own accept-edits mode is never set: it would let whatever edits agy judges safe through without asking, past
+ * those checks. A tool-less session (cfg.tools 'none', For You's) runs in a second child as Orbit's tool-less agent
+ * (agentDef.ts): no MCP servers, every permission request denied whatever the profile, and a turn that calls a tool
+ * anyway, or a session offering a command beyond that agent's, is stopped and its run failed.
+ */
+export class GeminiAdapter implements ProviderAdapter {
+  readonly provider = 'gemini' as const
+  private conns: Partial<Record<Kind, Connection>> = {}
+  private sessions = new Map<string, Session>()
+  private sessionToRun = new Map<string, string>()
+  /** Each run's session/resume still out, so a second resume waits on it rather than sending another. */
+  private resuming = new Map<string, Promise<void>>()
+  /**
+   * Each run's send generation, bumped by every Stop and every failed prompt: a message being prepared when it moves
+   * is never sent. Kept for the adapter's life (one number per run), so a generation never goes back.
+   */
+  private generations = new Map<string, number>()
+  /**
+   * Each run's send generation when the resume out for it began. A continue resumes, then sends at once, so the sends
+   * that follow a resume are held to the generation it began with: a Stop during the resume drops every one of them. Kept
+   * until the macrotask after the resume settles, which is after those sends have read it.
+   */
+  private resumeMarks = new Map<string, { mark: number }>()
+  private requests = new Map<string, OpenRequest>()
+  /** Keys of requests already answered, so a repeat answer is a no-op, even after the request closed. */
+  private answered = new Set<string>()
+  private hub = new EventHub()
+  private connGen = 0
+  /** The agy binary: opts.binPath, else looked up once (resolveGeminiBin) and again after a failed lookup. */
+  private bin = retryingLookup(() => (this.opts.binPath ? Promise.resolve(this.opts.binPath) : resolveGeminiBin(this.env)))
+  private env: NodeJS.ProcessEnv
+  private instanceId: string
+
+  constructor(private opts: GeminiAdapterOptions = {}) {
+    this.env = opts.env ?? process.env
+    this.instanceId = opts.instanceId ?? randomUUID().slice(0, 8)
+  }
+
+  onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {
+    return this.hub.onEvent(cb)
+  }
+
+  readHistory(nativeRef: string): Promise<ProviderHistory | null> {
+    return (this.opts.readHistory ?? readGeminiHistory)(nativeRef)
+  }
+
+  /** Opens an ACP session in the run's folder, configures it, then sends the first message as its first turn. */
+  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+    // A fork has no ACP equivalent: refused, never misrouted.
+    if (cfg.forkFrom) throw new Error('The Antigravity CLI cannot fork a session')
+    const mark = this.generationOf(cfg.runId)
+    const conn = await this.connect(kindOf(cfg))
+    const res = (await this.call(conn, 'session/new', { cwd: cfg.folder, mcpServers: [] })) as { sessionId: string; configOptions?: ConfigOption[] }
+    await this.prepare(conn, res.sessionId, res.configOptions, cfg)
+    const session = this.addSession(conn, cfg, res.sessionId)
+    this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
+    await this.prompt(session, firstMessage, mark)
+    return { nativeRef: res.sessionId }
+  }
+
+  /** Sends a message: a new turn when the session is idle, steering when a turn runs (agy folds it into that turn). */
+  async send(runId: string, message: UserMessage): Promise<void> {
+    const session = this.sessions.get(runId)
+    if (!session) throw new Error(`No live Gemini session for run ${runId}`)
+    await this.prompt(session, message, this.resumeMarks.get(runId)?.mark ?? this.generationOf(runId))
+  }
+
+  /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
+  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    if (this.sessions.has(cfg.runId)) return
+    const pending = this.resuming.get(cfg.runId)
+    if (pending) return pending
+    const entry = { mark: this.generationOf(cfg.runId) }
+    this.resumeMarks.set(cfg.runId, entry)
+    const resumed = this.resumeSession(cfg).finally(() => {
+      this.resuming.delete(cfg.runId)
+      setImmediate(() => {
+        if (this.resumeMarks.get(cfg.runId) === entry) this.resumeMarks.delete(cfg.runId)
+      })
+    })
+    this.resuming.set(cfg.runId, resumed)
+    return resumed
+  }
+
+  private async resumeSession(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    const conn = await this.connect(kindOf(cfg))
+    // Judged on this resume's own report: a fresh guard, before agy can report (a failure already recorded sticks).
+    if (conn.kind === 'none') {
+      conn.guards.get(cfg.nativeRef)?.assert()
+      conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
+    }
+    const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, cwd: cfg.folder, mcpServers: [] })) as {
+      configOptions?: ConfigOption[] | null
+    }
+    // A resumed session comes back in agy's defaults (mode, thinking level), so it is configured again.
+    await this.prepare(conn, cfg.nativeRef, res.configOptions ?? undefined, cfg)
+    // A session that went live meanwhile (a start on the run) is never replaced.
+    if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef)
+  }
+
+  /**
+   * Ends the running turn: its open requests are answered cancelled (as ACP requires), the text so far is kept as a
+   * partial message, and session/cancel goes out. A message still being prepared (the run starting, images loading) is
+   * never sent. Never throws; the late cancelled resolution is dropped.
+   */
+  async interrupt(runId: string): Promise<void> {
+    this.nextGeneration(runId)
+    const session = this.sessions.get(runId)
+    const turn = session?.turn
+    if (!session || !turn) return
+    this.flush(session, turn, false)
+    this.cancelTurn(session, turn)
+  }
+
+  private generationOf(runId: string): number {
+    return this.generations.get(runId) ?? 0
+  }
+
+  private nextGeneration(runId: string): void {
+    this.generations.set(runId, this.generationOf(runId) + 1)
+  }
+
+  /** Ends a turn agy may still be running: its requests are answered cancelled, session/cancel goes out, and it drains. */
+  private cancelTurn(session: Session, turn: Turn): void {
+    this.endTurn(session, turn)
+    this.cancelRequests(session.runId)
+    // agy resolves a cancelled prompt within milliseconds; one it never resolves stops holding the session after a while.
+    const draining = settledWithin(turn.settled, DRAIN_CAP_MS).then(() => {
+      if (session.draining === draining) session.draining = null
+    })
+    session.draining = draining
+    try {
+      session.conn.rpc.notify('session/cancel', { sessionId: session.sessionId })
+    } catch (err) {
+      console.warn(`[orbit] gemini session/cancel for run ${session.runId} failed: ${(err as Error).message}`)
+    }
+  }
+
+  async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
+    const key = `${runId}:${providerRequestId}`
+    if (this.answered.has(key)) return // a repeat answer is a no-op: agy got exactly one
+    const req = this.requests.get(key)
+    if (!req || req.conn.gone) throw new RequestGoneError(`No open Gemini request ${providerRequestId} for run ${runId}`)
+    if (answer.kind !== 'approval') throw new Error(`Gemini request ${providerRequestId} needs a decision, not answers`)
+    // Gemini approvals offer allow once and deny only; a session-wide grant is never widened from allow_always.
+    if (answer.decision === 'acceptForSession') throw new Error('Gemini approvals cannot be allowed for the session: allow once or deny')
+    const kind = answer.decision === 'accept' ? 'allow_once' : 'reject_once'
+    const option = req.options.find((o) => o.kind === kind)
+    if (!option && answer.decision === 'accept') throw new Error(`Gemini request ${providerRequestId} offers no allow-once option`)
+    this.requests.delete(key)
+    this.answered.add(key)
+    settle(req.conn.rpc, req.rpcId, option ? selected(option) : CANCELLED)
+    this.emit(runId, { type: 'request.closed', providerRequestId })
+  }
+
+  async stop(runId: string): Promise<void> {
+    // Interrupting first also keeps a start still opening the session from sending its first message, and a resume
+    // still out is waited on, so the session it opens is the one forgotten.
+    await this.interrupt(runId)
+    await this.resuming.get(runId)?.catch(() => {})
+    const session = this.sessions.get(runId)
+    if (!session) return
+    this.sessions.delete(runId)
+    this.sessionToRun.delete(session.sessionId)
+    session.conn.guards.delete(session.sessionId)
+    this.hub.forget(runId)
+  }
+
+  /** Kills the agy children on quit. Runs are not failed: the sessions live on for resume. */
+  dispose(): void {
+    for (const conn of Object.values(this.conns)) this.disposeConnection(conn)
+  }
+
+  private disposeConnection(conn: Connection): void {
+    conn.gone = true
+    const err = new Error('agy acp stopped')
+    conn.end(err)
+    conn.rpc.close(err)
+    if (this.conns[conn.kind] === conn) delete this.conns[conn.kind]
+    this.clearSessions(conn)
+    conn.child.kill()
+  }
+
+  /**
+   * Applies the run's settings to a new or resumed session: model, thinking level, and agy's default mode, whatever
+   * mode the session or agy's own settings carry: only in it does agy ask before every edit and command, which is what
+   * Orbit's permission profiles answer. A model or level the account does not offer fails with what it does offer,
+   * never a silent fallback.
+   */
+  private async configure(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig): Promise<void> {
+    const set = async (configId: string, value: string, what: string) => {
+      const values = offered(options, configId)
+      if (values && !values.includes(value)) {
+        throw new Error(`Gemini ${what} ${value} is not available on this account. It offers: ${values.join(', ')}`)
+      }
+      try {
+        await this.call(conn, 'session/set_config_option', { sessionId, configId, value })
+      } catch (err) {
+        if (err instanceof JsonRpcError) throw new Error(`Gemini ${what} ${value} was refused: ${err.message}`)
+        throw err
+      }
+    }
+    await set('model', cfg.model, 'model')
+    if (cfg.effort) await set('thought_level', THOUGHT_LEVEL[cfg.effort] ?? cfg.effort, 'effort')
+    await set('mode', 'default', 'mode')
+  }
+
+  private get forcePrompts(): boolean {
+    return this.env['ORBIT_FORCE_PROMPTS'] === '1'
+  }
+
+  private addSession(conn: Connection, cfg: RunConfig, sessionId: string): Session {
+    const session: Session = { runId: cfg.runId, sessionId, conn, cfg, turn: null, sending: Promise.resolve(), draining: null }
+    this.hub.forget(cfg.runId)
+    this.sessions.set(cfg.runId, session)
+    this.sessionToRun.set(sessionId, cfg.runId)
+    return session
+  }
+
+  /**
+   * Sends one session/prompt, after any message before it, and once a cancelled turn has drained. It resolves only when
+   * the turn ends, so it is never timed or awaited here: its result ends the turn (onPromptEnd), or fails the run
+   * (onPromptError). `mark` is the run's send generation when the message was sent: a Stop since then drops it.
+   */
+  private async prompt(session: Session, message: UserMessage, mark: number): Promise<void> {
+    const before = session.sending
+    let release!: () => void
+    session.sending = new Promise((r) => (release = r))
+    try {
+      await before
+      const prompt = await promptBlocks(message)
+      const drained = session.draining ? await settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
+      // Stopped while it waited: dropped, whatever else held it up.
+      if (this.generationOf(session.runId) !== mark) return
+      // Sending now would mix the stopped turn's late output and requests into this one.
+      if (!drained) throw new Error('agy has not ended the stopped Gemini turn yet; send again in a moment')
+      // The child may have died while the images loaded.
+      if (this.sessions.get(session.runId) !== session) throw new Error(`No live Gemini session for run ${session.runId}`)
+      if (session.conn.kind === 'none') {
+        // Fails closed: a tool-less session is only ever sent to under a guard that confirmed its agent.
+        const guard = session.conn.guards.get(session.sessionId)
+        if (!guard) throw new Error(TOOLLESS_MESSAGES.unguarded)
+        guard.assert()
+      }
+      let turn = session.turn
+      if (!turn) {
+        let settle!: () => void
+        const settled = new Promise<void>((r) => (settle = r))
+        turn = { prompts: 0, settled, settle, over: false, text: '' }
+        session.turn = turn
+        this.emit(session.runId, { type: 'turn.started' })
+      } else {
+        // A steer: what agy said before it stays its own message, apart from what it says after.
+        this.flush(session, turn, false)
+      }
+      turn.prompts++
+      const current = turn
+      session.conn.rpc.request('session/prompt', { sessionId: session.sessionId, prompt }).then(
+        () => this.onPromptEnd(session, current),
+        (err: unknown) => this.onPromptError(session, current, err),
+      )
+    } finally {
+      release()
+    }
+  }
+
+  /** One of the turn's prompts resolved or failed; true while others are still out. */
+  private promptDone(turn: Turn): boolean {
+    if (--turn.prompts > 0) return true
+    turn.settle()
+    return false
+  }
+
+  /**
+   * A prompt resolved. Only the last one outstanding ends the turn (an earlier one resolves end_turn as soon as a steer
+   * arrives); any stopReason, cancelled included, completes it with the text so far as the final answer.
+   */
+  private onPromptEnd(session: Session, turn: Turn): void {
+    if (this.promptDone(turn) || turn.over) return
+    this.flush(session, turn, true)
+    this.endTurn(session, turn)
+    this.closeRequests(session.runId)
+    this.emit(session.runId, { type: 'turn.completed' })
+  }
+
+  /**
+   * A prompt was refused. The run fails, as a refused Codex steer fails it. When it was a steer, agy still runs the
+   * turn under the earlier prompt, so that turn is cancelled: nothing goes on working under a failed run.
+   */
+  private onPromptError(session: Session, turn: Turn, err: unknown): void {
+    const othersOut = this.promptDone(turn)
+    // A dying child (its output closed, so the prompt was rejected) fails its runs once, in onChildGone.
+    if (turn.over || session.conn.rpc.closed) return
+    // Messages being prepared were meant for the turn that failed: they are dropped. A continue after it sends anew.
+    this.nextGeneration(session.runId)
+    this.flush(session, turn, false)
+    if (othersOut) this.cancelTurn(session, turn)
+    else {
+      this.endTurn(session, turn)
+      this.closeRequests(session.runId)
+    }
+    const why = notSignedIn(err) ? NOT_SIGNED_IN : `Gemini turn failed: ${(err as Error).message}`
+    this.emit(session.runId, { type: 'run.failed', message: why })
+  }
+
+  private endTurn(session: Session, turn: Turn): void {
+    turn.over = true
+    if (session.turn === turn) session.turn = null
+  }
+
+  /** Emits the agent text gathered since the last flush: a partial message at a tool boundary, the answer at the end. */
+  private flush(session: Session, turn: Turn, final: boolean): void {
+    if (!turn.text) return
+    this.emit(session.runId, { type: 'message', role: 'assistant', text: turn.text, final })
+    turn.text = ''
+  }
+
+  /** Answers the run's open requests cancelled, as ACP requires once its turn is cancelled. */
+  private cancelRequests(runId: string): void {
+    for (const [key, req] of this.requests) {
+      if (req.runId !== runId) continue
+      this.requests.delete(key)
+      this.answered.add(key)
+      settle(req.conn.rpc, req.rpcId, CANCELLED)
+    }
+  }
+
+  /** The turn ended with requests still open: agy no longer waits on them, so their cards close. */
+  private closeRequests(runId: string): void {
+    for (const [key, req] of this.requests) {
+      if (req.runId !== runId) continue
+      this.requests.delete(key)
+      req.conn.rpc.forget(req.rpcId)
+      this.emit(runId, { type: 'request.closed', providerRequestId: key.slice(runId.length + 1) })
+    }
+  }
+
+  private emit(runId: string, e: NormalizedEvent): void {
+    this.hub.emit(runId, e)
+  }
+
+  /** A setup call on the child, under a deadline (a prompt is never one: it lasts the turn); agy's sign-in refusal reads as what to do about it. */
+  private async call(conn: Connection, method: string, params: unknown): Promise<unknown> {
+    try {
+      const limit = this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS
+      const giveUp = new AbortController()
+      const message = timeoutMessage(method, limit)
+      return await withDeadline(conn.rpc.request(method, params, giveUp.signal), limit, message, () => giveUp.abort(new Error(message)))
+    } catch (err) {
+      if (notSignedIn(err)) throw new Error(NOT_SIGNED_IN)
+      throw err
+    }
+  }
+
+  /** The child for `kind`, spawned when there is none; the tool-less one only once its agent definition is written. */
+  private async connect(kind: Kind): Promise<Connection> {
+    if (!this.conns[kind] || this.conns[kind].gone) {
+      const bin = await this.bin.get()
+      const home = kind === 'none' ? (this.opts.toollessHome ?? defaultToollessHome()) : undefined
+      if (home) writeAgent(home, TOOLLESS_AGENT, toollessAgentMarkdown(TOOLLESS_AGENT))
+      // Another call may have spawned the child while the lookup ran.
+      if (!this.conns[kind] || this.conns[kind].gone) this.conns[kind] = this.spawnConnection(bin, kind, home)
+    }
+    const conn = this.conns[kind]
+    try {
+      await conn.ready
+    } catch (err) {
+      // A failed handshake (a bad binary, a crash) is retried on the next call with a fresh child.
+      if (this.conns[kind] === conn) this.disposeConnection(conn)
+      throw err
+    }
+    return conn
+  }
+
+  private spawnConnection(bin: string, kind: Kind, cwd: string | undefined): Connection {
+    const args = kind === 'none' ? AGY_ACP_TOOLLESS_ARGS : AGY_ACP_ARGS
+    const child = this.opts.spawn ? this.opts.spawn(bin, args, cwd) : defaultSpawn(bin, args, this.env, cwd)
+    const rpc = new JsonRpcClient(child.stdout, child.stdin, 'agy acp')
+    let end!: (err: Error) => void
+    const ended = new Promise<never>((_, reject) => (end = reject))
+    ended.catch(() => {}) // read only by a start confirming its agent
+    const conn: Connection = {
+      kind,
+      tag: `${this.instanceId}.${++this.connGen}`,
+      child,
+      rpc,
+      ready: Promise.resolve(),
+      gone: false,
+      ended,
+      end,
+      stderrTail: collectStderr(child.stderr),
+      guards: new Map(),
+    }
+    child.on('error', (err) => this.onChildGone(conn, `agy acp at ${bin} failed: ${err.message}`))
+    // 'close' (not 'exit') fires after stderr drained, so the tail holds the crash output.
+    child.on('close', (code, signal) => this.onChildGone(conn, `agy acp exited (${signal ? `signal ${signal}` : `code ${code}`})`))
+    rpc.onNotification = (method, params) => this.onNotification(conn, method, params)
+    rpc.onServerRequest = (id, method, params) => this.onServerRequest(conn, id, method, params)
+    conn.ready = this.call(conn, 'initialize', GEMINI_INITIALIZE).then(() => {})
+    return conn
+  }
+
+  /**
+   * A child died: its runs mid-turn or waiting on a request fail with the stderr tail. An idle run's session is
+   * dropped silently (its next continue resumes the session in a fresh child), except in the tool-less child: its runs
+   * are For You's, whose runner holds one live between batches and learns it is gone only from run.failed, so the next
+   * batch resumes the session instead of failing on it. The other child's runs go on.
+   */
+  private onChildGone(conn: Connection, reason: string): void {
+    if (conn.gone) return
+    conn.gone = true
+    const err = new Error(withStderr(reason, conn.stderrTail.slice(-STDERR_TAIL)))
+    conn.end(err)
+    conn.rpc.close(err)
+    if (this.conns[conn.kind] !== conn) return
+    delete this.conns[conn.kind]
+    const waiting = new Set([...this.requests.values()].filter((r) => r.conn === conn).map((r) => r.runId))
+    const active = [...this.sessions.values()].filter((s) => s.conn === conn && (conn.kind === 'none' || s.turn !== null || waiting.has(s.runId)))
+    // What agy said before it died is kept, as an interrupt keeps it.
+    for (const s of active) if (s.turn) this.flush(s, s.turn, false)
+    this.clearSessions(conn)
+    for (const s of active) this.emit(s.runId, { type: 'run.failed', message: err.message })
+  }
+
+  /** Forgets the sessions, guards and requests of a child that is gone. */
+  private clearSessions(conn: Connection): void {
+    conn.guards.clear()
+    for (const s of [...this.sessions.values()]) {
+      if (s.conn !== conn) continue
+      if (s.turn) s.turn.over = true
+      this.sessions.delete(s.runId)
+      this.sessionToRun.delete(s.sessionId)
+      this.hub.forget(s.runId)
+    }
+    for (const [key, req] of this.requests) if (req.conn === conn) this.requests.delete(key)
+  }
+
+  /** The session an update or request names, while a turn runs in it; null otherwise. */
+  /** Whether a run holds a live session on `sessionId`. */
+  private added(sessionId: string): boolean {
+    const runId = this.sessionToRun.get(sessionId)
+    return runId !== undefined && this.sessions.has(runId)
+  }
+
+  private live(sessionId: unknown): { session: Session; turn: Turn } | null {
+    const runId = typeof sessionId === 'string' ? this.sessionToRun.get(sessionId) : undefined
+    const session = runId ? this.sessions.get(runId) : undefined
+    return session?.turn ? { session, turn: session.turn } : null
+  }
+
+  private onNotification(conn: Connection, method: string, params: unknown): void {
+    if (method !== 'session/update') return
+    const p = params as { sessionId?: unknown; update?: SessionUpdate }
+    const update = p.update
+    const at = this.live(p.sessionId)
+    // A tool-less session's commands are checked whenever reported; its tool calls (or progress on one) while a turn runs.
+    if (conn.kind === 'none' && update && typeof p.sessionId === 'string' && (at || update.sessionUpdate === 'available_commands_update')) {
+      const err = this.guard(conn, p.sessionId).onUpdate(update)
+      if (err) return this.refuseToolless(conn, p.sessionId, err)
+    }
+    if (!at || !update) return
+    const { session, turn } = at
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk':
+        if (update.content?.type === 'text' && update.content.text) turn.text += update.content.text
+        this.hub.heartbeat(session.runId)
+        return
+      case 'tool_call': {
+        this.flush(session, turn, false)
+        const paths = (update.locations ?? []).flatMap((l) => (typeof l.path === 'string' ? [l.path] : []))
+        this.emit(session.runId, {
+          type: 'tool.started',
+          name: update.name ?? update.kind ?? 'tool',
+          // An edit reads as its absolute file, as Claude's and agy's own record do: agy's title for one is a path
+          // relative to its own working folder.
+          summary: acpEditPath(update) ?? update.title ?? '',
+          ...(paths.length ? { paths } : {}),
+        })
+        return
+      }
+      default:
+        // Tool progress, thoughts, usage, titles and plans prove the turn is alive; the user's own words are never echoed.
+        if (update.sessionUpdate !== 'user_message_chunk') this.hub.heartbeat(session.runId)
+    }
+  }
+
+  private onServerRequest(conn: Connection, id: RequestId, method: string, params: unknown): void {
+    const rpc = conn.rpc
+    if (method !== GEMINI_PERMISSION_METHOD) {
+      rpc.respondError(id, -32601, `Orbit does not handle ${method}`)
+      rpc.forget(id)
+      return
+    }
+    const p = params as { sessionId?: unknown; options?: PermissionOption[]; toolCall?: PermissionToolCall }
+    const options = Array.isArray(p.options) ? p.options : []
+    const at = this.live(p.sessionId)
+    if (!at) {
+      // No turn of Orbit's runs there (it was interrupted, or the session is unknown): nothing may be allowed.
+      settle(rpc, id, CANCELLED)
+      return
+    }
+    const { session, turn } = at
+    if (session.cfg.tools === 'none') {
+      // A tool-less session allows nothing and asks nothing: denied in-band, never a card.
+      settle(rpc, id, denial(options))
+      return
+    }
+    const allowOnce = this.forcePrompts ? undefined : options.find((o) => o.kind === 'allow_once')
+    const allow = (option: PermissionOption) => settle(rpc, id, selected(option))
+    const profile = session.cfg.permissionProfile
+    if (allowOnce && profile === 'full') return allow(allowOnce)
+    if (allowOnce && profile === 'auto' && p.toolCall?.kind === 'edit') {
+      void autoAllowsEdit(session.cfg.folder, p.toolCall)
+        .catch(() => false)
+        .then((inside) => {
+          // The turn ended while the paths resolved (interrupted, or the child died): nothing may be allowed.
+          if (turn.over) settle(rpc, id, CANCELLED)
+          else if (inside) allow(allowOnce)
+          else this.openRequest(conn, session.runId, id, method, params, options)
+        })
+      return
+    }
+    this.openRequest(conn, session.runId, id, method, params, options)
+  }
+
+  /**
+   * Configures a new or resumed session. A tool-less one is configured only after agy confirms its agent; when either
+   * step fails the session is never added, so its guard goes with it.
+   */
+  private async prepare(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig): Promise<void> {
+    if (conn.kind !== 'none') return this.configure(conn, sessionId, options, cfg)
+    const guard = this.guard(conn, sessionId)
+    try {
+      await guard.confirmed(this.opts.agentCheckMs ?? AGENT_CHECK_MS, conn.ended)
+      await this.configure(conn, sessionId, options, cfg)
+    } catch (err) {
+      // Kept while a live session (another run's) uses it, so its failure still holds that session closed.
+      if (conn.guards.get(sessionId) === guard && !this.added(sessionId)) conn.guards.delete(sessionId)
+      throw err
+    }
+  }
+
+  /** A tool-less session's guard, made on first use by either side. */
+  private guard(conn: Connection, sessionId: string): ToollessGuard {
+    let guard = conn.guards.get(sessionId)
+    if (!guard) conn.guards.set(sessionId, (guard = new ToollessGuard(TOOLLESS_MESSAGES)))
+    return guard
+  }
+
+  /**
+   * A tool-less session showed agy is not running the tool-less agent, and its guard refuses every prompt from now on.
+   * A session already added fails now: a message being prepared is never sent, and a running turn is stopped with
+   * nothing it said kept (it may already hold what a tool returned). One still opening fails at its next step.
+   */
+  private refuseToolless(conn: Connection, sessionId: string, err: Error): void {
+    const runId = this.sessionToRun.get(sessionId)
+    const session = runId ? this.sessions.get(runId) : undefined
+    if (session?.conn !== conn) return
+    this.nextGeneration(session.runId)
+    const turn = session.turn
+    if (turn) {
+      turn.text = ''
+      this.cancelTurn(session, turn)
+    }
+    this.emit(session.runId, { type: 'run.failed', message: err.message })
+  }
+
+  /** Surfaces a permission request as a card for the person to answer. */
+  private openRequest(conn: Connection, runId: string, id: RequestId, method: string, params: unknown, options: PermissionOption[]): void {
+    const providerRequestId = providerRequestIdFor(conn, id)
+    // A redelivered request overwrites its own entry; request.opened is idempotent downstream.
+    this.requests.set(`${runId}:${providerRequestId}`, { runId, conn, rpcId: id, options })
+    this.emit(runId, { type: 'request.opened', providerRequestId, kind: 'approval', prompt: { method, params } })
+  }
+}
+
+const TOOLLESS_MESSAGES = {
+  wider: (extra: string) => `Gemini's tool-less session offers /${extra}, so agy is not running the ${TOOLLESS_AGENT} agent; the session was stopped`,
+  tool: (update: SessionUpdate) => `Gemini called ${update.name ?? update.kind ?? 'a tool'} in a tool-less session; the turn was stopped`,
+  unconfirmed: (ms: number) =>
+    `agy did not report the commands of Gemini's tool-less session within ${ms}ms, so its ${TOOLLESS_AGENT} agent is unconfirmed; nothing was sent to it`,
+  unguarded: `Gemini's tool-less session has no confirmed ${TOOLLESS_AGENT} agent; nothing was sent to it`,
+}
+
+const CANCELLED = { outcome: { outcome: 'cancelled' } }
+const selected = (option: { optionId: string }) => ({ outcome: { outcome: 'selected', optionId: option.optionId } })
+
+/** The answer that denies a permission request: its reject-once option, else cancelled. */
+export const denial = (options: { optionId: string; kind: string }[]): unknown => {
+  const reject = options.find((o) => o.kind === 'reject_once')
+  return reject ? selected(reject) : CANCELLED
+}
+
+function defaultSpawn(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string | undefined): ChildLike {
+  assertGeminiBin(bin)
+  return spawnChild(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env }, ...(cwd ? { cwd } : {}) })
+}

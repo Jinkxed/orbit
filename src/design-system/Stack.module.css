@@ -1,0 +1,21 @@
+.stack {
+  display: flex;
+  flex-direction: var(--stack-direction);
+  flex-wrap: var(--stack-wrap);
+  align-items: var(--stack-align);
+  justify-content: var(--stack-justify);
+  gap: var(--stack-gap);
+}
+
+/* A flex child's min-width is its content's by default, which lets long text widen the page. Without specificity, so
+   a caller's min-width wins. */
+:where(.stack) {
+  min-width: 0;
+}
+
+/* Lists bring margins, padding and markers. */
+:where(ul.stack, ol.stack) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

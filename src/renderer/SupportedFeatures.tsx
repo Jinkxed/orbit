@@ -1,0 +1,120 @@
+import { Table, Text } from '@orbit/design-system'
+import { memo } from 'react'
+import { DEFAULT_MODEL, MODEL_CATALOG } from '../shared/models'
+import { PROVIDERS, type Provider } from '../shared/types'
+import { PROVIDER_NAME } from './providerNames'
+import styles from './Settings.module.css'
+
+/** A feature and how it works with each provider: Yes, or a short qualifier where it differs. */
+interface Feature {
+  name: string
+  support: Record<Provider, string>
+}
+
+const both = { claude: 'Yes', codex: 'Yes' }
+const all = { ...both, gemini: 'Yes' }
+/** Claude reads files inline, except in a reply into a session another app holds: its inbox takes text only. */
+const pathOnly = "Yes; only a path into another app's session"
+
+/**
+ * Which of the provider's models offer fast mode, from the catalog: Yes when all do with any CLI, else their names,
+ * each with the Claude Code it needs when it needs a newer one.
+ */
+function fastModels(provider: Provider): string {
+  const models = MODEL_CATALOG.filter((m) => m.provider === provider)
+  const fast = models.filter((m) => m.fast)
+  if (fast.length === models.length && fast.every((m) => !m.fastSince)) return 'Yes'
+  return fast.map((m) => (m.fastSince ? `${m.label} (Claude Code ${m.fastSince}+)` : m.label)).join(', ') || 'No'
+}
+
+/**
+ * What Orbit does today, per provider. A static reference kept by hand: update it in the same change that adds or
+ * drops a capability.
+ */
+export const SUPPORTED: Feature[] = [
+  { name: 'Start and resume sessions', support: all },
+  { name: 'Choose the model', support: { ...both, gemini: 'What the account offers (Hydrogen on the starter quota)' } },
+  { name: 'Fast mode (in the model menu)', support: { claude: fastModels('claude'), codex: fastModels('codex'), gemini: fastModels('gemini') } },
+  { name: 'Image attachments', support: { claude: pathOnly, codex: 'Yes', gemini: 'Yes' } },
+  { name: 'PDF attachments', support: { claude: pathOnly, codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
+  { name: 'Answer approvals and questions', support: { ...both, gemini: 'Approvals, Allow or Deny only' } },
+  { name: 'Approvals for sessions started outside Orbit', support: { claude: 'Yes', codex: 'After a one-time trust step', gemini: 'No' } },
+  { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
+  { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
+  { name: 'Hand off, second opinion, review (in a goal)', support: { ...both, gemini: 'Not yet tried' } },
+  { name: 'Child sessions (fresh or fork)', support: { ...both, gemini: 'Fresh, or a fork into Claude or ChatGPT' } },
+  { name: 'Computer use', support: { ...both, gemini: 'No' } },
+  { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
+  { name: '! shell commands', support: all },
+  { name: 'Rename synced with the provider', support: { claude: 'Claude desktop, while running', codex: 'Yes', gemini: 'Orbit only' } },
+  { name: 'Housekeeping (titles, update lines, decisions)', support: { claude: 'Yes', codex: 'Yes; connector lookups run on Claude', gemini: 'Yes; connector lookups run on Claude' } },
+  { name: 'For You', support: all },
+  { name: 'Recovery after a restart', support: all },
+  { name: 'Worktree cleanup when marked done', support: all },
+  { name: 'Voice', support: { claude: 'Turn by turn', codex: 'Live in Orbit sessions, else turn by turn', gemini: 'Turn by turn, not yet tried' } },
+]
+
+/** What Orbit does not do, so nobody has to ask. */
+export const NOT_SUPPORTED: string[] = [
+  'Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork',
+  'Windows and Linux: Orbit is macOS only',
+  'Embedded terminals',
+  'ChatGPT cloud tasks, mobile, or sync across machines',
+  `An effort picker: Claude runs at ${DEFAULT_MODEL.claude.effort} effort, ChatGPT at the model default, Gemini at ${DEFAULT_MODEL.gemini.effort}`,
+  'Attachments other than images and PDFs',
+  'Slash commands and @ mentions in the composer',
+  'Creating worktrees or branches (Orbit only cleans them up)',
+  'Subagent threads as their own cards',
+  'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
+  'Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles',
+  'Notifications',
+  'Gemini sessions started outside Orbit, and forking a Gemini session into Gemini',
+]
+
+/**
+ * The Supported features section of Settings: a per-provider table of what works, then what Orbit does not do.
+ * Memoized: it takes no props, and Settings keeps every section mounted through each App update.
+ */
+export const SupportedFeatures = memo(function SupportedFeatures() {
+  return (
+    <>
+      <Table aria-label="Supported features" paddingY="padding-sm" headerPaddingY="padding-xs" className={styles.features}>
+        <Table.Head>
+          <Table.Row>
+            {['Feature', ...PROVIDERS.map((p) => PROVIDER_NAME[p])].map((label) => (
+              <Table.HeaderCell key={label}>
+                <Text variant="body-sm" tone="secondary">
+                  {label}
+                </Text>
+              </Table.HeaderCell>
+            ))}
+          </Table.Row>
+        </Table.Head>
+        <Table.Body>
+          {SUPPORTED.map((f) => (
+            <Table.Row key={f.name}>
+              <Table.HeaderCell scope="row">
+                <Text variant="body-sm">{f.name}</Text>
+              </Table.HeaderCell>
+              {PROVIDERS.map((p) => (
+                <Table.Cell key={p}>
+                  <Text variant="body-sm">{f.support[p]}</Text>
+                </Table.Cell>
+              ))}
+            </Table.Row>
+          ))}
+        </Table.Body>
+      </Table>
+      <Text variant="body-emphasis-sm" as="h3">
+        Not supported
+      </Text>
+      <ul aria-label="Not supported" className={styles.unsupported}>
+        {NOT_SUPPORTED.map((item) => (
+          <li key={item}>
+            <Text variant="body-sm">{item}</Text>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+})

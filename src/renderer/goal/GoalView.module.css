@@ -1,0 +1,155 @@
+/* The log scrolls; the composer stays on the bottom edge. */
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* A reading measure, centred. */
+.measure {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 0 var(--padding-2xl);
+}
+
+.scroll > .measure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-3xl);
+  padding-top: var(--padding-3xl);
+  padding-bottom: var(--padding-3xl);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-md);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-2xl);
+}
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-3xl);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+}
+
+.runHeader {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+}
+
+.runHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--padding-sm);
+  padding-bottom: var(--padding-xs);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.runHead h3 {
+  margin: 0;
+}
+
+.user {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}
+
+.prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool {
+  overflow-wrap: anywhere;
+}
+
+.composerBar {
+  flex: none;
+  padding: var(--padding-lg) 0 var(--padding-2xl);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  background: var(--bg-base);
+}
+
+/* A run focused from a handoff link carries no outline box; the scroll is the cue. */
+.run:focus {
+  outline: none;
+}
+
+/* A handoff's sent context: collapsed under Chad's message, no box, its text exactly as sent. */
+.context {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}
+
+.contextSummary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.contextSummary:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+  border-radius: var(--border-radius-2xs);
+}
+
+.contextText {
+  margin-top: var(--gap-sm);
+  padding: var(--padding-sm) var(--padding-md);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A terminal command shown to copy: monospace with no ligatures (so `--` reads as typed), wraps rather than widening the log. */
+.command {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+}
+
+/* A quoted message on one line: what an uncertain delivery refers to, cut with an ellipsis. */
+.quoteLine {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

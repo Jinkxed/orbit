@@ -1,0 +1,68 @@
+/* An outlined pill; the line is an inset shadow, so it takes none of the room the items fill. */
+.group {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: stretch;
+  gap: var(--gap-sm);
+  height: var(--size-height-standard-xs);
+  padding: var(--padding-xs);
+  border-radius: var(--border-radius-rounded);
+  box-shadow: inset 0 0 0 var(--border-width-control) var(--border-input-controls-primary-enabled);
+}
+
+.item {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-xs);
+  margin: 0;
+  padding: 0 var(--padding-xs);
+  border: none;
+  border-radius: var(--border-radius-rounded);
+  background: transparent;
+  color: var(--fg-primary);
+  white-space: nowrap;
+  font-family: var(--type-body-title-xs-font-family);
+  font-weight: var(--type-body-title-xs-weight);
+  font-size: var(--type-body-title-xs-size);
+  line-height: var(--type-body-title-xs-line-height);
+  letter-spacing: var(--type-body-title-xs-tracking);
+  cursor: pointer;
+}
+
+.item:hover:not(:disabled, [data-active]) {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.item:active:not(:disabled, [data-active]) {
+  background: var(--bg-interactive-ghost-focus);
+}
+
+/* Within the group's padding and the gap between items, so the ring never overlaps a neighbor. */
+.item:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+}
+
+/* The chosen item reads in inverse over the highlight under it. */
+.item[data-active] {
+  color: var(--fg-inverse-primary);
+}
+
+.item:disabled {
+  background: var(--bg-disabled);
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+/* The chosen item's fill, one layer that glides from item to item. */
+.highlight {
+  composes: highlight from './slide.module.css';
+  border-radius: var(--border-radius-rounded);
+  background: var(--bg-interactive-ghost-selected);
+}

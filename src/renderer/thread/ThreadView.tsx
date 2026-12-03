@@ -1,0 +1,687 @@
+import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { errorMessage } from '../../shared/errors'
+import { speedChangeable } from '../../shared/models'
+import { outsideLine } from '../../shared/outside'
+import type { ShellRun } from '../../shared/shell'
+import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
+import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
+import type { OrbitBridge, Provider } from '../../shared/types'
+import { HostBadge, WorktreeBadge } from '../board/brands'
+import { ACCENT_ICON, DoneCheck } from '../board/status'
+import { folderName } from '../board/folders'
+import { TicketChip } from '../board/TicketChip'
+import { SessionComposer } from '../composer/SessionComposer'
+import type { SessionComposerProps } from '../composer/SessionComposer'
+import { opensStarted, PROVIDER_LABEL } from '../composer/send'
+import { PendingCard } from '../goal/PendingCard'
+import { ResumeCommand } from '../goal/RunLog'
+import { useAttended } from '../state/attended'
+import { useAction } from '../state/useAction'
+import { useInlineEdit } from '../state/useInlineEdit'
+import type { VoiceStart } from '../views'
+import { finalAnswer } from '../voice/finalAnswer'
+import { useVoiceFollow } from '../voice/VoiceProvider'
+import { itemSize, markBefore, readLeftOff, saveLeftOff } from './leftOff'
+import { Markdown } from './Markdown'
+import { OutsideApprovalCard } from './OutsideApprovalCard'
+import { RunBlock, ShellBlock } from './ShellBlock'
+import { FileChips, ImageRow, SentAttachments } from './SentAttachments'
+import { FolderAccessNotice } from './FolderAccessNotice'
+import { attachmentsTitle } from '../../shared/attachments'
+import { TaskList } from './TaskList'
+import styles from './ThreadView.module.css'
+import { ToolIcon } from './ToolIcon'
+import { toolsSummary, toolView } from './toolViews'
+import { useCovered } from '../state/covered'
+
+/** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
+const BOTTOM_SLACK = 48
+
+export interface ThreadViewProps {
+  bridge: OrbitBridge
+  sessionRef: SessionRef
+  /** Back to the board. */
+  onBack(): void
+  /** Shows another session: the run a reply continues in (an outside session Orbit now drives). */
+  onShow(ref: SessionRef): void
+  /** The top session of the board card this one sits on, which New Child Session starts under; null (no button) when on none. */
+  parent?: SessionRef | null
+  /**
+   * A session New Child Session started, with its prompt as its title until the board lists it; shows it like onShow.
+   * `voice` when it was started by voice and voice carries on there.
+   */
+  onStarted?(ref: SessionRef, title: string, voice?: VoiceStart): void
+  /** The board card this session sits on, marked done (or reopened) from here as from its check; null (no button) when on none. */
+  card?: ThreadCard | null
+}
+
+interface ThreadCard {
+  done: boolean
+  onSetDone(done: boolean): Promise<unknown>
+}
+
+/**
+ * One board session's thread inside Orbit: what Chad asked, what the agent answered, and its tool calls folded between
+ * them, read from the provider's own record and re-read while that record is written. Open approvals of a run Orbit
+ * drives are answered here, and so are tool approvals the session waits on in its own app (forwarded by its hook),
+ * above the composer; the composer at the bottom replies. The app the session lives in is one out-arrow away.
+ * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
+ * the view moves to it once started.
+ */
+export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null }: ThreadViewProps) {
+  const key = sessionKey(sessionRef)
+  const [data, setData] = useState<SessionThread | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const atBottom = useRef(true)
+  // A reply that moves the view takes voice with it; any other move ends voice.
+  const voiceFollow = useVoiceFollow()
+  const moveTo = (next: SessionRef, sent?: string) => {
+    voiceFollow(next, sent)
+    onShow(next)
+  }
+
+  // Reads overlap when broadcasts arrive fast; only the newest read lands.
+  const seq = useRef(0)
+  // Shell command events seen: a read that started before the latest one keeps the commands that event showed.
+  const shellEvents = useRef(0)
+  const load = useCallback(async () => {
+    const mine = ++seq.current
+    const shellsAt = shellEvents.current
+    try {
+      const next = await bridge.sessions.thread(sessionRef)
+      if (mine !== seq.current) return
+      setData((prev) => {
+        const merged = reconcile(prev, next)
+        return { ...merged, shells: prev && shellEvents.current !== shellsAt ? prev.shells : keepShells(prev?.shells ?? [], merged.shells) }
+      })
+      setLoadError(null)
+    } catch (err) {
+      if (mine === seq.current) setLoadError(errorMessage(err))
+    }
+    // sessionRef is read through its key: a new object for the same session is the same session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge, key])
+
+  useEffect(() => {
+    void load()
+    void bridge.sessions.watch(sessionRef).catch(() => {})
+    const off = bridge.onChange((e) => {
+      // A reply held for this session went out: the view (and voice) follows it to the run now driving it, if it moved,
+      // and voice awaits the answer to the text that went out (held replies go out joined as one message).
+      if (e.kind === 'thread' && e.key === key && e.movedTo) {
+        if (sessionKey(e.movedTo) !== key) return moveTo(e.movedTo, e.sent)
+        if (e.sent !== undefined) voiceFollow(e.movedTo, e.sent)
+      }
+      // Shell commands change only themselves: no re-read of the record while their output streams.
+      if (e.kind === 'shells') {
+        return setData((d) => {
+          if (!d || e.key !== d.shellsKey) return d
+          shellEvents.current++
+          return { ...d, shells: keepShells(d.shells, e.shells) }
+        })
+      }
+      if ((e.kind === 'thread' && e.key === key) || e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void load()
+    })
+    return () => {
+      off()
+      void bridge.sessions.unwatch(sessionRef).catch(() => {})
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge, key, load])
+
+  // A run's new output counts as seen while its thread is on screen: not while Settings covers it, and again on Back.
+  const run = data?.run ?? null
+  const unseen = run !== null && run.hasOutput && run.outputSeenAt === null
+  const covered = useCovered()
+  useEffect(() => {
+    if (run && unseen && !covered) void bridge.runs.markSeen(run.id).catch(() => {})
+  }, [bridge, run?.id, unseen, covered]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
+  // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.
+  const onScreen = useAttended() && !covered
+  const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
+  const items = data?.thread?.items ?? []
+  const last = items.at(-1) ?? null
+  const lastSize = last ? itemSize(last) : 0
+  // The newest item, at its current size, counts as seen once Chad is at the end of the thread with it on screen.
+  const seen = useRef(leftOff)
+  const lastSeen = () => !last || (seen.current?.item === last.id && seen.current.size === lastSize)
+  const noteSeen = () => {
+    if (!onScreen || !atBottom.current || !last || lastSeen()) return
+    seen.current = { item: last.id, size: lastSize }
+    saveLeftOff(key, seen.current)
+  }
+  useEffect(() => {
+    if (onScreen && !lastSeen()) setLeftOff(seen.current)
+  }, [onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
+  const markAt = markBefore(leftOff, items, data?.thread?.truncated ?? false)
+
+  // Opens at the newest message and stays there while Chad is at the bottom; scrolled up, it leaves him be.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+  }, [data])
+  useEffect(noteSeen, [last?.id, lastSize, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onScroll = () => {
+    const el = scrollRef.current
+    if (el) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
+    noteSeen()
+  }
+
+  // What turn-by-turn voice speaks; read once per thread read, not on every render.
+  // Keyed on what it reads, so a shell command's streaming output does not redo it.
+  const answer = useMemo(() => (data ? finalAnswer(data) : null), [data?.thread, data?.working]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
+  const [child, setChild] = useState<ChildDefaults | null>(null)
+  const newSession = useAction()
+  const setDone = useAction()
+  const barError = newSession.error ?? setDone.error
+
+  const shellRunning = data?.shells.some((r) => r.running) ?? false
+  // Stable, so the memoized command blocks keep their render while output streams.
+  const stopShell = useCallback((runId?: string) => void bridge.sessions.stopShell(sessionRef, runId).catch(() => {}), [bridge, key]) // eslint-disable-line react-hooks/exhaustive-deps
+  // `!cmd` from the composer and Run on an agent's shell block: the command runs in the session's folder and shows at
+  // the thread's end at once; it starts no turn.
+  const runShell = useCallback(
+    async (command: string) => {
+      await bridge.sessions.shell(sessionRef, command)
+      atBottom.current = true
+    },
+    [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  // Stable per run, so the composer's speed picker keeps its memoized props across thread updates.
+  const runId = data?.run?.id ?? null
+  const setRunFast = useCallback((fast: boolean) => (runId ? bridge.runs.setFast(runId, fast) : Promise.resolve()), [bridge, runId])
+
+  // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
+  const composerProps: SessionComposerProps | null = !data
+    ? null
+    : child
+      ? {
+          mode: {
+            kind: 'start',
+            child: { defaults: child, onCancel: () => setChild(null) },
+            onStart: async (input, voice) => {
+              const open = await opensStarted(bridge.settings, voice)
+              const run = await bridge.sessions.start(input)
+              // Run in background: back to replying here; the new session joins the card's tabs once the board lists it.
+              if (!open) return setChild(null)
+              const ref: SessionRef = { type: 'run', id: run.id }
+              if (onStarted) onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice)
+              else onShow(ref)
+            },
+            folders: bridge.sessions.folders,
+            chooseFolder: bridge.sessions.chooseFolder,
+            settings: bridge.settings,
+          },
+          placeholder: 'Start a new child session in this card',
+        }
+      : {
+          mode: {
+            kind: 'reply',
+            model: data.run?.model ?? null,
+            provider: data.provider,
+            folder: data.folder,
+            onReply: async (text, images) => {
+              const next = await bridge.sessions.reply(sessionRef, text, images)
+              atBottom.current = true
+              // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
+              if (sessionKey(next) !== key) moveTo(next)
+            },
+            onShell: runShell,
+            // An Orbit run on a model with fast mode can change speed mid-session; it applies from the next message.
+            ...(data.run && speedChangeable(data.run)
+              ? { speed: { fast: data.run.fast, onChange: setRunFast } }
+              : {}),
+            warmShell: () => void bridge.sessions.warmShell().catch(() => {}),
+            session: sessionRef,
+            answer,
+          },
+          // Stop interrupts the agent's turn while one runs; otherwise it stops the shell commands running here.
+          working: data.working || shellRunning,
+          onStop:
+            data.working && data.run
+              ? () => void bridge.runs.interrupt(data.run!.id).catch(() => {})
+              : shellRunning
+                ? () => stopShell()
+                : undefined,
+          blocked: data.reply.mode === 'blocked' ? data.reply.message : null,
+          note: data.reply.mode !== 'blocked' ? data.reply.message : null,
+        }
+
+  const open = data?.pending.filter((p) => p.state === 'open') ?? []
+  // A link that does not open says why under the thread; each click tries again and clears the last failure.
+  const [linkError, setLinkError] = useState<string | null>(null)
+  const lastLink = useRef(0)
+  const openLink = useCallback(
+    (href: string) => {
+      const mine = ++lastLink.current
+      setLinkError(null)
+      // Only the latest click's failure shows: a slow earlier one does not overwrite it.
+      bridge.openExternal(href).catch((err: unknown) => mine === lastLink.current && setLinkError(errorMessage(err)))
+    },
+    [bridge],
+  )
+  // Run on an agent's shell block: the command runs in the session's folder as if Chad typed `!` and it, its output
+  // following at the thread's end; a command that will not start says why under the thread.
+  const [runError, setRunError] = useState<string | null>(null)
+  const lastRun = useRef(0)
+  const runCommand = useCallback(
+    (command: string) => {
+      const mine = ++lastRun.current
+      setRunError(null)
+      // Only the latest Run's failure shows, as with links.
+      runShell(command).catch((err: unknown) => mine === lastRun.current && setRunError(errorMessage(err)))
+    },
+    [runShell],
+  )
+  // Another session's thread does not show this one's failed command.
+  useEffect(() => setRunError(null), [key])
+
+  return (
+    <div className={styles.view}>
+      <div className={styles.bar}>
+        <div className={styles.measure}>
+          <div className={styles.topRow}>
+            <Button hierarchy="ghost" size="xs" startIcon={<ArrowLeft />} onClick={onBack}>
+              Board
+            </Button>
+            {parent && (
+              <HoverTooltip content="New child session" focusable={false} className={styles.tip}>
+                <Button
+                  hierarchy="ghost"
+                  size="xs"
+                  iconOnly
+                  startIcon={<Plus />}
+                  aria-label="New child session"
+                  className={ACCENT_ICON}
+                  disabled={newSession.busy || child !== null}
+                  onClick={() => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(parent)))}
+                />
+              </HoverTooltip>
+            )}
+            {card && (
+              <DoneCheck
+                done={card.done}
+                disabled={setDone.busy}
+                onToggle={() => void setDone.run(() => card.onSetDone(!card.done))}
+                accent
+              />
+            )}
+          </div>
+          {barError && (
+            <Text variant="body-sm" tone="system-destructive" role="alert">
+              {barError}
+            </Text>
+          )}
+        </div>
+      </div>
+      <div ref={scrollRef} className={styles.scroll} onScroll={onScroll}>
+        <div className={styles.measure}>
+          {loadError && (
+            <Text variant="body-sm" tone="system-destructive" role="alert">
+              {loadError}
+            </Text>
+          )}
+          {/* Keyed by session: an edit open or an Orbit-only note does not carry over to another session. */}
+          {data && <Header key={key} bridge={bridge} data={data} />}
+          {data?.thread === null && (
+            <Text variant="body-sm" tone="tertiary">
+              Orbit cannot read this session's record
+            </Text>
+          )}
+          {data && (data.thread || data.shells.length > 0) && (
+            <ol className={styles.items} aria-label="Thread">
+              {data.thread?.truncated && (
+                <li>
+                  <Text variant="body-xs" tone="tertiary">
+                    Earlier messages are not shown
+                  </Text>
+                </li>
+              )}
+              {data.thread?.items.map((item) => (
+                <Fragment key={item.id}>
+                  {item.id === markAt && <LeftOffMark />}
+                  <Item item={item} provider={data.provider} onOpenLink={openLink} onRunCommand={runCommand} />
+                </Fragment>
+              ))}
+              {/* Commands Chad ran here that his next message has not carried yet, after everything recorded. */}
+              {data.shells.map((r) => (
+                <li key={r.id}>
+                  <RunBlock run={r} onStop={stopShell} />
+                </li>
+              ))}
+            </ol>
+          )}
+          {data?.queued.map((q) => {
+            // A queued reply carries the shell commands Chad ran ahead of his words: they show as commands.
+            const { shells, text } = shellsOf(q.id, q.text)
+            return (
+              <section key={q.id} aria-label="Queued message" className={styles.replySection}>
+                {shells.map((sh) => (
+                  <ShellBlock key={sh.id} command={sh.command} stdout={sh.stdout} stderr={sh.stderr} />
+                ))}
+                <div className={styles.user}>
+                  <div className={styles.userMessage}>
+                    {q.files && q.files.length > 0 && <FileChips names={q.files} className={styles.endImages} />}
+                    <UserText text={text} />
+                    <Text variant="body-xs" tone="tertiary" as="p" className={styles.replyNote}>
+                      Queued: the session reads it when its current step ends
+                    </Text>
+                  </div>
+                </div>
+              </section>
+            )
+          })}
+          {data?.held && (
+            <section aria-label="Held reply" className={styles.replySection}>
+              {data.held.shells.map((r) => (
+                <RunBlock key={r.id} run={r} />
+              ))}
+              <div className={styles.user}>
+                <div className={styles.userMessage}>
+                  {data.held.images.length > 0 && <SentAttachments images={data.held.images} url={bridge.attachments.url} className={styles.endImages} />}
+                  <UserText text={data.held.text} />
+                  <Text variant="body-xs" tone={data.held.error ? 'system-destructive' : 'tertiary'} as="p" className={styles.replyNote}>
+                    {data.held.error ? `Not sent: ${data.held.error}` : data.reply.mode === 'hold' ? data.reply.message : 'Sending'}
+                  </Text>
+                </div>
+              </div>
+            </section>
+          )}
+          {linkError && (
+            <Text variant="body-sm" tone="system-destructive" role="alert">
+              {linkError}
+            </Text>
+          )}
+          {data?.blockedFolders && <FolderAccessNotice folders={data.blockedFolders} onOpenSettings={() => bridge.openPrivacySettings()} />}
+          {runError && (
+            <Text variant="body-sm" tone="system-destructive" role="alert">
+              {runError}
+            </Text>
+          )}
+          {open.length > 0 && (
+            <section aria-label="Approvals" className={styles.pending}>
+              {open.map((p) => (
+                <PendingCard key={p.id} pending={p} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
+              ))}
+            </section>
+          )}
+        </div>
+      </div>
+      {composerProps && (
+        <div className={styles.dock}>
+          <div className={styles.measure}>
+            {data && data.approvals.length > 0 && (
+              // Approvals the session waits on where it runs, answered from here: right above the composer.
+              <section aria-label="Approvals in the session" className={styles.dockApprovals}>
+                {data.approvals.map((a) => (
+                  <OutsideApprovalCard
+                    key={a.id}
+                    approval={a}
+                    onAnswer={(answer, sawFull) => bridge.approvals.answer(a.id, answer, sawFull)}
+                    loadFull={() => bridge.approvals.full(a.id)}
+                  />
+                ))}
+              </section>
+            )}
+            {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
+            <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Title, where it runs, what it is doing, and the ways out: the app it lives in and the terminal command. A renamable
+ * session's title is a button that turns into a field at the same type size (Enter or leaving it saves, Escape cancels),
+ * with one quiet line under it while the name is on its way to the session's app (syncLine).
+ */
+function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) {
+  const { run, busy, error } = useAction()
+  // The last rename stayed in Orbit (the app has no copy of the session); said only until the next rename.
+  const [orbitOnly, setOrbitOnly] = useState(false)
+  const edit = useInlineEdit(data.title, (title) =>
+    void run(async () => {
+      setOrbitOnly(false)
+      setOrbitOnly((await bridge.sessions.rename(data.ref, title)).orbitOnly)
+    }),
+  )
+  const command = data.resumeCommand
+  const sync = syncLine(data, orbitOnly)
+  return (
+    <header className={styles.header}>
+      <div className={styles.titleRow}>
+        <span className={styles.host}>
+          {data.worktree && <WorktreeBadge worktree={data.worktree} size={16} className={styles.tip} />}
+          <HostBadge provider={data.provider} size={16} />
+        </span>
+        <TicketChip tickets={data.tickets} />
+        {edit.editing ? (
+          <Input
+            className={styles.titleField}
+            aria-label="Session name"
+            maxLength={SESSION_TITLE_MAX}
+            onFocus={(e) => e.target.select()}
+            {...edit.inputProps}
+          />
+        ) : (
+          <Text variant="heading-h3" as="h1" className={styles.title}>
+            {data.renamable ? (
+              <button type="button" className={styles.rename} disabled={busy} onClick={edit.begin}>
+                {data.title}
+              </button>
+            ) : (
+              data.title
+            )}
+          </Text>
+        )}
+        {data.opensIn && (
+          <HoverTooltip content={`Open in ${PROVIDER_LABEL[data.opensIn]}`} focusable={false} className={styles.tip}>
+            <Button
+              hierarchy="ghost"
+              size="sm"
+              iconOnly
+              startIcon={<ArrowUpRight />}
+              aria-label={`Open in ${PROVIDER_LABEL[data.opensIn]}`}
+              onClick={() => void run(() => bridge.outside.open(data.ref.id))}
+            />
+          </HoverTooltip>
+        )}
+      </div>
+      {sync && (
+        <Text variant="body-sm" tone={sync.failed ? 'system-destructive' : 'tertiary'} as="p" className={styles.meta}>
+          {sync.text}
+        </Text>
+      )}
+      <Text variant="body-sm" tone="tertiary" as="p" className={styles.meta}>
+        <Text variant="body-sm" tone={data.status.tone} as="span">
+          {data.status.text}
+        </Text>
+        {data.folder && (
+          <span title={data.folder}>
+            {' · '}
+            {folderName(data.folder)}
+          </span>
+        )}
+      </Text>
+      {command && <ResumeCommand command={command} lead="Resume it in a terminal:" />}
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert">
+          {error}
+        </Text>
+      )}
+    </header>
+  )
+}
+
+/**
+ * Where a rename stands with the session's app, when there is something to say: queued until the session is next open
+ * there, being sent, failed with why, or (right after a rename that returned orbitOnly) kept in Orbit only.
+ */
+function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: boolean): { text: string; failed: boolean } | null {
+  const app = PROVIDER_LABEL[data.provider]
+  const { sync } = data
+  if (sync?.state === 'queued') return { text: `Syncs to ${app} when the session is next open`, failed: false }
+  if (sync?.state === 'sending') return { text: `Renaming in ${app}…`, failed: false }
+  if (sync?.state === 'failed') return { text: sync.error ? `Not renamed in ${app}: ${sync.error}` : `Not renamed in ${app}`, failed: true }
+  if (orbitOnly) {
+    const why = data.provider === 'claude' ? 'this session is not in Claude desktop' : `${app} takes no renames from Orbit`
+    return { text: `Renamed in Orbit only: ${why}`, failed: false }
+  }
+  return null
+}
+
+/**
+ * A re-read thread with each item that did not change (same id, same content) kept as the object already shown, so
+ * the memoized Item skips it.
+ */
+function reconcile(prev: SessionThread | null, next: SessionThread): SessionThread {
+  if (!prev?.thread || !next.thread) return next
+  const shown = new Map(prev.thread.items.map((item) => [item.id, item]))
+  const items = next.thread.items.map((item) => {
+    const old = shown.get(item.id)
+    return old && sameItem(old, item) ? old : item
+  })
+  return { ...next, thread: { ...next.thread, items } }
+}
+
+/** Commands as main sent them, each one that did not change kept as the object already shown, so its RunBlock skips. */
+function keepShells(prev: ShellRun[], next: ShellRun[]): ShellRun[] {
+  const shown = new Map(prev.map((r) => [r.id, r]))
+  return next.map((r) => {
+    const old = shown.get(r.id)
+    return old && (Object.keys(r) as (keyof ShellRun)[]).every((k) => old[k] === r[k]) ? old : r
+  })
+}
+
+function sameItem(a: ThreadItem, b: ThreadItem): boolean {
+  if (a.kind === 'tools' || b.kind === 'tools') {
+    return a.kind === 'tools' && b.kind === 'tools' && sameCalls(a.calls, b.calls)
+  }
+  if (a.kind === 'shell' || b.kind === 'shell') {
+    return a.kind === 'shell' && b.kind === 'shell' && a.command === b.command && a.stdout === b.stdout && a.stderr === b.stderr
+  }
+  if (a.kind === 'user' && b.kind === 'user') {
+    if ((a.images?.length ?? 0) !== (b.images?.length ?? 0) || a.imagesOmitted !== b.imagesOmitted) return false
+    if ((a.files?.length ?? 0) !== (b.files?.length ?? 0)) return false
+  }
+  return a.kind === b.kind && a.text === b.text && a.at === b.at
+}
+
+const sameCalls = (a: ThreadToolCall[], b: ThreadToolCall[]): boolean =>
+  a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.summary === b[i]!.summary)
+
+/** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
+const Item = memo(function Item({
+  item,
+  provider,
+  onOpenLink,
+  onRunCommand,
+}: {
+  item: ThreadItem
+  provider: Provider
+  onOpenLink(href: string): void
+  onRunCommand?: ((command: string) => void) | undefined
+}) {
+  if (item.kind === 'tools') return <Tools item={item} provider={provider} />
+  if (item.kind === 'shell') {
+    return (
+      <li>
+        <ShellBlock command={item.command} stdout={item.stdout} stderr={item.stderr} />
+      </li>
+    )
+  }
+  if (item.kind === 'user') {
+    // Chad's own words show as he typed them, as both apps show them, with the files he attached above them: the
+    // images, then the PDFs by name.
+    return (
+      <li className={styles.user}>
+        <div className={styles.userMessage}>
+          {item.images && item.images.length > 0 && <ImageRow urls={item.images} className={styles.endImages} />}
+          {item.imagesOmitted ? (
+            <Text variant="body-sm" tone="tertiary">
+              {item.imagesOmitted === 1 ? 'Image not shown' : `${item.imagesOmitted} images not shown`}
+            </Text>
+          ) : null}
+          {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.endImages} />}
+          <UserText text={item.text} />
+        </div>
+      </li>
+    )
+  }
+  return (
+    <li>
+      <Markdown text={item.text} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+    </li>
+  )
+})
+
+/**
+ * Chad's words on the composer's surface, without the blank lines around them (a first line's indent stays, as he typed
+ * it); nothing when he sent only files.
+ */
+function UserText({ text }: { text: string | null | undefined }) {
+  const trimmed = text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd()
+  if (!trimmed) return null
+  return (
+    <Text variant="body-md" tone="inherit" className={styles.userText}>
+      {trimmed}
+    </Text>
+  )
+}
+
+/** The line above what came after Chad was last here, labelled in the empty gutter left of the thread. */
+function LeftOffMark() {
+  return (
+    <li className={styles.leftOff} aria-label="Where you left off">
+      <Text variant="body-xs" tone="inherit" as="span" className={styles.leftOffLabel}>
+        Where you left off
+        <ArrowRight size={14} aria-hidden />
+      </Text>
+    </li>
+  )
+}
+
+/**
+ * Tool calls between two texts, as the session's own app shows them: one quiet line in its words ("Read 2 files, ran
+ * 1 command" for Claude, "Explored 3 files, 1 search" for Codex) that opens to one line per call (its verb and target).
+ */
+function Tools({ item, provider }: { item: Extract<ThreadItem, { kind: 'tools' }>; provider: Provider }) {
+  const [open, setOpen] = useState(false)
+  const views = useMemo(() => item.calls.map((c) => toolView(provider, c)), [item.calls, provider])
+  const summary = useMemo(() => toolsSummary(provider, views), [provider, views])
+  return (
+    <li className={styles.tools}>
+      <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ChevronRight size={14} aria-hidden className={open ? styles.chevronOpen : styles.chevron} />
+        <Text variant="body-sm" tone="tertiary" as="span">
+          {summary}
+        </Text>
+      </button>
+      {open && (
+        <ul className={styles.calls} aria-label="Tools">
+          {views.map((v, i) => (
+            <li key={i} className={styles.call}>
+              <ToolIcon view={v} />
+              <Text variant="body-sm" tone="inherit" as="span" className={styles.callName}>
+                {v.label}
+              </Text>
+              <Text variant="body-sm" tone="inherit" as="span" className={styles.mono} title={v.target}>
+                {v.target}
+              </Text>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}

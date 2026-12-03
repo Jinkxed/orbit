@@ -1,0 +1,106 @@
+.text {
+  margin: 0;
+  /* Without a tone the color is inherited: a nested run, or a label inside a control that colors it per state. */
+  color: var(--text-color, inherit);
+  font-feature-settings: 'liga' off, 'clig' off;
+}
+
+.text b {
+  font-weight: var(--text-bold, 600);
+}
+
+/* Fixed labels only: the title steps capitalize each word. */
+.bodyTitleLg,
+.bodyTitleMd,
+.bodyTitleSm,
+.bodyTitleXs {
+  text-transform: capitalize;
+}
+
+.headingH2 {
+  font-family: var(--type-heading-h2-font-family);
+  font-weight: var(--type-heading-h2-weight);
+  font-size: var(--type-heading-h2-size);
+  line-height: var(--type-heading-h2-line-height);
+  letter-spacing: var(--type-heading-h2-tracking);
+}
+
+.headingH3 {
+  font-family: var(--type-heading-h3-font-family);
+  font-weight: var(--type-heading-h3-weight);
+  font-size: var(--type-heading-h3-size);
+  line-height: var(--type-heading-h3-line-height);
+  letter-spacing: var(--type-heading-h3-tracking);
+}
+
+.bodyMd {
+  font-family: var(--type-body-md-font-family);
+  font-weight: var(--type-body-md-weight);
+  font-size: var(--type-body-md-size);
+  line-height: var(--type-body-md-line-height);
+  letter-spacing: var(--type-body-md-tracking);
+}
+
+.bodySm {
+  font-family: var(--type-body-sm-font-family);
+  font-weight: var(--type-body-sm-weight);
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-line-height);
+  letter-spacing: var(--type-body-sm-tracking);
+}
+
+.bodyXs {
+  font-family: var(--type-body-xs-font-family);
+  font-weight: var(--type-body-xs-weight);
+  font-size: var(--type-body-xs-size);
+  line-height: var(--type-body-xs-line-height);
+  letter-spacing: var(--type-body-xs-tracking);
+}
+
+.bodyEmphasisMd {
+  font-family: var(--type-body-emphasis-md-font-family);
+  font-weight: var(--type-body-emphasis-md-weight);
+  font-size: var(--type-body-emphasis-md-size);
+  line-height: var(--type-body-emphasis-md-line-height);
+  letter-spacing: var(--type-body-emphasis-md-tracking);
+}
+
+.bodyEmphasisSm {
+  font-family: var(--type-body-emphasis-sm-font-family);
+  font-weight: var(--type-body-emphasis-sm-weight);
+  font-size: var(--type-body-emphasis-sm-size);
+  line-height: var(--type-body-emphasis-sm-line-height);
+  letter-spacing: var(--type-body-emphasis-sm-tracking);
+}
+
+.bodyTitleLg {
+  font-family: var(--type-body-title-lg-font-family);
+  font-weight: var(--type-body-title-lg-weight);
+  font-size: var(--type-body-title-lg-size);
+  line-height: var(--type-body-title-lg-line-height);
+  letter-spacing: var(--type-body-title-lg-tracking);
+}
+
+.bodyTitleMd {
+  font-family: var(--type-body-title-md-font-family);
+  font-weight: var(--type-body-title-md-weight);
+  font-size: var(--type-body-title-md-size);
+  line-height: var(--type-body-title-md-line-height);
+  letter-spacing: var(--type-body-title-md-tracking);
+}
+
+.bodyTitleSm {
+  font-family: var(--type-body-title-sm-font-family);
+  font-weight: var(--type-body-title-sm-weight);
+  font-size: var(--type-body-title-sm-size);
+  line-height: var(--type-body-title-sm-line-height);
+  letter-spacing: var(--type-body-title-sm-tracking);
+}
+
+.bodyTitleXs {
+  font-family: var(--type-body-title-xs-font-family);
+  font-weight: var(--type-body-title-xs-weight);
+  font-size: var(--type-body-title-xs-size);
+  line-height: var(--type-body-title-xs-line-height);
+  letter-spacing: var(--type-body-title-xs-tracking);
+}

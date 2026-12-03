@@ -1,0 +1,60 @@
+import { mkdirSync, readdirSync, readFileSync, watch } from 'node:fs'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { BrowserWindow, nativeTheme } from 'electron'
+import { errorMessage } from '../shared/errors'
+import { checkThemeFile, checkWindowGround, DEFAULT_GROUND, type ThemeFiles, WINDOW_GROUND_KEY, type WindowGround } from '../shared/themes'
+import { isMissing } from './fsErrors'
+import { getSetting, setSetting } from './store/settings'
+import { throttle } from './throttle'
+
+/**
+ * The theme files in `dir`, checked: every `*.json` file's themes, or why the file was rejected. A rejected file is
+ * logged and listed, never skipped silently. A folder that does not exist yet holds none.
+ */
+export function readThemeFiles(dir: string): ThemeFiles {
+  let names: string[]
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort()
+  } catch (err) {
+    if (isMissing(err)) return { themes: [], errors: [] }
+    throw err
+  }
+  const result: ThemeFiles = { themes: [], errors: [] }
+  for (const file of names) {
+    try {
+      for (const def of checkThemeFile(readFileSync(join(dir, file), 'utf8'))) result.themes.push({ file, def })
+    } catch (err) {
+      const message = errorMessage(err)
+      console.warn(`[themes] ${file} rejected: ${message}`)
+      result.errors.push({ file, message })
+    }
+  }
+  return result
+}
+
+/** Calls onChange once per burst whenever a file in `dir` is added, edited or removed. Creates the folder. */
+export function watchThemes(dir: string, onChange: () => void, burstMs = 100): void {
+  mkdirSync(dir, { recursive: true })
+  watch(dir, { persistent: false }, throttle(onChange, burstMs)).on('error', (err) => console.warn(`[themes] watching ${dir} stopped: ${errorMessage(err)}`))
+}
+
+/** The ground the renderer last drew, for a new window; the default dark before any was saved or when unreadable. */
+export function savedGround(db: DatabaseSync): WindowGround {
+  const raw = getSetting(db, WINDOW_GROUND_KEY)
+  if (raw === null) return DEFAULT_GROUND
+  try {
+    return checkWindowGround(JSON.parse(raw))
+  } catch (err) {
+    console.warn(`[themes] saved window ground unreadable, drawing the default: ${errorMessage(err)}`)
+    return DEFAULT_GROUND
+  }
+}
+
+/** Takes the ground the renderer drew: saved for the next launch, and painted now (native light or dark, open windows). */
+export function setGround(db: DatabaseSync, value: unknown): void {
+  const ground = checkWindowGround(value)
+  setSetting(db, WINDOW_GROUND_KEY, JSON.stringify(ground))
+  nativeTheme.themeSource = ground.kind
+  for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(ground.background)
+}

@@ -1,0 +1,58 @@
+/* The row under the top navigation, ruled off below: the tabs, then search and what sits beside it at the far right.
+   Tall enough for a tab when there are none, so the row does not change height as pins come and go. */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-xl);
+  flex: none;
+  min-width: 0;
+  min-height: var(--size-height-standard-md);
+  padding: 0 var(--padding-2xl);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* Pinned cards, then (in a thread) the card's sessions, in the top strip's tab look (underline for the open one, no
+   fills), scrolling sideways when they do not fit. */
+.row {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  gap: var(--padding-xl);
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* One tablist in the row: the pinned tabs, or the card's sessions (FamilyTabs composes this, .tab and .title). */
+.list {
+  display: flex;
+  align-items: stretch;
+  gap: var(--padding-xl);
+  flex: none;
+}
+
+/* Between the pinned cards and the sessions of the card on screen. */
+.divider {
+  flex: none;
+  align-self: center;
+  width: var(--border-width-thin);
+  height: var(--padding-xl);
+  background: var(--border-primary);
+}
+
+.tab {
+  composes: tab from './GoalTabs.module.css';
+}
+
+.tab > svg {
+  flex-shrink: 0;
+}
+
+.title {
+  composes: title from './GoalTabs.module.css';
+}
+
+.groupMark {
+  color: var(--fg-tertiary);
+}

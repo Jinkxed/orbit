@@ -1,0 +1,1099 @@
+import { existsSync } from 'node:fs'
+import type { DatabaseSync } from 'node:sqlite'
+import { checkMessageFiles, parsePdfLines, pdfNames, type StoredAttachment, type UserMessage } from '../shared/attachments'
+import { errorMessage } from '../shared/errors'
+import { guardedPath } from '../shared/folderAccess'
+import { sessionContextOf } from '../shared/handoffText'
+import { DEFAULT_MODEL, findModel } from '../shared/models'
+import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
+import { runDisplayTitle, runState } from '../shared/runs'
+import { joinParagraphs } from '../shared/text'
+import { withShellContext, type ShellRun } from '../shared/shell'
+import { isActive, isStale, isTerminal, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../shared/status'
+import { sessionKey } from '../shared/thread'
+import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles } from '../shared/thread'
+import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, WaitingMessage } from '../shared/thread'
+import { isPermissionProfile, isProvider } from '../shared/types'
+import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
+import type { OutsideApproval } from '../shared/outsideApproval'
+import { acceptMessage, discardAttachments, savedBytes, sendOrDiscard } from './attachments'
+import { inboxText, sameReply } from './outside/deliver'
+import type { FolderChecks } from './folderGrant'
+import { withDeadline } from './timeout'
+import { fileOutsideSession, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
+import { folderFields } from './outside/worktree'
+import type { SessionSource } from './outside/sources/types'
+import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
+import { WriterHeldError } from './providers/types'
+import { iso } from './store/db'
+import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
+import type { ExternalSession } from './store/external'
+import { getRun, listOpenPendingForRun, recentUserMessages, runInstruction, type SentMessage } from './store/runs'
+import { ticketsForSession } from './store/tickets'
+import type { ShellRuns } from './shell'
+import { assertFolder, type RunSupervisor } from './supervisor'
+
+/** What the board's sessions need from the rest of main; tests pass fakes. */
+export interface SessionsDeps {
+  db: DatabaseSync
+  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'>
+  sources: SessionSource[]
+  /** The home folder, for folders shown from ~. */
+  home: string
+  now?: () => number
+  log?: (message: string) => void
+  /** Replies held until their session's turn ends; without it, a reply mid-turn is refused. */
+  held?: HeldReplies
+  /** Live Claude sessions (desktop or terminal); without it, liveness is unknown and no Claude outside session is written. */
+  live?: LiveSessions
+  /**
+   * Queues a reply on a Codex thread another process (the Codex app) holds, and wakes that app to run it
+   * (thread/queue/add, then codex://threads/wake). Without it, such a reply is refused with CODEX_WRITER_HELD.
+   */
+  codexQueue?: (threadId: string, message: UserMessage) => Promise<void>
+  /** Replies sent into live sessions that their record has not shown yet; without it, nothing notes them. */
+  deliveries?: LiveDeliveries
+  /** Tool approvals sessions Orbit does not drive wait on, answered from the thread view; without it, none show. */
+  approvals?: { forSession(provider: Provider, sessionId: string): OutsideApproval[] }
+  /** Shell commands Chad ran from a thread view (`!cmd`), shown in it until his next message carries them. */
+  shells?: Pick<ShellRuns, 'list' | 'restore'>
+  /**
+   * Whether macOS keeps Orbit itself out of a guarded folder root (macOSBlocks): a folder a run's tools were refused is
+   * named in its thread view only when it does.
+   */
+  folderChecks: FolderChecks
+  /** The thread view showing session `key` should read it again (a folder check answered after the load did). */
+  threadChanged?: (key: string) => void
+}
+
+/** What replying needs to know about live Claude sessions, and how a reply reaches one. */
+export interface LiveSessions {
+  /**
+   * Fresh: null when Orbit cannot read whether a live process holds the session; false when none does; else the way
+   * into the process that does, from the same reading (resolving once its record shows the turn).
+   */
+  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
+}
+
+/** What a reply says when the Codex app holds the thread: its app-server refuses a second writer. */
+export const CODEX_WRITER_HELD = 'Open in the Codex app to reply: it has this thread open'
+
+/** Where to reply when a reply into a live Claude session did not land, by where the session runs. */
+export const openThere = (where: StartedIn): string =>
+  where === 'claude' ? 'Open in Claude to reply: this session is open there' : 'Reply in its terminal: this session is open there'
+
+/** What a reply to a Claude session says when Orbit cannot read whether a live process holds it. */
+export const LIVENESS_UNKNOWN = 'Orbit cannot tell whether this Claude session is open elsewhere, so it sends nothing'
+
+/** What the composer notes while a live process holds a Claude session: the reply goes into it, from Orbit. */
+export const liveNote = (where: StartedIn): string => `Sends into the session open in ${OUTSIDE_PLACE[where]}, as a message from Orbit`
+
+/** The thread view's note while a reply sent into a live session has not shown in its record yet. */
+export const SENT_WAITING = 'Sent into the session; waiting for it to pick it up'
+/** The note once it has not shown within the wait: sent all the same, so nothing is to be sent again. */
+export const SENT_UNSEEN = 'Sent into the session, but it has not shown up there yet; check it there before sending again'
+
+/** How many texts posted into one live session are kept, and for how many sessions (LiveDeliveries.sentTo). */
+const SENT_TEXTS_MAX = 20
+const SENT_SESSIONS_MAX = 200
+/** How long after Orbit sends a message the CLI's queue line for it may be written (it is written at once). */
+export const QUEUED_AFTER_SEND_MS = 60_000
+/** How far the CLI's clock may read before Orbit's for the same moment. */
+const CLOCK_SLACK_MS = 5_000
+
+/** Whether a waiting message is one Orbit sent: the same text, queued just after it was sent (not an older one's twin). */
+function sentAs(w: WaitingMessage, s: SentMessage): boolean {
+  if (w.at === null) return false
+  const at = Date.parse(w.at)
+  return at >= s.at - CLOCK_SLACK_MS && at <= s.at + QUEUED_AFTER_SEND_MS && sameReply(w.text, s.text)
+}
+
+/**
+ * Replies sent into live sessions, by the session key the thread view shows, until each session's record shows them:
+ * the view notes they are waiting, and warns (without a resend) when one did not show within the wait. A later reply
+ * that shows clears the warning. Held in memory.
+ */
+export class LiveDeliveries {
+  private readonly pending = new Map<string, { waiting: number; unseen: boolean }>()
+  /** What was posted into each session and when, newest last, so its queue can show it (queuedOf); bounded, oldest dropped. */
+  private readonly sent = new Map<string, SentMessage[]>()
+
+  constructor(private readonly broadcast: (event: ChangeEvent) => void) {}
+
+  /** Notes a reply posted to the session `key` (the inbox got its inboxText), which shows until `seen` settles. */
+  track(key: string, seen: Promise<boolean>, message: UserMessage): void {
+    const posted: SentMessage = { text: inboxText(message), at: Date.now(), inbox: true, ...withFiles(pdfNames(message.images)) }
+    const sent = [...(this.sent.get(key) ?? []), posted].slice(-SENT_TEXTS_MAX)
+    this.sent.delete(key)
+    this.sent.set(key, sent)
+    if (this.sent.size > SENT_SESSIONS_MAX) this.sent.delete(this.sent.keys().next().value!)
+    const entry = this.pending.get(key) ?? { waiting: 0, unseen: false }
+    entry.waiting++
+    this.pending.set(key, entry)
+    void seen.then((shown) => {
+      entry.waiting--
+      entry.unseen = !shown
+      if (entry.waiting === 0 && !entry.unseen && this.pending.get(key) === entry) this.pending.delete(key)
+      this.broadcast({ kind: 'thread', key })
+    })
+  }
+
+  /** What was posted into the session `key`, oldest first. */
+  sentTo(key: string): SentMessage[] {
+    return this.sent.get(key) ?? []
+  }
+
+  /** The note for the session `key` shows, or null. */
+  note(key: string): string | null {
+    const entry = this.pending.get(key)
+    if (!entry) return null
+    return entry.waiting > 0 ? SENT_WAITING : SENT_UNSEEN
+  }
+}
+
+/**
+ * The thread without its queue, and the waiting messages that are Orbit's to show: those Orbit sent into this session
+ * (`sent`, matched by text and time: sentAs), and only while something can take them (`live`: Orbit's turn, or a
+ * turn running in the live process holding it). A queue line names no sender, so a message queued by anything else (another session's,
+ * even with the text of one of Chad's earlier ones) never shows as Chad's.
+ */
+function queuedOf(thread: Thread | null, live: boolean, sent: () => SentMessage[]): { thread: Thread | null; queued: WaitingMessage[] } {
+  if (!thread?.waiting) return { thread, queued: [] }
+  const { waiting, ...rest } = thread
+  if (!live) return { thread: rest, queued: [] }
+  // Oldest first, as the queue holds them, so each waiting message (in queue order) is matched to its own send, by text
+  // and time. One that carried PDFs shows them as files: an inbox post's text ends with their lines, which come off; a
+  // message sent into Orbit's own run took them as documents, so its text is as typed.
+  const mine = [...sent()].sort((a, b) => a.at - b.at)
+  const used = new Set<SentMessage>()
+  const queued = waiting.flatMap((w) => {
+    const s = mine.find((m) => !used.has(m) && sentAs(w, m))
+    if (!s) return []
+    used.add(s)
+    if (!s.files?.length) return [w]
+    return [{ ...w, text: s.inbox ? parsePdfLines(w.text, 'end').text : w.text, files: s.files }]
+  })
+  return { thread: rest, queued }
+}
+
+/** A reply mode with the note about a reply sent into the live session, when there is one and the reply continues. */
+const withDeliveryNote = (reply: ReplyMode, note: string | null | undefined): ReplyMode =>
+  note && reply.mode === 'continue' ? { ...reply, message: note } : reply
+
+/** How many recent folders the composer's folder picker offers. */
+export const RECENT_FOLDERS = 12
+
+/** A session ref from the renderer, shape only: `{ type: 'outside' | 'run', id }` with a non-empty id. */
+export function parseSessionRef(v: unknown): SessionRef {
+  const r = v as { type?: unknown; id?: unknown } | null
+  if (!r || (r.type !== 'outside' && r.type !== 'run') || typeof r.id !== 'string' || !r.id) throw new Error('Invalid session')
+  return { type: r.type, id: r.id }
+}
+
+/**
+ * A new session from the composer, its settings checked before anything is written: a known provider, a model of that
+ * provider, an effort string or null, a fast boolean, a folder string (the supervisor checks it is an absolute folder that exists), a
+ * known permission profile, and a well-formed parent. Its message (`text` and `images`) is passed on as given, checked
+ * when it is accepted (acceptMessage).
+ */
+export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'> & { text: unknown; images: unknown } {
+  const s = (v ?? {}) as Record<string, unknown>
+  const provider = s['provider']
+  if (!isProvider(provider)) throw new Error('Invalid provider')
+  const model = findModel(s['model'] as string | undefined)
+  if (!model || model.provider !== provider) throw new Error(`Unknown ${String(provider)} model ${String(s['model'])}`)
+  const effort = s['effort'] ?? null
+  if (effort !== null && typeof effort !== 'string') throw new Error('Invalid effort')
+  const fast = s['fast']
+  if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
+  const folder = s['folder']
+  if (typeof folder !== 'string') throw new Error('The folder must be an absolute path')
+  const permissionProfile = s['permissionProfile']
+  if (!isPermissionProfile(permissionProfile)) throw new Error('Invalid permission profile')
+  const out: ReturnType<typeof parseNewSession> = { provider, model: model.id, effort, fast, folder, permissionProfile, text: s['text'], images: s['images'] }
+  if (s['parent'] !== undefined) {
+    const p = (s['parent'] ?? {}) as { ref?: unknown; fork?: unknown }
+    if (typeof p.fork !== 'boolean') throw new Error('Invalid parent session')
+    out.parent = { ref: parseSessionRef(p.ref), fork: p.fork }
+  }
+  return out
+}
+
+/**
+ * Starts a goal-less run from the board's composer, or from a thread view under that card's top session (`parent`):
+ * the run is written with the parent's provider session (parent_ref), so the board folds it under that card while the
+ * card is there. A parent still starting has no provider session to link to, so nothing starts under it yet. Fresh,
+ * the run gets only the prompt; forked, see forkStart. Everything that can refuse does so before anything is written;
+ * the message is accepted (its images saved) after the settings and the parent pass, and a start refused after that
+ * removes them.
+ */
+export async function startSession(deps: SessionsDeps, input: unknown): Promise<Run> {
+  const s = parseNewSession(input)
+  const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
+  if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
+  const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider) : null
+  const message = await acceptMessage(s.text, s.images)
+  return sendOrDiscard(message, () =>
+    deps.supervisor.startRun(null, s.provider, message, {
+      model: s.model,
+      effort: s.effort,
+      fast: s.fast,
+      folder: s.folder,
+      permissionProfile: s.permissionProfile,
+      ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
+      ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
+      ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+    }),
+  )
+}
+
+/** A board session as a parent: its provider session, folder and title, and whether a turn is running in it now. */
+interface ParentFacts {
+  provider: Provider
+  nativeRef: string | null
+  /** Absolute; null when it names none. */
+  folder: string | null
+  title: string
+  live: boolean
+  /** The model Orbit runs it on; null when Orbit does not know it (an outside session). */
+  model: string | null
+  /** Orbit runs it in fast mode (never for an outside session, whose speed Orbit does not know). */
+  fast: boolean
+}
+
+function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
+  if ('run' in parent) {
+    const r = parent.run
+    return { provider: r.provider, nativeRef: r.nativeRef, folder: r.folder || null, title: runTitle(deps.db, r), live: isActive(r.status), model: r.model, fast: r.fast }
+  }
+  const o = parent.outside
+  return {
+    provider: o.provider,
+    nativeRef: o.nativeRef,
+    folder: o.folder,
+    title: outsideTitle(o),
+    live: outsideTurnLive(o, (deps.now ?? Date.now)()),
+    model: null,
+    fast: false,
+  }
+}
+
+/**
+ * Why a new `provider` session may not fork from the parent now, without reading anything: on the parent's own
+ * provider the fork is native, so that provider must have one (Gemini does not) and not mid-turn (it would copy a
+ * half-written turn); a parent still starting has nothing to fork.
+ */
+function forkBlockedNow(p: ParentFacts, provider: Provider): string | null {
+  if (!p.nativeRef) return PARENT_NOT_STARTED
+  if (p.provider !== provider) return null
+  if (!NATIVE_FORK[provider]) return FORK_NO_NATIVE
+  return p.live ? FORK_MID_TURN : null
+}
+
+/**
+ * Why a new `provider` session may not fork from the parent, or null when it may: forkBlockedNow, and across providers
+ * the parent's record must read (its context is built from it). `readable` reads it, once for every provider asking.
+ */
+async function forkBlockedReason(p: ParentFacts, provider: Provider, readable: () => Promise<boolean>): Promise<string | null> {
+  const now = forkBlockedNow(p, provider)
+  if (now || p.provider === provider) return now
+  return (await readable()) ? null : FORK_UNREADABLE
+}
+
+/** How a forked child starts: the provider's native fork of the parent, or fresh with the parent's context after the prompt. */
+type ForkStart = { kind: 'native'; from: { provider: Provider; nativeRef: string } } | { kind: 'context'; context: string }
+
+/**
+ * A forked child's start. On the parent's own provider it is that provider's native fork (Claude's --fork-session,
+ * Codex's thread/fork), which never writes the parent's record. Across providers it starts fresh with the parent's
+ * title, folder, first message and last answer from its record as the thread view reads it. Rejects with why when it
+ * cannot fork.
+ */
+async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider): Promise<ForkStart> {
+  const blocked = forkBlockedNow(p, provider)
+  if (blocked) throw new Error(blocked)
+  const nativeRef = p.nativeRef!
+  if (p.provider === provider) return { kind: 'native', from: { provider, nativeRef } }
+  const thread = await threadOf(deps, p.provider, nativeRef)
+  if (!thread) throw new Error(FORK_UNREADABLE)
+  return { kind: 'context', context: sessionContextOf({ title: p.title, folder: p.folder, thread }) }
+}
+
+/**
+ * What a new session under a card starts with: its top session's provider, model, speed and absolute folder, and whether a
+ * new session on each provider may fork from it (null) or why not. Rejects an unknown session.
+ */
+export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promise<ChildDefaults> {
+  const p = parentFacts(deps, resolveSession(deps.db, ref))
+  const known = findModel(p.model ?? undefined)?.provider === p.provider ? p.model : null
+  let read: Promise<boolean> | null = null
+  const readable = () => (read ??= threadOf(deps, p.provider, p.nativeRef!).then(Boolean))
+  const [model, claude, codex, gemini] = await Promise.all([
+    known ?? (p.nativeRef ? recordedModel(deps, p.provider, p.nativeRef) : DEFAULT_MODEL[p.provider].model),
+    forkBlockedReason(p, 'claude', readable),
+    forkBlockedReason(p, 'codex', readable),
+    forkBlockedReason(p, 'gemini', readable),
+  ])
+  return { parent: ref, provider: p.provider, model, fast: p.fast, folder: p.folder, forkBlocked: { claude, codex, gemini }, live: p.live }
+}
+
+/** A goal-less run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
+const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(run, outsideLine(runInstruction(db, run.id) || run.title))
+
+/** An outside session's title as the board shows it: its own name, else the listed title, else its first message. */
+const outsideTitle = (s: ExternalSession): string => s.sessionTitle ?? (s.title?.trim() || outsideLine(s.firstMessage))
+
+/** An outside session's record shows a turn running: in progress and written within the stale mark. */
+function outsideTurnLive(s: ExternalSession, now: number): boolean {
+  return s.lastTurn === 'in_progress' && s.recordActivityAt !== null && !isStale(iso(s.recordActivityAt), now, OUTSIDE_STALE_AFTER_MS)
+}
+
+const sourceOf = (sources: SessionSource[], provider: Provider): SessionSource | undefined => sources.find((s) => s.provider === provider)
+
+/**
+ * A board session as what backs it: a run (a goal-less run, or an outside session already filed, which shows as its
+ * run) or an outside session Orbit only observes. Rejects an unknown session.
+ */
+export type ResolvedSession = { run: Run } | { outside: ExternalSession }
+
+export function resolveSession(db: DatabaseSync, ref: SessionRef): ResolvedSession {
+  if (ref.type === 'run') {
+    const run = getRun(db, ref.id)
+    if (!run) throw new Error(`Unknown run ${ref.id}`)
+    return { run }
+  }
+  const outside = getExternalSession(db, ref.id)
+  if (!outside) throw new Error(`Unknown outside session ${ref.id}`)
+  const filed = outside.state === 'filed' && outside.runId ? getRun(db, outside.runId) : null
+  return filed ? { run: filed } : { outside }
+}
+
+/** The session's thread from its record; null when it has none or the read failed (logged, and the view says so). */
+const threadOf = async (deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<Thread | null> =>
+  (await recordOf(deps, provider, nativeRef))?.thread ?? null
+
+/** The session's thread and task list from its record; null when it has none or the read failed (logged). */
+async function recordOf(deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<ThreadRecord | null> {
+  const source = sourceOf(deps.sources, provider)
+  if (!source) return null
+  try {
+    const path = await source.recordPath(nativeRef)
+    return path ? await readThreadRecord(path, source.parseThread, deps.home) : null
+  } catch (err) {
+    ;(deps.log ?? console.warn)(`[orbit] thread read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`)
+    return null
+  }
+}
+
+/**
+ * The task list the thread view pins, from the session's record, with the background jobs stored with the session as
+ * they were last read, while they still count (liveBackgroundJobs, the board's own rule); a session that made no list
+ * but runs jobs has one with no steps. Null when it has neither. Its turn is open while a run Orbit drives is active
+ * or the record's last turn is in progress.
+ */
+function sessionTasks(
+  record: ThreadRecord | null,
+  lastTurn: string | null,
+  active: boolean,
+  stored: { jobs: BackgroundJob[]; recordActivityAt: string | null } | null,
+  now: number,
+): SessionTasks | null {
+  const jobs = stored ? liveBackgroundJobs(stored.jobs, stored.recordActivityAt, now) : []
+  if (!record?.tasks && jobs.length === 0) return null
+  return { steps: record?.tasks ?? [], turnOpen: active || lastTurn === 'in_progress', jobs }
+}
+
+/** Where an outside session was started, as stored, else its provider's app. */
+const whereStarted = (s: ExternalSession): StartedIn => (s.startedIn as StartedIn | null) ?? defaultStartedIn(s.provider)
+
+/**
+ * How Orbit replies to an outside session it only observes: continued in place, in the session's own record, unless
+ * its record says it may be in use where it runs (continueBlock). A Claude session a live process holds (as last
+ * read; replyToSession reads again at send) takes the reply into that process instead, whatever its turn is doing. A
+ * desktop turn paused on a question waits for his answer there.
+ */
+function outsideReply(s: ExternalSession, now: number): ReplyMode {
+  const where = whereStarted(s)
+  if (heldLive(s)) return { mode: 'continue', message: liveNote(where) }
+  if (s.provider === 'claude' && where === 'claude') {
+    if (s.lastTurn === 'in_progress' && (s.awaitingUser || s.desktopAwaiting)) {
+      return { mode: 'hold', message: `Waiting for you in ${OUTSIDE_PLACE[where]}: your reply sends once you answer there` }
+    }
+  }
+  const outside = {
+    startedIn: where,
+    driven: false,
+    lastTurn: s.lastTurn as NonNullable<Run['outside']>['lastTurn'],
+    recordActivityAt: iso(s.recordActivityAt),
+    sessionStartedAt: iso(s.startedAt ?? null),
+    jobs: s.jobs,
+  }
+  const block = continueBlock({ outside }, now)
+  if (!block) return { mode: 'continue', message: null }
+  // Working or just active: it will be quiet soon, so the reply waits for that. An unreadable record never clears.
+  if (block.reason === 'unreadable') return { mode: 'blocked', message: block.message }
+  return { mode: 'hold', message: `${block.message}: your reply sends when it is quiet` }
+}
+
+/** A Claude session a live process held when last read: a reply goes into that process. */
+const heldLive = (s: ExternalSession): boolean => s.provider === 'claude' && s.processRunning === true
+
+/**
+ * Whether the live process holding the session can still take a queued message: its turn runs. Once a turn ends the
+ * CLI takes what is queued at once, so one still waiting then was dropped without a line saying so.
+ */
+const takesQueued = (s: ExternalSession): boolean => heldLive(s) && s.lastTurn === 'in_progress'
+
+/**
+ * The seam for a reply into a session its own app or CLI holds live: `deliver` puts it into that process (a Claude
+ * session's inbox, a Codex thread's queue), never a second writer beside it. When it does not land, the reply is
+ * refused with `fallback` (where to reply instead) and the composer keeps Chad's text.
+ */
+async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string, deliver: () => Promise<T>): Promise<T> {
+  try {
+    return await deliver()
+  } catch (err) {
+    ;(deps.log ?? console.warn)(`[orbit] reply into live ${what} did not land: ${errorMessage(err)}`)
+    throw new Error(fallback)
+  }
+}
+
+/**
+ * Before writing a Claude session's record: reads fresh whether a live process holds it (recorded, so the board and
+ * thread view follow). Resolves to false when Orbit may write it; to true once the reply was delivered into the live
+ * process instead. Rejects when that cannot be read.
+ */
+async function deliveredLive(
+  deps: SessionsDeps,
+  s: ExternalSession,
+  message: UserMessage,
+  shownAs: SessionRef,
+  drivenRun = false,
+  unknownWrites = false,
+): Promise<boolean> {
+  const holder = deps.live ? await deps.live.holderNow(s.nativeRef, s.desktopSessionId) : null
+  // A session Orbit started and drives was Orbit's to write before anything could hold it, so not knowing writes it.
+  if (holder === null && unknownWrites) return false
+  if (holder === null) throw new Error(LIVENESS_UNKNOWN)
+  // None holding it: a session Orbit drives continues in Orbit's own process, which the registry never counts, so its
+  // reading becomes unknown; any other session is known gone.
+  setClaudeRunning(deps.db, [s.nativeRef], holder !== false ? true : drivenRun ? null : false)
+  if (holder === false) return false
+  // Refused only before it is posted; once posted it is sent, and its record confirms it in the background.
+  const posted = await deliverLive(deps, `Claude session ${s.nativeRef}`, openThere(whereStarted(s)), () => holder.deliver(message))
+  deps.deliveries?.track(sessionKey(shownAs), posted.seen, message)
+  void posted.seen.then((shown) => {
+    if (!shown) (deps.log ?? console.warn)(`[orbit] reply sent into live Claude session ${s.nativeRef} has not shown in its record yet`)
+  })
+  return true
+}
+
+/**
+ * A thread's status while it waits on Chad. A tool approval the permission hook holds for its session counts as the
+ * board counts it (BoardRowOptions.waiting), whatever its record or run says.
+ */
+const WAITING_FOR_YOU: SessionThread['status'] = { text: 'Waiting for you', tone: 'tertiary' }
+
+/**
+ * An outside session's status line: waiting on Chad (by its record, or with a hook-held approval, `held`), working, or
+ * how its last turn ended where it runs.
+ */
+function outsideStatus(s: ExternalSession, held: boolean): SessionThread['status'] {
+  const place = OUTSIDE_PLACE[whereStarted(s)]
+  if (held || outsideWaitsOnChad(s)) return WAITING_FOR_YOU
+  switch (s.lastTurn) {
+    case 'in_progress':
+      return { text: 'Working', tone: 'tertiary' }
+    case 'failed':
+      return { text: `Failed in ${place}`, tone: 'system-destructive' }
+    case 'interrupted':
+      return { text: `Stopped in ${place}`, tone: 'tertiary' }
+    case 'completed':
+      return { text: `Finished in ${place}`, tone: 'tertiary' }
+    default:
+      return { text: `Started in ${place}`, tone: 'tertiary' }
+  }
+}
+
+/**
+ * A run's reply mode: continue (into the live process, for a filed Claude session one holds now), unless it is an
+ * observed outside session that may be in use where it runs, or a run with no session to resume.
+ */
+function runReply(run: Run, now: number, filed: ExternalSession | null): ReplyMode {
+  if (filed && heldLive(filed) && !isActive(run.status)) return { mode: 'continue', message: liveNote(whereStarted(filed)) }
+  if (isObserved(run)) {
+    const block = continueBlock(run, now)
+    if (block) return { mode: 'blocked', message: block.message }
+  }
+  if (isTerminal(run.status) && !run.nativeRef) return { mode: 'blocked', message: 'This session never started. Start a new one' }
+  return { mode: 'continue', message: null }
+}
+
+/**
+ * The last turn the thread view reads from a run's session record. One Orbit drives and runs no turn on reads its
+ * stored in-progress turn as open only while the record was written lately (OUTSIDE_STALE_AFTER_MS): a turn its
+ * process left open at a crash or a stop is not running.
+ */
+function openTurn(run: Run, now: number): string | null {
+  const o = run.outside
+  if (!o) return null
+  if (o.driven && !isActive(run.status) && o.lastTurn === 'in_progress' && (o.recordActivityAt === null || isStale(o.recordActivityAt, now, OUTSIDE_STALE_AFTER_MS))) {
+    return null
+  }
+  return o.lastTurn
+}
+
+/** How long a thread load waits on its folder checks before it answers without them. */
+export const FOLDER_CHECK_WAIT_MS = 250
+
+/**
+ * The named folders macOS keeps Orbit out of (folderChecks) whose checks answer within FOLDER_CHECK_WAIT_MS: a first
+ * check can wait on a macOS privacy prompt until Chad answers it, and the thread must not wait with it. A root whose
+ * check is still under way then (or already was, from an earlier load: that one is not waited on) is left out for now;
+ * once it settles blocked, the thread `key` changed (threadChanged, once per root and thread however many loads ask), so
+ * the view reads it again and finds the answer standing. A check that fails is logged and names nothing.
+ */
+async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key: string): Promise<string[]> {
+  const log = deps.log ?? console.warn
+  const checks = deps.folderChecks
+  const folders = named.map((name) => {
+    const root = guardedPath(name, deps.home)
+    const waited = !checks.pending(root)
+    const blocked = checks.blocks(root).catch((err: unknown) => {
+      log(`[orbit] could not check whether macOS keeps Orbit out of ${name}: ${errorMessage(err)}`)
+      return false
+    })
+    return { name, root, waited, blocked }
+  })
+  const waitedOn = Promise.all(folders.filter((f) => f.waited).map((f) => f.blocked))
+  // Each check logs its own failure and answers false, so only the deadline can end this wait early.
+  await withDeadline(waitedOn, FOLDER_CHECK_WAIT_MS, 'the folder checks are still under way').catch(() => {})
+  // A check still under way is left out of this answer and tells the thread when it settles (whenSettled ignores the rest).
+  for (const f of folders) {
+    checks.whenSettled(f.root, key, (blocked) => {
+      if (blocked) deps.threadChanged?.(key)
+    })
+  }
+  const answered = folders.filter((f) => !checks.pending(f.root))
+  const kept = await Promise.all(answered.map((f) => f.blocked))
+  return answered.filter((_, i) => kept[i]).map((f) => f.name)
+}
+
+async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string): Promise<SessionThread> {
+  const { db, home } = deps
+  const ways = runOpenWays(deps.sources, run)
+  const record = run.nativeRef ? await recordOf(deps, run.provider, run.nativeRef) : null
+  const filed = run.provider === 'claude' ? externalSessionOfRun(db, run.id) : null
+  const key = sessionKey({ type: 'run', id: run.id })
+  // A run that just started may not have written its record yet: its thread is empty, not unreadable.
+  const recorded = record?.thread ?? (isActive(run.status) ? { items: [], truncated: false } : null)
+  // What Orbit sent into it: its own messages to the run, and replies posted into the live process holding it.
+  const { thread, queued } = queuedOf(recorded, isActive(run.status) || (filed !== null && takesQueued(filed)), () => [
+    ...recentUserMessages(db, run.id).reverse(),
+    ...(deps.deliveries?.sentTo(key) ?? []),
+  ])
+  const approvals = run.nativeRef ? (deps.approvals?.forSession(run.provider, run.nativeRef) ?? []) : []
+  // Folders macOS keeps Orbit's own run out of; none for a session its own app runs (that app was blocked, not Orbit).
+  // A refused folder Orbit can read was not macOS's doing (Codex's sandbox says "Operation not permitted" too).
+  const named = record?.blockedFolders && !isObserved(run) ? record.blockedFolders : []
+  const blocked = named.length > 0 ? await blockedPromptly(deps, named, key) : []
+  return {
+    ref: { type: 'run', id: run.id },
+    provider: run.provider,
+    title: runTitle(db, run),
+    sync: run.sessionSync,
+    renamable: run.nativeRef !== null,
+    ...folderFields(run.folder, home),
+    status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
+    working: isActive(run.status) && !isObserved(run),
+    thread,
+    queued,
+    run,
+    pending: listOpenPendingForRun(db, run.id),
+    approvals,
+    opensIn: ways.url ? run.provider : null,
+    resumeCommand: ways.resume,
+    reply: withDeliveryNote(
+      runReply(run, now, filed),
+      deps.deliveries?.note(key),
+    ),
+    held: null,
+    shells,
+    shellsKey,
+    // The jobs its record showed, observed or between Orbit's turns; none while a turn runs in Orbit.
+    tasks: sessionTasks(record, openTurn(run, now), isActive(run.status), run.outside, now),
+    ...ticketsField(run.nativeRef ? ticketsForSession(db, run.provider, run.nativeRef) : undefined),
+    ...(blocked.length > 0 ? { blockedFolders: blocked } : {}),
+  }
+}
+
+
+/**
+ * What the thread view shows for one session. An outside session already filed (replied to, or filed under a goal)
+ * shows as its run, with the run's ref, so the view moves to it. Rejects an unknown session.
+ */
+export async function sessionThread(deps: SessionsDeps, ref: SessionRef): Promise<SessionThread> {
+  const now = (deps.now ?? Date.now)()
+  const resolved = resolveSession(deps.db, ref)
+  const shellsKey = shellsKeyOf(deps.db, resolved)
+  const shells = deps.shells?.list(shellsKey) ?? []
+  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey)
+  const s = resolved.outside
+  const ways = openWays(deps.sources, s)
+  const record = await recordOf(deps, s.provider, s.nativeRef)
+  const approvals = deps.approvals?.forSession(s.provider, s.nativeRef) ?? []
+  const { thread, queued } = queuedOf(record?.thread ?? null, takesQueued(s), () => deps.deliveries?.sentTo(sessionKey(ref)) ?? [])
+  return {
+    ref,
+    provider: s.provider,
+    title: outsideTitle(s),
+    sync: s.sessionSync,
+    renamable: true,
+    ...folderFields(s.folder, deps.home),
+    status: outsideStatus(s, approvals.length > 0),
+    working: false,
+    thread,
+    queued,
+    run: null,
+    pending: [],
+    approvals,
+    opensIn: ways.url ? s.provider : null,
+    resumeCommand: ways.resume,
+    reply: withDeliveryNote(outsideReply(s, now), deps.deliveries?.note(sessionKey(ref))),
+    held: deps.held?.get(s.id) ?? null,
+    shells,
+    shellsKey,
+    tasks: sessionTasks(record, s.lastTurn, false, { jobs: s.jobs, recordActivityAt: iso(s.recordActivityAt) }, now),
+    ...ticketsField(ticketsForSession(deps.db, s.provider, s.nativeRef)),
+  }
+}
+
+/**
+ * Where a session's shell commands (`!cmd`) are kept: under its outside session when it has one (its own, or the one
+ * its run was filed from), so filing it never moves them and either card shows the same; else under its run.
+ */
+const shellsKeyOf = (db: DatabaseSync, resolved: ResolvedSession): string => {
+  const own = 'run' in resolved ? externalSessionOfRun(db, resolved.run.id) : resolved.outside
+  return sessionKey(own ? { type: 'outside', id: own.id } : { type: 'run', id: (resolved as { run: Run }).run.id })
+}
+
+/** Where the shell commands of the session a ref names are kept (shellsKeyOf). Rejects an unknown session. */
+export const shellKey = (deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): string => shellsKeyOf(deps.db, resolveSession(deps.db, ref))
+
+/** The folder a session's shell commands run in: its run's, else its record's. Rejects when unknown or gone. */
+export function sessionFolder(deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): string {
+  const resolved = resolveSession(deps.db, ref)
+  const folder = 'run' in resolved ? resolved.run.folder : resolved.outside.folder
+  if (!folder) throw new Error("Orbit does not know this session's folder, so it cannot run a command there")
+  assertFolder(folder)
+  return folder
+}
+
+/** A reply refused after a run recorded it (its log shows the message and its images): those images stay. */
+export class RecordedReplyError extends Error {}
+
+/**
+ * Continues a run Orbit drives (or takes over through the supervisor's guard). A continue that fails is recorded on
+ * the run like any other; when the Codex app holds the thread (the supervisor leaves the run as it was), the reply is
+ * queued for the app to run instead.
+ */
+async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMessage): Promise<SessionRef> {
+  try {
+    await deps.supervisor.continueRun(runId, message)
+  } catch (err) {
+    if (!(err instanceof WriterHeldError)) throw err
+    // The run recorded the reply before the hold refused the resume: a refusal from here on keeps its images.
+    try {
+      const nativeRef = getRun(deps.db, runId)?.nativeRef
+      if (!nativeRef) throw new Error(CODEX_WRITER_HELD)
+      await deliverToLiveCodexThread(deps, nativeRef, message)
+    } catch (queued) {
+      throw new RecordedReplyError(errorMessage(queued))
+    }
+  }
+  return { type: 'run', id: runId }
+}
+
+/**
+ * The seam for a reply into a Codex thread the Codex app holds: queued on the thread (no writer lock needed) for the
+ * app to run as its next turn, never a second writer. When the queue is missing or refuses, the reply is refused
+ * with opening the Codex app instead, and the composer keeps Chad's text.
+ */
+async function deliverToLiveCodexThread(deps: SessionsDeps, threadId: string, message: UserMessage): Promise<void> {
+  const queue = deps.codexQueue
+  if (!queue) throw new Error(CODEX_WRITER_HELD)
+  await deliverLive(deps, `Codex thread ${threadId}`, CODEX_WRITER_HELD, () => queue(threadId, message))
+}
+
+/** The model a session's record names when it is one of its provider's in Orbit's catalog, else that provider's default. */
+async function recordedModel(deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<string> {
+  try {
+    const model = findModel((await deps.supervisor.readHistory(provider, nativeRef))?.model)
+    if (model?.provider === provider) return model.id
+  } catch (err) {
+    ;(deps.log ?? console.warn)(`[orbit] history read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`)
+  }
+  return DEFAULT_MODEL[provider].model
+}
+
+/**
+ * Why a reply to the session cannot be sent now, found before its message is accepted (nothing saved): an unknown
+ * session, or an outside session no live process could take it into whose reply is blocked. Throws with the reason.
+ */
+export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
+  const resolved = resolveSession(deps.db, ref)
+  if (!('outside' in resolved) || resolved.outside.provider === 'claude') return
+  const reply = outsideReply(resolved.outside, (deps.now ?? Date.now)())
+  if (reply.mode === 'blocked') throw new Error(reply.message)
+}
+
+/**
+ * Sends a reply from the thread view, its message already accepted (acceptMessage), and resolves to the ref the view
+ * shows next. A run continues. An outside session is filed with no goal and continued in place, in its own record,
+ * behind the takeover guard; replying never copies a session (New session's Fork does). A Claude session (desktop or
+ * terminal), or the run it was filed as, is read for a live holder first: one a live process holds is never resumed
+ * beside it, and the reply goes into that process. Rejects with the reason when it may not reply now: with
+ * RecordedReplyError once a run has recorded it, else before anything recorded it. A held reply is sent this way once
+ * its session is quiet.
+ */
+export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply): Promise<SessionRef> {
+  const resolved = resolveSession(deps.db, ref)
+  // The outside session a reply may be held for: this one, or the one this run was filed from.
+  const own = 'run' in resolved ? externalSessionOfRun(deps.db, resolved.run.id) : resolved.outside
+  // What goes out, as Claude Code records shell mode: the commands a reply held for the session carried (it is being
+  // replaced, or failed and the session was filed meanwhile; their output cannot be typed again), then this reply's,
+  // then Chad's words.
+  const heldShells = (own && deps.held?.get(own.id)?.shells) || []
+  const message: UserMessage = { text: withShellContext([...heldShells, ...(reply.shells ?? [])], reply.text), images: reply.images }
+  if ('run' in resolved) {
+    const run = resolved.run
+    // A turn Orbit runs in it now: the supervisor owns that process. Otherwise another live process holding it (the
+    // registry never counts Orbit's own children, running or just stopped) takes the reply; Orbit's idle child never
+    // writes beside it.
+    const filed = run.provider === 'claude' && !isActive(run.status) ? own : null
+    // Once the reply is sent (or recorded before a refusal), the held reply's commands went with it.
+    const carriedHeld = () => {
+      if (heldShells.length) deps.held?.dropShells(own!.id)
+    }
+    try {
+      const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message)
+      carriedHeld()
+      return to
+    } catch (err) {
+      if (err instanceof RecordedReplyError) carriedHeld()
+      throw err
+    }
+  }
+  let s = resolved.outside
+  if (s.provider === 'claude') {
+    if (await deliveredLive(deps, s, message, ref)) {
+      deps.held?.clear(s.id)
+      return ref
+    }
+    s = { ...s, processRunning: false }
+  }
+  const mode = outsideReply(s, (deps.now ?? Date.now)())
+  if (mode.mode === 'blocked') throw new Error(mode.message)
+  if (mode.mode === 'hold') {
+    if (!deps.held) throw new Error(mode.message)
+    deps.held.hold(s.id, reply)
+    return ref
+  }
+  deps.held?.clear(s.id)
+  try {
+    const run = await fileOutsideSession(deps.db, s.id, null, {
+      readHistory: (provider, nativeRef) => deps.supervisor.readHistory(provider, nativeRef),
+      ...(deps.log ? { log: deps.log } : {}),
+    })
+    return await continueAndMap(deps, run.id, message)
+  } catch (err) {
+    // Refused before the session recorded it: the held reply's commands wait for the next message instead.
+    if (!(err instanceof RecordedReplyError)) deps.shells?.restore(sessionKey({ type: 'outside', id: s.id }), heldShells)
+    throw err
+  }
+}
+
+/** How often held replies are checked while any waits: the quiet a hold waits for passes without any record write. */
+const HELD_CHECK_MS = 15_000
+
+/**
+ * Replies Chad sent while a session was mid-turn (or just active) where it runs, by outside session id, sent once the
+ * session may be replied to: checked when the outside sessions change and on a timer while any waits. Held in memory,
+ * so a quit drops them. A sent reply tells the thread view where it went (the run now driving the session).
+ */
+export class HeldReplies {
+  private readonly held = new Map<string, HeldReply>()
+  private deps: SessionsDeps | null = null
+  private sending = false
+  private timer: ReturnType<typeof setInterval> | null = null
+
+  constructor(
+    private readonly broadcast: (event: ChangeEvent) => void,
+    private readonly checkMs = HELD_CHECK_MS,
+  ) {}
+
+  /** The sessions it sends through; sends nothing before. */
+  bind(deps: SessionsDeps): void {
+    this.deps = deps
+  }
+
+  get(id: string): HeldReply | null {
+    return this.held.get(id) ?? null
+  }
+
+  /** Holds a reply; a second message while one waits joins it (holdReply), and replaces one that failed (Chad is trying again). */
+  hold(id: string, message: Reply): void {
+    const prev = this.held.get(id)
+    // Joined, the two go as one message: refused here when that one would pass a message's limits, the first kept.
+    if (prev && !prev.error) checkMessageFiles([...prev.images, ...message.images].map((i) => savedBytes(i.path)))
+    // A failed reply is replaced (Chad is trying again), all but its shell commands, whose output cannot be typed again.
+    if (prev?.error) this.discard(prev)
+    this.held.set(id, holdReply(prev?.error ? { text: '', images: [], shells: prev.shells } : prev, message))
+    this.tick()
+  }
+
+  /** Saved files of the held replies a run recorded before refusing them: its log shows them, so they stay. */
+  private readonly recorded = new WeakSet<StoredAttachment>()
+
+  /** Removes the saved files of a held reply that will never be sent, but for those a run's log shows. */
+  private discard(reply: HeldReply): void {
+    const unread = reply.images.filter((i) => !this.recorded.has(i))
+    if (unread.length > 0) void discardAttachments(unread, this.deps?.log)
+  }
+
+  /** Forgets the shell commands a held reply carried, once another reply took them (keeping its text and why it failed). */
+  dropShells(id: string): void {
+    const reply = this.held.get(id)
+    if (reply) this.held.set(id, { ...reply, shells: [] })
+  }
+
+  /** Forgets a held reply (a reply sent directly replaces it), and its saved files with it. */
+  clear(id: string): void {
+    const reply = this.held.get(id)
+    if (reply) this.discard(reply)
+    this.held.delete(id)
+    this.tick()
+  }
+
+  /** Sends each held reply whose session may now be replied to; a failed send keeps the reply with why. */
+  async sendDue(): Promise<void> {
+    const deps = this.deps
+    if (!deps || this.sending) return
+    this.sending = true
+    try {
+      for (const [id, reply] of this.held) {
+        if (reply.error) continue
+        const s = getExternalSession(deps.db, id)
+        if (!s) {
+          this.discard(reply)
+          this.held.delete(id)
+          continue
+        }
+        if (outsideReply(s, (deps.now ?? Date.now)()).mode === 'hold') continue
+        // Out of the map while it sends: a message Chad sends meanwhile is held anew, for the next check.
+        this.held.delete(id)
+        try {
+          const to = await replyToSession({ ...deps, held: undefined }, { type: 'outside', id }, reply)
+          this.broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }), movedTo: to, sent: reply.text })
+          this.broadcast({ kind: 'sessions' })
+        } catch (err) {
+          const meanwhile = this.held.get(id)
+          // Recorded before the refusal, its commands reached the session: kept again, they would go out twice. Its
+          // files are in the run's log now, so they stay when the reply is replaced or dropped.
+          if (err instanceof RecordedReplyError) for (const i of reply.images) this.recorded.add(i)
+          const kept = err instanceof RecordedReplyError ? { ...reply, shells: [] } : reply
+          this.held.set(id, { ...(meanwhile ? holdReply(kept, meanwhile) : kept), error: errorMessage(err) })
+          this.broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })
+          ;(deps.log ?? console.warn)(`[orbit] held reply to session ${id} failed: ${errorMessage(err)}`)
+        }
+      }
+    } finally {
+      this.sending = false
+      this.tick()
+    }
+  }
+
+  /** Runs the check timer while a reply waits to be sent, and stops it when none does. */
+  private tick(): void {
+    const waiting = [...this.held.values()].some((r) => !r.error)
+    if (waiting && !this.timer) {
+      this.timer = setInterval(() => void this.sendDue(), this.checkMs)
+      this.timer.unref?.()
+    } else if (!waiting && this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
+
+  /** Stops the timer (tests, quit). */
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+  }
+}
+
+/**
+ * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
+ * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once.
+ */
+export function recentFolders(db: DatabaseSync, limit = RECENT_FOLDERS): string[] {
+  const rows = db
+    .prepare(
+      `SELECT folder, max(at) AS at FROM (
+         SELECT folder, COALESCE(last_event_at, started_at, 0) AS at FROM runs
+         UNION ALL SELECT folder, last_activity_at FROM external_sessions WHERE folder IS NOT NULL
+         UNION ALL SELECT home_folder, updated_at FROM goals WHERE home_folder IS NOT NULL
+       ) WHERE folder LIKE '/%' GROUP BY folder ORDER BY at DESC, folder`,
+    )
+    .all() as { folder: string }[]
+  const out: string[] = []
+  for (const { folder } of rows) {
+    if (out.length >= limit) break
+    if (existsSync(folder)) out.push(folder)
+  }
+  return out
+}
+
+/** A closable file watch: fs.watch's FSWatcher, or a fake in tests. */
+export interface FileWatch {
+  close(): void
+}
+
+export interface WatchDeps {
+  /** The record file of a session, or null when none exists yet. */
+  resolve(ref: SessionRef): Promise<string | null>
+  /** Watches one file; `onChange` on every write, `onGone` when the watch ends by itself (an error, the file replaced). */
+  watchFile(path: string, onChange: () => void, onGone: () => void): FileWatch
+  broadcast(event: ChangeEvent): void
+  debounceMs?: number
+  retryMs?: number
+  /** How many short retries a record not found yet gets before only `refresh` (a sessions change) looks again. */
+  retries?: number
+}
+
+interface Watched {
+  ref: SessionRef
+  watch: FileWatch | null
+  debounce: ReturnType<typeof setTimeout> | null
+  retry: ReturnType<typeof setTimeout> | null
+  tries: number
+  resolving: boolean
+}
+
+/**
+ * The records the thread view is watching, one file watch per session key. A write broadcasts { kind: 'thread', key }
+ * once per DEBOUNCE window. A record not found yet (a run that just started) is looked for again a few times shortly
+ * after and on each sessions change. Read only: nothing here writes to a provider's store.
+ */
+export class SessionWatches {
+  private watched = new Map<string, Watched>()
+
+  constructor(private deps: WatchDeps) {}
+
+  /** Starts watching a session's record; watching one already watched is a no-op. */
+  async watch(ref: SessionRef): Promise<void> {
+    const key = sessionKey(ref)
+    if (this.watched.has(key)) return
+    const entry: Watched = { ref, watch: null, debounce: null, retry: null, tries: 0, resolving: false }
+    this.watched.set(key, entry)
+    await this.attach(key, entry)
+  }
+
+  unwatch(ref: SessionRef): void {
+    const key = sessionKey(ref)
+    const entry = this.watched.get(key)
+    if (!entry) return
+    this.watched.delete(key)
+    this.stop(entry)
+  }
+
+  /** Looks again for every watched record not found yet: a run's session may have just written its first line. */
+  refresh(): void {
+    for (const [key, entry] of this.watched) if (!entry.watch) void this.attach(key, entry)
+  }
+
+  /** Stops every watch (the window closed, or Orbit is quitting). */
+  closeAll(): void {
+    for (const entry of this.watched.values()) this.stop(entry)
+    this.watched.clear()
+  }
+
+  /** Whether a session (its sessionKey) is open in the thread view now. */
+  watching(key: string): boolean {
+    return this.watched.has(key)
+  }
+
+  /** The keys watched right now, for tests. */
+  keys(): string[] {
+    return [...this.watched.keys()]
+  }
+
+  private stop(entry: Watched): void {
+    entry.watch?.close()
+    entry.watch = null
+    if (entry.debounce) clearTimeout(entry.debounce)
+    if (entry.retry) clearTimeout(entry.retry)
+    entry.debounce = entry.retry = null
+  }
+
+  private async attach(key: string, entry: Watched): Promise<void> {
+    if (entry.resolving || entry.watch) return
+    entry.resolving = true
+    let path: string | null = null
+    try {
+      path = await this.deps.resolve(entry.ref)
+    } catch {
+      path = null
+    } finally {
+      entry.resolving = false
+    }
+    // Unwatched (or closed) while the path was being looked up.
+    if (this.watched.get(key) !== entry || entry.watch) return
+    if (path) {
+      try {
+        entry.watch = this.deps.watchFile(path, () => this.changed(key, entry), () => this.gone(key, entry))
+        if (entry.retry) clearTimeout(entry.retry)
+        entry.retry = null
+        return
+      } catch {
+        entry.watch = null
+      }
+    }
+    this.scheduleRetry(key, entry)
+  }
+
+  private scheduleRetry(key: string, entry: Watched): void {
+    if (entry.retry || entry.tries >= (this.deps.retries ?? 30)) return
+    entry.tries++
+    entry.retry = setTimeout(() => {
+      entry.retry = null
+      void this.attach(key, entry)
+    }, this.deps.retryMs ?? 2_000)
+  }
+
+  private changed(key: string, entry: Watched): void {
+    if (this.watched.get(key) !== entry || entry.debounce) return
+    entry.debounce = setTimeout(() => {
+      entry.debounce = null
+      if (this.watched.get(key) === entry) this.deps.broadcast({ kind: 'thread', key })
+    }, this.deps.debounceMs ?? 150)
+  }
+
+  /** The watch ended by itself (the file was replaced or removed): look for the record again. */
+  private gone(key: string, entry: Watched): void {
+    if (this.watched.get(key) !== entry) return
+    entry.watch?.close()
+    entry.watch = null
+    entry.tries = 0
+    this.changed(key, entry)
+    void this.attach(key, entry)
+  }
+}
+
+/** The path a session's thread is read from, for watching: an outside session's record, or a run's own. Rejects an unknown session. */
+export async function recordPathOf(deps: Pick<SessionsDeps, 'db' | 'sources'>, ref: SessionRef): Promise<string | null> {
+  const resolved = resolveSession(deps.db, ref)
+  const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
+  if (!nativeRef) return null
+  return (await sourceOf(deps.sources, provider)?.recordPath(nativeRef)) ?? null
+}

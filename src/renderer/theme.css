@@ -1,0 +1,153 @@
+/*
+ * Orbit's default color theme (the `default` entry in theme/color), and the ground every other color theme
+ * overrides on :root at run time. Orbit's dark theme, after the Codex app's dark palette (gray-fixed scale, white-alpha text and borders, its blue,
+ * green, orange and red). The design system's tokens.css holds the light values, so this layer, loaded after it,
+ * redefines every color token and the type families. Components keep reading the same token names.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Codex palette */
+  --cx-gray-1000: #0d0d0d;
+  --cx-gray-900: #181818;
+  --cx-gray-800: #212121;
+  --cx-gray-750: #282828;
+  --cx-gray-500: #5d5d5d;
+  --cx-gray-150: #dfdfdf;
+  --cx-white: #ffffff;
+  --cx-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --cx-text: var(--cx-gray-150);
+  --cx-text-secondary: rgba(255, 255, 255, 0.7);
+  --cx-text-tertiary: rgba(255, 255, 255, 0.5);
+  --cx-text-disabled: rgba(255, 255, 255, 0.28);
+  --cx-border-light: rgba(255, 255, 255, 0.04);
+  --cx-border: rgba(255, 255, 255, 0.08);
+  --cx-border-heavy: rgba(255, 255, 255, 0.16);
+  --cx-border-hover: rgba(255, 255, 255, 0.28);
+  /* Half Codex's 6% and 10%; see HIGHLIGHTS in theme/color/light.ts. */
+  --cx-hover: rgba(255, 255, 255, 0.03);
+  --cx-press: rgba(255, 255, 255, 0.05);
+  --cx-blue-300: #339cff;
+  --cx-blue-400: #0285ff;
+  --cx-blue-900: #00284d;
+  --cx-green-300: #40c977;
+  --cx-green-400: #04b84c;
+  --cx-green-900: #003716;
+  --cx-orange-300: #ff8549;
+  --cx-orange-400: #fb6a22;
+  --cx-orange-900: #4a2206;
+  --cx-red-300: #ff6764;
+  --cx-red-400: #fa423e;
+  --cx-red-900: #4d100e;
+
+  /* Theme tokens beyond the design system's: the tooltip, the outline tag's line, a sidebar's surface. */
+  /* A sidebar's own surface (Settings): the base tinted toward the text color, so it stands apart in every color
+     theme, light or dark, where the raised surface can equal the base (Light's does). Orbit's own, like the tooltip's. */
+  --sidebar-bg: color-mix(in srgb, var(--bg-base) 94%, var(--fg-primary));
+  --tooltip-bg: var(--cx-gray-750);
+  --tooltip-fg: var(--cx-text);
+  --tooltip-border: var(--cx-border-heavy);
+  --tag-outline-border: var(--cx-border-heavy);
+
+  /* Status: one hue per board column, chosen to stay apart under deuteranopia and protanopia (blue vs amber is the
+     safest pair, so they mark the two states that want attention); all pass 4.5:1 on the base and card grays. */
+  --status-working: var(--cx-blue-300);
+  --status-needs-you: #fbbf24;
+  --status-ready-to-review: var(--cx-green-300);
+  --status-recent: var(--cx-green-300);
+  --status-previous: var(--status-ready);
+  --status-ready: #94a3b8;
+  --status-done: var(--status-ready);
+
+  /* Hosts: the theme's accent turned to each brand's hue, its chroma capped at the brand's own, so a vivid accent does
+     not push a mark out of gamut and off its hue; tests/renderer/hostColors.test.ts derives the numbers. OpenAI's mark
+     is monochrome: the theme's text. */
+  --host-claude: oklch(from var(--fg-accent-blue) l min(c, 0.131) 38.75);
+  --host-codex: var(--fg-primary);
+  --host-gemini: oklch(from var(--fg-accent-blue) l min(c, 0.197) 258.17);
+
+  /* Type: Codex uses the system faces */
+  --font-font-family-body: var(--cx-font-sans);
+  --font-font-family-input: var(--cx-font-sans);
+  --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', menlo, consolas, 'Liberation Mono', monospace;
+
+  /* Foreground */
+  --fg-primary: var(--cx-text);
+  --fg-secondary: var(--cx-text-secondary);
+  --fg-tertiary: var(--cx-text-tertiary);
+  --fg-disabled: var(--cx-text-disabled);
+  --fg-placeholder: var(--cx-text-tertiary);
+  --fg-inverse-primary: rgba(0, 0, 0, 0.92);
+  --fg-accent-sand: var(--cx-text-secondary);
+  --fg-accent-blue: var(--cx-blue-300);
+  --fg-accent-lilac: #b49cff;
+  --fg-accent-pink: #ff7ac6;
+  --fg-system-success: var(--cx-green-300);
+  --fg-system-warning: var(--cx-orange-300);
+  --fg-system-destructive: var(--cx-red-300);
+
+  /* Surfaces */
+  --bg-base: var(--cx-gray-900);
+  --bg-elevation-1: var(--cx-gray-800);
+  --bg-underlay: rgba(0, 0, 0, 0.6);
+  --bg-disabled: var(--cx-border-light);
+
+  /* Accent fills: Codex tints dark, so the pastels become deep tints of the same hue */
+  --bg-accent-sand: var(--cx-gray-750);
+  --bg-accent-light-blue: var(--cx-blue-900);
+  --bg-accent-lilac: #2b2145;
+  --bg-accent-pink: #42182f;
+  --bg-accent-light-lilac: #221a36;
+  --bg-accent-strong-lilac: #8e6cf0;
+  --bg-accent-strong-pink: #e0559f;
+  --bg-accent-strong-black: var(--cx-text);
+
+  /* Warning tint (a warning tag) */
+  --bg-system-light-warning: var(--cx-orange-900);
+
+  /* Interactive: Codex's primary button is light on dark, the rest are quiet white tints. A selected fill carries
+     inverse text (light theme: black under white), so it is light here. */
+  --bg-interactive-primary-enabled: var(--cx-gray-150);
+  --bg-interactive-primary-hover: var(--cx-white);
+  --bg-interactive-primary-focus: var(--cx-white);
+  --bg-interactive-primary-selected: var(--cx-white);
+  --bg-interactive-tertiary-enabled: var(--cx-border-light);
+  --bg-interactive-tertiary-hover: var(--cx-hover);
+  --bg-interactive-tertiary-focus: var(--cx-press);
+  --bg-interactive-ghost-hover: var(--cx-hover);
+  --bg-interactive-ghost-focus: var(--cx-press);
+  --bg-interactive-ghost-selected: var(--cx-gray-150);
+  --bg-interactive-ghost-light-hover: var(--cx-hover);
+  --bg-interactive-ghost-light-focus: var(--cx-press);
+  --bg-interactive-ghost-light-selected: var(--cx-press);
+  --bg-interactive-destructive-enabled: var(--cx-red-400);
+  --bg-interactive-destructive-hover: var(--cx-red-300);
+
+  /* Inputs */
+  --bg-input-controls-primary-enabled: var(--cx-gray-800);
+  --bg-input-controls-primary-hover: var(--cx-gray-750);
+  --bg-input-controls-primary-focus: var(--cx-gray-750);
+  --bg-input-controls-primary-selected: var(--cx-gray-750);
+  --bg-input-controls-primary-selected-enabled: var(--cx-blue-400);
+
+  /* Borders */
+  --border-primary: var(--cx-border);
+  --border-cards: var(--cx-border);
+  --border-divider: var(--cx-border);
+  --border-disabled: var(--cx-border-light);
+  --border-interactive-secondary-enabled: var(--cx-border-heavy);
+  --border-interactive-secondary-hover: var(--cx-border-hover);
+  --border-interactive-secondary-focus: var(--cx-blue-300);
+  --border-interactive-secondary-selected: var(--cx-blue-300);
+  --border-input-controls-primary-enabled: var(--cx-border-heavy);
+  --border-input-controls-primary-hover: var(--cx-border-hover);
+  --border-input-controls-primary-focus: var(--cx-blue-300);
+  --border-input-controls-primary-selected: var(--cx-blue-300);
+  --border-input-controls-primary-selected-enabled: var(--cx-blue-400);
+}
+
+/* Text set outside the design system's Text (a tooltip's words, say) reads in the app's face, never the browser's
+   serif default. */
+body {
+  font-family: var(--cx-font-sans);
+}

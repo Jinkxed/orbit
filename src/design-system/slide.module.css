@@ -1,0 +1,19 @@
+/* The layer under a group's chosen item that glides to the next one chosen (slide.ts); a group composes it and paints it. */
+.highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.highlight[data-glide] {
+  transition:
+    translate var(--motion-glide),
+    width var(--motion-glide),
+    height var(--motion-glide);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .highlight[data-glide] {
+    transition: none;
+  }
+}

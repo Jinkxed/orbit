@@ -1,0 +1,25 @@
+/*
+ * The hues icon themes draw with, from the design system's data palette: the bright steps for a dark ground
+ * (Orbit's default) and, as `-on-light`, the deeper steps for a light one. FileIcon picks by the color theme's kind.
+ */
+:root {
+  --icon-hue-blue: var(--fg-data-blue-3);
+  --icon-hue-sky: var(--fg-data-sky-3);
+  --icon-hue-amber: var(--fg-data-amber-3);
+  --icon-hue-emerald: var(--fg-data-emerald-3);
+  --icon-hue-lilac: var(--fg-data-lilac-4);
+  --icon-hue-pink: var(--fg-data-pink-3);
+  --icon-hue-orange: var(--fg-data-orange-3);
+  --icon-hue-red: var(--fg-data-red);
+  --icon-hue-sand: var(--fg-data-sand);
+
+  --icon-hue-blue-on-light: var(--fg-data-blue-2);
+  --icon-hue-sky-on-light: var(--fg-data-sky-2);
+  --icon-hue-amber-on-light: var(--fg-data-amber-2);
+  --icon-hue-emerald-on-light: var(--fg-data-emerald-2);
+  --icon-hue-lilac-on-light: var(--fg-data-lilac-2);
+  --icon-hue-pink-on-light: var(--fg-data-pink-2);
+  --icon-hue-orange-on-light: var(--fg-data-orange-2);
+  --icon-hue-red-on-light: var(--fg-data-red);
+  --icon-hue-sand-on-light: var(--fg-data-amber-1);
+}

@@ -1,0 +1,423 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
+import type { Found, LinearTicket } from '../../../src/shared/tickets'
+import type { Provider } from '../../../src/shared/types'
+import { dbPath } from '../../../src/main/paths'
+import { openDb } from '../../../src/main/store/db'
+import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
+import {
+  applyTicketStates,
+  forgetTicketScans,
+  keepTicketScans,
+  openTicketIds,
+  recordTickets as storeTickets,
+  setTicketScan,
+  ticketScanCandidates,
+  ticketScans,
+  ticketsBySession,
+  ticketsForSession,
+} from '../../../src/main/store/tickets'
+
+let root: string
+let db: DatabaseSync
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-tickets-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+})
+afterEach(() => {
+  db.close()
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+const ticket = (over: Partial<LinearTicket> = {}): LinearTicket => ({
+  id: 'INT-2548',
+  title: 'Vale 3P 1/9: move migrations',
+  description: 'Atlas community edition cannot migrate views',
+  url: 'https://linear.app/sectionai/issue/INT-2548/vale-3p',
+  status: 'Backlog',
+  statusType: 'backlog',
+  updatedAt: '2026-11-12T16:28:48.598Z',
+  ...over,
+})
+
+/** Records tickets as result lines written at `at` showed them, read at `at` too. */
+const found = (tickets: LinearTicket[], at: number): Found[] => tickets.map((ticket) => ({ ticket, at, createdAt: null }))
+const recordTickets = (db: DatabaseSync, provider: Provider, ref: string, finds: { created: LinearTicket[]; seen: LinearTicket[] }, at: number) =>
+  storeTickets(db, provider, ref, { created: found(finds.created, at), seen: found(finds.seen, at) }, at)
+
+const PARENT = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
+const FORK = '0b7c3d2e-1111-4a2b-9c3d-2e1f0a9b8c7d'
+
+const stored = (id: string) =>
+  db.prepare('SELECT title, url, status, status_type, updated_at, state_at, refreshed_at FROM linear_tickets WHERE id = ?').get(id) as
+    | { title: string; url: string | null; status: string | null; status_type: string | null; updated_at: string | null; state_at: number | null; refreshed_at: number | null }
+    | undefined
+
+const BOTH = ['claude', 'codex'] as const
+/** The candidates' clock: every activity in these tests is far within BACKGROUND_STALE_AFTER_MS of it unless set. */
+const NOW = 10_000
+
+describe('ticket store', () => {
+  it('created links once, first session wins', () => {
+    expect(recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)).toBe(true)
+    // A fork's transcript repeats the parent's creation: the ticket stays the parent's.
+    expect(recordTickets(db, 'claude', FORK, { created: [ticket()], seen: [] }, 2_000)).toBe(false)
+
+    const bySession = ticketsBySession(db)
+    expect([...bySession.keys()]).toEqual([`claude:${PARENT}`])
+    expect(bySession.get(`claude:${PARENT}`)).toEqual([ticket()])
+  })
+
+  it('keeps each session tickets in creation order', () => {
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-9', url: 'https://linear.app/x/issue/INT-9' })], seen: [] }, 1_000)
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-10', url: 'https://linear.app/x/issue/INT-10' })], seen: [] }, 1_000)
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-2', url: 'https://linear.app/x/issue/INT-2' })], seen: [] }, 2_000)
+    expect(ticketsBySession(db).get(`codex:${PARENT}`)?.map((t) => t.id)).toEqual(['INT-9', 'INT-10', 'INT-2'])
+  })
+
+  it('ticketsForSession lists one session created tickets in creation order, and nothing for another', () => {
+    const t = (id: string) => ticket({ id, url: `https://linear.app/x/issue/${id}` })
+    recordTickets(db, 'claude', PARENT, { created: [t('A-2'), t('A-1')], seen: [] }, 1_000)
+    recordTickets(db, 'claude', FORK, { created: [t('A-3')], seen: [t('A-1')] }, 2_000)
+    expect(ticketsForSession(db, 'claude', PARENT).map((x) => x.id)).toEqual(['A-2', 'A-1'])
+    expect(ticketsForSession(db, 'claude', FORK).map((x) => x.id)).toEqual(['A-3'])
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([])
+  })
+
+  it('seen updates a stored ticket without linking it', () => {
+    recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
+    const started = ticket({ status: 'In Progress', statusType: 'started', updatedAt: '2026-11-13T09:00:00.000Z' })
+
+    expect(recordTickets(db, 'claude', FORK, { created: [], seen: [started] }, 2_000)).toBe(true)
+
+    expect([...ticketsBySession(db).keys()]).toEqual([`claude:${PARENT}`])
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([started])
+    // The same state again is no change.
+    expect(recordTickets(db, 'claude', FORK, { created: [], seen: [started] }, 3_000)).toBe(false)
+  })
+
+  it('a ticket only seen is stored unlinked, and its newer state survives the creation read later', () => {
+    // Session B read the ticket (get_issue: no url) after it moved on; A, which created it, is read after B.
+    const seenLater = ticket({ url: null, status: 'In Progress', statusType: 'started', updatedAt: '2026-11-20T00:00:00.000Z' })
+    expect(recordTickets(db, 'claude', FORK, { created: [], seen: [seenLater] }, 1_000)).toBe(true)
+    expect(stored('INT-2548')).toMatchObject({ url: null, status: 'In Progress', status_type: 'started' })
+    expect(ticketsBySession(db).size).toBe(0)
+    expect(openTicketIds(db, 10)).toEqual([])
+
+    expect(recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 2_000)).toBe(true)
+    // Linked to its creator, the creation's url filling the gap, the newer state and content kept.
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([
+      ticket({ status: 'In Progress', statusType: 'started', updatedAt: '2026-11-20T00:00:00.000Z' }),
+    ])
+  })
+
+  it('older updatedAt never overwrites newer content or state', () => {
+    const done = ticket({ status: 'Done', statusType: 'completed', updatedAt: '2026-11-20T00:00:00.000Z' })
+    recordTickets(db, 'claude', PARENT, { created: [done], seen: [] }, 1_000)
+
+    expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ title: 'Old title' })] }, 2_000)).toBe(false)
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([done])
+
+    // Equal wins: a result at the same time may still carry the fuller fields.
+    const sameTime = { ...done, title: 'Renamed' }
+    expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [sameTime] }, 3_000)).toBe(true)
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)?.[0]?.title).toBe('Renamed')
+  })
+
+  it('an undated result never displaces dated content, only fills what it lacks', () => {
+    const dated = ticket({ title: 'New title', description: null, updatedAt: '2026-11-20T00:00:00.000Z' })
+    recordTickets(db, 'claude', PARENT, { created: [dated], seen: [] }, 1_000)
+    // An older list_issues read (no updatedAt) with the title from before the rename, and a description.
+    recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ title: 'Old title', description: 'Kept', updatedAt: null })] }, 2_000)
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)?.[0]).toMatchObject({ title: 'New title', description: 'Kept', updatedAt: '2026-11-20T00:00:00.000Z' })
+  })
+
+  it('a result without status or description keeps the ones stored', () => {
+    recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
+    const bare = ticket({ status: null, statusType: null, description: null, updatedAt: '2026-11-14T00:00:00.000Z' })
+    recordTickets(db, 'claude', PARENT, { created: [], seen: [bare] }, 2_000)
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([ticket({ updatedAt: '2026-11-14T00:00:00.000Z' })])
+  })
+
+  it('a new status named without a type clears the stored type; the same status keeps it', () => {
+    recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
+    recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ statusType: null, updatedAt: '2026-11-13T00:00:00.000Z' })] }, 2_000)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', status_type: 'backlog' })
+
+    const named = ticket({ status: 'In Review', statusType: null, updatedAt: '2026-11-14T00:00:00.000Z' })
+    expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [named] }, 3_000)).toBe(true)
+    expect(stored('INT-2548')).toMatchObject({ status: 'In Review', status_type: null })
+  })
+
+  it('a result without updatedAt takes its state as of the read', () => {
+    const at = Date.parse('2026-12-01T00:00:00.000Z')
+    recordTickets(db, 'claude', PARENT, { created: [ticket({ updatedAt: null })], seen: [] }, at)
+    expect(stored('INT-2548')).toMatchObject({ updated_at: null, state_at: at })
+    // A lookup that started before that read does not undo it; one after does.
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Todo', statusType: 'unstarted' }], at - 1)).toBe(false)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', state_at: at })
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Todo', statusType: 'unstarted' }], at + 1)).toBe(true)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Todo', state_at: at + 1 })
+  })
+
+  it('an undated state holds from its result line, so an old one backfilled after a newer refresh does not undo it', () => {
+    const refresh = Date.parse('2026-12-01T00:00:00.000Z')
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: ticket({ updatedAt: null }), at: refresh - 60_000, createdAt: null }], seen: [] }, refresh - 30_000)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', state_at: refresh - 60_000 })
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], refresh)).toBe(true)
+
+    // A get_issue result written a day before the refresh, read (backfilled) only now.
+    const oldDone = ticket({ url: null, status: 'Done', statusType: 'completed', updatedAt: null })
+    expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: refresh - 86_400_000, createdAt: null }] }, refresh + 60_000)).toBe(false)
+    expect(stored('INT-2548')).toMatchObject({ status: 'In Progress', status_type: 'started', state_at: refresh })
+    // With no time at all it cannot overwrite a stored state either.
+    expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: null, createdAt: null }] }, refresh + 60_000)).toBe(false)
+    expect(stored('INT-2548')).toMatchObject({ status: 'In Progress', state_at: refresh })
+    // A line newer than the refresh does.
+    expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: refresh + 1, createdAt: null }] }, refresh + 60_000)).toBe(true)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Done', state_at: refresh + 1 })
+  })
+
+  it('a state of unknown time fills a ticket with no state, and any timed state replaces it', () => {
+    const bare = ticket({ id: 'INT-7', url: null, status: null, statusType: null, updatedAt: null })
+    storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: bare, at: null, createdAt: null }] }, 1_000)
+    expect(stored('INT-7')).toMatchObject({ status: null, state_at: null })
+    const undated = { ...bare, status: 'Todo', statusType: 'unstarted' as const }
+    expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: undated, at: null, createdAt: null }] }, 2_000)).toBe(true)
+    expect(stored('INT-7')).toMatchObject({ status: 'Todo', status_type: 'unstarted', state_at: null })
+    expect(applyTicketStates(db, ['INT-7'], [{ id: 'INT-7', status: 'Done', statusType: 'completed' }], 3_000)).toBe(true)
+    expect(stored('INT-7')).toMatchObject({ status: 'Done', state_at: 3_000 })
+  })
+
+  it('orders a session tickets by when each was created, else when read, whatever order they were recorded in', () => {
+    const t = (id: string) => ticket({ id, url: `https://linear.app/x/issue/${id}` })
+    // The parent's record is read first; its subagent created INT-1 earlier, its own line only says when it was written.
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-3'), at: 5_000, createdAt: 5_000 }], seen: [] }, 9_000)
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-1'), at: 4_000, createdAt: 1_000 }], seen: [] }, 9_000)
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-2'), at: null, createdAt: null }] , seen: [] }, 3_000)
+    expect(ticketsForSession(db, 'claude', PARENT).map((x) => x.id)).toEqual(['INT-1', 'INT-2', 'INT-3'])
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)?.map((x) => x.id)).toEqual(['INT-1', 'INT-2', 'INT-3'])
+    expect(db.prepare('SELECT ticket_id, created_at FROM session_tickets ORDER BY rowid').all()).toEqual([
+      { ticket_id: 'INT-3', created_at: 5_000 },
+      { ticket_id: 'INT-1', created_at: 1_000 },
+      { ticket_id: 'INT-2', created_at: 3_000 },
+    ])
+  })
+
+  it('applyTicketStates takes states as of the lookup start and leaves Linear updatedAt alone', () => {
+    recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
+    const at = Date.parse('2026-12-01T00:00:00.000Z')
+
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Backlog', statusType: 'backlog' }], at)).toBe(false)
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], at)).toBe(true)
+
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([ticket({ status: 'In Progress', statusType: 'started' })])
+    expect(stored('INT-2548')).toMatchObject({ updated_at: '2026-11-12T16:28:48.598Z', state_at: at, refreshed_at: at })
+
+    // A record result from before the lookup does not undo its state, but its content still applies.
+    expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ title: 'Renamed', updatedAt: '2026-11-30T00:00:00.000Z' })] }, at + 1)).toBe(
+      true,
+    )
+    expect(stored('INT-2548')).toMatchObject({ title: 'Renamed', status: 'In Progress', status_type: 'started' })
+    // One from after it does.
+    recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ status: 'Done', statusType: 'completed', updatedAt: '2026-12-01T00:00:01.000Z' })] }, at + 2)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Done', status_type: 'completed' })
+  })
+
+  it('applyTicketStates stamps every id it asked about, found or not, and ignores ids it did not ask about', () => {
+    const t = (id: string) => ticket({ id, url: `https://linear.app/x/issue/${id}` })
+    recordTickets(db, 'claude', PARENT, { created: [t('A-1'), t('A-2'), t('A-3')], seen: [] }, 1_000)
+
+    const at = Date.parse('2026-12-01T00:00:00.000Z')
+    const done = { status: 'Done', statusType: 'completed' } as const
+    expect(applyTicketStates(db, ['A-1', 'A-2', 'A-404'], [{ id: 'A-1', ...done }, { id: 'A-3', ...done }], at)).toBe(true)
+
+    expect(stored('A-1')).toMatchObject({ status: 'Done', refreshed_at: at })
+    expect(stored('A-2')).toMatchObject({ status: 'Backlog', refreshed_at: at })
+    expect(stored('A-3')).toMatchObject({ status: 'Backlog', refreshed_at: null })
+    expect(stored('A-404')).toBeUndefined()
+  })
+
+  it('applyTicketStates skips a state when the stored one held later', () => {
+    const later = ticket({ status: 'Done', statusType: 'completed', updatedAt: '2026-12-01T00:00:10.000Z' })
+    recordTickets(db, 'claude', PARENT, { created: [later], seen: [] }, 1_000)
+    const at = Date.parse('2026-12-01T00:00:00.000Z')
+    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], at)).toBe(false)
+    expect(stored('INT-2548')).toMatchObject({ status: 'Done', refreshed_at: at })
+  })
+
+  it('openTicketIds skips completed, canceled and unlinked, and rotates: least lately refreshed first, then newest linked', () => {
+    const t = (id: string, statusType: LinearTicket['statusType']) => ticket({ id, url: `https://linear.app/x/issue/${id}`, statusType })
+    recordTickets(db, 'claude', PARENT, { created: [t('A-1', 'backlog'), t('A-2', 'completed')], seen: [] }, 1_000)
+    recordTickets(db, 'claude', FORK, { created: [t('A-3', 'canceled'), t('A-4', null)], seen: [] }, 2_000)
+    recordTickets(db, 'claude', FORK, { created: [t('A-5', 'started')], seen: [t('A-6', 'started')] }, 3_000)
+
+    expect(openTicketIds(db, 10)).toEqual(['A-5', 'A-4', 'A-1'])
+    expect(openTicketIds(db, 2)).toEqual(['A-5', 'A-4'])
+
+    // The two asked about go to the back, so the third gets its turn.
+    applyTicketStates(db, ['A-5', 'A-4'], [], 10_000)
+    expect(openTicketIds(db, 2)).toEqual(['A-1', 'A-5'])
+    applyTicketStates(db, ['A-1'], [], 11_000)
+    applyTicketStates(db, ['A-5'], [], 12_000)
+    expect(openTicketIds(db, 10)).toEqual(['A-4', 'A-1', 'A-5'])
+  })
+
+  it('stores a scan per record of a session, keeps them, and forgets those no longer listed', () => {
+    expect(ticketScans(db, 'claude', PARENT)).toEqual([])
+    setTicketScan(db, 'claude', PARENT, '/records/a.jsonl', 120, 1_000)
+    setTicketScan(db, 'claude', PARENT, '/records/a/subagents/agent-1.jsonl', 40, 1_000)
+    setTicketScan(db, 'claude', PARENT, '/records/a.jsonl', 200, 2_000)
+    expect(ticketScans(db, 'claude', PARENT)).toEqual([
+      { path: '/records/a.jsonl', scannedTo: 200, scannedAt: 2_000 },
+      { path: '/records/a/subagents/agent-1.jsonl', scannedTo: 40, scannedAt: 1_000 },
+    ])
+    expect(ticketScans(db, 'codex', PARENT)).toEqual([])
+
+    keepTicketScans(db, 'claude', PARENT, 3_000)
+    expect(ticketScans(db, 'claude', PARENT).map((s) => [s.scannedTo, s.scannedAt])).toEqual([
+      [200, 3_000],
+      [40, 3_000],
+    ])
+    // A session with no scan yet gets an empty-path mark.
+    keepTicketScans(db, 'claude', FORK, 3_000)
+    expect(ticketScans(db, 'claude', FORK)).toEqual([{ path: '', scannedTo: 0, scannedAt: 3_000 }])
+
+    forgetTicketScans(db, 'claude', PARENT, ['/records/b.jsonl', '/records/a/subagents/agent-1.jsonl'])
+    expect(ticketScans(db, 'claude', PARENT).map((s) => s.path)).toEqual(['/records/a/subagents/agent-1.jsonl'])
+    expect(ticketScans(db, 'claude', FORK)).toHaveLength(1)
+  })
+
+  it('ticketScanCandidates orders by activity and skips sessions scanned since their last activity', () => {
+    const outside = (nativeRef: string, lastActivityAt: number) =>
+      upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt })
+    outside('old', 1_000)
+    outside('scanned', 5_000)
+    outside('rescan', 6_000)
+    markDismissed(db, outside('dismissed', 9_000).id)
+    // Runs need a step only for the foreign key; the candidates read provider, native ref and times.
+    db.exec(`PRAGMA foreign_keys = OFF`)
+    db.exec(`INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES
+      ('r1', 's', 'codex', 'idle', 'run-ref', 1_500, 7_000),
+      ('r2', 's', 'codex', 'idle', 'run-ref', 1_000, 2_000),
+      ('r3', 's', 'claude', 'idle', NULL, 1_000, 8_000),
+      ('r4', 's', 'codex', 'idle', 'started-only', 3_000, NULL)`)
+    db.exec(`PRAGMA foreign_keys = ON`)
+    // Scanned at its last activity: not newer, so passed over.
+    setTicketScan(db, 'claude', 'scanned', '/p', 10, 5_000)
+    setTicketScan(db, 'claude', 'rescan', '/p', 10, 5_500)
+
+    expect(ticketScanCandidates(db, 10, [...BOTH], NOW)).toEqual([
+      { provider: 'codex', nativeRef: 'run-ref' },
+      { provider: 'claude', nativeRef: 'rescan' },
+      { provider: 'codex', nativeRef: 'started-only' },
+      { provider: 'claude', nativeRef: 'old' },
+    ])
+    expect(ticketScanCandidates(db, 2, [...BOTH], NOW)).toEqual([
+      { provider: 'codex', nativeRef: 'run-ref' },
+      { provider: 'claude', nativeRef: 'rescan' },
+    ])
+  })
+
+  it('ticketScanCandidates filters by provider before the limit', () => {
+    db.exec(`PRAGMA foreign_keys = OFF`)
+    db.exec(`INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES
+      ('r1', 's', 'codex', 'idle', 'codex-new', 1_000, 9_000),
+      ('r2', 's', 'codex', 'idle', 'codex-newer', 1_000, 9_500),
+      ('r3', 's', 'claude', 'idle', 'claude-old', 1_000, 2_000)`)
+    db.exec(`PRAGMA foreign_keys = ON`)
+    // The two newer Codex sessions would fill a limit of 2 were they not filtered out first.
+    expect(ticketScanCandidates(db, 2, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'claude-old' }])
+    expect(ticketScanCandidates(db, 1, ['codex'], NOW)).toEqual([{ provider: 'codex', nativeRef: 'codex-newer' }])
+    expect(ticketScanCandidates(db, 5, [], NOW)).toEqual([])
+  })
+
+  it('ticketScanCandidates counts record activity, and the oldest scan among a session records', () => {
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'quiet', folder: null, title: null, firstMessage: 'Q', lastActivityAt: 1_000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'sub', folder: null, title: null, firstMessage: 'S', lastActivityAt: 1_000 })
+    setTicketScan(db, 'claude', 'quiet', '/q.jsonl', 10, 2_000)
+    setTicketScan(db, 'claude', 'sub', '/s.jsonl', 10, 2_000)
+    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
+
+    // The record moved after the scan though the listing's activity did not.
+    db.prepare("UPDATE external_sessions SET record_activity_at = 3_000 WHERE native_ref = 'quiet'").run()
+    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'quiet' }])
+
+    // One of the session's records is to be read again (scanned_at 0): the session is a candidate.
+    setTicketScan(db, 'claude', 'sub', '/s/subagents/agent-1.jsonl', 10, 0)
+    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([
+      { provider: 'claude', nativeRef: 'quiet' },
+      { provider: 'claude', nativeRef: 'sub' },
+    ])
+  })
+
+  /** A scanned, quiet Claude session with a background job list, its record last written at `recordAt`. */
+  const withJobs = (nativeRef: string, recordAt: number | null, jobs: unknown[] = [{ id: 'a1', kind: 'agent', name: null, startedAt: null, activity: null }]) => {
+    upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: null, firstMessage: nativeRef, lastActivityAt: 1_000 })
+    db.prepare('UPDATE external_sessions SET background_job_list = ?, record_activity_at = ? WHERE native_ref = ?').run(JSON.stringify(jobs), recordAt, nativeRef)
+    // Scanned after everything it did: a candidate only for its jobs.
+    setTicketScan(db, 'claude', nativeRef, `/${nativeRef}.jsonl`, 10, 1e15)
+  }
+
+  it('ticketScanCandidates counts background jobs only while their record or an agent was written within the staleness cutoff', () => {
+    const HOUR = 3_600_000
+    const now = 100 * HOUR
+    withJobs('fresh', now - HOUR)
+    withJobs('stale', now - BACKGROUND_STALE_AFTER_MS - 1)
+    withJobs('never-written', null)
+    // The record went quiet long ago, but a running agent stepped lately: its jobs still count (liveBackgroundJobs).
+    withJobs('agent-busy', now - 10 * HOUR, [
+      { id: 'a2', kind: 'agent', name: null, startedAt: null, activity: { tool: null, text: 'Filing', at: new Date(now - 60_000).toISOString() } },
+    ])
+    withJobs('unreadable', now - HOUR, [])
+    db.prepare("UPDATE external_sessions SET background_job_list = 'not json' WHERE native_ref = 'unreadable'").run()
+    expect(ticketScanCandidates(db, 10, ['claude'], now)).toEqual([
+      { provider: 'claude', nativeRef: 'fresh' },
+      { provider: 'claude', nativeRef: 'agent-busy' },
+    ])
+    // Just inside the cutoff still counts; the stale one counts again as of an earlier clock.
+    expect(ticketScanCandidates(db, 10, ['claude'], now - 2)).toContainEqual({ provider: 'claude', nativeRef: 'stale' })
+  })
+
+  it('ticketScanCandidates puts sessions that moved since their scan before sessions there only for running jobs', () => {
+    const HOUR = 3_600_000
+    const now = 100 * HOUR
+    // Job sessions with the newest activity of all.
+    withJobs('jobs-a', now - 1_000)
+    withJobs('jobs-b', now - 2_000)
+    // Sessions never scanned or moved since their scan, all quieter than the job sessions.
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'unscanned', folder: null, title: null, firstMessage: 'U', lastActivityAt: 3_000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'moved', folder: null, title: null, firstMessage: 'M', lastActivityAt: 5_000 })
+    setTicketScan(db, 'claude', 'moved', '/moved.jsonl', 10, 4_000)
+    // A job session that also moved since its scan is in the first group, once.
+    withJobs('jobs-moved', now - 3_000)
+    setTicketScan(db, 'claude', 'jobs-moved', '/jobs-moved.jsonl', 10, 0)
+
+    expect(ticketScanCandidates(db, 10, ['claude'], now)).toEqual([
+      { provider: 'claude', nativeRef: 'jobs-moved' },
+      { provider: 'claude', nativeRef: 'moved' },
+      { provider: 'claude', nativeRef: 'unscanned' },
+      { provider: 'claude', nativeRef: 'jobs-a' },
+      { provider: 'claude', nativeRef: 'jobs-b' },
+    ])
+    // With few slots, job polling cannot take them from sessions waiting to be read.
+    expect(ticketScanCandidates(db, 2, ['claude'], now)).toEqual([
+      { provider: 'claude', nativeRef: 'jobs-moved' },
+      { provider: 'claude', nativeRef: 'moved' },
+    ])
+    expect(ticketScanCandidates(db, 4, ['claude'], now)).toEqual([
+      { provider: 'claude', nativeRef: 'jobs-moved' },
+      { provider: 'claude', nativeRef: 'moved' },
+      { provider: 'claude', nativeRef: 'unscanned' },
+      { provider: 'claude', nativeRef: 'jobs-a' },
+    ])
+  })
+})

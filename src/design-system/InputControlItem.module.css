@@ -1,0 +1,129 @@
+/*
+ * A choice row: its mark and its label on a fill that follows its state. The fill is `--item-fill`, which a caller may
+ * set to keep the row on its own ground.
+ */
+.row {
+  --item-fill: var(--bg-input-controls-primary-enabled);
+  --choice-ink: var(--fg-primary);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  height: var(--size-height-standard-md);
+  padding-inline: var(--padding-md);
+  border: var(--border-width-control) solid transparent;
+  border-radius: var(--border-radius-xs);
+  background: var(--item-fill);
+  cursor: pointer;
+}
+
+/* Two :not()s rather than one list, for the specificity: a caller's `--item-fill` on a row loses to these states. */
+.row:hover:not([data-state='disabled']):not([data-state='selected']) {
+  --item-fill: var(--bg-input-controls-primary-hover);
+}
+
+.row:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+}
+
+.row:focus-visible:not([data-state='disabled']):not([data-state='selected']) {
+  --item-fill: var(--bg-input-controls-primary-focus);
+}
+
+.row[data-state='selected'] {
+  --item-fill: var(--bg-input-controls-primary-selected);
+}
+
+.row[data-state='disabled'] {
+  --item-fill: var(--bg-disabled);
+  --choice-ink: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+/* The mark sits in a larger, invisible target. */
+.target {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-height-contained-md);
+  height: var(--size-height-contained-md);
+}
+
+/* Its ring is an outline, drawn outside the 16px mark rather than eating into it. */
+.mark {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-height-contained-xs);
+  height: var(--size-height-contained-xs);
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-enabled);
+  background: var(--bg-input-controls-primary-enabled);
+  transition:
+    background-color 100ms ease,
+    outline-color 100ms ease,
+    box-shadow 100ms ease;
+}
+
+.row[data-variant='radio'] .mark {
+  border-radius: var(--border-radius-rounded);
+}
+
+.row[data-variant='checkbox'] .mark {
+  border-radius: var(--border-radius-2xs);
+}
+
+.row:hover:not([data-state='disabled']) .mark:not([data-checked]) {
+  outline-color: var(--border-input-controls-primary-hover);
+  background: var(--bg-input-controls-primary-hover);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--fg-primary) 5%, transparent);
+}
+
+.row:focus-visible:not([data-state='disabled']) .mark:not([data-checked]) {
+  outline-color: var(--border-input-controls-primary-focus);
+  background: var(--bg-input-controls-primary-focus);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--fg-primary) 9%, transparent);
+}
+
+.mark[data-checked] {
+  outline-color: var(--border-input-controls-primary-selected-enabled);
+  background: var(--bg-input-controls-primary-selected-enabled);
+}
+
+.row[data-state='disabled'] .mark {
+  outline-color: var(--border-disabled);
+  background: var(--bg-disabled);
+}
+
+.dot {
+  width: 25%;
+  height: 25%;
+  border-radius: var(--border-radius-rounded);
+  background: var(--fg-inverse-primary);
+}
+
+.tick {
+  width: 12px;
+  height: 12px;
+  color: var(--fg-inverse-primary);
+}
+
+.row[data-state='disabled'] .dot {
+  background: var(--fg-disabled);
+}
+
+.row[data-state='disabled'] .tick {
+  color: var(--fg-disabled);
+}
+
+.label {
+  color: var(--choice-ink);
+  white-space: nowrap;
+  font-family: var(--type-body-md-font-family);
+  font-weight: var(--type-body-md-weight);
+  font-size: var(--type-body-md-size);
+  line-height: var(--type-body-md-line-height);
+  letter-spacing: var(--type-body-md-tracking);
+}

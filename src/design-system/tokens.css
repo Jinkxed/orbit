@@ -1,0 +1,219 @@
+/*
+ * Orbit's design tokens: the one variable set its components, its renderer and its color themes share.
+ *
+ * Colors here are Orbit's light palette. The default dark theme (src/renderer/theme.css) redefines every color token
+ * on :root after this file, and the Light color theme (src/renderer/theme/color/light.ts) reads this file back to
+ * restore them, so a color token added here needs a dark value there. Highlights (hover and press fills) are rgba()
+ * so Light can halve them. The data scales follow Tailwind CSS's color palette (MIT License).
+ */
+:root {
+  /* Text and icons */
+  --fg-primary: rgba(0, 0, 0, 0.92);
+  --fg-secondary: rgba(0, 0, 0, 0.72);
+  --fg-tertiary: rgba(0, 0, 0, 0.6);
+  --fg-disabled: rgba(0, 0, 0, 0.28);
+  --fg-placeholder: rgba(0, 0, 0, 0.45);
+  --fg-inverse-primary: rgba(255, 255, 255, 0.94);
+  --fg-accent-blue: #0b63ce;
+  --fg-accent-lilac: #6d3fc0;
+  --fg-accent-pink: #b42a68;
+  --fg-accent-sand: #6e6a62;
+  --fg-system-success: #1c7a3c;
+  --fg-system-warning: #9c4f00;
+  --fg-system-destructive: #c0311d;
+
+  /* Data scales: 1 and 2 read on a light ground, 3 and 4 on a dark one; the bare name is the mid tone. */
+  --fg-data-blue: #3b82f6;
+  --fg-data-blue-1: #1e40af;
+  --fg-data-blue-2: #1d4ed8;
+  --fg-data-blue-3: #60a5fa;
+  --fg-data-blue-4: #bfdbfe;
+  --fg-data-sky: #0ea5e9;
+  --fg-data-sky-1: #075985;
+  --fg-data-sky-2: #0369a1;
+  --fg-data-sky-3: #38bdf8;
+  --fg-data-sky-4: #bae6fd;
+  --fg-data-emerald: #10b981;
+  --fg-data-emerald-1: #065f46;
+  --fg-data-emerald-2: #047857;
+  --fg-data-emerald-3: #34d399;
+  --fg-data-emerald-4: #a7f3d0;
+  --fg-data-amber: #f59e0b;
+  --fg-data-amber-1: #92400e;
+  --fg-data-amber-2: #b45309;
+  --fg-data-amber-3: #fbbf24;
+  --fg-data-amber-4: #fde68a;
+  --fg-data-orange: #f97316;
+  --fg-data-orange-1: #9a3412;
+  --fg-data-orange-2: #c2410c;
+  --fg-data-orange-3: #fb923c;
+  --fg-data-orange-4: #fed7aa;
+  --fg-data-pink: #ec4899;
+  --fg-data-pink-1: #9d174d;
+  --fg-data-pink-2: #be185d;
+  --fg-data-pink-3: #f472b6;
+  --fg-data-pink-4: #fbcfe8;
+  --fg-data-lilac: #8b5cf6;
+  --fg-data-lilac-1: #5b21b6;
+  --fg-data-lilac-2: #6d28d9;
+  --fg-data-lilac-3: #a78bfa;
+  --fg-data-lilac-4: #ddd6fe;
+  --fg-data-red: #dc2626;
+  --fg-data-sand: #d6d3d1;
+
+  /* Surfaces */
+  --bg-base: #ffffff;
+  --bg-elevation-1: #ffffff;
+  --bg-underlay: rgba(0, 0, 0, 0.32);
+  --bg-disabled: rgba(0, 0, 0, 0.05);
+  --bg-accent-sand: #efede8;
+  --bg-accent-lilac: #e0d4fb;
+  --bg-accent-light-lilac: #f2ecfe;
+  --bg-accent-strong-lilac: #9b78e2;
+  --bg-accent-pink: #fbd5e7;
+  --bg-accent-strong-pink: #ee8fbd;
+  --bg-accent-light-blue: #e4ecfb;
+  --bg-accent-strong-black: rgba(0, 0, 0, 0.9);
+  --bg-system-light-warning: #fcefd6;
+
+  /* Controls: the primary fill, quiet fills and the highlights laid under a hovered, pressed or chosen row */
+  --bg-interactive-primary-enabled: #17191c;
+  --bg-interactive-primary-hover: #30343a;
+  --bg-interactive-primary-focus: #30343a;
+  --bg-interactive-primary-selected: #000000;
+  --bg-interactive-tertiary-enabled: rgba(15, 23, 42, 0.04);
+  --bg-interactive-tertiary-hover: rgba(15, 23, 42, 0.07);
+  --bg-interactive-tertiary-focus: rgba(15, 23, 42, 0.12);
+  --bg-interactive-ghost-hover: rgba(15, 23, 42, 0.07);
+  --bg-interactive-ghost-focus: rgba(15, 23, 42, 0.12);
+  --bg-interactive-ghost-selected: #17191c;
+  --bg-interactive-ghost-light-hover: rgba(15, 23, 42, 0.07);
+  --bg-interactive-ghost-light-focus: rgba(15, 23, 42, 0.12);
+  --bg-interactive-ghost-light-selected: rgba(15, 23, 42, 0.12);
+  --bg-interactive-destructive-enabled: #c0311d;
+  --bg-interactive-destructive-hover: #a42613;
+  --bg-input-controls-primary-enabled: #ffffff;
+  --bg-input-controls-primary-hover: rgba(11, 99, 206, 0.05);
+  --bg-input-controls-primary-focus: rgba(11, 99, 206, 0.09);
+  --bg-input-controls-primary-selected: rgba(11, 99, 206, 0.09);
+  --bg-input-controls-primary-selected-enabled: #0b63ce;
+
+  /* Borders */
+  --border-primary: rgba(0, 0, 0, 0.09);
+  --border-cards: rgba(0, 0, 0, 0.12);
+  --border-divider: rgba(0, 0, 0, 0.12);
+  --border-disabled: rgba(0, 0, 0, 0.14);
+  --border-interactive-secondary-enabled: rgba(0, 0, 0, 0.86);
+  --border-interactive-secondary-hover: #0b63ce;
+  --border-interactive-secondary-focus: #2f7be6;
+  --border-interactive-secondary-selected: #2f7be6;
+  --border-input-controls-primary-enabled: rgba(0, 0, 0, 0.14);
+  --border-input-controls-primary-hover: rgba(0, 0, 0, 0.4);
+  --border-input-controls-primary-focus: #2f7be6;
+  --border-input-controls-primary-selected: #2f7be6;
+  --border-input-controls-primary-selected-enabled: #0b63ce;
+
+  /* Space */
+  --gap-none: 0px;
+  --gap-xs: 2px;
+  --gap-sm: 4px;
+  --gap-md: 6px;
+  --gap-lg: 8px;
+  --gap-xl: 10px;
+  --padding-xs: 4px;
+  --padding-sm: 8px;
+  --padding-md: 12px;
+  --padding-lg: 16px;
+  --padding-xl: 20px;
+  --padding-2xl: 24px;
+  --padding-3xl: 36px;
+  --padding-4xl: 48px;
+  --padding-6xl: 72px;
+
+  /* Heights: standard is a control's own height, contained an icon's or a small mark's */
+  --size-height-contained-xs: 16px;
+  --size-height-contained-sm: 20px;
+  --size-height-contained-md: 24px;
+  --size-height-standard-xs: 24px;
+  --size-height-standard-sm: 36px;
+  --size-height-standard-md: 48px;
+  --size-height-standard-lg: 60px;
+
+  /* Corners and lines */
+  --border-radius-2xs: 4px;
+  --border-radius-xs: 8px;
+  --border-radius-sm: 12px;
+  --border-radius-md: 20px;
+  --border-radius-component-cards: 20px;
+  --border-radius-rounded: 9999px;
+  --border-width-thin: 1px;
+  --border-width-control: 1.5px;
+  --border-width-thick: 2px;
+
+  /* Elevation and motion */
+  --shadow-raised: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --motion-quick: 160ms ease-out;
+  /* A sliding highlight moving to the next item chosen. */
+  --motion-glide: 220ms cubic-bezier(0.2, 0.9, 0.3, 1);
+
+  /* Type: Inter for the ramp, the system face for body copy and fields (theme.css sets the families). */
+  --font-inter: 'Inter', system-ui, sans-serif;
+  --font-font-family-body: system-ui, sans-serif;
+  --font-font-family-input: system-ui, sans-serif;
+
+  --type-body-xs-font-family: var(--font-inter);
+  --type-body-xs-weight: 400;
+  --type-body-xs-size: 12px;
+  --type-body-xs-line-height: 16px;
+  --type-body-xs-tracking: -0.3px;
+  --type-body-sm-font-family: var(--font-inter);
+  --type-body-sm-weight: 400;
+  --type-body-sm-size: 14px;
+  --type-body-sm-line-height: 20px;
+  --type-body-sm-tracking: -0.3px;
+  --type-body-md-font-family: var(--font-inter);
+  --type-body-md-weight: 400;
+  --type-body-md-size: 16px;
+  --type-body-md-line-height: 24px;
+  --type-body-md-tracking: -0.3px;
+  --type-body-emphasis-sm-font-family: var(--font-inter);
+  --type-body-emphasis-sm-weight: 500;
+  --type-body-emphasis-sm-size: 14px;
+  --type-body-emphasis-sm-line-height: 20px;
+  --type-body-emphasis-sm-tracking: -0.3px;
+  --type-body-emphasis-md-font-family: var(--font-inter);
+  --type-body-emphasis-md-weight: 500;
+  --type-body-emphasis-md-size: 16px;
+  --type-body-emphasis-md-line-height: 24px;
+  --type-body-emphasis-md-tracking: -0.3px;
+  --type-body-title-xs-font-family: var(--font-inter);
+  --type-body-title-xs-weight: 600;
+  --type-body-title-xs-size: 12px;
+  --type-body-title-xs-line-height: 16px;
+  --type-body-title-xs-tracking: 0px;
+  --type-body-title-sm-font-family: var(--font-inter);
+  --type-body-title-sm-weight: 600;
+  --type-body-title-sm-size: 14px;
+  --type-body-title-sm-line-height: 20px;
+  --type-body-title-sm-tracking: 0px;
+  --type-body-title-md-font-family: var(--font-inter);
+  --type-body-title-md-weight: 600;
+  --type-body-title-md-size: 16px;
+  --type-body-title-md-line-height: 24px;
+  --type-body-title-md-tracking: 0px;
+  --type-body-title-lg-font-family: var(--font-inter);
+  --type-body-title-lg-weight: 600;
+  --type-body-title-lg-size: 18px;
+  --type-body-title-lg-line-height: 28px;
+  --type-body-title-lg-tracking: 0px;
+  --type-heading-h3-font-family: var(--font-inter);
+  --type-heading-h3-weight: 500;
+  --type-heading-h3-size: 24px;
+  --type-heading-h3-line-height: 32px;
+  --type-heading-h3-tracking: -0.3px;
+  --type-heading-h2-font-family: var(--font-inter);
+  --type-heading-h2-weight: 500;
+  --type-heading-h2-size: 30px;
+  --type-heading-h2-line-height: 36px;
+  --type-heading-h2-tracking: -0.6px;
+}

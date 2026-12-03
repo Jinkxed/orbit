@@ -1,0 +1,118 @@
+/*
+ * The pill controls: Button and Dropdown. Both carry `data-hierarchy` and `data-size`, and color themselves only through
+ * tokens, so a parent can restyle them by redefining a token on them (the composer does).
+ */
+.control {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  border: var(--border-width-control) solid transparent;
+  border-radius: var(--border-radius-rounded);
+  background: transparent;
+  color: var(--fg-primary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-quick),
+    border-color var(--motion-quick),
+    color var(--motion-quick);
+}
+
+.control:disabled {
+  cursor: not-allowed;
+}
+
+/* An outline, so the ring takes no room and wins over an app-wide focus ring. */
+.control:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+}
+
+.glyph {
+  flex-shrink: 0;
+}
+
+/* Sizes */
+.control[data-size='xs'] {
+  height: var(--size-height-standard-xs);
+  gap: var(--gap-xs);
+  font-family: var(--type-body-title-xs-font-family);
+  font-weight: var(--type-body-title-xs-weight);
+  font-size: var(--type-body-title-xs-size);
+  line-height: var(--type-body-title-xs-line-height);
+  letter-spacing: var(--type-body-title-xs-tracking);
+}
+
+.control[data-size='sm'] {
+  height: var(--size-height-standard-sm);
+  gap: var(--gap-sm);
+  font-family: var(--type-body-title-sm-font-family);
+  font-weight: var(--type-body-title-sm-weight);
+  font-size: var(--type-body-title-sm-size);
+  line-height: var(--type-body-title-sm-line-height);
+  letter-spacing: var(--type-body-title-sm-tracking);
+}
+
+/* Fills */
+.control[data-hierarchy='primary'] {
+  background: var(--bg-interactive-primary-enabled);
+  color: var(--fg-inverse-primary);
+}
+
+.control[data-hierarchy='primary']:hover:not(:disabled) {
+  background: var(--bg-interactive-primary-hover);
+}
+
+.control[data-hierarchy='destructive'] {
+  background: var(--bg-interactive-destructive-enabled);
+  color: var(--fg-inverse-primary);
+}
+
+.control[data-hierarchy='destructive']:hover:not(:disabled) {
+  background: var(--bg-interactive-destructive-hover);
+}
+
+.control[data-hierarchy='tertiary'] {
+  background: var(--bg-interactive-tertiary-enabled);
+}
+
+.control[data-hierarchy='tertiary']:hover:not(:disabled) {
+  background: var(--bg-interactive-tertiary-hover);
+}
+
+.control[data-hierarchy='ghost']:hover:not(:disabled) {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.control:is([data-hierarchy='primary'], [data-hierarchy='destructive'], [data-hierarchy='tertiary'], [data-hierarchy='ghost']):disabled {
+  background: var(--bg-disabled);
+  color: var(--fg-disabled);
+}
+
+/* Outlined */
+.control[data-hierarchy='secondary'] {
+  border-color: var(--border-interactive-secondary-enabled);
+}
+
+.control[data-hierarchy='secondary']:hover:not(:disabled) {
+  border-color: var(--border-interactive-secondary-hover);
+}
+
+.control[data-hierarchy='secondary']:disabled {
+  border-color: var(--border-disabled);
+  color: var(--fg-disabled);
+}
+
+/* Text only: no box at all. */
+.control[data-hierarchy='link'] {
+  height: auto;
+  padding: 0;
+  border: none;
+}
+
+.control[data-hierarchy='link']:disabled {
+  color: var(--fg-disabled);
+}

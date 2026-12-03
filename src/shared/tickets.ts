@@ -1,0 +1,70 @@
+/**
+ * Linear tickets a session created, as Orbit reads them from the session's own tool calls and results (Orbit holds no
+ * Linear connection of its own). Their state comes from any later Linear call a session makes and from the periodic
+ * read-only housekeeping lookup.
+ */
+
+/** Linear's workflow state types. */
+export const TICKET_STATE_TYPES = ['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'] as const
+export type TicketStateType = (typeof TICKET_STATE_TYPES)[number]
+
+export const isTicketStateType = (value: unknown): value is TicketStateType => TICKET_STATE_TYPES.includes(value as TicketStateType)
+
+export interface LinearTicket {
+  /** The team-scoped identifier, like INT-2548. */
+  id: string
+  title: string
+  /** Clipped to TICKET_DESCRIPTION_MAX characters; null when it has none. */
+  description: string | null
+  /**
+   * The ticket's page in Linear (an https linear.app issue page); null until a result names it (get_issue and
+   * list_issues results carry none; a creation always does).
+   */
+  url: string | null
+  /** The workflow state's name, like "In Progress"; null until a result names it. */
+  status: string | null
+  statusType: TicketStateType | null
+  /** ISO time Linear last updated it, when a result said; null otherwise. */
+  updatedAt: string | null
+}
+
+/** How much of a description is kept: enough for a two-line preview. */
+export const TICKET_DESCRIPTION_MAX = 600
+
+/** A ticket identifier's pattern (a team key, a dash, a number), unanchored, for building the regexes below. */
+export const TICKET_ID = '[A-Z][A-Z0-9]*-\\d+'
+
+const TICKET_ID_RE = new RegExp(`^${TICKET_ID}$`)
+
+/**
+ * `pattern` (a ticket id, or TICKET_ID for any) standing whole in text: no letter or digit right before it, no digit
+ * right after, so text naming INT-2426 does not name INT-24.
+ */
+export const wholeTicketId = (pattern: string, flags?: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${pattern}(?![0-9])`, flags)
+
+export const isTicketId = (value: unknown): value is string => typeof value === 'string' && TICKET_ID_RE.test(value)
+
+/** Finished either way: completed or canceled. */
+export const ticketDone = (t: Pick<LinearTicket, 'statusType'>): boolean => t.statusType === 'completed' || t.statusType === 'canceled'
+
+/** A ticket as one result line showed it. */
+export interface Found {
+  ticket: LinearTicket
+  /** The result line's time (epoch ms); null when the line had none. A state without Linear's updatedAt holds from it. */
+  at: number | null
+  /** When Linear created the issue (epoch ms), else the result line's time; null when neither is known. */
+  createdAt: number | null
+}
+
+/** What one session's record showed: tickets it created, and tickets any of its Linear calls returned. */
+export interface TicketFinds {
+  created: Found[]
+  seen: Found[]
+}
+
+/** A ticket's state as the refresh lookup reads it. */
+export interface TicketState {
+  id: string
+  status: string
+  statusType: TicketStateType
+}

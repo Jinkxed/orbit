@@ -1,0 +1,30 @@
+.icon {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-box);
+  height: var(--icon-box);
+  padding: var(--icon-inset);
+}
+
+.icon > :is(svg, img) {
+  width: 100%;
+  height: 100%;
+}
+
+.icon[data-size='xs'] {
+  --icon-box: var(--size-height-contained-xs);
+  --icon-inset: 1px;
+}
+
+.icon[data-size='sm'] {
+  --icon-box: var(--size-height-contained-sm);
+  --icon-inset: 1px;
+}
+
+.icon[data-size='md'] {
+  --icon-box: var(--size-height-contained-md);
+  --icon-inset: var(--gap-xs);
+}

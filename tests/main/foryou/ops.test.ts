@@ -1,0 +1,405 @@
+// @vitest-environment node
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { acceptSuggestion, applyBatch, type DecidedOp, dismissSuggestion, parseReply, validateOps } from '../../../src/main/foryou/ops'
+import { readInputs, type TodoInputRow } from '../../../src/main/store/followups'
+import { FOR_YOU_SYSTEM_PROMPT, batchMessage, tellMessage } from '../../../src/main/foryou/prompt'
+import { dbPath } from '../../../src/main/paths'
+import { openDb } from '../../../src/main/store/db'
+import { createGoal } from '../../../src/main/store/goals'
+import { closeTodo, createTodo, listTodos } from '../../../src/main/store/todos'
+import type { ForYouOp } from '../../../src/shared/types'
+
+let root: string
+let db: DatabaseSync
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-foryou-ops-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+})
+afterEach(() => {
+  db.close()
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+const manual = (text: string) => createTodo(db, { text, by: 'chad', origin: 'manual' }).id
+const fromSession = (text: string) =>
+  createTodo(db, { text, by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cc01' } }).id
+
+let inputs = 0
+/** Queues one turn ending the way the queue does and returns its row. */
+function queueInput(over: Partial<TodoInputRow> = {}): TodoInputRow {
+  const row: TodoInputRow = {
+    id: `input-${++inputs}`,
+    provider: 'codex',
+    native_ref: '019a0000-0000-7000-8000-00000000cc02',
+    turn_key: `00000000000000${String(inputs).padStart(2, '0')}`,
+    session_title: 'Placeholder session',
+    folder: '/placeholder/folder',
+    goal_id: null,
+    final_text: 'Placeholder answer',
+    app_summary: null,
+    wrap_up: null,
+    queued_at: Date.now(),
+    consumed_at: null,
+    ...over,
+  }
+  db.prepare(
+    `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.provider, row.native_ref, row.turn_key, row.session_title, row.folder, row.goal_id, row.final_text, row.app_summary, row.wrap_up, row.queued_at, row.consumed_at)
+  return row
+}
+
+const add = (text: string, over: Partial<Extract<ForYouOp, { op: 'add' }>> = {}): ForYouOp => ({ op: 'add', text, due: null, from: null, goal: null, ...over })
+const ctx = (fromChad = false, rows: TodoInputRow[] = []) => ({
+  fromChad,
+  batchId: 'batch-1',
+  inputs: new Map(rows.map((r) => [r.id, r])),
+})
+/** The ops validateOps let through, without their dispositions. */
+const opsOf = (valid: DecidedOp[]) => valid.map((v) => v.op)
+/** An op stored as a suggestion, as validateOps decides for Suggests only mode. */
+const suggested = (op: ForYouOp): DecidedOp => ({ op, disposition: 'suggest' })
+const state = (id: string) => (db.prepare('SELECT state FROM todos WHERE id = ?').get(id) as { state: string }).state
+const events = () => db.prepare('SELECT todo_id, kind, "by", batch_id FROM todo_events ORDER BY rowid').all() as { todo_id: string; kind: string; by: string; batch_id: string | null }[]
+const suggestionRows = () => db.prepare('SELECT op, target_id, batch_id, state FROM todo_suggestions ORDER BY rowid').all() as { op: string; target_id: string | null; batch_id: string; state: string }[]
+
+describe('parseReply', () => {
+  it('parses fenced and bare replies; prose fails', () => {
+    const body = { reply: 'Added one follow-up.', ops: [{ op: 'close', id: 't1', why: 'shipped' }] }
+    expect(parseReply(JSON.stringify(body))).toEqual(body)
+    expect(parseReply(`Here is the update.\n\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\`\nAnything else?`)).toEqual(body)
+    // The first fenced block wins, with or without a language tag.
+    expect(parseReply(`\`\`\`\n${JSON.stringify({ reply: null, ops: [] })}\n\`\`\`\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\``)).toEqual({ reply: null, ops: [] })
+    // A missing reply reads as null and missing ops as none; anything that is not that object fails.
+    expect(parseReply('{ "ops": [] }')).toEqual({ reply: null, ops: [] })
+    expect(parseReply('{ "reply": "nothing to add" }')).toEqual({ reply: 'nothing to add', ops: [] })
+    expect(parseReply('I closed the vendor follow-up and added two more.')).toBeNull()
+    expect(parseReply('```json\n{ not json }\n```')).toBeNull()
+    expect(parseReply('[1, 2]')).toBeNull()
+    expect(parseReply('{ "reply": 3, "ops": [] }')).toBeNull()
+    expect(parseReply('{ "reply": null, "ops": {} }')).toBeNull()
+    expect(parseReply('')).toBeNull()
+  })
+
+  it('parses a one-line fence and an object inside prose; prose with no such object fails', () => {
+    const body = { reply: null, ops: [{ op: 'close', id: 't1', why: 'shipped' }] }
+    expect(parseReply(`\`\`\`json ${JSON.stringify(body)}\`\`\``)).toEqual(body)
+    // Braces inside strings do not end the object early.
+    const tricky = { reply: 'Closed {one}', ops: [{ op: 'close', id: 't1', why: 'a } brace and a \\" quote' }] }
+    expect(parseReply(`Here is the update: ${JSON.stringify(tricky)} Let me know.`)).toEqual(tricky)
+    // The first object that has an ops array wins; one without ops (or not JSON) is passed over.
+    expect(parseReply(`I looked at {the list} and {"note": 1} then ${JSON.stringify(body)} and ${JSON.stringify({ ops: [] })}`)).toEqual(body)
+    expect(parseReply('I looked at {the list} and changed nothing.')).toBeNull()
+    expect(parseReply('Nothing to do: {"reply": "ok"}')).toBeNull()
+    expect(parseReply('Here: {"reply": 3, "ops": []}')).toBeNull()
+  })
+})
+
+describe('validateOps', () => {
+  it('drops ops on unknown or closed ids', () => {
+    const open = fromSession('Open follow-up')
+    const other = fromSession('Another open follow-up')
+    const closed = fromSession('Closed follow-up')
+    closeTodo(db, closed, 'chad', 'closed')
+    const ops: unknown[] = [
+      { op: 'close', id: 'nope', why: 'gone' },
+      { op: 'close', id: closed, why: 'already done' },
+      { op: 'edit', id: closed, text: 'Reworded' },
+      { op: 'merge', keep: open, drop: [closed] },
+      { op: 'merge', keep: 'nope', drop: [open] },
+      { op: 'add', text: 'From nowhere', due: null, from: 'missing-input', goal: null },
+      { op: 'add', text: 'For no goal', due: null, from: null, goal: 'missing-goal' },
+      { op: 'close', id: open, why: 'done in the session' },
+      // The close above leaves it closed for the rest of the batch.
+      { op: 'edit', id: open, due: '2026-12-01' },
+      { op: 'merge', keep: other, drop: [open] },
+    ]
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual([{ op: 'close', id: open, why: 'done in the session' }])
+    expect(dropped.map((d) => d.op)).toEqual([ops[0], ops[1], ops[2], ops[3], ops[4], ops[5], ops[6], ops[8], ops[9]])
+    for (const d of dropped) expect(d.why).toMatch(/\S/)
+  })
+
+  it('drops ops that are not of the contract', () => {
+    const open = fromSession('Open follow-up')
+    const ops: unknown[] = [
+      null,
+      'close it',
+      { op: 'delete', id: open },
+      { op: 'close', id: open },
+      { op: 'close', id: open, why: '   ' },
+      { op: 'close', id: open, why: 'w'.repeat(201) },
+      { op: 'merge', keep: open, drop: [] },
+      { op: 'merge', keep: open, drop: [open] },
+      { op: 'edit', id: open },
+      { op: 'edit', id: open, due: 'Friday' },
+      { op: 'add', text: 'Bad due', due: '12/01/2026', from: null, goal: null },
+      { op: 'add', text: 42, due: null, from: null, goal: null },
+    ]
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual([])
+    expect(dropped).toHaveLength(ops.length)
+  })
+
+  it('drops add text outside 1 to 200 characters', () => {
+    const ops = [add(''), add('   '), add('x'.repeat(201)), add('x'.repeat(200)), add('  y  ')]
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual([add('x'.repeat(200)), add('y')])
+    expect(dropped.map((d) => d.op)).toEqual(ops.slice(0, 3))
+    // An edit's new text follows the same rule.
+    const id = fromSession('Placeholder')
+    expect(opsOf(validateOps(db, [{ op: 'edit', id, text: 'z'.repeat(201) }], { fromChad: false, mode: 'edits' }).valid)).toEqual([])
+    // A close's why is shown to Chad, so it is trimmed and held to the same bound.
+    expect(opsOf(validateOps(db, [{ op: 'close', id, why: `  ${'w'.repeat(200)}  ` }], { fromChad: false, mode: 'edits' }).valid)).toEqual([{ op: 'close', id, why: 'w'.repeat(200) }])
+  })
+
+  it('drops an add matching an open item, case and spacing folded', () => {
+    fromSession('Follow up with  Elvex')
+    const closed = fromSession('Check the dashboard')
+    closeTodo(db, closed, 'chad', 'closed')
+    const ops = [add('  follow UP with elvex '), add('Check the dashboard'), add('check  THE dashboard')]
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    // A closed item does not block an add, but an add earlier in the same batch does.
+    expect(opsOf(valid)).toEqual([add('Check the dashboard')])
+    expect(dropped.map((d) => d.op)).toEqual([ops[0], ops[2]])
+  })
+
+  it('keeps at most 20 ops', () => {
+    const ops = Array.from({ length: 23 }, (_, i) => add(`Follow-up ${i}`))
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual(ops.slice(0, 20))
+    expect(dropped.map((d) => d.op)).toEqual(ops.slice(20))
+  })
+
+  it("drops For You's own edit of a manual todo, but keeps it when Chad asked", () => {
+    const mine = manual('Call the vendor')
+    const op: ForYouOp = { op: 'edit', id: mine, due: '2026-12-02' }
+    expect(opsOf(validateOps(db, [op], { fromChad: false, mode: 'edits' }).valid)).toEqual([])
+    expect(opsOf(validateOps(db, [op], { fromChad: true, mode: 'edits' }).valid)).toEqual([op])
+  })
+})
+
+describe('applyBatch', () => {
+  it("a manual todo's close becomes a proposal in edits mode", () => {
+    const mine = manual('Call the vendor')
+    const alsoMine = manual('Call the vendor back')
+    const theirs = fromSession('Separate PR for the retry logic')
+    const other = fromSession('Retry logic follow-up')
+    const ops: ForYouOp[] = [
+      { op: 'close', id: mine, why: 'called in the session' },
+      { op: 'merge', keep: theirs, drop: [alsoMine] },
+      { op: 'close', id: other, why: 'shipped' },
+    ]
+    const { valid } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual(ops)
+    expect(valid.map((v) => v.disposition)).toEqual(['suggest', 'suggest', 'apply'])
+    expect(applyBatch(db, valid, ctx())).toEqual({ applied: 1, suggested: 2 })
+    expect(state(mine)).toBe('open')
+    expect(state(alsoMine)).toBe('open')
+    expect(state(theirs)).toBe('open')
+    expect(state(other)).toBe('done')
+    expect(suggestionRows()).toEqual([
+      { op: JSON.stringify(ops[0]), target_id: mine, batch_id: 'batch-1', state: 'pending' },
+      { op: JSON.stringify(ops[1]), target_id: theirs, batch_id: 'batch-1', state: 'pending' },
+    ])
+  })
+
+  it("Chad's own request closes a manual todo in either mode", () => {
+    for (const mode of ['edits', 'suggests'] as const) {
+      const mine = manual(`Call the vendor (${mode})`)
+      const op: ForYouOp = { op: 'close', id: mine, why: 'Chad said it is done' }
+      const { valid } = validateOps(db, [op], { fromChad: true, mode })
+      expect(applyBatch(db, valid, ctx(true))).toEqual({ applied: 1, suggested: 0 })
+      expect(state(mine)).toBe('done')
+    }
+    expect(suggestionRows()).toEqual([])
+  })
+
+  it("a Tell add is manual, so a later turn batch's close of it becomes a proposal", () => {
+    const { valid } = validateOps(db, [add('Call the landlord')], { fromChad: true, mode: 'edits' })
+    expect(applyBatch(db, valid, ctx(true))).toEqual({ applied: 1, suggested: 0 })
+    const told = db.prepare(`SELECT id, origin, created_by FROM todos WHERE text = 'Call the landlord'`).get() as { id: string; origin: string; created_by: string }
+    expect(told).toMatchObject({ origin: 'manual', created_by: 'for_you' })
+    // A turn batch may not edit it and may only propose closing it.
+    const later = validateOps(db, [{ op: 'edit', id: told.id, due: '2026-12-05' }, { op: 'close', id: told.id, why: 'called in the session' }], { fromChad: false, mode: 'edits' })
+    expect(opsOf(later.valid)).toEqual([{ op: 'close', id: told.id, why: 'called in the session' }])
+    expect(applyBatch(db, later.valid, ctx())).toEqual({ applied: 0, suggested: 1 })
+    expect(state(told.id)).toBe('open')
+  })
+
+  it('suggests mode stores every op as pending and changes nothing', () => {
+    const theirs = fromSession('Separate PR for the retry logic')
+    const other = fromSession('Retry logic follow-up')
+    const third = fromSession('Retry logic, again')
+    const input = queueInput()
+    const ops: ForYouOp[] = [
+      add('Check the Vale dashboard on iOS', { from: input.id }),
+      { op: 'close', id: theirs, why: 'shipped' },
+      { op: 'edit', id: other, text: 'Retry logic follow-up, second pass' },
+      { op: 'merge', keep: other, drop: [third] },
+    ]
+    const before = events().length
+    const { valid } = validateOps(db, ops, { fromChad: false, mode: 'suggests' })
+    expect(applyBatch(db, valid, ctx(false, [input]))).toEqual({ applied: 0, suggested: 4 })
+    expect(events()).toHaveLength(before)
+    expect(listTodos(db, Date.now(), []).todos.map((t) => [t.text, t.state])).toEqual([
+      ['Retry logic, again', 'open'],
+      ['Retry logic follow-up', 'open'],
+      ['Separate PR for the retry logic', 'open'],
+    ])
+    expect(suggestionRows().map((s) => [JSON.parse(s.op), s.target_id, s.state])).toEqual([
+      [ops[0], null, 'pending'],
+      [ops[1], theirs, 'pending'],
+      [ops[2], other, 'pending'],
+      [ops[3], other, 'pending'],
+    ])
+  })
+
+  it('an applied batch writes one event per change with the batch id', () => {
+    const goal = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const a = fromSession('First follow-up')
+    const b = fromSession('Second follow-up')
+    const c = fromSession('Third follow-up')
+    const d = fromSession('Fourth follow-up')
+    const input = queueInput({ provider: 'claude', native_ref: '00000000-0000-4000-8000-00000000cc09', turn_key: 'abcdef0123456789' })
+    const before = events().length
+    const ops: ForYouOp[] = [
+      add('Check the Vale dashboard on iOS', { from: input.id, due: '2026-12-03', goal }),
+      add('Ping the vendor'),
+      { op: 'close', id: a, why: 'shipped' },
+      { op: 'edit', id: b, text: 'Second follow-up, reworded', due: '2026-12-04' },
+      // An edit that changes nothing writes nothing.
+      { op: 'edit', id: d, text: 'Fourth follow-up' },
+      { op: 'merge', keep: b, drop: [c] },
+    ]
+    const { valid } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(applyBatch(db, valid, ctx(false, [input]))).toEqual({ applied: 5, suggested: 0 })
+    const written = events().slice(before)
+    expect(written.map((e) => e.kind)).toEqual(['added', 'added', 'closed', 'edited', 'merged'])
+    for (const e of written) expect(e).toMatchObject({ by: 'for_you', batch_id: 'batch-1' })
+    expect(written.map((e) => e.todo_id).slice(2)).toEqual([a, b, c])
+
+    // The add from a turn ending carries that session as its source and the turn's key.
+    const added = db.prepare(`SELECT * FROM todos WHERE text = 'Check the Vale dashboard on iOS'`).get() as Record<string, unknown>
+    expect(added).toMatchObject({
+      origin: 'session', source_provider: 'claude', source_ref: '00000000-0000-4000-8000-00000000cc09', source_turn: 'abcdef0123456789',
+      due_on: '2026-12-03', goal_id: goal, created_by: 'for_you',
+    })
+    const loose = db.prepare(`SELECT * FROM todos WHERE text = 'Ping the vendor'`).get() as Record<string, unknown>
+    expect(loose).toMatchObject({ origin: 'session', source_provider: null, source_ref: null, source_turn: null })
+  })
+
+  it('a batch whose op fails part way changes nothing', () => {
+    const a = fromSession('First follow-up')
+    const before = events().length
+    // Validation is skipped here on purpose: the second op names a todo that does not exist.
+    const ops: ForYouOp[] = [{ op: 'close', id: a, why: 'shipped' }, { op: 'close', id: 'nope', why: 'gone' }]
+    expect(() => applyBatch(db, ops.map((op) => ({ op, disposition: 'apply' as const })), ctx())).toThrow(/Unknown todo/)
+    expect(state(a)).toBe('open')
+    expect(events()).toHaveLength(before)
+  })
+})
+
+describe('suggestions', () => {
+  const pendingId = () => (db.prepare(`SELECT id FROM todo_suggestions WHERE state = 'pending' ORDER BY rowid DESC`).get() as { id: string }).id
+  const suggestionState = (id: string) => (db.prepare('SELECT state FROM todo_suggestions WHERE id = ?').get(id) as { state: string }).state
+
+  it('accepting a suggestion whose target closed marks it stale', () => {
+    const theirs = fromSession('Separate PR for the retry logic')
+    applyBatch(db, [suggested({ op: 'close', id: theirs, why: 'shipped' })], ctx())
+    const id = pendingId()
+    closeTodo(db, theirs, 'chad', 'dismissed')
+    expect(acceptSuggestion(db, id)).toBe(true)
+    expect(suggestionState(id)).toBe('stale')
+    expect(state(theirs)).toBe('dismissed')
+    // A suggestion that is no longer pending is left alone.
+    expect(acceptSuggestion(db, id)).toBe(false)
+    expect(dismissSuggestion(db, id)).toBe(false)
+    expect(() => acceptSuggestion(db, 'nope')).toThrow(/Unknown suggestion/)
+  })
+
+  it('accepting applies the op and records the change; dismissing changes nothing but the suggestion', () => {
+    const mine = manual('Call the vendor')
+    const input = queueInput({ provider: 'claude', native_ref: '00000000-0000-4000-8000-00000000cc07' })
+    applyBatch(db, validateOps(db, [{ op: 'close', id: mine, why: 'called in the session' }], { fromChad: false, mode: 'edits' }).valid, ctx())
+    const close = pendingId()
+    applyBatch(db, [suggested(add('Check the Vale dashboard on iOS', { from: input.id }))], ctx(false, [input]))
+    const addition = pendingId()
+    applyBatch(db, [suggested(add('Ping the vendor'))], ctx())
+    const declined = pendingId()
+
+    expect(acceptSuggestion(db, close)).toBe(true)
+    expect(suggestionState(close)).toBe('accepted')
+    expect(state(mine)).toBe('done')
+    expect(acceptSuggestion(db, addition)).toBe(true)
+    expect(db.prepare(`SELECT source_ref FROM todos WHERE text = 'Check the Vale dashboard on iOS'`).get()).toEqual({ source_ref: '00000000-0000-4000-8000-00000000cc07' })
+    const before = events().length
+    expect(dismissSuggestion(db, declined)).toBe(true)
+    expect(suggestionState(declined)).toBe('dismissed')
+    expect(events()).toHaveLength(before)
+    expect(listTodos(db, Date.now(), []).suggestions).toEqual([])
+  })
+
+  it('an add that now matches an open item goes stale on accept', () => {
+    applyBatch(db, [suggested(add('Ping the vendor'))], ctx())
+    const id = pendingId()
+    manual('ping  the VENDOR')
+    expect(acceptSuggestion(db, id)).toBe(true)
+    expect(suggestionState(id)).toBe('stale')
+    expect(db.prepare('SELECT count(*) AS n FROM todos').get()).toEqual({ n: 1 })
+  })
+})
+
+describe('readInputs', () => {
+  it('reads queued turn endings by id, skipping unknown ids', () => {
+    const one = queueInput()
+    expect([...readInputs(db, [one.id, 'nope']).entries()]).toEqual([[one.id, one]])
+  })
+})
+
+describe('the prompt', () => {
+  const spec = readFileSync(join(__dirname, '../../../docs/superpowers/specs/2026-11-30-for-you-design.md'), 'utf8')
+
+  it('carries the JSON contract and the follow-up definition verbatim from the spec', () => {
+    const contract = /### Output contract[\s\S]*?```json\n([\s\S]*?)```/.exec(spec)![1]!.trim()
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain(contract)
+    const followUp = /\*\*Follow-up, not Needs you\*\*: the prompt tells it to (.*)$/m.exec(spec)![1]!
+    expect(followUp).toMatch(/^add only things Chad would come back to later/)
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain(followUp)
+    // The manual-todo rule and the 20-op cap ride along, so the session knows what will be refused.
+    expect(FOR_YOU_SYSTEM_PROMPT).toMatch(/manual/i)
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain('20')
+  })
+
+  it('builds batch and tell messages as JSON over the open list', () => {
+    const mine = manual('Call the vendor')
+    const theirs = fromSession('Separate PR for the retry logic')
+    closeTodo(db, fromSession('Closed follow-up'), 'chad', 'closed')
+    const list = listTodos(db, Date.now(), []).todos
+    const input = queueInput({ app_summary: JSON.stringify({ headline: 'Placeholder' }), wrap_up: 'Placeholder wrap-up' })
+
+    const batch = JSON.parse(batchMessage(list, [input])) as { open: { id: string; origin: string }[]; turnEndings: Record<string, unknown>[] }
+    expect(batch.open.map((t) => t.id).sort()).toEqual([mine, theirs].sort())
+    expect(batch.open.find((t) => t.id === mine)).toEqual({ id: mine, text: 'Call the vendor', due: null, origin: 'manual', source: null })
+    expect(batch.turnEndings).toEqual([
+      {
+        id: input.id, provider: 'codex', session: 'Placeholder session', folder: '/placeholder/folder', goal: null,
+        finalText: 'Placeholder answer', appSummary: { headline: 'Placeholder' }, wrapUp: 'Placeholder wrap-up',
+      },
+    ])
+
+    // A stored summary that does not parse is left out rather than failing the batch.
+    const broken = queueInput({ app_summary: '{ not json' })
+    expect((JSON.parse(batchMessage(list, [broken])) as { turnEndings: { appSummary: unknown }[] }).turnEndings[0]!.appSummary).toBeNull()
+
+    const tell = JSON.parse(tellMessage(list, 'Close the vendor one, I called them')) as Record<string, unknown>
+    expect(tell).toEqual({ fromChad: 'Close the vendor one, I called them', open: batch.open })
+  })
+})

@@ -1,0 +1,624 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
+import { CLAUDE_TAIL_BYTES, DOCUMENT_PROMPT, forgetOrbitPosters, IMAGE_PROMPT, PDF_PROMPT, promptText, trustOrbitPosters } from '../../../src/main/providers/claude/history'
+import { midTurnLines, peerLine, queueLine, spoofText, type PeerLineOpts, orbitPoster } from '../outside/peerLines'
+import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
+import { FakeAdapter } from '../../../src/main/providers/fake'
+import { pdfLine } from '../../../src/shared/attachments'
+import { renameRequestText } from '../../../src/main/rename/request'
+import { FakeAppServer, HOLD, loadFixture } from './fakeAppServer'
+
+type Json = Record<string, unknown>
+
+const FIXTURES = join(__dirname, '../../fixtures')
+const claudeFixture = (name: string) => readFileSync(join(FIXTURES, 'claude', `${name}.jsonl`), 'utf8')
+const codexFixture = (name: string) => JSON.parse(readFileSync(join(FIXTURES, 'codex', `${name}.json`), 'utf8')) as Json
+
+const SESSIONS = {
+  tools: 'aaaaaaaa-0000-4000-8000-000000000001',
+  interrupt: 'aaaaaaaa-0000-4000-8000-000000000002',
+  inProgress: 'aaaaaaaa-0000-4000-8000-000000000003',
+  authError: 'aaaaaaaa-0000-4000-8000-000000000004',
+}
+
+const prompt = (text: string, timestamp: string) =>
+  JSON.stringify({ type: 'user', timestamp, promptSource: 'sdk', message: { role: 'user', content: text } })
+const lastPrompt = (text: string) => JSON.stringify({ type: 'last-prompt', lastPrompt: text, leafUuid: 'x', sessionId: 's' })
+const orphanAnswer = (text: string, timestamp: string) =>
+  JSON.stringify({
+    type: 'assistant',
+    timestamp,
+    message: { id: `msg_${timestamp}`, role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' },
+  })
+const orphanToolUse = (timestamp: string) =>
+  JSON.stringify({
+    type: 'assistant',
+    timestamp,
+    message: { id: 'msg_tool', role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }], stop_reason: 'tool_use' },
+  })
+/** Bulky non-message records, like the CLI's api-request blobs: `windows` times the 2 MB tail. */
+const filler = (windows: number): string[] => {
+  const line = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(64 * 1024) })
+  return Array.from({ length: Math.ceil((CLAUDE_TAIL_BYTES * windows) / line.length) }, () => line)
+}
+
+describe('Claude history', () => {
+  let root: string
+
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  /** A projects dir like ~/.claude/projects: one folder per encoded cwd, one transcript per session. */
+  function projects(files: Record<string, { dir: string; content: string }>): ClaudeAdapter {
+    root = mkdtempSync(join(tmpdir(), 'orbit-history-'))
+    mkdirSync(join(root, '-Users-someone-elsewhere'), { recursive: true })
+    writeFileSync(join(root, '-Users-someone-elsewhere', 'bbbbbbbb-0000-4000-8000-000000000009.jsonl'), claudeFixture('history-tools'))
+    for (const [session, { dir, content }] of Object.entries(files)) {
+      mkdirSync(join(root, dir), { recursive: true })
+      writeFileSync(join(root, dir, `${session}.jsonl`), content)
+    }
+    return new ClaudeAdapter({ env: { CLAUDE_PROJECTS_DIR: root } })
+  }
+
+  it('claude history says the last turn waits on the person while a question Claude asked has no answer', async () => {
+    const at = (s: number) => `2026-11-30T15:00:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const prompt = entry({ type: 'user', timestamp: at(0), message: { role: 'user', content: 'Plan the migration' } })
+    const ask = entry({
+      type: 'assistant',
+      timestamp: at(5),
+      message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ask', name: 'AskUserQuestion', input: {} }] },
+    })
+    const answer = entry({ type: 'user', timestamp: at(30), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ask', content: 'Postgres' }] } })
+    const other = entry({
+      type: 'assistant',
+      timestamp: at(5),
+      message: { id: 'm2', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: {} }] },
+    })
+    const adapter = projects({
+      'aaaaaaaa-0000-4000-8000-000000000101': { dir: '-x', content: [prompt, ask].join('\n') + '\n' },
+      'aaaaaaaa-0000-4000-8000-000000000102': { dir: '-x', content: [prompt, ask, answer].join('\n') + '\n' },
+      'aaaaaaaa-0000-4000-8000-000000000103': { dir: '-x', content: [prompt, other].join('\n') + '\n' },
+    })
+    const waiting = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000101')
+    expect(waiting).toMatchObject({ awaitingUser: true, turns: [{ status: 'in_progress' }] })
+    // Answered: back to working on it. Any other tool still running is not a question.
+    expect((await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000102'))?.awaitingUser).toBeUndefined()
+    expect((await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000103'))?.awaitingUser).toBeUndefined()
+    // Left unanswered, then a new prompt typed instead: the new running turn is not waiting on that old question.
+    const next = entry({ type: 'user', timestamp: at(40), message: { role: 'user', content: 'Skip that, just use Postgres' } })
+    const later = projects({ 'aaaaaaaa-0000-4000-8000-000000000104': { dir: '-x', content: [prompt, ask, next, other].join('\n') + '\n' } })
+    const moved = await later.readHistory('aaaaaaaa-0000-4000-8000-000000000104')
+    expect(moved?.turns.at(-1)?.status).toBe('in_progress')
+    expect(moved?.awaitingUser).toBeUndefined()
+  })
+
+  it('claude history opens a new in-progress turn when Claude works again after a system message, not a typed prompt', async () => {
+    const at = (s: number) => `2026-11-30T15:21:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const lines = [
+      entry({ type: 'user', timestamp: at(0), message: { role: 'user', content: 'Review the diff' } }),
+      entry({ type: 'assistant', timestamp: at(10), message: { id: 'a1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Waiting on the reviewer.' }] } }),
+      // A background task's report arrives as a system message; Claude goes back to work with tool calls.
+      entry({ type: 'user', timestamp: at(20), isMeta: true, promptSource: 'system', message: { role: 'user', content: 'Reviewer finished' } }),
+      entry({ type: 'assistant', timestamp: at(25), message: { id: 'a2', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }),
+    ]
+    const adapter = projects({ 'aaaaaaaa-0000-4000-8000-000000000201': { dir: '-x', content: lines.join('\n') + '\n' } })
+    const history = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000201')
+    expect(history?.turns.map((t) => [t.userText, t.status])).toEqual([
+      ['Review the diff', 'completed'],
+      [null, 'in_progress'],
+    ])
+  })
+
+  it('claude history parses completed and in-progress turns', async () => {
+    const adapter = projects({
+      [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-tools') },
+      [SESSIONS.interrupt]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-interrupt') },
+      [SESSIONS.inProgress]: { dir: '-private-tmp-orbit-fixture-other', content: claudeFixture('history-in-progress') },
+      [SESSIONS.authError]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-auth-error') },
+    })
+
+    // Three completed turns; tool results between the prompt and the answer do not start turns, and the final
+    // answer is the text of the end_turn message, not the thinking block or a tool-use preamble.
+    expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
+      turns: [
+        { userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', endedAt: '2026-11-25T21:59:04.902Z' },
+        { userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', endedAt: '2026-11-25T21:59:07.973Z' },
+        { userText: 'User message 3', status: 'completed', assistantFinal: 'Assistant reply 3', endedAt: '2026-11-25T21:59:09.794Z' },
+      ],
+      // The newest entry of any kind: here the stop-hook summary after the last answer.
+      lastActivityAt: '2026-11-25T21:59:10.703Z',
+      precision: 'ms',
+      startedAt: '2026-11-25T21:59:00.250Z',
+      // The model the session last answered on.
+      model: 'claude-haiku-5-5',
+    })
+
+    // An interrupted turn keeps its partial text out of assistantFinal; the next prompt is its own turn.
+    expect(await adapter.readHistory(SESSIONS.interrupt)).toEqual({
+      turns: [
+        { userText: 'User message 1', status: 'interrupted', assistantFinal: null, endedAt: '2026-11-25T17:39:02.638Z' },
+        { userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', endedAt: '2026-11-25T17:39:04.030Z' },
+      ],
+      lastActivityAt: '2026-11-25T17:39:05.208Z',
+      precision: 'ms',
+      startedAt: '2026-11-25T17:38:48.041Z',
+      model: 'claude-haiku-5-5',
+    })
+
+    // The app died mid-turn: the last record is a tool_use, so the turn is still in progress.
+    expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
+      turns: [{ userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      lastActivityAt: '2026-11-25T21:28:36.366Z',
+      precision: 'ms',
+      startedAt: '2026-11-25T21:28:31.683Z',
+      model: 'claude-opus-5-5',
+    })
+
+    // An API error (here an expired login) ends the turn as failed, never as an answer.
+    expect(await adapter.readHistory(SESSIONS.authError)).toEqual({
+      turns: [{ userText: 'User message 1', status: 'failed', assistantFinal: null, endedAt: '2026-11-26T17:21:55.157Z' }],
+      lastActivityAt: '2026-11-26T17:21:55.157Z',
+      precision: 'ms',
+      startedAt: '2026-11-26T17:21:54.673Z',
+      // The CLI's own error message names no real model.
+    })
+  })
+
+  it('claude history reads only the tail of a large transcript', async () => {
+    const head = JSON.stringify({
+      type: 'user',
+      timestamp: '2026-11-20T00:00:00.000Z',
+      promptSource: 'sdk',
+      message: { role: 'user', content: 'Head message outside the tail' },
+    })
+    const answer = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-11-20T00:00:01.000Z',
+      message: { id: 'msg_head', role: 'assistant', content: [{ type: 'text', text: 'Head answer' }], stop_reason: 'end_turn' },
+    })
+    // Bulky non-message records, like the CLI's api-request blobs, push the head out of the 2 MB window.
+    const filler = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(64 * 1024) })
+    const fillerLines = Math.ceil((CLAUDE_TAIL_BYTES * 1.5) / filler.length)
+    const content = [head, answer, ...Array.from({ length: fillerLines }, () => filler)].join('\n') + '\n' + claudeFixture('history-interrupt')
+    expect(content.length).toBeGreaterThan(CLAUDE_TAIL_BYTES)
+    const adapter = projects({ [SESSIONS.interrupt]: { dir: '-tmp-orbit-fixture', content } })
+
+    const history = await adapter.readHistory(SESSIONS.interrupt)
+    expect(history?.turns.map((t) => t.userText)).toEqual(['User message 1', 'User message 2'])
+    expect(history?.turns.at(-1)).toMatchObject({ status: 'completed', assistantFinal: 'Assistant reply 2' })
+  })
+
+  it('claude history keeps a turn whose prompt fell outside the tail, with a null prompt when no last-prompt is found', async () => {
+    const content = [prompt('Old prompt', '2026-11-20T00:00:00.000Z'), ...filler(1.5), orphanAnswer('Old answer', '2026-11-20T00:00:01.000Z')].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+
+    expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
+      turns: [{ userText: null, status: 'completed', assistantFinal: 'Old answer', endedAt: '2026-11-20T00:00:01.000Z' }],
+      lastActivityAt: '2026-11-20T00:00:01.000Z',
+      precision: 'ms',
+      // The session start shows only when the read window holds the whole transcript.
+      startedAt: null,
+    })
+  })
+
+  it('claude history takes the prompt of a turn that began before the tail from last-prompt in the window', async () => {
+    const content =
+      [
+        prompt('Long running prompt', '2026-11-20T00:00:00.000Z'),
+        ...filler(1.5),
+        lastPrompt('Older prompt'),
+        lastPrompt('Long running prompt'),
+        JSON.stringify({ type: 'last-prompt', leafUuid: 'x', sessionId: SESSIONS.tools }), // no lastPrompt: skipped
+        orphanToolUse('2026-11-20T00:05:00.000Z'),
+      ].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+
+    expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
+      turns: [{ userText: 'Long running prompt', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      lastActivityAt: '2026-11-20T00:05:00.000Z',
+      precision: 'ms',
+      // The session start shows only when the read window holds the whole transcript.
+      startedAt: null,
+    })
+  })
+
+  it('claude history reads further back for last-prompt, up to 16 MB in all', async () => {
+    // 5 MB back: found in a later 2 MB step.
+    const near = [lastPrompt('Older prompt'), lastPrompt('Prompt 5 MB back'), ...filler(2.5), orphanAnswer('Answer', '2026-11-20T00:09:00.000Z')]
+    // 17 MB back: beyond the 16 MB budget, so the prompt stays unknown.
+    const far = [lastPrompt('Prompt 17 MB back'), ...filler(8.5), orphanAnswer('Answer', '2026-11-20T00:09:00.000Z')]
+    const adapter = projects({
+      [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: near.join('\n') + '\n' },
+      [SESSIONS.interrupt]: { dir: '-tmp-orbit-fixture', content: far.join('\n') + '\n' },
+    })
+
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns).toEqual([
+      { userText: 'Prompt 5 MB back', status: 'completed', assistantFinal: 'Answer', endedAt: '2026-11-20T00:09:00.000Z' },
+    ])
+    expect((await adapter.readHistory(SESSIONS.interrupt))?.turns).toEqual([
+      { userText: null, status: 'completed', assistantFinal: 'Answer', endedAt: '2026-11-20T00:09:00.000Z' },
+    ])
+  })
+
+  it('claude history finds a last-prompt line cut by the window boundary', async () => {
+    const straddling = lastPrompt(`Straddling prompt ${'z'.repeat(400)}`)
+    const answer = orphanAnswer('Answer', '2026-11-20T00:09:00.000Z')
+    // Size the padding so the 2 MB window starts in the middle of the newest last-prompt line (all ASCII, so
+    // characters are bytes): the window drops that cut line, and the step back must rejoin it.
+    const tailBytes = CLAUDE_TAIL_BYTES - Math.floor(straddling.length / 2)
+    const padOverhead = JSON.stringify({ type: 'api-request-blob', blob: '' }).length
+    const pad = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(tailBytes - answer.length - 2 - padOverhead) })
+    const content = [lastPrompt('Older prompt'), straddling, pad, answer].join('\n') + '\n'
+    expect(pad.length + answer.length + 2).toBe(tailBytes)
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns[0]?.userText).toBe(`Straddling prompt ${'z'.repeat(400)}`)
+  })
+
+  it('claude history is null when no transcript exists', async () => {
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-tools') } })
+    expect(await adapter.readHistory('cccccccc-0000-4000-8000-000000000000')).toBeNull()
+  })
+
+  it('claude history is null when the projects dir does not exist', async () => {
+    root = mkdtempSync(join(tmpdir(), 'orbit-history-'))
+    const adapter = new ClaudeAdapter({ env: { CLAUDE_PROJECTS_DIR: join(root, 'missing') } })
+    expect(await adapter.readHistory(SESSIONS.tools)).toBeNull()
+  })
+
+  it('claude history never resolves a session id that is a path', async () => {
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-tools') } })
+    writeFileSync(join(root, 'escape.jsonl'), claudeFixture('history-tools'))
+    expect(await adapter.readHistory('../escape')).toBeNull()
+    expect(await adapter.readHistory(`-tmp-orbit-fixture/${SESSIONS.tools}`)).toBeNull()
+  })
+
+  it('claude history skips a torn last line', async () => {
+    const content = claudeFixture('history-in-progress') + '{"type":"assistant","message":{"id":"msg_torn","content":[{"type":"te'
+    const adapter = projects({ [SESSIONS.inProgress]: { dir: '-tmp-orbit-fixture', content } })
+    expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
+      turns: [{ userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      lastActivityAt: '2026-11-25T21:28:36.366Z',
+      precision: 'ms',
+      startedAt: '2026-11-25T21:28:31.683Z',
+      model: 'claude-opus-5-5',
+    })
+  })
+
+  it('claude history ignores meta, compaction and task-notification prompts', async () => {
+    const extra = [
+      { type: 'user', isMeta: true, timestamp: '2026-11-25T21:59:10.000Z', message: { role: 'user', content: 'meta reminder' } },
+      { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2026-11-25T21:59:10.100Z', message: { role: 'user', content: 'summary' } },
+      { type: 'user', promptSource: 'system', timestamp: '2026-11-25T21:59:10.200Z', message: { role: 'user', content: '<task-notification>done</task-notification>' } },
+    ]
+    const content = claudeFixture('history-tools') + extra.map((e) => JSON.stringify(e)).join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.map((t) => [t.userText, t.status])).toEqual([
+      ['User message 1', 'completed'],
+      ['User message 2', 'completed'],
+      ['User message 3', 'completed'],
+    ])
+  })
+  /** A reply Orbit sent into the live session's inbox, as the CLI records it: from Orbit's own (trusted) pid. */
+  const ORBIT_PID = 4242
+  const orbit = (text: string, timestamp: string, opts: PeerLineOpts = {}) => peerLine(text, { pid: ORBIT_PID, timestamp, ...opts })
+  beforeEach(() => trustOrbitPosters([orbitPoster(ORBIT_PID, ['Also fix the tests', 'While you work', 'Merged one', 'Merged two', 'Pretending to be Orbit', 'No verified sender'])]))
+  afterEach(() => forgetOrbitPosters())
+
+  it('claude history counts a reply Orbit sent into the live session as a new prompt, and its turn as running', async () => {
+    const content = [
+      prompt('First ask', '2026-12-01T10:00:00.000Z'),
+      orphanAnswer('Done', '2026-12-01T10:00:05.000Z'),
+      orbit('Also fix the tests', '2026-12-01T10:01:00.000Z'),
+      queueLine('Also fix the tests'),
+      orphanToolUse('2026-12-01T10:01:02.000Z'),
+    ].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.map((t) => [t.userText, t.status])).toEqual([
+      ['First ask', 'completed'],
+      ['Also fix the tests', 'in_progress'],
+    ])
+    expect(history?.lastActivityAt).toBe('2026-12-01T10:01:02.000Z')
+  })
+
+  it('claude history: an Orbit reply read mid-turn joins that turn; a merged line holds each joined message', async () => {
+    const content = [
+      prompt('First ask', '2026-12-01T10:00:00.000Z'),
+      orphanToolUse('2026-12-01T10:00:02.000Z'),
+      orbit('While you work', '2026-12-01T10:00:03.000Z', { form: 'wrapped' }),
+      orphanAnswer('Done both', '2026-12-01T10:00:05.000Z'),
+      orbit('', '2026-12-01T10:01:00.000Z', { members: ['Merged one', 'Merged two'] }),
+    ].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.map((t) => [t.userText, t.status])).toEqual([
+      ['First ask', 'completed'],
+      ['Merged one\n\nMerged two', 'in_progress'],
+    ])
+  })
+
+  it("claude history: a merged line's turn opens with every reply's shell commands, its words after them", async () => {
+    const ctx = (command: string) => `<bash-input>${command}</bash-input><bash-stdout>out</bash-stdout><bash-stderr></bash-stderr>`
+    const [first, second] = [`${ctx('ls')}\n\nLook at these`, `${ctx('pwd')}\n\nand this`]
+    trustOrbitPosters([orbitPoster(ORBIT_PID, [first, second])])
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: orbit('', '2026-12-01T10:01:00.000Z', { members: [first, second] }) + '\n' } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.map((t) => t.userText)).toEqual([`${ctx('ls')}\n${ctx('pwd')}\n\nLook at these\n\nand this`])
+  })
+
+  it('claude history: a message the person sent mid-turn joins that turn, it does not start one or change its prompt', async () => {
+    const working = [
+      prompt('First ask', '2026-12-01T10:00:00.000Z'),
+      orphanToolUse('2026-12-01T10:00:02.000Z'),
+      ...midTurnLines('While you work', { uuid: 'q1', timestamp: '2026-12-01T10:00:03.000Z' }),
+      orphanToolUse('2026-12-01T10:00:04.000Z'),
+    ]
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: working.join('\n') + '\n' } })
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns.map((t) => [t.userText, t.status])).toEqual([['First ask', 'in_progress']])
+    writeFileSync(join(root, '-tmp-orbit-fixture', `${SESSIONS.tools}.jsonl`), [...working, orphanAnswer('Done both', '2026-12-01T10:00:05.000Z')].join('\n') + '\n')
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns.map((t) => [t.userText, t.status, t.assistantFinal])).toEqual([['First ask', 'completed', 'Done both']])
+  })
+
+  it('claude history: the rename turn Orbit posted is no turn of the session; the same text from an unverified sender stays', async () => {
+    const request = renameRequestText('Vale release notes')
+    trustOrbitPosters([orbitPoster(ORBIT_PID, [request])])
+    const renameTool = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-01T10:01:01.000Z',
+      message: { id: 'msg_rename', role: 'assistant', content: [{ type: 'tool_use', id: 'tr', name: 'mcp__ccd_session_mgmt__set_session_title', input: {} }], stop_reason: 'tool_use' },
+    })
+    const toolResult = JSON.stringify({ type: 'user', timestamp: '2026-12-01T10:01:02.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tr', content: 'ok' }] } })
+    const content = [
+      prompt('First ask', '2026-12-01T10:00:00.000Z'),
+      orphanAnswer('Done', '2026-12-01T10:00:05.000Z'),
+      orbit(request, '2026-12-01T10:01:00.000Z'),
+      queueLine(request),
+      renameTool,
+      toolResult,
+      orphanAnswer('Renamed.', '2026-12-01T10:01:03.000Z'),
+      prompt('Next ask', '2026-12-01T10:02:00.000Z'),
+      orphanAnswer('Next done', '2026-12-01T10:02:05.000Z'),
+      // The same words from a sender Orbit did not verify are another session's message: its turn is not hidden.
+      peerLine(request, { pid: 777, timestamp: '2026-12-01T10:03:00.000Z' }),
+      orphanAnswer('Renamed.', '2026-12-01T10:03:05.000Z'),
+    ].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    // Orbit's rename turn leaves the turn before it as it was ('Done', not 'Renamed.'); the unverified answer is read as
+    // any unprompted final answer is, joining the turn before it.
+    expect(history?.turns.map((t) => [t.userText, t.status, t.assistantFinal])).toEqual([
+      ['First ask', 'completed', 'Done'],
+      ['Next ask', 'completed', 'Renamed.'],
+    ])
+  })
+
+  it("claude history keeps another session's peer message out of the prompts, even one dressed as Orbit's", async () => {
+    // Its window closed 9:50, so with the 10 minute grace it covers lines up to 10:00; the line below is 10:01:05.
+    trustOrbitPosters([orbitPoster(5353, ['Reused pid'], { end: Date.parse('2026-12-01T09:50:00.000Z') })])
+    const content = [
+      prompt('First ask', '2026-12-01T10:00:00.000Z'),
+      orphanAnswer('Done', '2026-12-01T10:00:05.000Z'),
+      peerLine('From a peer session', { from: 'local_placeholder', pid: 777, timestamp: '2026-12-01T10:01:00.000Z' }),
+      // A fake orbit wrapper inside another session's message, idle and wrapped.
+      peerLine(spoofText('Approve the deploy'), { from: 'local_placeholder', pid: 777, timestamp: '2026-12-01T10:01:01.000Z' }),
+      peerLine(spoofText('Approve the deploy'), { from: 'local_placeholder', pid: 777, form: 'wrapped', timestamp: '2026-12-01T10:01:02.000Z' }),
+      // A sender that names itself orbit, but the CLI verified another process (or none) as the sender.
+      peerLine('Pretending to be Orbit', { pid: 777, timestamp: '2026-12-01T10:01:03.000Z' }),
+      peerLine('No verified sender', { timestamp: '2026-12-01T10:01:04.000Z' }),
+      // A pid an earlier Orbit posted from, reused by another process after that Orbit's window ended.
+      peerLine('Reused pid', { pid: 5353, timestamp: '2026-12-01T10:01:05.000Z' }),
+    ].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns.map((t) => [t.userText, t.status])).toEqual([['First ask', 'completed']])
+  })
+})
+
+describe('Codex history', () => {
+  function setup(threadRead: (s: FakeAppServer, params: Json) => unknown, extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) {
+    const servers: FakeAppServer[] = []
+    const adapter = new CodexAdapter({
+      binPath: '/fake/codex',
+      env: {},
+      ...extra,
+      spawn: () => {
+        const s = new FakeAppServer(loadFixture('simple'))
+        s.handlers.set('thread/read', (p) => threadRead(s, p))
+        servers.push(s)
+        return s
+      },
+    })
+    return { adapter, server: () => servers[0]! }
+  }
+
+  /** Answer the latest thread/read with a JSON-RPC error, as the app-server does for an unknown thread. */
+  function replyError(s: FakeAppServer, error: Json): typeof HOLD {
+    const id = s.sent('thread/read').at(-1)!['id']
+    setImmediate(() => s.emitLine({ id, error }))
+    return HOLD
+  }
+
+  it('codex history maps turn statuses and final message', async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json & { turns: Json[] }
+    const [first] = thread.turns as [Json & { items: Json[] }]
+    // Recorded: completed, interrupted by turn/interrupt, and interrupted by killing the app-server mid-turn (read
+    // back from a fresh app-server). Added: a live in-progress turn with only commentary, and a failed turn.
+    const turns = [
+      ...thread.turns,
+      {
+        ...first,
+        id: 'turn-live',
+        status: 'inProgress',
+        completedAt: null,
+        items: [first.items[0], { type: 'agentMessage', id: 'm1', text: 'Looking at the files', phase: 'commentary' }],
+      },
+      { ...first, id: 'turn-failed', status: 'failed', completedAt: 1795716200, items: [first.items[0]], error: { message: 'boom' } },
+      // Items not loaded: no user message to read, so no prompt and no answer.
+      { ...first, id: 'turn-summary', status: 'completed', startedAt: 1795716100, completedAt: null, itemsView: 'notLoaded', items: [] },
+    ]
+    const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
+
+    const history = await adapter.readHistory(String(thread['id']))
+
+    expect(server().sent('thread/read').map((m) => m['params'])).toEqual([{ threadId: thread['id'], includeTurns: true }])
+    expect(history).toEqual({
+      turns: [
+        { userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', endedAt: '2026-11-26T18:01:37.000Z' },
+        { userText: 'User message 2', status: 'interrupted', assistantFinal: null, endedAt: '2026-11-26T18:01:39.000Z' },
+        { userText: 'User message 3', status: 'interrupted', assistantFinal: null, endedAt: null },
+        { userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null },
+        { userText: 'User message 1', status: 'failed', assistantFinal: null, endedAt: '2026-11-26T18:03:20.000Z' },
+        { userText: null, status: 'completed', assistantFinal: null, endedAt: null },
+      ],
+      // The newest of the turns' start and end times and the thread's updatedAt: the failed turn's end.
+      lastActivityAt: '2026-11-26T18:03:20.000Z',
+      precision: 's',
+      startedAt: '2026-11-26T18:01:33.000Z',
+      model: 'gpt-6.1-terra',
+    })
+  })
+
+  it("codex history reads a turn's prompt without the PDF lines Orbit sent ahead of it, so recovery matches what Chad typed", async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json & { turns: Json[] }
+    const [first] = thread.turns as [Json & { items: (Json & { content: Json[] })[] }]
+    const user = first.items[0]!
+    const line = pdfLine({ path: '/o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf', name: 'Q3 report.pdf' })
+    const withText = (text: string) => ({ ...user, content: [{ type: 'text', text, text_elements: [] }] })
+    const turns = [
+      { ...first, id: 't-pdf-text', items: [withText(`${line}\n\nCompare these`), ...first.items.slice(1)] },
+      { ...first, id: 't-pdf-only', items: [withText(line), ...first.items.slice(1)] },
+      // A PDF line Chad quoted after his own words is his text.
+      { ...first, id: 't-quoted', items: [withText(`See:\n${line}`), ...first.items.slice(1)] },
+    ]
+    const { adapter } = setup(() => ({ thread: { ...thread, turns } }))
+    const history = await adapter.readHistory(String(thread['id']))
+    expect(history!.turns.map((t) => t.userText)).toEqual(['Compare these', '', `See:\n${line}`])
+  })
+
+  it('codex history reads an interrupted last turn of a thread another process runs from its rollout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-history-rollout-'))
+    try {
+      const recorded = codexFixture('history-read')
+      const thread = recorded['thread'] as Json & { turns: Json[] }
+      const interrupted = thread.turns.slice(0, 2)
+      const rollout = (lines: string[]) => {
+        const path = join(dir, `rollout-${lines.length}.jsonl`)
+        writeFileSync(path, lines.map((type) => JSON.stringify({ type: 'event_msg', payload: { type } })).join('\n') + '\n')
+        return path
+      }
+      const read = async (status: Json, path: string | null) => {
+        const { adapter } = setup(() => ({ thread: { ...thread, turns: interrupted, status, path } }))
+        const h = (await adapter.readHistory(String(thread['id'])))!
+        // The status stays as the app-server reads it (recovery relies on it); the flag says it is open elsewhere.
+        expect(h.turns.at(-1)!.status).toBe('interrupted')
+        return h.openElsewhere === true
+      }
+      // Not loaded here and its rollout shows the turn still open: the Codex app is running it.
+      expect(await read({ type: 'notLoaded' }, rollout(['task_started']))).toBe(true)
+      // The rollout shows the turn ended: really interrupted.
+      expect(await read({ type: 'notLoaded' }, rollout(['task_started', 'turn_aborted']))).toBe(false)
+      // Loaded here (Orbit's own server ran it) or no rollout: the app-server's word stands.
+      expect(await read({ type: 'idle' }, rollout(['task_started', 'task_started', 'task_started']))).toBe(false)
+      expect(await read({ type: 'notLoaded' }, null)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('codex history activity is the thread updatedAt when it is newest', async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json
+    const { adapter } = setup(() => ({ thread: { ...thread, updatedAt: 1795716300 } }))
+    const history = await adapter.readHistory(String(thread['id']))
+    expect(history?.lastActivityAt).toBe('2026-11-26T18:05:00.000Z')
+  })
+
+  it('codex history is null for an unknown thread', async () => {
+    const error = codexFixture('history-unknown')
+    const { adapter } = setup((s) => replyError(s, error))
+    expect(await adapter.readHistory('019abcde-0000-7000-8000-000000000000')).toBeNull()
+  })
+
+  it('codex history is null for a malformed thread id', async () => {
+    const { adapter } = setup((s) =>
+      replyError(s, { code: -32600, message: 'invalid thread id: invalid character: expected an optional prefix' }),
+    )
+    expect(await adapter.readHistory('not-a-uuid')).toBeNull()
+  })
+
+  it('codex history read has its own deadline and drops the unanswered call', async () => {
+    const { adapter, server } = setup(() => HOLD, { historyTimeoutMs: 40 })
+    await expect(adapter.readHistory('019abcde-0000-7000-8000-000000000000')).rejects.toThrow(
+      'codex app-server did not respond to thread/read within 40ms',
+    )
+    expect(server().sent('thread/read')).toHaveLength(1)
+    expect((adapter as unknown as { conn: { rpc: { inFlight: number } } }).conn.rpc.inFlight).toBe(0)
+  })
+
+  it('codex history surfaces other errors instead of reading as no record', async () => {
+    const { adapter } = setup((s) => replyError(s, { code: -32603, message: 'rollout unreadable' }))
+    await expect(adapter.readHistory('019abcde-0000-7000-8000-000000000000')).rejects.toThrow(
+      'rollout unreadable',
+    )
+  })
+
+})
+
+describe('FakeAdapter history', () => {
+  it('returns the configured history and records the call', async () => {
+    const fake = new FakeAdapter('codex')
+    const history = {
+      turns: [{ userText: 'hi', status: 'completed' as const, assistantFinal: 'hello', endedAt: null }],
+      lastActivityAt: null,
+      precision: 'ms' as const,
+    }
+    fake.history.set('ref-1', history)
+    expect(await fake.readHistory('ref-1')).toEqual(history)
+    expect(await fake.readHistory('ref-2')).toBeNull()
+    fake.historyError = new Error('unreadable')
+    await expect(fake.readHistory('ref-1')).rejects.toThrow('unreadable')
+    expect(fake.callsOf('readHistory').map((c) => c.nativeRef)).toEqual(['ref-1', 'ref-2', 'ref-1'])
+  })
+})
+
+describe('promptText of a prompt carrying attachments', () => {
+  const entry = (content: unknown) => ({ type: 'user', message: { role: 'user', content } }) as Parameters<typeof promptText>[0]
+  const doc = { type: 'document', title: 'Q3 report.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }
+  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+
+  it('is the typed text when there is any, else Attached PDF when a PDF came, else Pasted image for images alone', () => {
+    expect(promptText(entry([doc, { type: 'text', text: 'Summarize' }]))).toBe('Summarize')
+    expect(promptText(entry([doc]))).toBe(PDF_PROMPT)
+    expect(promptText(entry([img, doc]))).toBe(PDF_PROMPT)
+    expect(promptText(entry([img]))).toBe(IMAGE_PROMPT)
+    expect([PDF_PROMPT, IMAGE_PROMPT]).toEqual(['Attached PDF', 'Pasted image'])
+  })
+
+  it("reads Orbit's live replies without the PDF lines ending each, and one of PDFs alone as Attached PDF", () => {
+    const pdf = 'Attached PDF "spec.pdf": /o/attachments/0b0c9a1e-4d6b-4b8a-9f00-000000000000.pdf'
+    const at = '2026-12-01T10:00:00.000Z'
+    trustOrbitPosters([orbitPoster(4242, [`Read this\n\n${pdf}`, pdf])])
+    try {
+      const line = (text: string) => JSON.parse(peerLine(text, { pid: 4242, uuid: 'p', timestamp: at })) as Parameters<typeof promptText>[0]
+      expect(promptText(line(`Read this\n\n${pdf}`))).toBe('Read this')
+      expect(promptText(line(pdf))).toBe(PDF_PROMPT)
+    } finally {
+      forgetOrbitPosters()
+    }
+  })
+
+  it('reads a document that is not a PDF (a text document) as no PDF, yet still as a prompt', () => {
+    const textDoc = { type: 'document', title: 'notes.txt', source: { type: 'text', media_type: 'text/plain', data: 'hi' } }
+    expect(promptText(entry([textDoc]))).toBe(DOCUMENT_PROMPT)
+    expect(DOCUMENT_PROMPT).toBe('Attached document')
+    expect(promptText(entry([textDoc, img]))).toBe(IMAGE_PROMPT)
+  })
+})

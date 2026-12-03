@@ -1,0 +1,21 @@
+/* A little more room before the label than after the chevron. */
+.dropdown[data-size='xs'] {
+  padding: 0 var(--padding-sm) 0 var(--padding-md);
+}
+
+.dropdown[data-size='sm'] {
+  padding: 0 var(--padding-sm) 0 var(--padding-lg);
+}
+
+.label {
+  text-transform: capitalize;
+}
+
+/* Open */
+.dropdown[data-hierarchy='ghost'][aria-expanded='true']:not(:disabled) {
+  background: var(--bg-interactive-ghost-focus);
+}
+
+.dropdown[data-hierarchy='secondary'][aria-expanded='true']:not(:disabled) {
+  border-color: var(--border-interactive-secondary-focus);
+}

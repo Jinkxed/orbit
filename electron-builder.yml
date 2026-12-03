@@ -1,0 +1,60 @@
+# Packages Orbit as a signed, notarized macOS app. Releases are GitHub Releases of Jinkxed/orbit, which are also the
+# update feed installed copies poll (`publish` below; see src/main/updater.ts). The release workflow is
+# .github/workflows/release.yml; `pnpm release` starts it. Local check without a certificate: pnpm package:local.
+appId: com.jinkxed.orbit
+productName: Orbit
+# A release fails rather than publish an unsigned app (package:local turns this off for its ad hoc build).
+forceCodeSigning: true
+copyright: Copyright © 2026 Chad Upton
+files:
+  - out/**/*
+  - package.json
+  - '!**/*.map'
+# The speech helper is a native executable: it runs from Contents/Resources/bin, never from inside app.asar.
+extraResources:
+  - from: resources/bin/orbit-speech
+    to: bin/orbit-speech
+protocols:
+  - name: Orbit
+    schemes: [orbit]
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+    - target: zip # Squirrel.Mac updates from the zip; the dmg is for first installs
+      arch: arm64
+  category: public.app-category.developer-tools
+  # The bundled orbit-speech helper needs macOS 26.
+  minimumSystemVersion: '26.0'
+  icon: build/icon.png
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
+  extendInfo:
+    NSMicrophoneUsageDescription: Orbit listens to the microphone only while you dictate or talk to a session.
+    NSSpeechRecognitionUsageDescription: Orbit transcribes your dictation on this Mac.
+    # Folder access is asked for when a session first needs a folder, never up front.
+    NSDocumentsFolderUsageDescription: Sessions you start in Orbit read and edit projects in your Documents folder.
+    NSDesktopFolderUsageDescription: Sessions you start in Orbit read and edit projects on your Desktop.
+    NSDownloadsFolderUsageDescription: Sessions you start in Orbit read files in your Downloads folder.
+    NSRemovableVolumesUsageDescription: Sessions you start in Orbit read and edit projects on removable drives.
+    NSNetworkVolumesUsageDescription: Sessions you start in Orbit read and edit projects on network drives.
+# Sessions inherit Orbit's macOS privacy grants (microphone, folders), so nothing else may run code as Orbit: no
+# ELECTRON_RUN_AS_NODE, NODE_OPTIONS or --inspect, and only the signed, integrity-checked app.asar loads.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  enableCookieEncryption: true
+dmg:
+  writeUpdateInfo: false
+# The update feed, written into the app: a fork that publishes its own signed releases changes owner and repo to its
+# own, or its copies keep updating from Jinkxed/orbit.
+publish:
+  provider: github
+  owner: Jinkxed
+  repo: orbit
+  releaseType: release

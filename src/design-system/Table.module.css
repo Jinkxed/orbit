@@ -1,0 +1,28 @@
+.scroller {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table[data-layout='fixed'] {
+  table-layout: fixed;
+}
+
+.cell {
+  padding: var(--cell-pad-y) 0;
+  text-align: start;
+  vertical-align: middle;
+}
+
+.head {
+  padding-block: var(--head-pad-y);
+}
+
+.cell[data-align='end'] {
+  text-align: end;
+}

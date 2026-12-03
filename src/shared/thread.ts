@@ -1,0 +1,283 @@
+import { isImageMediaType, type Attachment, type UserMessage } from './attachments'
+import { joinParagraphs, oneLine } from './text'
+import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
+import type { OutsideApproval } from './outsideApproval'
+import { splitShellBlocks, type RecordedShell, type ShellRun } from './shell'
+import type { LinearTicket } from './tickets'
+import type { TaskCall, TaskStep } from './taskList'
+import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionSync, Worktree } from './types'
+
+/** A board session: one started outside Orbit (an external_sessions row) or a goal-less run Orbit drives. */
+export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
+
+/** The longest name a session can be given, in characters (code points). */
+export const SESSION_TITLE_MAX = 200
+
+/** A session name as Chad typed it, trimmed; refused when empty or longer than SESSION_TITLE_MAX. */
+export function checkSessionTitle(title: unknown): string {
+  if (typeof title !== 'string') throw new Error('Invalid title')
+  const trimmed = title.trim()
+  if (!trimmed) throw new Error('A session name cannot be empty')
+  if (Array.from(trimmed).length > SESSION_TITLE_MAX) throw new Error(`A session name is at most ${SESSION_TITLE_MAX} characters`)
+  return trimmed
+}
+
+/** A session ref as one string: `outside:<id>` or `run:<id>`. Thread broadcasts and the selected view use it. */
+export const sessionKey = (ref: SessionRef): string => `${ref.type}:${ref.id}`
+
+/** The ref a key names, or null when it names none. */
+export function sessionFromKey(key: string): SessionRef | null {
+  const m = /^(outside|run):(.+)$/.exec(key)
+  return m ? { type: m[1] as SessionRef['type'], id: m[2]! } : null
+}
+
+/** One tool call as the thread shows it: its name and what it acted on, never its output. */
+export interface ThreadToolCall {
+  name: string
+  /** The call's target (a path, a command, a URL) as one line; empty when it has none. */
+  summary: string
+}
+
+/**
+ * One entry of a session's thread, oldest first. Consecutive tool calls between texts are one `tools` item. A user
+ * item's `images` are URLs to show; its `files` are the names of the PDFs Chad attached.
+ */
+export type ThreadItem =
+  /** imagesOmitted: images the person attached that the thread leaves out (a Gemini thread's image budget). */
+  | { kind: 'user'; id: string; text: string; at: string | null; images?: string[]; imagesOmitted?: number; files?: string[] }
+  | { kind: 'assistant'; id: string; text: string; at: string | null }
+  | { kind: 'tools'; id: string; calls: ThreadToolCall[] }
+  /** A shell command Chad ran himself (`!cmd`) and its output, as the record holds it. */
+  | ({ kind: 'shell'; id: string; at: string | null } & RecordedShell)
+
+/**
+ * An image as a data URL the thread can show, or null for any other type. The payload is used as recorded: it is the
+ * agent's own copy of the image, and one that does not decode simply does not render.
+ */
+export function imageDataUrl(mediaType: unknown, base64: unknown): string | null {
+  if (!isImageMediaType(mediaType) || typeof base64 !== 'string' || !base64) return null
+  return `data:${mediaType};base64,${base64}`
+}
+
+/** A data URL an agent's record holds, kept as it is when it is a base64 image of a type the thread shows. */
+export function imageFromDataUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.startsWith('data:')) return null
+  const head = url.slice(5, url.indexOf(','))
+  return head.endsWith(';base64') && isImageMediaType(head.slice(0, -';base64'.length)) ? url : null
+}
+
+/** `{ files }` for a user item when the message carried PDFs, else nothing. */
+export const withFiles = (files: string[]): { files?: string[] } => (files.length > 0 ? { files } : {})
+
+/** A Claude tool call as a thread shows it (and a background agent's latest step): its tool and its target on one line. */
+export const claudeToolCall = (name: string, input: unknown): ThreadToolCall => ({ name, summary: oneLine(firstTargetString(input, TOOL_SUMMARY_KEYS)) })
+
+/** Adds a tool call to the thread: into the `tools` item it follows directly, else as a new one with this id. */
+export function addToolCall(items: ThreadItem[], id: string, call: ThreadToolCall): void {
+  const last = items.at(-1)
+  if (last?.kind === 'tools') last.calls.push(call)
+  else items.push({ kind: 'tools', id, calls: [call] })
+}
+
+/**
+ * Adds the shell commands a recorded message holds (splitShellBlocks) as `shell` items, ids `<id>:sh<n>`, and returns
+ * the rest of its text. A command block starts an item; an output block fills that stream of the shell item just
+ * before it (in this message, or the one before: the terminal records output on a line of its own), else stands alone.
+ */
+export function addShellItems(items: ThreadItem[], id: string, text: string, at: string | null): string {
+  const { tags, text: rest } = splitShellBlocks(text)
+  let n = 0
+  for (const { kind, value } of tags) {
+    const last = items.at(-1)
+    if (kind !== 'input' && last?.kind === 'shell' && !last[kind]) {
+      last[kind] = value
+      continue
+    }
+    items.push({
+      kind: 'shell',
+      id: `${id}:sh${n++}`,
+      at,
+      command: kind === 'input' ? value : null,
+      stdout: kind === 'stdout' ? value : '',
+      stderr: kind === 'stderr' ? value : '',
+    })
+  }
+  return rest
+}
+
+/** A shell command as the thread shows it. */
+export type ShellItem = Extract<ThreadItem, { kind: 'shell' }>
+
+/** A message's shell commands, as addShellItems reads them on their own, and the rest of its text. */
+export function shellsOf(id: string, text: string): { shells: ShellItem[]; text: string } {
+  const items: ThreadItem[] = []
+  const rest = addShellItems(items, id, text, null)
+  return { shells: items as ShellItem[], text: rest }
+}
+
+/**
+ * A message waiting in the session's queue: sent while a turn ran, not yet taken by one. Its record names no sender,
+ * so who sent it is not known from the record alone.
+ */
+export interface WaitingMessage {
+  id: string
+  text: string
+  at: string | null
+  /** The names of the PDFs a queued reply of Orbit's carries, once its text is shown without their lines. */
+  files?: string[]
+}
+
+/**
+ * A session's thread as its provider recorded it. `truncated`: only the record's tail was read. `waiting`: the
+ * messages its queue still holds, oldest first (absent when none); not part of the turns, and not shown as they are.
+ */
+export interface Thread {
+  items: ThreadItem[]
+  truncated: boolean
+  waiting?: WaitingMessage[]
+}
+
+/** What a provider's parser reads from a record's lines: the thread's items and the calls that change its task list, in order. */
+export interface ParsedThread {
+  items: ThreadItem[]
+  taskCalls: TaskCall[]
+  /** Ids of tool calls whose result was an error: those of them that are task-list calls change nothing. */
+  failedCalls?: string[]
+  /** The messages the session's queue still holds at the record's end (Thread.waiting). */
+  waiting?: WaitingMessage[]
+  /**
+   * The text of each tool output since Chad's last message, as recorded, for readThreadRecord to find the folders macOS
+   * kept the session's tools from (blockedFolders); absent when none.
+   */
+  toolOutputs?: string[]
+}
+
+/**
+ * The task list the thread view pins above the composer, as facts: its steps (none when the session made no list but
+ * runs background jobs), whether the session's turn is still open, and the background jobs its record showed running
+ * (empty when none or unknown). The view decides whether it shows.
+ */
+export interface SessionTasks {
+  steps: TaskStep[]
+  turnOpen: boolean
+  jobs: BackgroundJob[]
+}
+
+/**
+ * How the composer replies in a thread view: continue the session itself (`message`, when set, notes how: into the
+ * live process that holds it), hold the reply until the session is quiet where it runs (`message` says so), or not at
+ * all (`message` says why).
+ */
+export type ReplyMode = { mode: 'blocked' | 'hold'; message: string } | { mode: 'continue'; message: string | null }
+
+/** A reply from the thread view: Chad's message, and the shell commands he ran since his last one, which go ahead of it (withShellContext). */
+export type Reply = UserMessage & { shells?: ShellRun[] }
+
+/** A reply Orbit holds until the session's turn ends: its message (images saved under Orbit's attachments folder) and commands, and why sending it failed (`error`). */
+export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null }
+
+/** A reply held for a session, with another sent while it waits joined on: one reply, both texts as paragraphs, both messages' images and commands. */
+export const holdReply = (prev: Reply | null | undefined, next: Reply): HeldReply => ({
+  text: joinParagraphs(prev?.text ?? '', next.text),
+  images: [...(prev?.images ?? []), ...next.images],
+  shells: [...(prev?.shells ?? []), ...(next.shells ?? [])],
+  error: null,
+})
+
+/** What the thread view shows for one board session. */
+export interface SessionThread {
+  ref: SessionRef
+  provider: Provider
+  title: string
+  /** Where Chad's rename stands with the session's app; null when there is nothing to show. */
+  sync: SessionSync
+  /** Chad can rename it: it has a provider session (a run that never started has none). */
+  renamable: boolean
+  /** The working folder, home-relative; null when unknown. */
+  folder: string | null
+  /** The git worktree it was started in (its root folder home-relative); absent when none. */
+  worktree?: Worktree
+  /** What it is doing, in a few words, and whether that reads as a failure. */
+  status: { text: string; tone: 'tertiary' | 'system-destructive' }
+  /** Working right now: the composer shows Stop (for a run Orbit drives). */
+  working: boolean
+  /** Null when its record cannot be found or read. Its queue's waiting messages are in `queued`, never here. */
+  thread: Thread | null
+  /**
+   * Messages Orbit sent into this session that still wait in its queue, shown under its thread as queued, while
+   * something can still take them (Orbit's turn, or the live process holding it); empty when none.
+   */
+  queued: WaitingMessage[]
+  /** The goal-less run behind it, when Orbit drives it; null for a session Orbit only observes. */
+  run: Run | null
+  /** Open approvals and questions of that run. */
+  pending: PendingRequest[]
+  /**
+   * Tool approvals the session waits on where it runs (its own app or CLI, or the Codex app), forwarded to Orbit by
+   * its PermissionRequest hook and answered here; empty when none.
+   */
+  approvals: OutsideApproval[]
+  /** The app the out-arrow opens it in, or null. */
+  opensIn: Provider | null
+  resumeCommand: string | null
+  reply: ReplyMode
+  /** A reply held for this session, shown under its thread; null when none. */
+  held: HeldReply | null
+  /** Shell commands Chad ran here (`!cmd`) that his next message has not carried yet, oldest first; running ones included. */
+  shells: ShellRun[]
+  /** The key its shell commands are kept and announced under (a `shells` change event's). */
+  shellsKey: string
+  /** The session's task list, pinned above the composer; null when it never made one (or it cannot be read). */
+  tasks: SessionTasks | null
+  /** Linear tickets the session created, in creation order; absent when none. */
+  tickets?: LinearTicket[]
+  /**
+   * Folders macOS kept its tools from since Chad's last message, for a run Orbit drives (its CLI runs as Orbit, so
+   * Orbit is what Chad allows); absent when none, and for a session Orbit only observes (its own app was blocked).
+   */
+  blockedFolders?: string[]
+}
+
+/** A new session from the board's composer. */
+export interface NewSession extends AgentChoice {
+  /** An absolute folder that exists. */
+  folder: string
+  permissionProfile: PermissionProfile
+  /** The first message; may be empty when images carry it. */
+  text: string
+  /** Images attached to the first message. */
+  images?: Attachment[]
+  /**
+   * The board card it starts under (the family's top session) and how: fresh, with only the prompt, or forked from
+   * that session. Absent for a session of its own.
+   */
+  parent?: { ref: SessionRef; fork: boolean }
+}
+
+/** Why Fork waits: forking mid-turn would copy a half-written turn. */
+export const FORK_MID_TURN = "Fork once this session's turn ends"
+/** Whether each provider forks its own sessions natively; a fork on the parent's own provider needs it. */
+export const NATIVE_FORK: Record<Provider, boolean> = { claude: true, codex: true, gemini: false }
+/** Why Fork on the parent's own provider is off when that provider has no native fork (the Antigravity CLI has none). */
+export const FORK_NO_NATIVE = 'Gemini cannot fork its own sessions; fork into Claude or Codex'
+/** Why Fork across providers is off: the parent's record, which its context is built from, cannot be read. */
+export const FORK_UNREADABLE = "Orbit cannot read this session's record to fork it"
+/** What a fork across providers says while the parent works: its context is read from the record as it stands. */
+export const FORK_CONTEXT_AS_OF = "Fork carries this session's context as of its last finished turn"
+/** Why no session starts under one that is still starting: it has no provider session to link to or fork yet. */
+export const PARENT_NOT_STARTED = 'This session is still starting; start one under it once it has'
+
+/** What the composer starts a child session with: the family top session's provider, model and folder, and Fork's state. */
+export interface ChildDefaults {
+  parent: SessionRef
+  provider: Provider
+  model: string
+  /** The top session runs in fast mode; a child on a model that offers it starts fast too. */
+  fast: boolean
+  /** Absolute; null when the session names none. */
+  folder: string | null
+  /** Why Fork is off for a new session on each provider; null when it may fork. */
+  forkBlocked: Record<Provider, string | null>
+  /** A turn is running in it now: a fork across providers carries its context as of its last finished turn. */
+  live: boolean
+}

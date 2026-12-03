@@ -1,0 +1,317 @@
+// @vitest-environment node
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { readClaudeHistory } from '../../../../src/main/providers/claude/history'
+import { claudeSource } from '../../../../src/main/outside/sources/claude'
+import { LiveSnapshot } from '../../../../src/main/outside/liveness'
+import { readThread } from '../../../../src/main/outside/thread/tail'
+import { runSourceContract } from './contract'
+
+const FOLDER = '/Users/placeholder/fixture/project'
+const line = (o: Record<string, unknown>) => JSON.stringify(o)
+
+let root: string
+let projects: string
+let desktop: string
+let env: NodeJS.ProcessEnv
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-claude-source-'))
+  projects = join(root, 'projects')
+  desktop = join(root, 'claude-code-sessions')
+  mkdirSync(join(projects, '-tmp-orbit-fixture-project'), { recursive: true })
+  mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
+  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop }
+})
+afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+const make = () => claudeSource({ env, readHistory: (ref) => readClaudeHistory(ref, env), live: async () => null })
+
+function transcript(ref: string, activeAt: number): void {
+  const path = join(projects, '-tmp-orbit-fixture-project', `${ref}.jsonl`)
+  writeFileSync(
+    path,
+    `${line({ type: 'user', cwd: FOLDER, isSidechain: false, timestamp: '2026-11-25T12:00:01.000Z', message: { role: 'user', content: 'Placeholder prompt' } })}\n`,
+  )
+  const when = new Date(activeAt)
+  utimesSync(path, when, when)
+}
+
+function desktopFile(name: string, body: Record<string, unknown>): void {
+  writeFileSync(join(desktop, 'acct', 'org', `${name}.json`), JSON.stringify(body))
+}
+
+runSourceContract('the Claude source', () => ({
+  source: make(),
+  fixture: { addSession: transcript, unknownRef: '99999999-9999-4999-8999-999999999999' },
+}))
+
+describe('claudeSource', () => {
+  it('appState reads postTurnSummary and turnWrapUp', async () => {
+    desktopFile('local_x', {
+      sessionId: 'local_x',
+      cliSessionId: 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a',
+      postTurnSummary: { status_category: 'blocked', needs_action: 'Reply to the vendor', status_detail: '', summarizes_uuid: 'u1' },
+      turnWrapUp: { description: 'Shipped the fix' },
+    })
+    const state = (await make().appState!()).get('fa241ef6-2160-48a7-a2ce-1a67b912eb4a')
+    expect(state).toMatchObject({
+      desktopSessionId: 'local_x',
+      summary: { category: 'blocked', needsAction: 'Reply to the vendor', detail: null, turnRef: 'u1' },
+      wrapUp: 'Shipped the fix',
+    })
+  })
+
+  it('a turn that ended blocked or needing Chad waits on him until he replies', async () => {
+    const ref = (n: number) => `0000000${n}-aaaa-4aaa-8aaa-00000000000${n}`
+    // Blocked by the app's post-turn summary, nothing typed since the turn ended: waiting on Chad.
+    desktopFile('local_b1', { sessionId: 'local_b1', cliSessionId: ref(1), lastTurnEdgeAt: 2000, latestUserFrameAt: 1000,
+      postTurnSummary: { status_category: 'blocked', needs_action: 'say go to restart Docker', status_detail: '', summarizes_uuid: 'u' } })
+    // Wrap-up that names something Chad must do: waiting on him too.
+    desktopFile('local_b2', { sessionId: 'local_b2', cliSessionId: ref(2), lastTurnEdgeAt: 2000, latestUserFrameAt: 1000,
+      turnWrapUp: { description: 'Done', needsUser: 'Share the folder with Greg' } })
+    // Blocked, but Chad has typed since: no longer waiting.
+    desktopFile('local_b3', { sessionId: 'local_b3', cliSessionId: ref(3), lastTurnEdgeAt: 2000, latestUserFrameAt: 3000,
+      postTurnSummary: { status_category: 'blocked', needs_action: 'pick one', status_detail: '', summarizes_uuid: 'u' } })
+    // Completed or ready for review, nothing asked: not waiting.
+    desktopFile('local_b4', { sessionId: 'local_b4', cliSessionId: ref(4), lastTurnEdgeAt: 2000, latestUserFrameAt: 1000,
+      postTurnSummary: { status_category: 'review_ready', needs_action: '', status_detail: 'PR open', summarizes_uuid: 'u' },
+      turnWrapUp: { description: 'Opened the PR' } })
+    const state = await make().appState!()
+    expect([1, 2, 3, 4].map((n) => state.get(ref(n))?.awaitingPerson)).toEqual([true, true, false, false])
+  })
+
+  it('appState leaves summary and wrapUp null when the app wrote neither', async () => {
+    desktopFile('local_y', { sessionId: 'local_y', cliSessionId: 'c7cba65d-4441-424a-9bf5-7f02961e63f3', postTurnSummary: null, turnWrapUp: { description: '' } })
+    expect((await make().appState!()).get('c7cba65d-4441-424a-9bf5-7f02961e63f3')).toMatchObject({ summary: null, wrapUp: null })
+  })
+
+  it('a side session names its parent by the CLI session id the parent desktop file maps to', async () => {
+    const parent = '1a000000-0000-4000-8000-000000000001'
+    const child = '1a000000-0000-4000-8000-000000000002'
+    const orphan = '1a000000-0000-4000-8000-000000000003'
+    desktopFile('local_parent', { sessionId: 'local_parent', cliSessionId: parent })
+    desktopFile('local_child', {
+      sessionId: 'local_child',
+      cliSessionId: child,
+      spawnedFrom: { sessionId: 'local_parent', taskId: 'task_1', title: 'Placeholder child', sideSession: true, name: 'child' },
+    })
+    desktopFile('local_orphan', { sessionId: 'local_orphan', cliSessionId: orphan, spawnedFrom: { sessionId: 'local_gone' } })
+    transcript(parent, 1_000)
+    transcript(child, 1_000)
+    const source = make()
+    const state = await source.appState!()
+    expect(state.get(child)?.parentRef).toBe(parent)
+    expect(state.get(parent)?.parentRef).toBeNull()
+    expect(state.get(orphan)?.parentRef).toBeNull()
+    const listed = await source.list(0, { appState: state })
+    expect(listed.find((s) => s.nativeRef === child)?.parentRef).toBe(parent)
+    expect(listed.find((s) => s.nativeRef === parent)?.parentRef).toBeNull()
+  })
+
+  it('a desktop session opens by url, a terminal session by resume command', () => {
+    const source = make()
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x' })).toEqual({
+      url: 'claude://code/continue?session=local_x',
+      resume: 'claude --resume abc',
+    })
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: null })).toEqual({ url: null, resume: 'claude --resume abc' })
+    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null })).toEqual({ url: null, resume: null })
+  })
+
+  it('archived is the asked refs the desktop app has archived or as a scheduled task\'s', async () => {
+    const [archived, scheduled, open, unknown] = [
+      '1a000000-0000-4000-8000-000000000001',
+      '1a000000-0000-4000-8000-000000000002',
+      '1a000000-0000-4000-8000-000000000003',
+      '1a000000-0000-4000-8000-000000000004',
+    ]
+    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: archived, isArchived: true })
+    desktopFile('local_b', { sessionId: 'local_b', cliSessionId: scheduled, scheduledTaskId: 'task-1' })
+    desktopFile('local_c', { sessionId: 'local_c', cliSessionId: open, isArchived: false, scheduledTaskId: '' })
+    const source = make()
+    expect(await source.archived!([archived, scheduled, open, unknown])).toEqual(new Set([archived, scheduled]))
+    // Only refs asked about: an archived session not asked about is not returned.
+    expect(await source.archived!([open, unknown])).toEqual(new Set())
+  })
+
+  it('says whether a Claude process runs for each desktop session, and unknown when the process list cannot be read', async () => {
+    const [alive, gone] = ['1b000000-0000-4000-8000-000000000001', '1b000000-0000-4000-8000-000000000002']
+    desktopFile('local_alive', { sessionId: 'local_alive', cliSessionId: alive })
+    desktopFile('local_gone', { sessionId: 'local_gone', cliSessionId: gone })
+    // The desktop sessions the app knows are what the live read is asked about (the ps fallback looks only for those).
+    let asked: string[] = []
+    const state = await claudeSource({ env, readHistory: async () => null, live: async (ids) => ((asked = ids), new LiveSnapshot(new Map(), new Set(['local_alive']))) }).appState!()
+    expect(asked.sort()).toEqual(['local_alive', 'local_gone'])
+    expect(state.get(alive)?.hostRunning).toBe(true)
+    expect(state.get(gone)?.hostRunning).toBe(false)
+    const unknown = await claudeSource({ env, readHistory: async () => null, live: async () => null }).appState!()
+    expect(unknown.get(alive)?.hostRunning).toBeNull()
+    // A registry record says so by the session's own id, whatever its desktop id.
+    const holder = { pid: 101, sessionId: gone, hostSessionId: null, socketPath: null, peerProtocol: 1, kind: 'interactive', procStart: null, verified: true }
+    const registered = await claudeSource({ env, readHistory: async () => null, live: async () => new LiveSnapshot(new Map([[gone, holder]])) }).appState!()
+    expect(registered.get(gone)?.hostRunning).toBe(true)
+    expect(registered.get(alive)?.hostRunning).toBe(false)
+  })
+
+  it('lists an SDK entry point as excluded, and a cli entry point as started in a terminal', async () => {
+    const write = (ref: string, entrypoint: string) => {
+      const path = join(projects, '-tmp-orbit-fixture-project', `${ref}.jsonl`)
+      writeFileSync(path, `${line({ type: 'user', cwd: FOLDER, entrypoint, isSidechain: false, message: { role: 'user', content: 'Placeholder prompt' } })}\n`)
+    }
+    write('2b000000-0000-4000-8000-000000000001', 'sdk-py')
+    write('2b000000-0000-4000-8000-000000000002', 'cli')
+    write('2b000000-0000-4000-8000-000000000003', 'claude-desktop')
+    const byRef = new Map((await make().list(0, {})).map((s) => [s.nativeRef, s]))
+    expect(byRef.get('2b000000-0000-4000-8000-000000000001')).toMatchObject({ excluded: 'sdk entry point', startedIn: 'claude' })
+    expect(byRef.get('2b000000-0000-4000-8000-000000000002')).toMatchObject({ excluded: null, startedIn: 'terminal' })
+    expect(byRef.get('2b000000-0000-4000-8000-000000000003')).toMatchObject({ excluded: null, startedIn: 'claude' })
+  })
+
+  it('watches the projects and desktop sessions folders, and caps a cursor one second behind the listing start', () => {
+    const source = make()
+    expect(source.folders()).toEqual([projects, desktop])
+    expect(source.cursorCap(5000)).toBe(4000)
+  })
+
+  it('reads a session thread from its transcript, and names the transcript as its record', async () => {
+    const ref = '2c000000-0000-4000-8000-000000000001'
+    const path = join(projects, '-tmp-orbit-fixture-project', `${ref}.jsonl`)
+    writeFileSync(
+      path,
+      [
+        line({ type: 'user', uuid: 'u-1', timestamp: '2026-11-25T12:00:01.000Z', message: { role: 'user', content: 'Placeholder prompt' } }),
+        line({ type: 'assistant', uuid: 'a-1', timestamp: '2026-11-25T12:00:02.000Z', message: { id: 'm-1', content: [{ type: 'text', text: 'Placeholder answer' }] } }),
+      ].join('\n') + '\n',
+    )
+    const source = make()
+    expect(await source.recordPath(ref)).toBe(path)
+    expect(await readThread(path, source.parseThread)).toEqual({
+      truncated: false,
+      items: [
+        { kind: 'user', id: 'u-1', text: 'Placeholder prompt', at: '2026-11-25T12:00:01.000Z' },
+        { kind: 'assistant', id: 'a-1', text: 'Placeholder answer', at: '2026-11-25T12:00:02.000Z' },
+      ],
+    })
+  })
+})
+
+describe('claudeSource approval signals', () => {
+  const DESKTOP_REF = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const TERMINAL_REF = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const NOW = Date.now()
+  let signals: string
+  beforeEach(() => {
+    signals = join(root, 'orbit', 'signals', 'claude')
+  })
+  const makeWithSignals = () => claudeSource({ env, signalsDir: signals, readHistory: (ref) => readClaudeHistory(ref, env), live: async () => null })
+  const transcriptPath = (ref: string) => join(projects, '-tmp-orbit-fixture-project', `${ref}.jsonl`)
+  function marker(ref: string, at: number, transcript = transcriptPath(ref)): void {
+    mkdirSync(signals, { recursive: true })
+    writeFileSync(join(signals, `${ref}.json`), JSON.stringify({ session_id: ref, transcript_path: transcript, at }))
+  }
+  const markerExists = (ref: string) => existsSync(join(signals, `${ref}.json`))
+
+  it('a marker newer than the transcript makes a desktop session await Chad, keeping its desktop fields', async () => {
+    transcript(DESKTOP_REF, NOW - 10_000)
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF, title: 'Desktop one', lastFocusedAt: 42 })
+    marker(DESKTOP_REF, NOW - 4_000)
+    const state = (await makeWithSignals().appState!()).get(DESKTOP_REF)
+    expect(state).toMatchObject({ awaitingPerson: true, desktopSessionId: 'local_d', title: 'Desktop one', lastFocusedAt: 42 })
+  })
+
+  it('a marker newer than the transcript makes a terminal session await Chad', async () => {
+    transcript(TERMINAL_REF, NOW - 10_000)
+    marker(TERMINAL_REF, NOW - 4_000)
+    expect((await makeWithSignals().appState!()).get(TERMINAL_REF)).toEqual({
+      title: null,
+      desktopSessionId: null,
+      lastFocusedAt: null,
+      awaitingPerson: true,
+      cwd: null,
+      archived: false,
+      scheduled: false,
+      summary: null,
+      wrapUp: null,
+      parentRef: null,
+      // Liveness reaches a terminal session the hook saw too (unknown here: no live read).
+      hostRunning: null,
+    })
+  })
+
+  it('a marker older than the transcript (approved or denied since) does not await Chad', async () => {
+    transcript(DESKTOP_REF, NOW - 1_000)
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF })
+    marker(DESKTOP_REF, NOW - 4_000)
+    transcript(TERMINAL_REF, NOW - 1_000)
+    marker(TERMINAL_REF, NOW - 4_000)
+    const state = await makeWithSignals().appState!()
+    expect(state.get(DESKTOP_REF)).toMatchObject({ awaitingPerson: false, desktopSessionId: 'local_d' })
+    expect(state.get(TERMINAL_REF)?.awaitingPerson).toBe(false)
+    expect(markerExists(DESKTOP_REF)).toBe(true)
+  })
+
+  it("a desktop session already awaiting Chad stays so whatever its marker says", async () => {
+    transcript(DESKTOP_REF, NOW - 1_000)
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF, interruptedAwaitingPerson: true, interruptedByQuitAt: 5 })
+    marker(DESKTOP_REF, NOW - 4_000)
+    expect((await makeWithSignals().appState!()).get(DESKTOP_REF)?.awaitingPerson).toBe(true)
+  })
+
+  it('keeps a marker it cannot read now, and reads it again once it can', async () => {
+    transcript(TERMINAL_REF, NOW - 10_000)
+    marker(TERMINAL_REF, NOW - 4_000)
+    const path = join(signals, `${TERMINAL_REF}.json`)
+    chmodSync(path, 0o000)
+    try {
+      expect((await makeWithSignals().appState!()).has(TERMINAL_REF)).toBe(false)
+      expect(markerExists(TERMINAL_REF)).toBe(true)
+    } finally {
+      chmodSync(path, 0o644)
+    }
+    expect((await makeWithSignals().appState!()).get(TERMINAL_REF)?.awaitingPerson).toBe(true)
+  })
+
+  it('deletes a marker over 24 h old (clearing the wait) and one whose transcript is gone', async () => {
+    transcript(TERMINAL_REF, NOW - 30 * 3_600_000)
+    marker(TERMINAL_REF, NOW - 25 * 3_600_000)
+    const gone = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    marker(gone, NOW - 1_000)
+    const state = await makeWithSignals().appState!()
+    expect(markerExists(TERMINAL_REF)).toBe(false)
+    expect(markerExists(gone)).toBe(false)
+    expect(state.get(TERMINAL_REF)?.awaitingPerson).toBe(false)
+    expect(state.has(gone)).toBe(false)
+  })
+
+  it('leaves the marker cache alone: a later scan without the marker reads the desktop state as it is', async () => {
+    transcript(DESKTOP_REF, NOW - 10_000)
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF })
+    marker(DESKTOP_REF, NOW - 4_000)
+    const source = makeWithSignals()
+    expect((await source.appState!()).get(DESKTOP_REF)?.awaitingPerson).toBe(true)
+    rmSync(join(signals, `${DESKTOP_REF}.json`))
+    expect((await source.appState!()).get(DESKTOP_REF)?.awaitingPerson).toBe(false)
+  })
+
+  it('watches the signals dir too, without creating it (launch does)', () => {
+    expect(makeWithSignals().folders()).toEqual([projects, desktop, signals])
+    expect(existsSync(signals)).toBe(false)
+  })
+
+  it('reads no waits when the signals dir is missing', async () => {
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF })
+    expect((await makeWithSignals().appState!()).get(DESKTOP_REF)?.awaitingPerson).toBe(false)
+  })
+
+  it('drops a file that is not a marker', async () => {
+    mkdirSync(signals, { recursive: true })
+    writeFileSync(join(signals, `${DESKTOP_REF}.json`), JSON.stringify({ session_id: TERMINAL_REF, transcript_path: '/x', at: 1 }))
+    writeFileSync(join(signals, `${TERMINAL_REF}.json`), 'not json')
+    expect((await makeWithSignals().appState!()).size).toBe(0)
+    expect(markerExists(DESKTOP_REF)).toBe(false)
+    expect(markerExists(TERMINAL_REF)).toBe(false)
+  })
+})

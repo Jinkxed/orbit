@@ -1,0 +1,40 @@
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** Today's date in the machine's local time as YYYY-MM-DD; a todo is due by the day on the wall, not in UTC. */
+export function todayLocal(now: number = Date.now()): string {
+  const d = new Date(now)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** Whether a todo with this due day is due or overdue on `today`. A todo with no due day is never due. */
+export function isDue(dueOn: string | null, today: string): boolean {
+  return dueOn !== null && dueOn <= today
+}
+
+/** A YYYY-MM-DD day as UTC midnight, so day arithmetic never meets a daylight-saving shift. */
+const dayMs = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return Date.UTC(y!, m! - 1, d!)
+}
+
+const DAY_MS = 86_400_000
+
+/** The calendar day `n` days after `day` (before it when negative), as YYYY-MM-DD. */
+export function addDays(day: string, n: number): string {
+  return new Date(dayMs(day) + n * DAY_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * A due day as a person says it, relative to `today`: Today, Tomorrow, Yesterday, the weekday within the coming week,
+ * else the month and day (with the year when it is another year).
+ */
+export function dueLabel(dueOn: string, today: string): string {
+  const diff = Math.round((dayMs(dueOn) - dayMs(today)) / DAY_MS)
+  if (diff === 0) return 'Today'
+  if (diff === 1) return 'Tomorrow'
+  if (diff === -1) return 'Yesterday'
+  const at = new Date(dayMs(dueOn))
+  if (diff > 1 && diff < 7) return at.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
+  const sameYear = dueOn.slice(0, 4) === today.slice(0, 4)
+  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: sameYear ? undefined : 'numeric', timeZone: 'UTC' })
+}

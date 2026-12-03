@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2433"/>
+      <stop offset="1" stop-color="#0b0f17"/>
+    </linearGradient>
+    <radialGradient id="planet" cx="0.38" cy="0.34" r="0.75">
+      <stop offset="0" stop-color="#8cc8ff"/>
+      <stop offset="0.55" stop-color="#339cff"/>
+      <stop offset="1" stop-color="#1a5fb0"/>
+    </radialGradient>
+  </defs>
+  <!-- macOS icon grid: 824px body inset 100px, continuous-corner radius approximated at 185px -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <g transform="rotate(-24 512 512)">
+    <!-- back half of the ring, behind the planet -->
+    <path d="M 222 512 A 290 104 0 0 1 802 512" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="22" stroke-linecap="butt"/>
+  </g>
+  <circle cx="512" cy="512" r="168" fill="url(#planet)"/>
+  <g transform="rotate(-24 512 512)">
+    <!-- front half of the ring, over the planet -->
+    <path d="M 802 512 A 290 104 0 0 1 222 512" fill="none" stroke="#ffffff" stroke-width="22" stroke-linecap="butt"/>
+    <circle cx="300" cy="575" r="34" fill="#ffffff"/>
+  </g>
+</svg>

@@ -1,0 +1,1053 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FOR_YOU_SYSTEM_PROMPT } from '../../../src/main/foryou/prompt'
+import { ForYouRunner } from '../../../src/main/foryou/runner'
+import { readForYouSettings } from '../../../src/main/foryou/settings'
+import { dbPath, forYouHome } from '../../../src/main/paths'
+import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../../../src/main/providers/types'
+import { openDb } from '../../../src/main/store/db'
+import { getSetting, setSetting } from '../../../src/main/store/settings'
+import { createTodo } from '../../../src/main/store/todos'
+import { AGENT_PREFERRED_KEY, type DetectedAgents } from '../../../src/shared/agents'
+import { FOR_YOU_DEFAULTS, FOR_YOU_MODE_KEY, FOR_YOU_MODEL_KEY, FOR_YOU_PROVIDER_KEY, isForYouProvider } from '../../../src/shared/foryou'
+import { HOUSEKEEPING_KEY } from '../../../src/shared/housekeeping'
+import type { Provider } from '../../../src/shared/types'
+import type { UserMessage } from '../../../src/shared/attachments'
+
+const EMPTY = '{"reply":null,"ops":[]}'
+
+/** A provider adapter that records every call and answers each turn as told; it never starts a CLI. */
+class FakeAdapter implements ProviderAdapter {
+  starts: { cfg: RunConfig; message: string }[] = []
+  resumes: (RunConfig & { nativeRef: string })[] = []
+  sends: { runId: string; text: string }[] = []
+  stops: string[] = []
+  archived: string[] = []
+  /** Turns waiting for an answer, oldest first. */
+  turns: { runId: string; text: string }[] = []
+  /** The reply each new turn gets at once; null holds it until reply() or fail(). */
+  auto: string | null = EMPTY
+  resumeError: Error | null = null
+  archiveError: Error | null = null
+  private cbs: ((runId: string, e: NormalizedEvent) => void)[] = []
+  private threads = 0
+  archive?: (nativeRef: string) => Promise<void>
+
+  constructor(readonly provider: Provider, archives = false) {
+    if (archives)
+      this.archive = async (ref) => {
+        this.archived.push(ref)
+        if (this.archiveGate) await this.archiveGate
+        if (this.archiveError) throw this.archiveError
+      }
+  }
+
+  /**
+   * Runs after the thread exists and run.started was said, before the first turn starts, like Codex's start (thread/start,
+   * then turn/start): a throw fails start with the thread left behind, a slow promise makes start outlive the batch.
+   */
+  startGate: ((runId: string) => Promise<void>) | null = null
+  /** Held open until it settles: send after its turn began, resume, stop and archive. */
+  sendGate: Promise<void> | null = null
+  resumeGate: Promise<void> | null = null
+  stopGate: Promise<void> | null = null
+  archiveGate: Promise<void> | null = null
+
+  async start(cfg: RunConfig, { text: message }: UserMessage) {
+    this.starts.push({ cfg, message })
+    const nativeRef = `${this.provider}-thread-${++this.threads}`
+    this.emit(cfg.runId, { type: 'run.started', nativeRef })
+    if (this.startGate) await this.startGate(cfg.runId)
+    this.turn(cfg.runId, message)
+    return { nativeRef }
+  }
+  async send(runId: string, { text }: UserMessage) {
+    this.sends.push({ runId, text })
+    this.turn(runId, text)
+    if (this.sendGate) await this.sendGate
+  }
+  async resume(cfg: RunConfig & { nativeRef: string }) {
+    this.resumes.push(cfg)
+    if (this.resumeGate) await this.resumeGate
+    if (this.resumeError) throw this.resumeError
+  }
+  async interrupt() {}
+  async answer() {}
+  async stop(runId: string) {
+    this.stops.push(runId)
+    // A stopped run says nothing more.
+    this.turns = this.turns.filter((t) => t.runId !== runId)
+    if (this.stopGate) await this.stopGate
+  }
+  onEvent(cb: (runId: string, e: NormalizedEvent) => void) {
+    this.cbs.push(cb)
+    return () => void (this.cbs = this.cbs.filter((c) => c !== cb))
+  }
+  async readHistory() {
+    return null
+  }
+
+  /** Answers the oldest waiting turn with this text. */
+  reply(text: string = EMPTY) {
+    const turn = this.turns.shift()
+    if (!turn) throw new Error('no turn waiting')
+    this.emit(turn.runId, { type: 'message', role: 'assistant', text, final: true })
+    this.emit(turn.runId, { type: 'turn.completed' })
+  }
+  /** The oldest waiting turn says something, not yet its reply. */
+  say(text: string) {
+    this.emit(this.turns[0]!.runId, { type: 'message', role: 'assistant', text, final: false })
+  }
+  /** Fails the oldest waiting turn. */
+  fail(message: string) {
+    const turn = this.turns.shift()
+    if (!turn) throw new Error('no turn waiting')
+    this.emit(turn.runId, { type: 'run.failed', message })
+  }
+  /** Every message the session got, first messages included. */
+  get messages(): string[] {
+    return [...this.starts.map((s) => s.message), ...this.sends.map((s) => s.text)]
+  }
+
+  private turn(runId: string, text: string) {
+    this.turns.push({ runId, text })
+    if (this.auto !== null) {
+      const reply = this.auto
+      queueMicrotask(() => this.reply(reply))
+    }
+  }
+  emit(runId: string, e: NormalizedEvent) {
+    for (const cb of this.cbs) cb(runId, e)
+  }
+}
+
+let root: string
+let db: DatabaseSync
+let claude: FakeAdapter
+let codex: FakeAdapter
+let gemini: FakeAdapter
+let detected: DetectedAgents | null
+let runner: ForYouRunner | null
+let changes: number
+let statuses: number
+let window: boolean
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date(2026, 10, 30, 12, 0, 0))
+  root = mkdtempSync(join(tmpdir(), 'orbit-foryou-runner-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+  claude = new FakeAdapter('claude')
+  codex = new FakeAdapter('codex', true)
+  gemini = new FakeAdapter('gemini')
+  // Setup is done: every agent installed and Claude picked. The setup tests below undo this.
+  detected = { claude: 'installed', codex: 'installed', gemini: 'installed' }
+  setSetting(db, AGENT_PREFERRED_KEY, 'claude')
+  runner = null
+  changes = 0
+  statuses = 0
+  window = true
+})
+afterEach(() => {
+  runner?.dispose()
+  vi.useRealTimers()
+  db.close()
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+function start(): ForYouRunner {
+  runner = new ForYouRunner(db, {
+    adapters: { claude, codex, gemini },
+    agents: () => detected,
+    hasWindow: () => window,
+    onChange: () => void changes++,
+    onStatus: () => void statuses++,
+    log: () => {},
+  })
+  runner.start()
+  return runner
+}
+
+let inputs = 0
+/** Queues turn endings the way the queue does; returns their ids in queue order. */
+function queue(n: number): string[] {
+  const ids: string[] = []
+  for (let i = 0; i < n; i++) {
+    const id = `input-${++inputs}`
+    db.prepare(
+      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
+       VALUES (?, 'claude', '00000000-0000-4000-8000-00000000cc01', ?, 'Placeholder session', '/placeholder', NULL, ?, NULL, NULL, ?, NULL)`,
+    ).run(id, String(inputs).padStart(16, '0'), `Placeholder answer ${inputs}`, Date.now() + inputs)
+    ids.push(id)
+  }
+  return ids
+}
+
+const queued = (): string[] => (db.prepare('SELECT id FROM todo_inputs WHERE consumed_at IS NULL ORDER BY queued_at').all() as { id: string }[]).map((r) => r.id)
+const sessions = () => db.prepare('SELECT provider, model, native_ref FROM for_you_session ORDER BY started_at, rowid').all() as { provider: string; model: string; native_ref: string }[]
+const retired = (): string[] => (db.prepare('SELECT native_ref FROM for_you_session WHERE retired_at IS NOT NULL ORDER BY rowid').all() as { native_ref: string }[]).map((r) => r.native_ref)
+/** Sessions recorded as out of their provider's app list. */
+const archivedRows = (): string[] => (db.prepare('SELECT native_ref FROM for_you_session WHERE archived_at IS NOT NULL ORDER BY rowid').all() as { native_ref: string }[]).map((r) => r.native_ref)
+/** A session an earlier launch retired, still in its provider's app list (its archive failed then). */
+const leftover = (provider: string, nativeRef: string) =>
+  db
+    .prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, retired_at) VALUES (?, ?, ?, ?, ?)')
+    .run(provider, provider === 'codex' ? 'gpt-6.1-terra' : 'claude-haiku-5-5', nativeRef, Date.now() - 3_600_000, Date.now() - 1_800_000)
+const never = new Promise<void>(() => {})
+/** The turn ending ids a batch message carried. */
+const batchIds = (message: string): string[] => {
+  const json = message.slice(message.lastIndexOf('{"open"'))
+  return (JSON.parse(json) as { turnEndings: { id: string }[] }).turnEndings.map((t) => t.id)
+}
+const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+describe('ForYouRunner', () => {
+  it('sends when 10 are queued', async () => {
+    start()
+    queue(9)
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(0)
+
+    const ids = queue(1)
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    const { cfg, message } = claude.starts[0]!
+    expect(cfg).toMatchObject({ model: 'claude-haiku-5-5', effort: 'low', tools: 'none', folder: forYouHome() })
+    expect(cfg.runId).toMatch(/^for-you:[0-9a-f-]{36}$/)
+    expect(message.startsWith(FOR_YOU_SYSTEM_PROMPT)).toBe(true)
+    expect(batchIds(message)).toHaveLength(10)
+    expect(batchIds(message).at(-1)).toBe(ids[0])
+    expect(queued()).toEqual([])
+    expect(sessions()).toEqual([{ provider: 'claude', model: 'claude-haiku-5-5', native_ref: 'claude-thread-1' }])
+  })
+
+  it('sends 2 minutes after the last batch when at least one is queued', async () => {
+    start()
+    const [first] = queue(1)
+    await tick(110_000)
+    expect(claude.messages).toHaveLength(0)
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(1)
+    expect(batchIds(claude.messages[0]!)).toEqual([first])
+
+    // The window restarts at that batch: one more waits its own 2 minutes.
+    queue(1)
+    await tick(100_000)
+    expect(claude.messages).toHaveLength(1)
+    await tick(30_000)
+    expect(claude.messages).toHaveLength(2)
+    expect(claude.sends).toHaveLength(1)
+  })
+
+  it('sends nothing while no window is open', async () => {
+    window = false
+    start()
+    queue(12)
+    await tick(300_000)
+    expect(claude.messages).toHaveLength(0)
+    window = true
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(1)
+  })
+
+  it('one batch in flight at a time', async () => {
+    claude.auto = null
+    start()
+    queue(10)
+    await tick(15_000)
+    queue(10)
+    await tick(300_000 / 6)
+    expect(claude.messages).toHaveLength(1)
+    expect(claude.turns).toHaveLength(1)
+
+    claude.reply()
+    await tick(0)
+    // The next batch goes out once the first applied, never alongside it.
+    expect(claude.messages).toHaveLength(2)
+    expect(claude.turns).toHaveLength(1)
+  })
+
+  it('drains a backlog in batches of 10', async () => {
+    const ids = queue(40)
+    start()
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(4)
+    expect(claude.messages.map(batchIds)).toEqual([ids.slice(0, 10), ids.slice(10, 20), ids.slice(20, 30), ids.slice(30, 40)])
+    expect(queued()).toEqual([])
+  })
+
+  it('consumes nothing until its batch applies', async () => {
+    claude.auto = null
+    const ids = queue(10)
+    start()
+    await tick(15_000)
+    expect(queued()).toEqual(ids)
+    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', due: null, from: ids[0], goal: null }] }))
+    await tick(0)
+    expect(queued()).toEqual([])
+    const todo = db.prepare('SELECT text, origin, created_by FROM todos').get() as { text: string; origin: string; created_by: string }
+    expect(todo).toEqual({ text: 'Check the rollout', origin: 'session', created_by: 'for_you' })
+    expect(changes).toBe(1)
+    // Rows are consumed, never deleted: an accepted suggestion looks up its source later.
+    expect((db.prepare('SELECT count(*) AS n FROM todo_inputs').get() as { n: number }).n).toBe(10)
+  })
+
+  it('a timeout keeps the items queued', async () => {
+    // An established session (its first batch replied), so the timeout is not a session that never answered.
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    claude.auto = null
+    const ids = queue(10)
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(2)
+    // No window for a while, so nothing retries before the items are checked.
+    window = false
+    await tick(60_000)
+    expect(queued()).toEqual(ids)
+    expect(runner!.status()).toEqual({ paused: null })
+    // The timed-out run is stopped; the next batch resumes the same session under a new run id.
+    expect(claude.stops).toEqual([claude.starts[0]!.cfg.runId])
+    claude.auto = EMPTY
+    window = true
+    await tick(15_000)
+    expect(claude.resumes).toHaveLength(1)
+    expect(claude.resumes[0]).toMatchObject({ nativeRef: 'claude-thread-1', tools: 'none' })
+    expect(claude.resumes[0]!.runId).not.toBe(claude.starts[0]!.cfg.runId)
+    expect(queued()).toEqual([])
+  })
+
+  it('a reply that is not JSON fails the batch and keeps its items', async () => {
+    claude.auto = 'I could not decide.'
+    const ids = queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.messages).toHaveLength(1)
+    expect(queued()).toEqual(ids)
+  })
+
+  it('three failures pause until resume', async () => {
+    claude.auto = null
+    const ids = queue(10)
+    start()
+    for (let i = 1; i <= 3; i++) {
+      await tick(15_000)
+      expect(claude.turns).toHaveLength(1)
+      claude.fail(`model overloaded ${i}`)
+      await tick(0)
+    }
+    expect(runner!.status().paused).toContain('model overloaded 3')
+    expect(queued()).toEqual(ids)
+
+    const sent = claude.messages.length
+    await tick(600_000)
+    expect(claude.messages).toHaveLength(sent)
+
+    claude.auto = EMPTY
+    runner!.resume()
+    await tick(0)
+    expect(runner!.status()).toEqual({ paused: null })
+    expect(claude.messages).toHaveLength(sent + 1)
+    expect(queued()).toEqual([])
+  })
+
+  it('pausing and resuming tell onStatus, not onChange: the list did not change', async () => {
+    claude.auto = null
+    queue(10)
+    start()
+    for (let i = 1; i <= 3; i++) {
+      await tick(15_000)
+      claude.fail(`model overloaded ${i}`)
+      await tick(0)
+      expect(statuses).toBe(i === 3 ? 1 : 0)
+    }
+    expect(changes).toBe(0)
+    claude.auto = EMPTY
+    runner!.resume()
+    expect(statuses).toBe(2)
+    // A resume with nothing paused says nothing.
+    await tick(0)
+    runner!.resume()
+    expect(statuses).toBe(2)
+  })
+
+  it('a success resets the failure count', async () => {
+    claude.auto = null
+    start()
+    for (const outcome of ['fail', 'fail', 'ok', 'fail', 'fail']) {
+      queue(10)
+      await tick(15_000)
+      if (outcome === 'fail') claude.fail('flaky')
+      else claude.reply()
+      await tick(0)
+    }
+    expect(runner!.status()).toEqual({ paused: null })
+  })
+
+  it('a setting change rotates after the batch in flight', async () => {
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    claude.reply()
+    await tick(0)
+    // The batch in flight finished on the old session.
+    expect(queued()).toEqual([])
+    expect(codex.starts).toHaveLength(0)
+
+    queue(10)
+    await tick(15_000)
+    expect(claude.stops).toEqual([claude.starts[0]!.cfg.runId])
+    expect(codex.starts).toHaveLength(1)
+    expect(codex.starts[0]!.cfg).toMatchObject({ model: 'gpt-6.1-terra', tools: 'none' })
+    expect(codex.starts[0]!.cfg.effort).toBeUndefined()
+    expect(sessions().map((s) => s.provider)).toEqual(['claude', 'codex'])
+
+    // A model change on the same provider rotates too.
+    setSetting(db, FOR_YOU_MODEL_KEY, 'gpt-6.2-astra')
+    queue(10)
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(2)
+    expect(codex.starts[1]!.cfg.model).toBe('gpt-6.2-astra')
+    expect(codex.archived).toEqual(['codex-thread-1'])
+  })
+
+  it('the first batch after midnight rotates, and a retired Codex thread is archived', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    vi.setSystemTime(new Date(2026, 10, 30, 23, 50, 0))
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(1)
+
+    queue(10)
+    await tick(15_000)
+    // Same day: the session continues.
+    expect(codex.starts).toHaveLength(1)
+    expect(codex.sends).toHaveLength(1)
+
+    vi.setSystemTime(new Date(2026, 11, 1, 0, 1, 0))
+    queue(10)
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(2)
+    expect(codex.archived).toEqual(['codex-thread-1'])
+    expect(sessions().map((s) => s.native_ref)).toEqual(['codex-thread-1', 'codex-thread-2'])
+  })
+
+  it('a stored session from an earlier day is retired at the first batch, never resumed', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('codex', 'gpt-6.1-terra', 'codex-old', new Date(2026, 10, 29, 23, 0, 0).getTime())
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.resumes).toHaveLength(0)
+    expect(retired()).toEqual(['codex-old'])
+    expect(codex.archived).toEqual(['codex-old'])
+    expect(codex.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+  })
+
+  it('a rotation records the archived thread, so no later launch archives it again', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(15_000)
+    setSetting(db, FOR_YOU_MODEL_KEY, 'gpt-6.2-astra')
+    queue(10)
+    await tick(15_000)
+    expect(codex.archived).toEqual(['codex-thread-1'])
+    expect(archivedRows()).toEqual(['codex-thread-1'])
+
+    // The next launch's first batch finds nothing left to archive.
+    runner!.dispose()
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.archived).toEqual(['codex-thread-1'])
+  })
+
+  it('a failed archive is not recorded, and the next launch retries it at its first batch', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(15_000)
+    codex.archiveError = new Error('codex app-server did not respond to thread/archive within 30 s')
+    setSetting(db, FOR_YOU_MODEL_KEY, 'gpt-6.2-astra')
+    queue(10)
+    await tick(15_000)
+    expect(retired()).toEqual(['codex-thread-1'])
+    expect(codex.archived).toEqual(['codex-thread-1'])
+    expect(archivedRows()).toEqual([])
+
+    // Later batches in the same launch do not retry: one launch spends at most one try per thread.
+    queue(10)
+    await tick(15_000)
+    expect(codex.archived).toEqual(['codex-thread-1'])
+
+    codex.archiveError = null
+    runner!.dispose()
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.archived).toEqual(['codex-thread-1', 'codex-thread-1'])
+    expect(archivedRows()).toEqual(['codex-thread-1'])
+  })
+
+  it("an earlier launch's leftover Codex threads are archived at the first batch, without holding it up", async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    leftover('codex', 'codex-left-1')
+    leftover('claude', 'claude-left')
+    leftover('codex', 'codex-left-2')
+    codex.archiveGate = never
+    queue(10)
+    start()
+    await tick(15_000)
+    // The batch went out while the first leftover's archive still waits on a provider that never answers.
+    expect(codex.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+    expect(codex.archived).toEqual(['codex-left-1'])
+
+    // Each archive waits at most the runner's timeout, then the next leftover is tried; Claude has no list to tidy.
+    codex.archiveGate = null
+    await tick(60_000)
+    expect(codex.archived).toEqual(['codex-left-1', 'codex-left-2'])
+    expect(archivedRows()).toEqual(['codex-left-2'])
+  })
+
+  it('a retired Claude session is left as is', async () => {
+    queue(10)
+    start()
+    await tick(15_000)
+    vi.setSystemTime(new Date(2026, 11, 1, 0, 1, 0))
+    queue(10)
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(2)
+    expect(sessions().map((s) => s.native_ref)).toEqual(['claude-thread-1', 'claude-thread-2'])
+  })
+
+  it('the fresh session is seeded with the open list and the last 20 events', async () => {
+    for (let i = 1; i <= 25; i++) createTodo(db, { text: `Placeholder follow-up ${i}`, by: 'chad', origin: 'manual' })
+    queue(10)
+    start()
+    await tick(15_000)
+    const message = claude.starts[0]!.message
+    expect(message).toContain('Placeholder follow-up 25')
+    expect(message).toContain('Placeholder follow-up 1"')
+    const seed = JSON.parse(message.slice(message.indexOf('{"recentEvents"'), message.indexOf('\n', message.indexOf('{"recentEvents"')))) as {
+      recentEvents: { todo: string }[]
+    }
+    expect(seed.recentEvents).toHaveLength(20)
+    expect(seed.recentEvents.at(-1)!.todo).toBe('Placeholder follow-up 25')
+  })
+
+  it('tell sends at once and its ops count as Chad\'s', async () => {
+    const id = createTodo(db, { text: 'Placeholder manual item', by: 'chad', origin: 'manual' }).id
+    setSetting(db, FOR_YOU_MODE_KEY, 'suggests')
+    queue(3)
+    claude.auto = JSON.stringify({ reply: 'Done, closed it.', ops: [{ op: 'close', id, why: 'Chad asked' }] })
+    start()
+
+    const result = await runner!.tell('close the manual item')
+    expect(result).toEqual({ reply: 'Done, closed it.' })
+    expect(claude.messages).toHaveLength(1)
+    const sent = JSON.parse(claude.messages[0]!.slice(claude.messages[0]!.lastIndexOf('{"fromChad"'))) as Record<string, unknown>
+    expect(sent['fromChad']).toBe('close the manual item')
+    expect(sent).not.toHaveProperty('turnEndings')
+    // Chad's request applies even in Suggests only mode and on a manual todo; queued items wait their own batch.
+    expect((db.prepare('SELECT state FROM todos WHERE id = ?').get(id) as { state: string }).state).toBe('done')
+    expect((db.prepare('SELECT count(*) AS n FROM todo_suggestions').get() as { n: number }).n).toBe(0)
+    expect(queued()).toHaveLength(3)
+    expect(changes).toBe(1)
+  })
+
+  it('tell waits for the batch in flight', async () => {
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(15_000)
+    const told = runner!.tell('anything new?')
+    await tick(0)
+    expect(claude.messages).toHaveLength(1)
+    claude.reply()
+    await tick(0)
+    expect(claude.messages).toHaveLength(2)
+    claude.reply('{"reply":"Nothing new.","ops":[]}')
+    await expect(told).resolves.toEqual({ reply: 'Nothing new.' })
+  })
+
+  it('a tell that fails says why', async () => {
+    claude.auto = 'not json'
+    start()
+    await expect(runner!.tell('hello')).rejects.toThrow(/JSON/)
+  })
+
+  it('a session that cannot be resumed rotates to a fresh one seeded with the open list', async () => {
+    createTodo(db, { text: 'Placeholder open item', by: 'chad', origin: 'manual' })
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    claude.resumeError = new Error('No conversation found')
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.resumes.map((r) => r.nativeRef)).toEqual(['claude-old'])
+    expect(claude.starts).toHaveLength(1)
+    const message = claude.starts[0]!.message
+    expect(message.startsWith(FOR_YOU_SYSTEM_PROMPT)).toBe(true)
+    expect(message).toContain('Placeholder open item')
+    expect(queued()).toEqual([])
+    expect(sessions().map((s) => s.native_ref)).toEqual(['claude-old', 'claude-thread-1'])
+  })
+
+  it('resumes the stored session after a restart', async () => {
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.resumes[0]).toMatchObject({ nativeRef: 'claude-old', model: 'claude-haiku-5-5', effort: 'low', tools: 'none', folder: forYouHome() })
+    expect(claude.starts).toHaveLength(0)
+    expect(claude.sends).toHaveLength(1)
+    expect(claude.sends[0]!.runId).toBe(claude.resumes[0]!.runId)
+  })
+
+  it('mode off queues and sends nothing', async () => {
+    setSetting(db, FOR_YOU_MODE_KEY, 'off')
+    const ids = queue(12)
+    start()
+    await tick(600_000)
+    expect(claude.messages).toHaveLength(0)
+    expect(codex.messages).toHaveLength(0)
+    expect(queued()).toEqual(ids)
+    await expect(runner!.tell('hello')).rejects.toThrow(/off/)
+  })
+
+  it('a start that fails after creating its thread leaves it recorded and retired', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    codex.startGate = async () => {
+      codex.startGate = null
+      throw new Error('turn/start timed out after 30 s')
+    }
+    const ids = queue(10)
+    start()
+    await tick(15_000)
+    expect(sessions().map((s) => s.native_ref)).toEqual(['codex-thread-1'])
+    expect(retired()).toEqual(['codex-thread-1'])
+    expect(codex.archived).toEqual(['codex-thread-1'])
+    expect(queued()).toEqual(ids)
+
+    // The next batch starts a fresh session instead of resuming the retired thread.
+    await tick(10_000)
+    expect(codex.resumes).toHaveLength(0)
+    expect(codex.starts).toHaveLength(2)
+    expect(queued()).toEqual([])
+  })
+
+  it('a start that comes back after the batch gave up is stopped and retired, never made live', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    let finishFirst!: () => void
+    codex.startGate = () => {
+      codex.startGate = null
+      return new Promise<void>((resolve) => (finishFirst = resolve))
+    }
+    queue(10)
+    start()
+    await tick(10_000)
+    const late = codex.starts[0]!.cfg.runId
+    window = false
+    await tick(60_000)
+    expect(queued()).toHaveLength(10)
+
+    // A later batch starts another session meanwhile.
+    window = true
+    await tick(10_000)
+    expect(codex.starts).toHaveLength(2)
+    const current = codex.starts[1]!.cfg.runId
+    expect(queued()).toEqual([])
+
+    finishFirst()
+    await tick(0)
+    expect(codex.stops).toContain(late)
+    expect(retired()).toEqual(['codex-thread-1'])
+    expect(codex.archived).toEqual(['codex-thread-1'])
+
+    queue(10)
+    await tick(10_000)
+    expect(codex.sends.map((s) => s.runId)).toEqual([current])
+    expect(retired()).toEqual(['codex-thread-1'])
+  })
+
+  it('a send that hangs after its reply fails the batch and stops the run', async () => {
+    queue(10)
+    start()
+    await tick(10_000)
+    const live = claude.starts[0]!.cfg.runId
+    claude.sendGate = never
+    const ids = queue(10)
+    await tick(10_000)
+    expect(claude.sends).toHaveLength(1)
+    window = false
+    await tick(60_000)
+    expect(queued()).toEqual(ids)
+    expect(claude.stops).toEqual([live])
+    claude.sendGate = null
+    window = true
+    await tick(10_000)
+    expect(claude.resumes).toHaveLength(1)
+    expect(queued()).toEqual([])
+  })
+
+  it('a resumed session whose first turn fails before it says anything is retired, and the next batch starts fresh', async () => {
+    // The real Claude adapter's resume only spawns --resume; a missing conversation shows up as the turn failing.
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(10_000)
+    expect(claude.resumes.map((r) => r.nativeRef)).toEqual(['claude-old'])
+    claude.fail('No conversation found with session ID: claude-old')
+    await tick(0)
+    expect(retired()).toEqual(['claude-old'])
+
+    claude.auto = EMPTY
+    await tick(10_000)
+    expect(claude.resumes).toHaveLength(1)
+    expect(claude.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+    expect(runner!.status()).toEqual({ paused: null })
+  })
+
+  it('a resumed session that fails after saying something is kept', async () => {
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    claude.auto = null
+    queue(10)
+    start()
+    await tick(10_000)
+    claude.say('Looking at the turn endings')
+    claude.fail('overloaded')
+    await tick(0)
+    expect(retired()).toEqual([])
+    claude.auto = EMPTY
+    await tick(10_000)
+    expect(claude.resumes.map((r) => r.nativeRef)).toEqual(['claude-old', 'claude-old'])
+    expect(claude.starts).toHaveLength(0)
+  })
+
+  it('a resume that never answers is given up on and a fresh session starts', async () => {
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    let finish!: () => void
+    claude.resumeGate = new Promise<void>((resolve) => (finish = resolve))
+    queue(10)
+    start()
+    await tick(10_000 + 60_000)
+    expect(retired()).toEqual(['claude-old'])
+    expect(claude.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+
+    // When it comes back late, its run is stopped and never used.
+    const late = claude.resumes[0]!.runId
+    finish()
+    await tick(0)
+    expect(claude.stops.filter((r) => r === late)).toHaveLength(2)
+    queue(10)
+    await tick(10_000)
+    expect(claude.sends.map((x) => x.runId)).toEqual([claude.starts[0]!.cfg.runId])
+  })
+
+  it('a stop or an archive that never answers does not hold up the next batch', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(10_000)
+    codex.stopGate = never
+    codex.archiveGate = never
+    setSetting(db, FOR_YOU_MODEL_KEY, 'gpt-6.2-astra')
+    queue(10)
+    // Rotation stops the run and archives the thread; each waits at most the runner's timeout.
+    await tick(10_000 + 2 * 60_000)
+    expect(codex.archived).toEqual(['codex-thread-1'])
+    expect(codex.starts).toHaveLength(2)
+    expect(queued()).toEqual([])
+  })
+
+  it('a live run that fails between batches is resumed by the next batch', async () => {
+    queue(10)
+    start()
+    await tick(10_000)
+    const live = claude.starts[0]!.cfg.runId
+    claude.emit(live, { type: 'run.failed', message: 'claude exited (code 1)' })
+    queue(10)
+    await tick(10_000)
+    expect(claude.resumes.map((r) => r.nativeRef)).toEqual(['claude-thread-1'])
+    expect(claude.sends.map((x) => x.runId)).toEqual([claude.resumes[0]!.runId])
+    expect(runner!.status()).toEqual({ paused: null })
+    expect(queued()).toEqual([])
+  })
+
+  it('a runner disposed while resuming sends nothing', async () => {
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    let finish!: () => void
+    claude.resumeGate = new Promise<void>((resolve) => (finish = resolve))
+    queue(10)
+    start()
+    await tick(10_000)
+    runner!.dispose()
+    finish()
+    await tick(0)
+    expect(claude.sends).toHaveLength(0)
+    expect(claude.starts).toHaveLength(0)
+  })
+
+  it('flushNow sends one batch at once, before its window, and says whether it applied', async () => {
+    const ids = queue(12)
+    start()
+    await expect(runner!.flushNow()).resolves.toBe(true)
+    expect(claude.messages.map(batchIds)).toEqual([ids.slice(0, 10)])
+    claude.auto = 'not json'
+    await expect(runner!.flushNow()).resolves.toBe(false)
+    expect(queued()).toEqual(ids.slice(10))
+  })
+
+  it('retireCurrent waits for the batch in flight, then stops, retires and archives the current session', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    codex.auto = null
+    queue(10)
+    start()
+    const flushed = runner!.flushNow()
+    await tick(0)
+    const retiring = runner!.retireCurrent()
+    await tick(0)
+    expect(retired()).toEqual([])
+    codex.reply()
+    await expect(flushed).resolves.toBe(true)
+    await retiring
+    expect(codex.stops).toEqual([codex.starts[0]!.cfg.runId])
+    expect(retired()).toEqual(['codex-thread-1'])
+    expect(codex.archived).toEqual(['codex-thread-1'])
+  })
+
+  it('dispose stops the timer', async () => {
+    start()
+    runner!.dispose()
+    queue(10)
+    await tick(600_000)
+    expect(claude.messages).toHaveLength(0)
+  })
+})
+
+describe('ForYouRunner before setup has an agent', () => {
+  beforeEach(() => db.prepare('DELETE FROM settings WHERE key = ?').run(AGENT_PREFERRED_KEY))
+
+  const nothingSent = () => [claude, codex, gemini].every((a) => a.starts.length + a.sends.length + a.resumes.length === 0)
+
+  for (const [label, d] of [
+    ['before detection finishes', null],
+    ['while two agents wait on the choice', { claude: 'installed', codex: 'installed', gemini: 'missing' }],
+    ['with no agent installed', { claude: 'missing', codex: 'missing', gemini: 'missing' }],
+  ] as const) {
+    it(`${label}, sends nothing, pins no provider, and keeps every turn ending queued`, async () => {
+      detected = d
+      const ids = queue(10)
+      start()
+      await tick(15_000)
+      expect(await runner!.flushNow()).toBe(false)
+      await expect(runner!.tell('Add a follow-up')).rejects.toThrow(/waits for setup/)
+      expect(nothingSent()).toBe(true)
+      expect(queued()).toEqual(ids)
+      expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBeNull()
+      expect(runner!.status().paused).toBeNull()
+    })
+  }
+
+  it('sends once the choice is made, without a restart', async () => {
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(nothingSent()).toBe(true)
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+  })
+
+  // Undecidable for setup, so no page: For You runs on what preferredAgent gives, as the other defaults do.
+  for (const [label, d, on] of [
+    ['an installed one', { claude: 'installed', codex: 'unknown', gemini: 'missing' }, 'claude'],
+    ['the unknown one, provisionally, when none is installed', { claude: 'missing', codex: 'unknown', gemini: 'missing' }, 'codex'],
+  ] as const) {
+    it(`while an agent is still unknown (setup not shown), sends on the preferred agent: ${label}`, async () => {
+      detected = d
+      queue(10)
+      start()
+      await tick(15_000)
+      expect({ claude, codex, gemini }[on].starts).toHaveLength(1)
+      expect(queued()).toEqual([])
+    })
+  }
+
+  it('with exactly one agent installed (setup picks it silently), sends on it', async () => {
+    detected = { claude: 'missing', codex: 'missing', gemini: 'installed' }
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(gemini.starts).toHaveLength(1)
+  })
+
+  it('a For You provider Chad stored runs whatever setup says, once detection has finished', async () => {
+    detected = null
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(15_000)
+    // Before detection a stored provider since uninstalled would still read as current: nothing is sent yet.
+    expect(nothingSent()).toBe(true)
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(1)
+  })
+
+  it('at a relaunch before detection, a stored provider since uninstalled does not retire the session it moved to', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    // Relaunch: a batch comes due before the login-shell lookups finish.
+    runner!.dispose()
+    detected = null
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(retired()).toEqual([])
+    expect(codex.starts).toHaveLength(0)
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    await tick(15_000)
+    // The For You session on Claude carries on; nothing was retired for a Codex start.
+    expect(retired()).toEqual([])
+    expect(codex.starts).toHaveLength(0)
+    expect(queued()).toEqual([])
+  })
+
+  it("on a provisional agent (a lookup still unresolved) pins no provider, so the choice setup makes later moves For You", async () => {
+    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing' }
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBeNull()
+  })
+
+  it('a session started on a provisional agent is pinned once setup settles on that same agent', async () => {
+    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing' }
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBeNull()
+    // Codex turns out missing: Claude is the one agent, so setup auto-picks it and the preferred agent is settled.
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    setSetting(db, AGENT_PREFERRED_KEY, 'claude')
+    queue(10)
+    await tick(15_000)
+    expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBe('claude')
+    // A later change of the preferred agent no longer moves it.
+    setSetting(db, AGENT_PREFERRED_KEY, 'gemini')
+    detected = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    queue(10)
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    expect(gemini.starts).toHaveLength(0)
+  })
+
+  it('tell() in the first seconds after launch waits for detection instead of failing', async () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'claude')
+    detected = null
+    let finish!: () => void
+    const done = new Promise<void>((r) => (finish = r))
+    runner = new ForYouRunner(db, {
+      adapters: { claude, codex, gemini },
+      agents: () => detected,
+      detected: () => done,
+      hasWindow: () => window,
+      onChange: () => void changes++,
+      onStatus: () => void statuses++,
+      log: () => {},
+    })
+    runner.start()
+    let settled = false
+    const told = runner.tell('Add a follow-up').finally(() => (settled = true))
+    await tick(1_000)
+    expect(settled).toBe(false)
+    expect(claude.starts).toHaveLength(0)
+    detected = { claude: 'installed', codex: 'installed', gemini: 'installed' }
+    finish()
+    await told
+    expect(claude.starts).toHaveLength(1)
+  })
+})
+
+describe('readForYouSettings', () => {
+  it('the first-run provider follows the preferred agent, then stays on the one it first ran on', async () => {
+    expect(readForYouSettings(db)).toEqual({ mode: 'edits', provider: 'claude', model: 'claude-haiku-5-5' })
+    // Housekeeping no longer decides For You's provider.
+    setSetting(db, HOUSEKEEPING_KEY, 'codex')
+    expect(readForYouSettings(db).provider).toBe('claude')
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    expect(readForYouSettings(db)).toEqual({ mode: 'edits', provider: 'codex', model: 'gpt-6.1-terra' })
+
+    // The provider it first ran on is kept; a later change of the preferred agent does not move it.
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(1)
+    setSetting(db, AGENT_PREFERRED_KEY, 'claude')
+    expect(readForYouSettings(db).provider).toBe('codex')
+  })
+
+  it('a stored choice wins, and a model of another provider reads as the default', () => {
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    setSetting(db, FOR_YOU_MODEL_KEY, 'claude-sonnet-5-5')
+    setSetting(db, FOR_YOU_MODE_KEY, 'suggests')
+    expect(readForYouSettings(db)).toEqual({ mode: 'suggests', provider: 'codex', model: 'gpt-6.1-terra' })
+    setSetting(db, FOR_YOU_MODEL_KEY, 'gpt-6.2-sol')
+    expect(readForYouSettings(db).model).toBe('gpt-6.2-sol')
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'nonsense')
+    setSetting(db, FOR_YOU_MODE_KEY, 'nonsense')
+    expect(readForYouSettings(db)).toMatchObject({ mode: 'edits', provider: 'claude' })
+  })
+
+  it("a stored 'gemini' provider runs For You on Gemini", async () => {
+    expect(isForYouProvider('gemini')).toBe(true)
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'gemini')
+    expect(readForYouSettings(db)).toEqual({ mode: 'edits', provider: 'gemini', model: FOR_YOU_DEFAULTS.gemini.model })
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(gemini.starts).toHaveLength(1)
+    // Tool-less, on For You's Gemini model at its lowest effort.
+    expect(gemini.starts[0]!.cfg).toMatchObject({ tools: 'none', model: 'gemini-4-hydrogen', effort: 'low', permissionProfile: 'auto' })
+    expect(claude.starts).toHaveLength(0)
+    expect(sessions().map((s) => s.provider)).toEqual(['gemini'])
+  })
+
+  it('a stored provider found missing runs on the preferred agent and keeps its stored value', async () => {
+    detected = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    setSetting(db, AGENT_PREFERRED_KEY, 'claude')
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.starts).toHaveLength(1)
+    expect(codex.starts).toHaveLength(0)
+    expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBe('codex')
+  })
+})

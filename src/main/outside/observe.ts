@@ -1,0 +1,479 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { errorMessage } from '../../shared/errors'
+import { isActive } from '../../shared/status'
+import type { BackgroundJob, Provider, Run } from '../../shared/types'
+import { queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
+import { unwrapDelegation } from '../providers/codex/delegation'
+import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
+import { stmt, transaction } from '../store/db'
+import {
+  jobsSessions,
+  jobsText,
+  listedSignature,
+  markContinuedElsewhere,
+  observedRecord,
+  observedRunIds,
+  ownRecord,
+  ownRunIds,
+  recordSignature,
+  setJobs,
+  setObservedRecord,
+  setOwnRecord,
+  setRecordSignature,
+  setSessionStarted,
+  setTrackedRecord,
+  setTrackedSignature,
+  trackedSessions,
+} from '../store/external'
+import { appendEvent, expirePending, getRun, listEventsForRun, setRunModel, setRunStatus, setWaitsOnYou } from '../store/runs'
+import type { AppState } from './sources/types'
+
+/** At most this many observed outside runs have their record read per watcher scan, most recently active first. */
+export const OBSERVE_PER_SCAN = 50
+
+/** The record's last turn as watching sees it: one still open in another process is in progress. */
+export const watchedLastTurn = (history: ProviderHistory | null): ProviderHistoryTurn['status'] | null =>
+  history?.openElsewhere ? 'in_progress' : (history?.turns.at(-1)?.status ?? null)
+/** Records read at once during a scan. */
+const OBSERVE_CONCURRENCY = 4
+
+
+const answered = (t: ProviderHistoryTurn): boolean => t.status === 'completed' && t.assistantFinal !== null
+
+/** A turn's text pair, as imported: the user's message (null when the record lost it) and the final answer. */
+const pairKey = (user: string | null, answer: string): string => JSON.stringify([user, answer])
+
+/**
+ * Each turn's time: its recorded end, else (no end recorded) the record's last activity when nothing after it ended,
+ * or just before the next turn that did end. Fallback for a record with no activity either: now.
+ */
+function turnTimes(turns: ProviderHistoryTurn[], activity: number | null): number[] {
+  const times: number[] = new Array(turns.length)
+  let upper = activity ?? Date.now()
+  let endedAfter = false
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const ended = turns[i]!.endedAt === null ? null : Date.parse(turns[i]!.endedAt!)
+    times[i] = ended ?? (endedAfter ? upper - 1 : upper)
+    if (ended !== null) endedAfter = true
+    upper = Math.min(upper, times[i]!)
+  }
+  return times
+}
+
+/**
+ * The text pairs imported into the run, in import order. A user message is compared as records now read it: a Codex
+ * live voice delegation imported before records unwrapped it was stored with its wrapper.
+ */
+function importedPairs(db: DatabaseSync, runId: string): string[] {
+  const pairs: string[] = []
+  let user: string | null = null
+  for (const e of listEventsForRun(db, runId)) {
+    if (e.type !== 'message') continue
+    if (e.role === 'user') user = unwrapDelegation(e.text)
+    else {
+      pairs.push(pairKey(user, e.text))
+      user = null
+    }
+  }
+  return pairs
+}
+
+/**
+ * How many leading candidates were imported already: the longest run of candidates, from the first, that matches the
+ * last pairs imported. The record only grows, so turns read again at or after the mark (the mark's own second, or a
+ * turn with no recorded end whose time moved) come first and were the last ones imported; a turn matching an older
+ * import, like the same question asked hours later, is new.
+ */
+function alreadyImported(candidates: string[], imported: string[]): number {
+  for (let k = Math.min(candidates.length, imported.length); k > 0; k--) {
+    const tail = imported.length - k
+    if (candidates.slice(0, k).every((c, i) => c === imported[tail + i])) return k
+  }
+  return 0
+}
+
+/**
+ * Brings an observed outside run (filed, not continued in Orbit) up to date with its provider's record, read only.
+ * Completed turns at or after the last import's time are appended as the user's message and the final answer, less
+ * those leading ones that match the last pairs imported (a Codex record keeps whole seconds, so a turn can end in the
+ * mark's own second); a completed turn with no recorded end takes the record's last activity as its time. A record
+ * older than the one last applied (a slow read landing late) changes nothing. With none imported yet, only the last
+ * completed turn is (as filing does). The run is running while the record's last turn is in progress and idle
+ * otherwise (a failed continue stays failed until the record moves on), with output to see when a turn was imported; its last activity is the record's newest write. A run
+ * Orbit drives, or that is no filed session, is left alone. True when it changed.
+ */
+export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHistory | null): boolean {
+  return transaction(db, () => {
+    const prev = observedRecord(db, runId)
+    const run = getRun(db, runId)
+    if (!prev || !run) return false
+    const activity = history?.lastActivityAt ? Date.parse(history.lastActivityAt) : null
+    // A slow read landing after a newer one shows an older record: nothing in it is news.
+    if (activity !== null && prev.recordActivityAt !== null && activity < prev.recordActivityAt) return false
+    const turns = history?.turns ?? []
+    const times = turnTimes(turns, activity)
+    const since = prev.importedThrough
+    let fresh: { turn: ProviderHistoryTurn; at: number }[]
+    if (since === null) {
+      const last = turns.findLastIndex(answered)
+      fresh = last < 0 ? [] : [{ turn: turns[last]!, at: times[last]! }]
+    } else {
+      const candidates = turns.flatMap((t, i) => (answered(t) && times[i]! >= since ? [{ turn: t, at: times[i]! }] : []))
+      const keys = candidates.map(({ turn }) => pairKey(turn.userText, turn.assistantFinal!))
+      fresh = candidates.length > 0 ? candidates.slice(alreadyImported(keys, importedPairs(db, runId))) : []
+    }
+    for (const { turn: t } of fresh) {
+      if (t.userText !== null) appendEvent(db, runId, { type: 'message', role: 'user', text: t.userText, final: true })
+      appendEvent(db, runId, { type: 'message', role: 'assistant', text: t.assistantFinal!, final: true })
+    }
+    const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
+    const lastTurn = watchedLastTurn(history)
+    const jobs = jobsText(history?.jobs)
+    // A continue Orbit could not deliver left the run failed; that stays in view until the record moves on.
+    const keepFailure = run.status === 'failed' && fresh.length === 0 && lastTurn !== 'in_progress'
+    const status = lastTurn === 'in_progress' ? 'running' : keepFailure ? 'failed' : 'idle'
+    let changed = fresh.length > 0 || prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs
+    if (fresh.length > 0 || run.status !== status) {
+      setRunStatus(db, runId, status, { allowTerminal: true, ...(fresh.length > 0 ? { hasOutput: true } : {}) })
+      changed = true
+    }
+    // The session's own model, when its record shows it: the picker shows it and a continue runs on it.
+    if (history?.model && history.model !== run.model) {
+      setRunModel(db, runId, history.model)
+      changed = true
+    }
+    // The session's own start, as its record shows it; the run's start stays its filing time.
+    if (history?.startedAt) setSessionStarted(db, runId, Date.parse(history.startedAt))
+    // The run was last heard from when the record was last written, not when Orbit read it.
+    if (activity !== null) stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(activity, runId)
+    setObservedRecord(db, runId, { lastTurn, recordActivityAt: activity, importedThrough, jobsText: jobs })
+    return changed
+  })
+}
+
+export interface ObserveDeps {
+  readHistory(provider: Provider, nativeRef: string): Promise<ProviderHistory | null>
+  /**
+   * Providers listed this scan: their filed rows carry the activity the listing just gave (a Claude transcript's
+   * mtime, a Codex thread's updatedAt), so a record whose listed activity has not moved since it was last read is
+   * not read again. Any other provider's records are always read. Default: none.
+   */
+  listed?: ReadonlySet<Provider>
+  /** Only these providers' records are read (a scan of one provider's changes). Default: every provider. */
+  providers?: ReadonlySet<Provider>
+  /**
+   * A session's background jobs read again from their own records (Claude: a running agent's latest step), without
+   * its record; a provider whose jobs are only what its record shows gives them back as they were. Absent: not read.
+   */
+  refreshJobs?(provider: Provider, nativeRef: string, jobs: readonly BackgroundJob[]): Promise<BackgroundJob[]>
+  /**
+   * The sessions whose record this scan read (a tracked session's id, an observed run's id): their jobs were described
+   * with that read, so refreshJobs does not describe them again. Filled by the observe passes when given.
+   */
+  read?: Set<string>
+  /** Each provider's app state from this scan, by native ref: its latest turn's summary rides on a queued turn ending. */
+  appStates?: ReadonlyMap<Provider, ReadonlyMap<string, AppState>>
+  /** Orbit's own hold on a run's session (the supervisor's orbitHold). Absent: UNKNOWN_HOLD for every session. */
+  orbitHold?(runId: string): OrbitHold
+  /** Another process holds a session Orbit's process still holds: Orbit's is stopped once its own jobs end. */
+  releaseWhenIdle?(runId: string): void
+  /**
+   * Runs whose record is read even when its listed activity has not moved (a launch's first read of a session Orbit
+   * drives, so what was written while Orbit was closed is seen); each is taken out of the set once read.
+   */
+  readOnce?: Set<string>
+  log(runId: string, message: string): void
+}
+
+/** Orbit's own hold on a run's session (RunSupervisor.orbitHold). */
+export interface OrbitHold {
+  /** A process of Orbit's holds it now. */
+  held: boolean
+  /**
+   * When not held: epoch ms since which no process of Orbit's has written it (its last one ending this launch, else
+   * Orbit's last quit, else 0 when none was recorded). Meaningless while held.
+   */
+  releasedAt: number
+}
+
+/** A hold Orbit cannot tell: read as held, so nothing reads as continued elsewhere and nothing writes beside it. */
+export const UNKNOWN_HOLD: OrbitHold = { held: true, releasedAt: Number.MAX_SAFE_INTEGER }
+
+/**
+ * The shared skip rule of the record passes: a record whose listed activity (its provider listed this scan) still
+ * matches the signature it was last read at is not read again. The signature to store after a read: null when its
+ * provider was not listed.
+ */
+function listedSkip(deps: ObserveDeps, provider: Provider, listedActivity: number | null, sig: string | null): { skip: boolean; sig: string | null } {
+  const next = listedActivity !== null && deps.listed?.has(provider) ? listedSignature(listedActivity) : null
+  return { skip: next !== null && next === sig, sig: next }
+}
+
+/** Runs `fn` over `items`, OBSERVE_CONCURRENCY at a time, until `stopped`: the record passes' bounded loop. */
+export async function inBatches<T>(items: readonly T[], stopped: () => boolean, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length && !stopped(); i += OBSERVE_CONCURRENCY) await Promise.all(items.slice(i, i + OBSERVE_CONCURRENCY).map(fn))
+}
+
+/** A record write this soon after Orbit's process let go of the session may still be that process's last lines. */
+export const RELEASE_SLACK_MS = 5_000
+
+/**
+ * Queues a fresh history's turn endings for For You with the scan's app state for it. A failure is logged and never
+ * stops the board's observation pass.
+ */
+function queueFor(db: DatabaseSync, deps: ObserveDeps, id: string, target: QueueTarget, history: ProviderHistory): void {
+  try {
+    queueTurnEndings(db, target, history, deps.appStates?.get(target.provider)?.get(target.nativeRef))
+  } catch (err) {
+    deps.log(id, `[orbit] queuing turn endings of ${target.kind} ${id} for For You failed: ${errorMessage(err)}`)
+  }
+}
+
+/**
+ * The read-and-apply loop the run passes share: each run's record is read (a few at a time) and applied, unless its
+ * fingerprint (its listed activity) has not changed since the last observation. A run that is Orbit's to observe after
+ * the apply has its completed turns queued for For You. Never starts or drives a CLI. Resolves to the goals whose runs
+ * changed (null: a goal-less run changed).
+ */
+async function observeRuns(
+  db: DatabaseSync,
+  deps: ObserveDeps,
+  ids: string[],
+  what: string,
+  apply: (run: Run, history: ProviderHistory | null) => boolean | { changed: boolean; reread: true },
+  stopped: () => boolean,
+  readAnyway: (id: string) => boolean = () => false,
+): Promise<Set<string | null>> {
+  const changed = new Set<string | null>()
+  await inBatches(ids, stopped, async (id) => {
+    const run = getRun(db, id)
+    if (!run?.nativeRef || (deps.providers && !deps.providers.has(run.provider))) return
+    const known = recordSignature(db, id)
+    const { skip, sig } = listedSkip(deps, run.provider, known?.listedActivity ?? null, known?.sig ?? null)
+    if (skip && !deps.readOnce?.has(id) && !readAnyway(id)) return
+    let history: ProviderHistory | null
+    try {
+      history = await deps.readHistory(run.provider, run.nativeRef)
+    } catch (err) {
+      deps.log(id, `[orbit] reading the record of ${what} ${id} failed: ${errorMessage(err)}`)
+      return
+    }
+    if (stopped()) return
+    deps.read?.add(id)
+    deps.readOnce?.delete(id)
+    const applied = apply(run, history)
+    if (applied === true || (typeof applied === 'object' && applied.changed)) changed.add(run.goalId)
+    // A fresh history of a run Orbit observes: its completed turns since For You's mark are queued for the For You
+    // session (a session Orbit drives queues its own turns as they end).
+    const target = runTarget(run)
+    if (history && target && observedRecord(db, id)) queueFor(db, deps, id, target, history)
+    setRecordSignature(db, id, typeof applied === 'object' ? null : sig)
+  })
+  return changed
+}
+
+/**
+ * Reads the record of each observed outside run (at most OBSERVE_PER_SCAN, most recently active first, a few at a
+ * time) and applies it (applyRecord). Resolves to the goals whose runs changed (null: a goal-less run changed).
+ * observeTrackedSessions mirrors this loop for sessions not filed under a goal; observeOwnRuns runs it over sessions
+ * Orbit drives.
+ */
+export function observeFiledRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<Set<string | null>> {
+  return observeRuns(db, deps, observedRunIds(db, OBSERVE_PER_SCAN), 'outside run', (run, history) => applyRecord(db, run.id, history), stopped)
+}
+
+/**
+ * Reads the record of each Claude session Orbit drives while it runs no turn on it (at most OBSERVE_PER_SCAN, a few at
+ * a time, by the same loop as observeFiledRuns) and applies it (applyOwnRecord): its background jobs, and a session
+ * continued in another process, which Orbit observes from then. Resolves to the goals whose runs changed.
+ */
+export function observeOwnRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<Set<string | null>> {
+  const hold = deps.orbitHold ?? (() => UNKNOWN_HOLD)
+  return observeRuns(
+    db,
+    deps,
+    ownRunIds(db, OBSERVE_PER_SCAN),
+    'Orbit run',
+    (run, history) => {
+      const h = hold(run.id)
+      const outcome = applyOwnRecord(db, run.id, history, h)
+      // Another process holds it while Orbit's does too: Orbit's stops once its own jobs end, and writes nothing more.
+      if (outcome === 'elsewhere' && h.held) deps.releaseWhenIdle?.(run.id)
+      if (outcome === 'elsewhere' || outcome === 'same') return outcome === 'elsewhere'
+      // A turn that cannot be told yet: its signature is not stored, so the next scan reads it again.
+      return outcome.pending ? { changed: outcome.changed, reread: true } : outcome.changed
+    },
+    stopped,
+    // A session another process holds is read each scan, its listing aside: what it does may not move the listing.
+    (id) => ownRecord(db, id)?.otherHolder === true,
+  )
+}
+
+/**
+ * Whether its session was continued by another process; nothing written after Orbit's last word on the run never is.
+ * Another live process holds it (the registry, which never counts Orbit's own children): yes. A completed turn ended
+ * after Orbit's last word whose answer Orbit never stored (Orbit stores its own as they arrive): yes, once
+ * RELEASE_SLACK_MS has passed while Orbit's own process holds it ('pending' until then). A turn in progress whose prompt
+ * Orbit did not send: yes, when written after Orbit's processes let go of it too (OrbitHold.releasedAt, the last quit
+ * across a relaunch, plus RELEASE_SLACK_MS). Exit lines, or a turn Orbit's process left open when it was stopped, are not.
+ */
+function continuedElsewhere(db: DatabaseSync, run: Run, history: ProviderHistory, hold: OrbitHold, otherHolder: boolean, now: number): boolean | 'pending' {
+  const lastEvent = run.lastEventAt ? Date.parse(run.lastEventAt) : 0
+  const activity = history.lastActivityAt ? Date.parse(history.lastActivityAt) : null
+  // Nothing written since Orbit's last word: nothing happened elsewhere, whoever the registry says holds it.
+  if (activity === null || activity <= lastEvent) return false
+  if (otherHolder) return true
+  const ours = { user: new Set<string>(), answers: new Set<string>() }
+  for (const e of listEventsForRun(db, run.id)) if (e.type === 'message') (e.role === 'user' ? ours.user : ours.answers).add(e.text)
+  // Completed turns after `after` whose answer Orbit never stored, by when they ended.
+  const foreign = history.turns.flatMap((t) =>
+    answered(t) && t.endedAt !== null && Date.parse(t.endedAt) > lastEvent && !ours.answers.has(t.assistantFinal!) ? [Date.parse(t.endedAt)] : [],
+  )
+  // Orbit's own process holds it: a completed turn whose answer Orbit has still not stored RELEASE_SLACK_MS after it
+  // ended (its own turns' answers reach Orbit as they are written) was another process's. One that ended within the
+  // slack cannot be told yet: 'pending', read again next scan.
+  if (hold.held) {
+    if (foreign.some((at) => at <= now - RELEASE_SLACK_MS)) return true
+    return foreign.length ? 'pending' : false
+  }
+  // Orbit stores its own answers as they arrive, so one it never stored, ended after its last word, was another's.
+  if (foreign.length) return true
+  // Exit lines and an in-progress turn are bounded by when Orbit's processes let go of it too.
+  const after = Math.max(lastEvent, hold.releasedAt + RELEASE_SLACK_MS)
+  if (activity <= after) return false
+  const last = history.turns.at(-1)
+  return watchedLastTurn(history) === 'in_progress' && !(last?.userText != null && ours.user.has(last.userText))
+}
+
+/**
+ * Brings a session Orbit drives up to date with its record while Orbit runs no turn on it, read only. A run with a
+ * turn running in Orbit is left alone: the supervisor's own state wins. A record continued by another process
+ * (continuedElsewhere) makes the run observed (markContinuedElsewhere, Orbit's own turns not imported again) and is
+ * applied as an observed record (applyRecord): Working while its turn runs, new turns imported. Otherwise only what it
+ * shows is stored: its last turn, newest write and the background jobs still running, which the board, goal status and
+ * thread view read as In background. A record older than the one last read, or none, changes nothing. Says which it was.
+ */
+export function applyOwnRecord(db: DatabaseSync, runId: string, history: ProviderHistory | null, hold: OrbitHold): OwnOutcome {
+  return transaction(db, () => {
+    const prev = ownRecord(db, runId)
+    const run = getRun(db, runId)
+    // No record (missing, or not readable as one) says nothing new: what was read before stands.
+    if (!prev || !run || !history || isActive(run.status)) return 'same'
+    const activity = history.lastActivityAt ? Date.parse(history.lastActivityAt) : null
+    if (activity !== null && prev.recordActivityAt !== null && activity < prev.recordActivityAt) return 'same'
+    const elsewhere = continuedElsewhere(db, run, history, hold, prev.otherHolder, Date.now())
+    if (elsewhere === true) {
+      const since = run.lastEventAt ? Date.parse(run.lastEventAt) : null
+      markContinuedElsewhere(db, runId, since, prev.desktopSessionId ? 'claude' : 'terminal')
+      // Whatever Orbit's own last turn asked was answered or overtaken there: observed, only its record's judgment
+      // counts (RUN_WAITS_ON_YOU_SQL), and Orbit's is dropped so taking the session back does not revive it.
+      setWaitsOnYou(db, runId, null)
+      // Requests Orbit's own process opened are answered there no more (it is declined and released): none waits on Chad.
+      expirePending(db, runId)
+      applyRecord(db, runId, history)
+      return 'elsewhere'
+    }
+    const lastTurn = watchedLastTurn(history)
+    // With no process of Orbit's holding it and none other, the jobs Orbit's process started died with it.
+    const jobs = hold.held || prev.otherHolder ? jobsText(history.jobs) : null
+    setOwnRecord(db, runId, { lastTurn, recordActivityAt: activity, jobsText: jobs })
+    const changed = prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs
+    return { changed, pending: elsewhere === 'pending' }
+  })
+}
+
+/** What applyOwnRecord did: continued elsewhere, or what it stored and whether the record must be read again soon. */
+export type OwnOutcome = 'elsewhere' | 'same' | { changed: boolean; pending: boolean }
+
+/**
+ * Reads the record of each live tracked session (new, marked done included; at most OBSERVE_PER_SCAN, a few at a
+ * time) and stores its last turn status and newest write, so the board can place it: working, ready to review or
+ * ready; its new completed turns are queued for For You. A record whose listed activity has not moved since it was
+ * last read is not read again; an unreadable one keeps what was known. The background jobs still running after its
+ * turn ended are stored too, so the board can show it working in background. Read only. True when any session's state changed. Mirrors observeFiledRuns' bounded, signature-skipping loop.
+ */
+export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<boolean> {
+  const sessions = trackedSessions(db, OBSERVE_PER_SCAN)
+  let changed = false
+  // The same bounded, signature-skipping loop as observeRuns; a session is keyed by its own id, and an unreadable
+  // record keeps its signature (it waits for new activity, not the next scan).
+  await inBatches(sessions, stopped, async (s) => {
+    if (deps.providers && !deps.providers.has(s.provider)) return
+    const { skip, sig } = listedSkip(deps, s.provider, s.listedActivity, s.sig)
+    if (skip) return
+    let history: ProviderHistory | null
+    try {
+      history = await deps.readHistory(s.provider, s.nativeRef)
+    } catch (err) {
+      deps.log(s.id, `[orbit] reading the record of outside session ${s.id} failed: ${errorMessage(err)}`)
+      // A record that cannot be read (one too large to read in time) waits for new activity, not the next scan.
+      setTrackedSignature(db, s.id, sig)
+      return
+    }
+    if (stopped() || !history) return
+    const activity = history.lastActivityAt ? Date.parse(history.lastActivityAt) : null
+    // A slow read landing after a newer one shows an older record: nothing in it is news.
+    if (activity !== null && s.recordActivityAt !== null && activity < s.recordActivityAt) return
+    const lastTurn = watchedLastTurn(history)
+    const awaitingUser = history.awaitingUser === true
+    const jobs = jobsText(history.jobs)
+    deps.read?.add(s.id)
+    if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText) changed = true
+    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, sig })
+    // A fresh history: its completed turns since For You's mark are queued (sessions marked done included).
+    queueFor(db, deps, s.id, sessionTarget(s), history)
+  })
+  return changed
+}
+
+/** What a watcher scan's observe passes changed: the goals of observed runs (null: a goal-less run), and any tracked session. */
+export interface ScanChanges {
+  goals: Set<string | null>
+  tracked: boolean
+}
+
+/**
+ * Keeps the background jobs of sessions still running them current between writes to their own records: each tracked
+ * or observed session whose jobs still count (jobsSessions; at most OBSERVE_PER_SCAN) and whose record this scan did
+ * not read (`deps.read`) has them read again from their own records (a subagent's transcript moving on), and stored
+ * when they changed. Never reads a session's record, so a job's progress shows without the session writing anything.
+ * Read only. What changed is added to `changes` (noteSessionChange).
+ */
+export async function refreshJobs(
+  db: DatabaseSync,
+  deps: Pick<ObserveDeps, 'refreshJobs' | 'providers' | 'read' | 'log'>,
+  changes: ScanChanges,
+  stopped: () => boolean = () => false,
+  now = Date.now(),
+): Promise<void> {
+  const refresh = deps.refreshJobs
+  if (!refresh) return
+  const sessions = jobsSessions(db, OBSERVE_PER_SCAN, now).filter(
+    (s) => (!deps.providers || deps.providers.has(s.provider)) && !deps.read?.has(s.runId ?? s.id),
+  )
+  await inBatches(sessions, stopped, async (s) => {
+    let text: string | null
+    try {
+      text = jobsText(await refresh(s.provider, s.nativeRef, s.jobs))
+    } catch (err) {
+      deps.log(s.runId ?? s.id, `[orbit] reading the background jobs of session ${s.id} failed: ${errorMessage(err)}`)
+      return
+    }
+    if (stopped() || text === s.jobsText || !setJobs(db, s.id, s.jobsText, text)) return
+    noteSessionChange(db, changes, s.runId)
+  })
+}
+
+/**
+ * Adds a session that changed to `changes`: a tracked one (no run), or its run's goal, and null too for a run under a
+ * goal, since a run's thread view follows sessions changes, not its goal's.
+ */
+export function noteSessionChange(db: DatabaseSync, changes: ScanChanges, runId: string | null): void {
+  if (runId === null) {
+    changes.tracked = true
+    return
+  }
+  const goalId = getRun(db, runId)?.goalId ?? null
+  changes.goals.add(goalId)
+  if (goalId !== null) changes.goals.add(null)
+}

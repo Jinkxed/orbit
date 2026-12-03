@@ -1,0 +1,57 @@
+/* The goal composer takes the board composer's surface (SessionComposer.module.css): one rounded raised box with a
+   hairline, the text borderless inside it, the controls in a row under it. */
+.composer {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--padding-md) var(--padding-md) var(--padding-sm);
+  background: var(--bg-elevation-1);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-md);
+  transition: border-color 120ms ease;
+}
+
+.composer:hover {
+  border-color: var(--border-interactive-secondary-enabled);
+}
+
+.composer:focus-within {
+  border-color: var(--border-input-controls-primary-hover);
+}
+
+.input.input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--padding-xs);
+  border: none;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  resize: none;
+}
+
+.pickerRoot {
+  position: relative;
+}
+
+.pickerMenu {
+  width: 220px;
+}
+
+/* The Fast row sits apart from the models it qualifies. */
+.fastOption {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* A model whose agent is not installed: dimmed, its count saying so; it cannot be picked. */
+.missingOption.missingOption {
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+/* A Fast row this install cannot use: greyed, with why in its description. Its tooltip wrapper is a flex row, so the
+   row fills it to the menu's edge like the rows above. */
+.fastUnavailable {
+  flex: 1;
+  color: var(--fg-disabled);
+  cursor: default;
+}

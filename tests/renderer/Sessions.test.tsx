@@ -1,0 +1,229 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { App } from '../../src/renderer/App'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import type { ChangeEvent } from '../../src/shared/types'
+
+/** The board composer, the session cards and the thread view together, on the fixture bridge. */
+describe('Board sessions on the fixture bridge', () => {
+  const open = (settings: Record<string, string> = {}) => {
+    const seed = sampleSeed()
+    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, ...settings } })
+    render(<App bridge={bridge} />)
+    return bridge
+  }
+  /** Sends from the board's composer once its folder has loaded. */
+  const sendFromBoard = async (text: string) => {
+    const box = await screen.findByRole('textbox', { name: 'Message' })
+    await screen.findByRole('button', { name: /^Folder: (?!Choose)/ })
+    fireEvent.change(box, { target: { value: text } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+  }
+
+  it('shows goal-less runs beside outside sessions, and the composer at the bottom', async () => {
+    open()
+    // Its open approval puts the working Claude run in Needs you.
+    const needsYou = await screen.findByRole('region', { name: 'Needs you' })
+    expect(await within(needsYou).findByRole('listitem', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
+    expect(await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Ask Claude, Codex or Gemini to do anything')
+  })
+
+  it("clicking a run's card opens its thread with tools folded and its approval", async () => {
+    const bridge = open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Rename the billing webhook handlers' }))
+    expect(await screen.findByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
+    // Three reads before the first answer, three more (two edits and the tests) before the second.
+    expect(screen.getByRole('button', { name: 'Searched for 1 pattern, read 2 files' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edited 2 files, ran 1 command' })).toBeInTheDocument()
+    const card = screen.getByRole('group', { name: 'Needs you' })
+    expect(within(card).getByText('git push -u origin rename-webhook-handlers')).toBeInTheDocument()
+    expect(await bridge.settings.get('ui.selected')).toBe('session:run:l1')
+    // Stop shows while it works; back returns to the board.
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    expect(await screen.findByRole('region', { name: 'Working' })).toBeInTheDocument()
+  })
+
+  it('sending from the board starts a session and opens its thread', async () => {
+    const bridge = open()
+    await sendFromBoard('Write the changelog for 2.4')
+    expect(await screen.findByRole('heading', { name: 'Write the changelog for 2.4' })).toBeInTheDocument()
+    expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Write the changelog for 2.4')).toBe(true)
+  })
+
+  it('a failed read of the New sessions setting starts nothing, keeps the text and says why', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const get = bridge.settings.get.bind(bridge.settings)
+    bridge.settings.get = async (key) => (key === 'composer.openStarted' ? Promise.reject(new Error('locked')) : get(key))
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    await sendFromBoard('Write the changelog for 2.4')
+    expect(await screen.findByText(/locked/)).toBeInTheDocument()
+    expect(start).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Write the changelog for 2.4')
+  })
+
+  describe('with New sessions set to Run in background', () => {
+    const openStaying = () => open({ 'composer.openStarted': 'stay' })
+
+    it('sending from the board starts the session and stays on the board, its card in Working', async () => {
+      const bridge = openStaying()
+      await sendFromBoard('Write the changelog for 2.4')
+      const working = await screen.findByRole('region', { name: 'Working' })
+      expect(await within(working).findByRole('listitem', { name: 'Write the changelog for 2.4' })).toBeInTheDocument()
+      expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Write the changelog for 2.4')).toBe(true)
+      expect(screen.queryByRole('heading', { name: 'Write the changelog for 2.4' })).not.toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
+      expect(await bridge.settings.get('ui.selected')).not.toMatch(/^session:/)
+      // The composer is ready for the next one.
+      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+    })
+
+    it("New Child Session starts one under the card and stays on the card's thread, back to replying; the child joins the tabs", async () => {
+      const bridge = openStaying()
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
+      await screen.findByRole('heading', { name: 'Docs site dark mode toggle' })
+      fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+      await screen.findByRole('button', { name: 'Folder: docs-site' })
+      const box = screen.getByRole('textbox', { name: 'Message' })
+      fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
+      await waitFor(() => expect(within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
+      expect(within(tabs).getByRole('tab', { name: /Docs site dark mode toggle/ })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('heading', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
+      expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
+      // The prompt went to the new session; the reply box starts empty, so Enter cannot send it again as a reply.
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(''))
+      expect((await bridge.sessions.list()).find((r) => r.firstMessage === 'Add a contrast check for the toggle')).toBeDefined()
+    })
+  })
+
+  it('New Child Session starts one under the card, joins its tabs and opens; the board folds it under the card', async () => {
+    const bridge = open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
+    await screen.findByRole('heading', { name: 'Docs site dark mode toggle' })
+    // A card with no side sessions shows no tabs yet.
+    expect(screen.queryByRole('tablist', { name: 'Sessions on this card' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+    await screen.findByText('New child session in this card')
+    // A Codex session forks natively into Codex: the fork carries its history, then the prompt.
+    await screen.findByRole('button', { name: 'Folder: docs-site' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
+    const thread = await screen.findByRole('list', { name: 'Thread' })
+    expect(within(thread).getByText('Add a dark mode toggle to the docs site header that remembers the choice.')).toBeInTheDocument()
+    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
+    expect(within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
+    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+    const top = (await bridge.sessions.list()).concat(await bridge.outside.list()).find((r) => (r.title ?? r.firstMessage) === 'Docs site dark mode toggle')!
+    const child = (await bridge.sessions.list()).find((r) => r.firstMessage === 'Add a contrast check for the toggle')!
+    expect(child.parentId).toBe(top.id)
+  })
+
+  it('New Child Session stays offered on a card that already has side sessions, from any of its tabs', async () => {
+    open()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Open Orbit: approval signal' }))[0]!)
+    await screen.findByRole('heading', { name: 'Orbit: approval signal' })
+    const tabs = screen.getByRole('tablist', { name: 'Sessions on this card' })
+    expect(within(tabs).getAllByRole('tab')).toHaveLength(4)
+    expect(screen.getByRole('button', { name: 'New child session' })).toBeEnabled()
+    fireEvent.click(within(tabs).getByRole('tab', { name: /Orbit: child sessions/ }))
+    await screen.findByRole('heading', { name: 'Orbit: child sessions' })
+    expect(screen.getByRole('button', { name: 'New child session' })).toBeEnabled()
+    // Starting a fourth side session from here opens the card's composer, under the top session.
+    fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+    expect(await screen.findByText('New child session in this card')).toBeInTheDocument()
+  })
+
+  it('until the board lists a new child, its card shows it as a pending tab; then its own tab, nothing else changes', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    // The board's list lags the start: hold back the new run until released.
+    const list = bridge.sessions.list.bind(bridge.sessions)
+    let lag = true
+    const known = new Set((await list()).map((r) => r.id))
+    bridge.sessions.list = async () => (await list()).filter((r) => !lag || known.has(r.id))
+    const listeners: ((e: ChangeEvent) => void)[] = []
+    const onChange = bridge.onChange.bind(bridge)
+    bridge.onChange = (cb) => {
+      listeners.push(cb)
+      return onChange(cb)
+    }
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
+    await screen.findByRole('button', { name: 'Folder: docs-site' })
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
+    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
+    const titles = () => within(tabs).getAllByRole('tab').map((t) => t.getAttribute('title'))
+    expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
+    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+    // New Child Session stays offered for the card while the child is pending.
+    expect(screen.getByRole('button', { name: 'New child session' })).toBeInTheDocument()
+    lag = false
+    act(() => listeners.forEach((cb) => cb({ kind: 'sessions' })))
+    await waitFor(async () => expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Add a contrast check for the toggle')).toBe(true))
+    await waitFor(() => expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
+    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('replying to a Claude desktop session open in Claude sends into it; the outside card stays', async () => {
+    const bridge = open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Summarize three competitor onboarding flows' }))
+    expect(await screen.findByText('Add the time to first value for each.')).toBeInTheDocument()
+    expect(screen.getByText(/Sends into the session open in Claude/)).toBeInTheDocument()
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Also note which ones need a card' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // The same session, never a copy: the reply lands in its thread after its history.
+    const thread = await screen.findByRole('list', { name: 'Thread' })
+    await waitFor(() => expect(within(thread).getByText('Also note which ones need a card')).toBeInTheDocument())
+    expect(within(thread).getByText('Add the time to first value for each.')).toBeInTheDocument()
+    expect(await bridge.settings.get('ui.selected')).not.toMatch(/^session:run:/)
+    expect((await bridge.outside.list()).some((o) => o.id === 'o4')).toBe(true)
+  })
+
+  it('a terminal session reads its record, says the tail was cut, and offers its resume command', async () => {
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Quick question about date math' }))
+    expect(await screen.findByText('Earlier messages are not shown')).toBeInTheDocument()
+    expect(screen.getByText('claude --resume o7')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
+  })
+
+  it("a run's card files and marks done through the session calls, an outside card through the outside calls", async () => {
+    const bridge = open()
+    const runFile = vi.spyOn(bridge.sessions, 'file')
+    const runDone = vi.spyOn(bridge.sessions, 'setDone')
+    const outsideFile = vi.spyOn(bridge.outside, 'file')
+    const outsideDone = vi.spyOn(bridge.outside, 'setDone')
+    const runCard = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
+    fireEvent.click(within(runCard).getByRole('button', { name: 'Mark Docs site dark mode toggle done' }))
+    await waitFor(() => expect(runDone).toHaveBeenCalledWith(expect.any(String), true))
+    const outsideCard = await screen.findByRole('listitem', { name: 'Quick question about date math' })
+    fireEvent.click(within(outsideCard).getByRole('button', { name: 'Mark Quick question about date math done' }))
+    await waitFor(() => expect(outsideDone).toHaveBeenCalledWith('o7', true))
+    expect(runDone).toHaveBeenCalledTimes(1)
+    const fileCard = await screen.findByRole('listitem', { name: 'Rename the billing webhook handlers' })
+    fireEvent.click(within(fileCard).getByRole('button', { name: 'Add Rename the billing webhook handlers to a goal' }))
+    fireEvent.click(within(fileCard).getAllByRole('menuitem')[0]!)
+    await waitFor(() => expect(runFile).toHaveBeenCalledWith('l1', expect.any(String)))
+    expect(outsideFile).not.toHaveBeenCalled()
+  })
+
+  it('the fixture\'s working research session shows its task list mid-way, with its background jobs', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const t = await bridge.sessions.thread({ type: 'outside', id: 'o4' })
+    expect(t.tasks).toMatchObject({ turnOpen: true })
+    expect(t.tasks!.jobs.map((j) => j.name)).toEqual(['Build approval box', 'codex review'])
+    expect(t.tasks!.steps.map((s) => s.status)).toEqual(['completed', 'completed', 'completed', 'in_progress', 'pending', 'pending'])
+  })
+})

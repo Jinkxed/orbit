@@ -1,0 +1,111 @@
+/* Opens under its trigger's wrapper, from its left edge; the placement hook moves it above or left when it must. */
+.menu {
+  position: absolute;
+  top: calc(100% + var(--gap-sm));
+  left: 0;
+  z-index: 10;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 2 * var(--padding-lg));
+  overflow: hidden;
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-component-cards);
+  background: var(--bg-elevation-1);
+  box-shadow: var(--shadow-raised);
+}
+
+/* Takes the height the footer leaves, and scrolls. */
+.list {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: var(--padding-sm) 0;
+  overflow-y: auto;
+}
+
+/* The active row is the focus indicator. */
+.list:focus-visible {
+  outline: none;
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--padding-md);
+  padding: var(--padding-sm) var(--padding-md);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* A row edge to edge, square. A level indents by the chevron (16px) and the gap after it (8px). */
+.option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--padding-sm);
+  padding: var(--padding-sm) var(--padding-lg);
+  padding-left: calc(var(--padding-lg) + var(--option-level, 0) * 24px);
+  color: var(--fg-primary);
+  cursor: pointer;
+}
+
+.option[data-active] {
+  background: var(--bg-interactive-ghost-light-hover);
+}
+
+.option[aria-selected='true'] {
+  background: var(--bg-interactive-ghost-light-selected);
+}
+
+.label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.label > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The 16px chevron in a 24px target; the negative margin keeps the row's layout as if it were 16px. */
+.disclosure {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-height-contained-xs);
+  height: var(--size-height-contained-xs);
+  margin: calc(-1 * var(--gap-sm));
+  padding: var(--gap-sm);
+  border-radius: var(--border-radius-2xs);
+  color: var(--fg-secondary);
+}
+
+.disclosure:hover {
+  background: var(--bg-interactive-ghost-light-hover);
+}
+
+.disclosure svg {
+  width: 100%;
+  height: 100%;
+  transition: rotate var(--motion-quick);
+}
+
+.disclosure[data-open] svg {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .disclosure svg {
+    transition: none;
+  }
+}

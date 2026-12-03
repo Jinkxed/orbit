@@ -1,0 +1,33 @@
+/* The modal frame every dialog shares: a dimmed page and a centered white card. Width is the dialog's own. */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-underlay);
+}
+
+.content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  padding: var(--padding-2xl);
+  background: var(--bg-base);
+  border-radius: var(--border-radius-component-cards);
+}
+
+.content:focus {
+  outline: none;
+}
+
+/* A popup's anchor: the menu positions against it, and its trigger (a tooltip wrapper or a select) keeps its own
+   width instead of the design system's full width. */
+.menuRoot {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.menuRoot.menuRoot > :first-child {
+  width: auto;
+}

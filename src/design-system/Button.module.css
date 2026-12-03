@@ -1,0 +1,29 @@
+/* Labels read as titles. */
+.button {
+  text-transform: capitalize;
+}
+
+.button[data-size='xs']:not([data-hierarchy='link']) {
+  padding: 0 var(--padding-sm);
+}
+
+.button[data-size='sm']:not([data-hierarchy='link']) {
+  padding: 0 var(--padding-lg);
+}
+
+/* Icon only: a circle as wide as it is tall. */
+.button[data-icon-only] {
+  padding: 0;
+}
+
+.button[data-icon-only][data-size='xs'] {
+  width: var(--size-height-standard-xs);
+}
+
+.button[data-icon-only][data-size='sm'] {
+  width: var(--size-height-standard-sm);
+}
+
+.srOnly {
+  composes: hidden from './VisuallyHidden.module.css';
+}

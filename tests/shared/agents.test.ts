@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest'
+import { agentFor, type DetectedAgents, everyAgent, installedAgents, preferredAgent, runnable, setupState } from '../../src/shared/agents'
+import { housekeepingChoice } from '../../src/shared/housekeeping'
+import { PROVIDERS } from '../../src/shared/types'
+
+const d = (claude: DetectedAgents['claude'], codex: DetectedAgents['codex'], gemini: DetectedAgents['gemini']): DetectedAgents => ({
+  claude,
+  codex,
+  gemini,
+})
+
+describe('installedAgents', () => {
+  it('lists the installed providers in PROVIDERS order', () => {
+    expect(installedAgents(d('missing', 'installed', 'installed'))).toEqual(['codex', 'gemini'])
+    expect(installedAgents(d('installed', 'unknown', 'missing'))).toEqual(['claude'])
+  })
+})
+
+describe('setupState', () => {
+  it('is pending before detection', () => {
+    expect(setupState(null, null)).toEqual({ kind: 'pending' })
+    expect(setupState(null, 'codex')).toEqual({ kind: 'pending' })
+  })
+
+  it('is ready on a stored preferred agent that is installed, whatever else is unknown', () => {
+    expect(setupState(d('missing', 'installed', 'unknown'), 'codex')).toEqual({ kind: 'ready', agent: 'codex' })
+  })
+
+  it('stays ready while the stored preferred agent itself is unknown (a slow shell does not ask again)', () => {
+    expect(setupState(d('unknown', 'installed', 'missing'), 'claude')).toEqual({ kind: 'ready', agent: 'claude' })
+  })
+
+  it('unknown never auto-picks', () => {
+    expect(setupState(d('installed', 'unknown', 'missing'), null)).toEqual({ kind: 'pending' })
+    expect(setupState(d('installed', 'unknown', 'missing'), 'gemini')).toEqual({ kind: 'pending' })
+  })
+
+  it('never shows none while anything is unknown', () => {
+    expect(setupState(d('missing', 'missing', 'unknown'), null)).toEqual({ kind: 'pending' })
+  })
+
+  it('auto-picks the one installed agent when the preferred one is unset or missing', () => {
+    expect(setupState(d('installed', 'missing', 'missing'), null)).toEqual({ kind: 'auto', agent: 'claude' })
+    expect(setupState(d('installed', 'missing', 'missing'), 'gemini')).toEqual({ kind: 'auto', agent: 'claude' })
+    expect(setupState(d('missing', 'missing', 'installed'), 'not-a-provider')).toEqual({ kind: 'auto', agent: 'gemini' })
+  })
+
+  it('stale preferred with two installed chooses', () => {
+    expect(setupState(d('installed', 'installed', 'missing'), 'gemini')).toEqual({
+      kind: 'choose',
+      installed: ['claude', 'codex'],
+      stale: 'gemini',
+    })
+    expect(setupState(d('installed', 'installed', 'missing'), null)).toEqual({
+      kind: 'choose',
+      installed: ['claude', 'codex'],
+      stale: null,
+    })
+  })
+
+  it('chooses among the known installed agents even while one is unknown', () => {
+    expect(setupState(d('installed', 'installed', 'unknown'), null)).toEqual({
+      kind: 'choose',
+      installed: ['claude', 'codex'],
+      stale: null,
+    })
+  })
+
+  it('is none when every agent is missing', () => {
+    expect(setupState(d('missing', 'missing', 'missing'), null)).toEqual({ kind: 'none' })
+    expect(setupState(d('missing', 'missing', 'missing'), 'claude')).toEqual({ kind: 'none' })
+  })
+})
+
+describe('preferredAgent', () => {
+  it('keeps a stored provider that is not missing', () => {
+    expect(preferredAgent(d('installed', 'installed', 'installed'), 'gemini')).toBe('gemini')
+    expect(preferredAgent(d('installed', 'unknown', 'missing'), 'codex')).toBe('codex')
+    expect(preferredAgent(null, 'codex')).toBe('codex')
+  })
+
+  it('falls to the first installed agent when the stored one is missing or unset', () => {
+    expect(preferredAgent(d('missing', 'installed', 'missing'), 'gemini')).toBe('codex')
+    expect(preferredAgent(d('missing', 'installed', 'installed'), null)).toBe('codex')
+    expect(preferredAgent(d('missing', 'missing', 'installed'), 'bogus')).toBe('gemini')
+  })
+
+  it('is claude when nothing is known', () => {
+    expect(preferredAgent(null, null)).toBe('claude')
+    expect(preferredAgent(everyAgent('unknown'), null)).toBe('claude')
+    expect(preferredAgent(everyAgent('missing'), null)).toBe('claude')
+  })
+
+  it('with nothing installed, an unknown agent before a missing one (partial detection)', () => {
+    expect(preferredAgent(d('missing', 'unknown', 'missing'), null)).toBe('codex')
+    expect(preferredAgent(d('missing', 'missing', 'unknown'), 'claude')).toBe('gemini')
+    expect(preferredAgent(d('missing', 'unknown', 'unknown'), 'bogus')).toBe('codex')
+    // An installed one still comes first.
+    expect(preferredAgent(d('unknown', 'missing', 'installed'), null)).toBe('gemini')
+  })
+})
+
+describe('agentFor', () => {
+  it('falls back to the preferred agent when the stored one is missing, naming it stale', () => {
+    expect(agentFor('codex', 'claude', d('installed', 'missing', 'installed'))).toEqual({ agent: 'claude', stale: 'codex' })
+  })
+
+  it('keeps a stored agent that is unknown or installed', () => {
+    expect(agentFor('codex', 'claude', d('installed', 'unknown', 'installed'))).toEqual({ agent: 'codex', stale: null })
+    expect(agentFor('codex', 'claude', d('installed', 'installed', 'installed'))).toEqual({ agent: 'codex', stale: null })
+    expect(agentFor('codex', 'claude', null)).toEqual({ agent: 'codex', stale: null })
+  })
+
+  it('uses the preferred agent when nothing is stored', () => {
+    expect(agentFor(null, 'gemini', d('installed', 'missing', 'installed'))).toEqual({ agent: 'gemini', stale: null })
+  })
+
+  it('never names the preferred agent stale: there is nothing else to run', () => {
+    expect(agentFor('claude', 'claude', everyAgent('missing'))).toEqual({ agent: 'claude', stale: null })
+  })
+})
+
+describe('runnable', () => {
+  it('lists the agents not found missing, plus the current one even when missing', () => {
+    expect(runnable(PROVIDERS, null, d('installed', 'missing', 'unknown'))).toEqual(['claude', 'gemini'])
+    expect(runnable(PROVIDERS, 'codex', d('installed', 'missing', 'unknown'))).toEqual(['claude', 'codex', 'gemini'])
+    expect(runnable(PROVIDERS, 'off', null)).toEqual(['claude', 'codex', 'gemini'])
+  })
+})
+
+describe('housekeepingChoice', () => {
+  it('unset shows and runs the preferred agent', () => {
+    expect(housekeepingChoice(null, 'gemini', everyAgent('installed'))).toEqual({ shown: 'gemini', runs: 'gemini', stale: null })
+  })
+
+  it("'off' and a value that is not a backend show Off and run nothing", () => {
+    expect(housekeepingChoice('off', 'claude', null)).toEqual({ shown: 'off', runs: null, stale: null })
+    expect(housekeepingChoice('nonsense', 'claude', null)).toEqual({ shown: 'off', runs: null, stale: null })
+  })
+
+  it('a stored backend runs while installed or unknown', () => {
+    expect(housekeepingChoice('codex', 'claude', d('installed', 'unknown', 'missing'))).toEqual({ shown: 'codex', runs: 'codex', stale: null })
+  })
+
+  it('a stored backend found missing stays shown, runs on the preferred agent, and is named stale', () => {
+    expect(housekeepingChoice('codex', 'claude', d('installed', 'missing', 'installed'))).toEqual({ shown: 'codex', runs: 'claude', stale: 'codex' })
+  })
+})

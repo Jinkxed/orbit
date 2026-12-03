@@ -1,0 +1,5 @@
+/* Page-wide defaults the components assume: selected text reads as the inverse of the page. */
+::selection {
+  color: var(--fg-inverse-primary);
+  background-color: var(--bg-accent-strong-black);
+}

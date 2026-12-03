@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client", "@testing-library/jest-dom"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@orbit/design-system": ["./src/design-system/index.ts"],
+      "@orbit/design-system/*": ["./src/design-system/*"]
+    }
+  },
+  "include": ["src/renderer/**/*", "src/design-system/**/*", "src/preload/index.ts", "src/shared/**/*", "tests/renderer/**/*"]
+}

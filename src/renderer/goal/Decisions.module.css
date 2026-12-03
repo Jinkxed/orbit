@@ -1,0 +1,28 @@
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+.evidence {
+  overflow-wrap: anywhere;
+}
+
+.record {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+.recordInput {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Generated text and its label read as one line; the label stays at the start of the text's first line. */
+.generatedLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--gap-sm);
+}

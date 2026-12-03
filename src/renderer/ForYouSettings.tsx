@@ -1,0 +1,105 @@
+import { DropdownSelect, Text } from '@orbit/design-system'
+import { runnable } from '../shared/agents'
+import {
+  FOR_YOU_DEFAULTS,
+  FOR_YOU_MODE_KEY,
+  FOR_YOU_MODEL_KEY,
+  FOR_YOU_PROVIDER_KEY,
+  FOR_YOU_PROVIDERS,
+  type ForYouMode,
+  type ForYouProvider,
+  forYouChoice,
+  forYouMode,
+  isForYouProvider,
+} from '../shared/foryou'
+import { MODEL_CATALOG } from '../shared/models'
+import type { OrbitBridge } from '../shared/types'
+import styles from './Settings.module.css'
+import { SettingsError, StaleNote } from './HousekeepingPicker'
+import { PROVIDER_NAME } from './providerNames'
+import { useAgents } from './state/useAgents'
+import { useSettingsChoice } from './state/useSettingsChoice'
+
+const MODES: { value: ForYouMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'edits', label: 'Edits the list' },
+  { value: 'suggests', label: 'Suggests only' },
+]
+
+const modelsOf = (provider: ForYouProvider) => MODEL_CATALOG.filter((m) => m.provider === provider).map((m) => ({ value: m.id, label: m.label }))
+
+/** The For You settings as stored, each null when unset. */
+interface Stored {
+  mode: string | null
+  provider: string | null
+  model: string | null
+}
+
+const UNSET: Stored = { mode: null, provider: null, model: null }
+
+const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> => {
+  const [mode, provider, model] = await Promise.all([FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY, FOR_YOU_MODEL_KEY].map((key) => settings.get(key)))
+  return { mode: mode ?? null, provider: provider ?? null, model: model ?? null }
+}
+
+/**
+ * The For You section of Settings: the mode, and the provider and model the For You session runs on, shown as main
+ * reads them (forYouChoice). A pick is written at once, and a failed write shows the choice as it still is, with why.
+ * Switching provider resets the model to that provider's default. It offers the providers that can run (any not found
+ * missing); a stored one whose agent is missing stays shown and says what runs instead.
+ */
+export function ForYouSettings({ settings }: { settings: OrbitBridge['settings'] }) {
+  const { detected, preferred } = useAgents()
+  const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored)
+  const mode = forYouMode(stored.mode)
+  const { shown, stale } = forYouChoice(stored, preferred, detected)
+  const providers = runnable(FOR_YOU_PROVIDERS, shown.provider, detected).map((value) => ({ value, label: PROVIDER_NAME[value] }))
+
+  const pickProvider = (value: string) => {
+    if (!isForYouProvider(value) || value === shown.provider) return
+    const model = FOR_YOU_DEFAULTS[value].model
+    write({ ...stored, provider: value, model }, [
+      [FOR_YOU_PROVIDER_KEY, value],
+      [FOR_YOU_MODEL_KEY, model],
+    ])
+  }
+
+  return (
+    <div role="group" aria-label="For You" className={styles.group}>
+      <div className={styles.row}>
+        <Text variant="body-sm" tone="secondary">
+          Mode
+        </Text>
+        <DropdownSelect
+          name="Mode"
+          options={MODES}
+          value={mode}
+          onValueChange={(v) => write({ ...stored, mode: v }, [[FOR_YOU_MODE_KEY, v]])}
+          size="xs"
+          hierarchy="secondary"
+        />
+      </div>
+      <div className={styles.row}>
+        <Text variant="body-sm" tone="secondary">
+          Provider
+        </Text>
+        <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} size="xs" hierarchy="secondary" />
+      </div>
+      {stale && <StaleNote stale={stale} using={preferred} />}
+      <div className={styles.row}>
+        <Text variant="body-sm" tone="secondary">
+          Model
+        </Text>
+        <DropdownSelect
+          name="Model"
+          options={modelsOf(shown.provider)}
+          value={shown.model}
+          onValueChange={(v) => write({ ...stored, model: v }, [[FOR_YOU_MODEL_KEY, v]])}
+          size="xs"
+          hierarchy="secondary"
+        />
+      </div>
+      {error && <SettingsError error={error} />}
+    </div>
+  )
+}

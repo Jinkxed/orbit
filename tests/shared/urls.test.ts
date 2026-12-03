@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+import { httpUrl, isEvidenceUrl } from '../../src/shared/urls'
+
+describe('isEvidenceUrl', () => {
+  it('keeps only https URLs on the connector hosts', () => {
+    const keep = [
+      'https://sectionai.slack.com/archives/C1/p2',
+      'https://slack.com/x',
+      'https://linear.app/section/issue/INT-1',
+      'https://mail.google.com/mail/u/0/#inbox/1',
+      'https://docs.google.com/document/d/1',
+      'https://drive.google.com/file/d/1',
+      'https://calendar.google.com/x',
+      'https://granola.ai/n/1',
+      'https://notes.granola.ai/d/1',
+    ]
+    const drop = [
+      'http://wiki.test/page',
+      'https://evil.example/?q=liability-cap-12-months',
+      'https://slack.com.evil.example/x',
+      'https://evilslack.com/x',
+      'https://linear.app.evil.example/x',
+      'https://sub.linear.app.evil.example/x',
+      'http://linear.app/section/issue/INT-1',
+      'https://user:pw@evil.example@docs.google.com.evil.example/',
+      // Google hosts beyond the four connector apps can run code or redirect anywhere.
+      'https://script.google.com/macros/s/abc/exec?q=leak',
+      'https://www.google.com/url?q=https://evil.example',
+      'https://google.com/x',
+      'https://sites.google.com/view/x',
+      'https://user@docs.google.com/document/d/1',
+      'mcp__claude_ai_Linear__list_teams',
+      'file:///etc/hosts',
+      'javascript:alert(1)',
+      '',
+    ]
+    expect(keep.filter(isEvidenceUrl)).toEqual(keep)
+    expect(drop.filter(isEvidenceUrl)).toEqual([])
+  })
+})
+
+describe('httpUrl', () => {
+  it('parses http and https only', () => {
+    expect(httpUrl('https://example.com/a')?.href).toBe('https://example.com/a')
+    expect(httpUrl('http://localhost:3000/')?.host).toBe('localhost:3000')
+    for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'mailto:a@b.c', 'not a url', '', 42, null]) {
+      expect(httpUrl(bad)).toBeNull()
+    }
+  })
+})

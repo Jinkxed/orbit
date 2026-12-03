@@ -1,0 +1,70 @@
+/* The field at the end of the tab row; the design system's dropdown opens from it and keeps itself in the window. */
+.bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.field {
+  width: 220px;
+}
+
+.menu {
+  width: min(560px, calc(100vw - 2 * var(--padding-2xl)));
+  max-height: 70vh;
+}
+
+.group + .group {
+  margin-top: var(--padding-sm);
+}
+
+/* A group's head: Sessions, or the goal as it looks in the tabs (icon in its color, then the title). */
+.groupHead {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  padding: var(--padding-sm) var(--padding-lg) var(--padding-xs);
+}
+
+.groupTitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The design system's option, its label a row: a mark (the host, or the file's icon) then the text, ellipsized. */
+.labelRow {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-sm);
+  min-width: 0;
+}
+
+/* The mark in a fixed box, so every row's text starts at the same place, and a second line can start under it. */
+.mark {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: var(--size-height-contained-xs);
+}
+
+.under {
+  padding-left: calc(var(--size-height-contained-xs) + var(--padding-sm));
+}
+
+.labelRow > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Text renders exactly as stored: never title-cased. */
+.verbatim {
+  text-transform: none;
+}
+
+.status {
+  padding: var(--padding-md) var(--padding-lg);
+}

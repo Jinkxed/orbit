@@ -1,0 +1,119 @@
+import type { BackgroundJob, Provider, StartedIn } from '../../../shared/types'
+import type { ProviderHistory } from '../../providers/types'
+import type { ExternalSession } from '../../store/external'
+import type { ThreadParser } from '../thread/tail'
+
+/** A session started outside Orbit, as its provider's own record lists it. Times are epoch ms. */
+export interface OutsideSession {
+  provider: Provider
+  nativeRef: string
+  folder: string | null
+  title: string | null
+  firstMessage: string
+  lastActivityAt: number
+  /** When the session started (epoch ms): the transcript's first timestamp, or the thread's createdAt; null when unknown. */
+  startedAt?: number | null
+  /** Where the session was started (a terminal or the provider's app), as its source reads it; absent: the provider's app. */
+  startedIn?: StartedIn
+  /**
+   * Why the source says this is not a session Chad started by hand (an SDK entry point, a thread Orbit's app-server
+   * created, a non-interactive source), or null. The watcher excludes on it; it is not stored.
+   */
+  excluded?: string | null
+  /** The provider's app has the session archived, or as a scheduled task's. The watcher excludes on both. */
+  archived?: boolean
+  scheduled?: boolean
+  /** The native ref of the session (same provider) that started this one as its side session; null or absent: none. */
+  parentRef?: string | null
+}
+
+/** What the app knows about one session: its desktop metadata plus the latest turn's summary fields. */
+export interface AppState {
+  title: string | null
+  /** The desktop app's own id for the session (local_…), which its claude://code links take; null when absent. */
+  desktopSessionId: string | null
+  /** When Chad last focused the session in the desktop app (epoch ms); null when never. */
+  lastFocusedAt: number | null
+  /** The app quit while the session waited on Chad (an approval or a question); it still does until he opens it. */
+  awaitingPerson: boolean
+  cwd: string | null
+  archived: boolean
+  scheduled: boolean
+  /** The app's post-turn summary of the latest turn; null when it has none. */
+  summary: { category: 'completed' | 'review_ready' | 'blocked' | string; needsAction: string | null; detail: string | null; turnRef: string | null } | null
+  /** The app's one-line wrap-up of the latest turn; null when it has none. */
+  wrapUp: string | null
+  /** The native ref of the session that started this one as its side session; null when none, or it is unknown. */
+  parentRef: string | null
+  /**
+   * A Claude process for its desktop session runs now (true) or none does (false); absent or null when unknown (not
+   * a desktop session, or the process list could not be read).
+   */
+  hostRunning?: boolean | null
+}
+
+/** One read of a provider app's log of session names (SessionSource.appTitles). */
+export interface AppTitles {
+  /** By native ref, the last name the lines read gave the session. */
+  titles: Map<string, string>
+  /** The byte offset the next read starts from. */
+  next: number
+  /** Lines read that were not a naming; skipped. */
+  malformed: number
+}
+
+/** What a listing needs from the scan around it: today, the app state read once per scan. */
+export interface ScanContext {
+  appState?: Map<string, AppState>
+}
+
+/** How a tracked session opens: a link to its app and the command that resumes it in a terminal, each null when it has none. */
+export interface OpenWays {
+  url: string | null
+  resume: string | null
+}
+
+/** One provider's way of finding the sessions Chad starts outside Orbit, and of reading and opening them. */
+export interface SessionSource {
+  provider: Provider
+  /** Sessions active at or after `since`, with the provider's own exclusion facts (excluded, archived, scheduled). */
+  list(since: number, ctx: ScanContext): Promise<OutsideSession[]>
+  /**
+   * Bumped when the listing finds sessions an older one missed: each version keeps its own cursor, so the first scan
+   * under a new one lists the first-scan window again. Absent reads as 1.
+   */
+  listingVersion?: number
+  /** The provider's cursor rule: the newest listed activity a cursor may take, given when the listing started. */
+  cursorCap(listStart: number): number
+  /** Folders whose writes mean this provider's sessions changed. */
+  folders(): string[]
+  /**
+   * The provider app's own append-only log of the names it gave its sessions. Its `file()` is watched through its own
+   * folder, not recursively (the rest of that folder's writes do not mean sessions changed); `read` reads it from byte
+   * `from` on (0: the whole log): the last name per native ref, where the next read starts, and how many lines were
+   * not a naming. Read only. Optional: a source whose app names come with its app state (AppState.title) has none.
+   */
+  appTitles?: { file(): string; read(from: number): Promise<AppTitles> }
+  /** Of these native refs (newest first), which are archived now; the source caps how many it asks about. Optional. */
+  archived?(refs: string[]): Promise<Set<string>>
+  /** App-side per-session state (focus time, waiting on Chad, open link id, latest turn summary), read once per scan. Optional. */
+  appState?(): Promise<Map<string, AppState>>
+  /** The provider's record of one session, read only. */
+  readHistory(nativeRef: string): Promise<ProviderHistory | null>
+  /**
+   * The background jobs last read from a session's record, read again from their own records (a running agent's latest
+   * step), without reading the session's record; read only. Optional: a provider without it keeps them as read.
+   */
+  refreshJobs?(nativeRef: string, jobs: readonly BackgroundJob[]): Promise<BackgroundJob[]>
+  /** The file the provider records the session in (what its thread is read from and watched at), or null when none exists yet. */
+  recordPath(nativeRef: string): Promise<string | null>
+  /**
+   * The records the session's subagents keep beside its own record (at `recordPath`), oldest name first; read only.
+   * Their work is the session's: a ticket one creates is the session's. Optional: a provider without it has none.
+   */
+  subRecords?(recordPath: string): Promise<string[]>
+  /** A record's lines as the thread view's messages and tool calls; pure. */
+  parseThread: ThreadParser
+  /** How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. */
+  open(session: Pick<ExternalSession, 'nativeRef' | 'desktopSessionId'>): OpenWays
+}

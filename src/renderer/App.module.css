@@ -1,0 +1,108 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg-base);
+}
+
+.shell[data-layout='left'] {
+  flex-direction: row;
+}
+
+/* The pinned row over the view; in the left layout, the column beside the rail. */
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The content area: the view's scroller, and Settings over it in its own. */
+.area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settingsLayer {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--bg-base);
+}
+
+.shell[data-layout='left'] .pane {
+  /* The window's top edge still drags the window where the rail does not reach. */
+  padding-top: var(--padding-lg);
+}
+
+/* The board scrolls; the composer stays on the bottom edge, like the goal view's. */
+.boardView {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Positioned so the cards' absolute descendants (visually hidden labels) stay inside this scroller; otherwise they
+   take .content as their containing block, overflow it, and the board shows a second scrollbar. */
+.boardScroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.dock {
+  flex: none;
+  padding: var(--padding-md) 0 var(--padding-xl);
+  background: var(--bg-base);
+}
+
+/* The goal view's reading measure, so the box sits where it does there. */
+.measure {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 0 var(--padding-2xl);
+}
+
+.error,
+.checking {
+  padding: var(--padding-sm) var(--padding-2xl);
+}
+
+.missing {
+  padding: var(--padding-3xl);
+}
+
+/* A session's thread under its card's tabs: the tabs stay put, the thread fills the rest. */
+.threadView {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.threadBody {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The tab strip and the pinned row, wrapped only so setup can make them inert; they lay out as if unwrapped. */
+.strip {
+  display: contents;
+}

@@ -1,0 +1,425 @@
+/**
+ * A small Markdown reader for an agent's messages: the GitHub-flavoured subset Claude and Codex write (headings,
+ * paragraphs, bullet and numbered lists, block quotes, fenced code, tables, rules; bold, italic, strikethrough, code
+ * spans, links). It yields a tree the thread view renders as React elements, so no HTML in a message is ever run.
+ * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
+ */
+import { basename } from '../../shared/text'
+import { httpUrl } from '../../shared/urls'
+
+export type Inline =
+  | { t: 'text'; v: string }
+  /** `title`: a Codex file citation's full path, shown on hover; its `v` is the file's name. */
+  | { t: 'code'; v: string; title?: string }
+  | { t: 'strong' | 'em' | 'del'; c: Inline[] }
+  | { t: 'link'; href: string; c: Inline[] }
+  | { t: 'br' }
+
+export type Align = 'left' | 'center' | 'right' | null
+
+export type Block =
+  | { t: 'p'; c: Inline[] }
+  | { t: 'h'; level: number; c: Inline[] }
+  | { t: 'code'; lang: string; v: string }
+  | { t: 'list'; ordered: boolean; start: number; items: Block[][] }
+  | { t: 'quote'; c: Block[] }
+  | { t: 'hr' }
+  | { t: 'table'; align: Align[]; head: Inline[][]; rows: Inline[][][] }
+
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/
+const HEADING_RE = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/
+const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
+const QUOTE_RE = /^ {0,3}> ?/
+const ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
+/** A table's delimiter row: dashes between pipes, with at least one pipe. */
+const DELIMITER_RE = /^(?=[^|]*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+const BLANK_RE = /^\s*$/
+
+/** A message's Markdown as blocks. */
+export function parseMarkdown(source: string): Block[] {
+  return parseBlocks(source.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'))
+}
+
+function parseBlocks(lines: string[]): Block[] {
+  const out: Block[] = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]!
+    if (BLANK_RE.test(line)) {
+      i++
+      continue
+    }
+
+    const fence = FENCE_RE.exec(line)
+    if (fence) {
+      const mark = fence[1]!
+      const body: string[] = []
+      i++
+      while (i < lines.length && !isClosingFence(lines[i]!, mark)) body.push(lines[i++]!)
+      i++ // the closing fence, or past the end when it never closes
+      out.push({ t: 'code', lang: fence[2] ?? '', v: body.join('\n') })
+      continue
+    }
+
+    const heading = HEADING_RE.exec(line)
+    if (heading) {
+      out.push({ t: 'h', level: heading[1]!.length, c: parseInline(heading[2] ?? '') })
+      i++
+      continue
+    }
+
+    if (RULE_RE.test(line)) {
+      out.push({ t: 'hr' })
+      i++
+      continue
+    }
+
+    if (QUOTE_RE.test(line)) {
+      const body: string[] = []
+      while (i < lines.length && QUOTE_RE.test(lines[i]!)) body.push(lines[i++]!.replace(QUOTE_RE, ''))
+      out.push({ t: 'quote', c: parseBlocks(body) })
+      continue
+    }
+
+    if (ITEM_RE.test(line)) {
+      i = parseList(lines, i, out)
+      continue
+    }
+
+    if (line.includes('|') && DELIMITER_RE.test(lines[i + 1] ?? '')) {
+      i = parseTable(lines, i, out)
+      continue
+    }
+
+    const para: string[] = []
+    while (i < lines.length && !BLANK_RE.test(lines[i]!) && (para.length === 0 || !startsBlock(lines, i))) para.push(lines[i++]!)
+    out.push({ t: 'p', c: parseInline(para.map((l) => l.trim()).join('\n')) })
+  }
+  return out
+}
+
+function isClosingFence(line: string, mark: string): boolean {
+  const trimmed = line.trim()
+  return trimmed.length >= mark.length && trimmed[0] === mark[0] && /^(`+|~+)$/.test(trimmed)
+}
+
+/** Whether line i opens a block that ends a paragraph. */
+function startsBlock(lines: string[], i: number): boolean {
+  const line = lines[i]!
+  return FENCE_RE.test(line) || HEADING_RE.test(line) || RULE_RE.test(line) || QUOTE_RE.test(line) || ITEM_RE.test(line)
+}
+
+/** One list from line i, its items parsed as blocks; returns the line after it. */
+function parseList(lines: string[], i: number, out: Block[]): number {
+  const first = ITEM_RE.exec(lines[i]!)!
+  const ordered = /\d/.test(first[2]!)
+  const start = ordered ? Number.parseInt(first[2]!, 10) : 1
+  const items: Block[][] = []
+  while (i < lines.length) {
+    const m = ITEM_RE.exec(lines[i]!)
+    if (!m || /\d/.test(m[2]!) !== ordered) break
+    // Continuation lines sit at least as deep as the item's text; a sublist may sit at its marker's depth plus two.
+    const indent = Math.min(m[1]!.length + m[2]!.length + Math.max(1, m[3]!.length), m[1]!.length + 2)
+    const body = [m[4]!]
+    i++
+    while (i < lines.length) {
+      const next = lines[i]!
+      if (BLANK_RE.test(next)) {
+        // A blank line keeps the item open only when an indented line follows it.
+        const after = lines[i + 1]
+        if (after === undefined || leading(after) < indent) break
+        body.push('')
+        i++
+        continue
+      }
+      if (leading(next) >= indent) body.push(next.slice(indent))
+      else if (!startsBlock(lines, i) && body.length > 0 && !BLANK_RE.test(body.at(-1)!)) body.push(next.trim()) // a lazy continuation
+      else break
+      i++
+    }
+    items.push(parseBlocks(body))
+    // A blank line between items keeps the list going.
+    if (i < lines.length && BLANK_RE.test(lines[i]!) && i + 1 < lines.length && ITEM_RE.test(lines[i + 1]!)) i++
+  }
+  out.push({ t: 'list', ordered, start, items })
+  return i
+}
+
+const leading = (line: string): number => line.length - line.trimStart().length
+
+/** A table from its header row at line i; returns the line after it. */
+function parseTable(lines: string[], i: number, out: Block[]): number {
+  const head = cells(lines[i]!)
+  const align = cells(lines[i + 1]!).map((c): Align => {
+    const l = c.startsWith(':')
+    const r = c.endsWith(':')
+    return l && r ? 'center' : r ? 'right' : l ? 'left' : null
+  })
+  i += 2
+  const rows: Inline[][][] = []
+  while (i < lines.length && lines[i]!.includes('|') && !BLANK_RE.test(lines[i]!)) {
+    const row = cells(lines[i++]!)
+    rows.push(head.map((_, k) => parseInline(row[k] ?? '')))
+  }
+  out.push({ t: 'table', align: head.map((_, k) => align[k] ?? null), head: head.map((h) => parseInline(h)), rows })
+  return i
+}
+
+/** A table row's cells, trimmed; an escaped pipe stays in its cell. */
+function cells(row: string): string[] {
+  let s = row.trim()
+  if (s.startsWith('|')) s = s.slice(1)
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1)
+  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+}
+
+/** A web URL from the sticky position it is matched at. */
+const URL_AT = /https?:\/\/[^\s<>]+/iy
+const AUTOLINK_AT = /<(https?:\/\/[^\s<>]+)>/iy
+const ESCAPABLE = '\\`*_{}[]()#+-.!|~<>'
+/** The characters where inline syntax can start; everything else is plain text. */
+const SPECIAL = new Set(['\\', '\n', '`', '<', '[', 'h', 'H', '~', '*', '_', ':'])
+/** A Codex file citation: `:codex-file-citation{` then `key="value"` attributes (`\"` is a quote), then `}`. */
+const FILE_CITATION_AT = /:codex-file-citation\{((?:\s*[\w-]+="(?:[^"\\]|\\.)*")*)\s*\}/y
+const ATTRIBUTE_RE = /([\w-]+)="((?:[^"\\]|\\.)*)"/g
+
+/** The regex's match at exactly i, or null. */
+function matchAt(re: RegExp, s: string, i: number): RegExpExecArray | null {
+  re.lastIndex = i
+  return re.exec(s)
+}
+
+/** The backtick run at i and where its closing run starts (-1 when it never closes). */
+function codeSpan(s: string, i: number): { run: number; close: number } {
+  let j = i
+  while (s[j] === '`') j++
+  const run = j - i
+  return { run, close: s.indexOf('`'.repeat(run), j) }
+}
+
+const urlLink = (href: string): Inline => ({ t: 'link', href, c: [{ t: 'text', v: href }] })
+
+/** A file citation from its attributes: its path, and its label (the path's last segment, then any sheet and range). */
+function citedFile(attributes: string): { path: string; label: string } | null {
+  const a = Object.fromEntries([...attributes.matchAll(ATTRIBUTE_RE)].map((m) => [m[1]!, m[2]!.replace(/\\"/g, '"')]))
+  const path = a.path?.trim()
+  if (!path) return null
+  const name = basename(path.replace(/[\\/]+$/, '')) || path
+  const where = [a.sheet, a.range].filter(Boolean).join(' ')
+  return { path, label: where ? `${name} · ${where}` : name }
+}
+
+/**
+ * Inline Markdown as a tree. A newline inside a paragraph is a soft break (a space), two spaces or a backslash before
+ * it a hard one. Inside a link's label (`inLink`) nothing becomes a link again, so links never nest.
+ */
+export function parseInline(s: string, inLink = false): Inline[] {
+  const out: Inline[] = []
+  let text = ''
+  let runStart = 0
+  /** Delimiters known to have no close from a position on, so a stray `*` scans the rest only once. */
+  const unclosed = new Map<string, number>()
+  const flush = (to: number) => {
+    text += s.slice(runStart, to)
+    if (text) out.push({ t: 'text', v: text })
+    text = ''
+  }
+  const push = (node: Inline, from: number, next: number) => {
+    flush(from)
+    out.push(node)
+    runStart = next
+    return next
+  }
+  /** The closing delimiter for mark after `from`, remembering a miss. */
+  const close = (from: number, mark: string): number => {
+    const known = unclosed.get(mark)
+    if (known !== undefined && known <= from) return -1
+    const end = closing(s, from, mark)
+    if (end === -1) unclosed.set(mark, from)
+    return end
+  }
+
+  let i = 0
+  while (i < s.length) {
+    const ch = s[i]!
+    if (!SPECIAL.has(ch)) {
+      i++
+      continue
+    }
+
+    if (ch === '\\' && i + 1 < s.length) {
+      if (s[i + 1] === '\n') {
+        i = push({ t: 'br' }, i, i + 2)
+        continue
+      }
+      if (ESCAPABLE.includes(s[i + 1]!)) {
+        text += s.slice(runStart, i) + s[i + 1]
+        i = runStart = i + 2
+        continue
+      }
+    }
+
+    if (ch === '\n') {
+      text += s.slice(runStart, i)
+      runStart = i + 1
+      if (text.endsWith('  ')) {
+        text = text.trimEnd()
+        i = push({ t: 'br' }, i + 1, i + 1)
+      } else {
+        text = text.trimEnd() + ' '
+        i++
+      }
+      continue
+    }
+
+    if (ch === '`') {
+      const { run, close: end } = codeSpan(s, i)
+      if (end !== -1) {
+        let v = s.slice(i + run, end).replace(/\n/g, ' ')
+        if (v.length > 1 && v.startsWith(' ') && v.endsWith(' ') && v.trim()) v = v.slice(1, -1)
+        i = push({ t: 'code', v }, i, end + run)
+        continue
+      }
+      i += run
+      continue
+    }
+
+    if (ch === '<' && !inLink) {
+      const auto = matchAt(AUTOLINK_AT, s, i)
+      if (auto) {
+        i = push(urlLink(auto[1]!), i, i + auto[0].length)
+        continue
+      }
+    }
+
+    if (ch === ':') {
+      const citation = matchAt(FILE_CITATION_AT, s, i)
+      const file = citation && citedFile(citation[1]!)
+      if (file) {
+        i = push({ t: 'code', v: file.label, title: file.path }, i, i + citation[0].length)
+        continue
+      }
+    }
+
+    if (ch === '[' && !inLink) {
+      const link = readLink(s, i)
+      if (link) {
+        i = push({ t: 'link', href: link.href, c: parseInline(link.label, true) }, i, link.end)
+        continue
+      }
+    }
+
+    if ((ch === 'h' || ch === 'H') && !inLink && !/[\w/]/.test(s[i - 1] ?? '')) {
+      const url = matchAt(URL_AT, s, i)
+      if (url) {
+        const href = trimUrl(url[0])
+        i = push(urlLink(href), i, i + href.length)
+        continue
+      }
+    }
+
+    if (ch === '~' && s[i + 1] === '~') {
+      const end = close(i + 2, '~~')
+      if (end !== -1) {
+        i = push({ t: 'del', c: parseInline(s.slice(i + 2, end), inLink) }, i, end + 2)
+        continue
+      }
+    }
+
+    if (ch === '*' || ch === '_') {
+      const double = s[i + 1] === ch
+      const mark = double ? ch + ch : ch
+      const open = i + mark.length
+      // Underscores inside a word (snake_case) are not emphasis.
+      const wordUnderscore = ch === '_' && /\w/.test(s[i - 1] ?? '')
+      if (!wordUnderscore && open < s.length && !/\s/.test(s[open]!)) {
+        const end = close(open, mark)
+        if (end !== -1 && !(ch === '_' && /\w/.test(s[end + mark.length] ?? ''))) {
+          i = push({ t: double ? 'strong' : 'em', c: parseInline(s.slice(open, end), inLink) }, i, end + mark.length)
+          continue
+        }
+      }
+      i += mark.length
+      continue
+    }
+
+    i++
+  }
+  flush(s.length)
+  return out
+}
+
+/**
+ * Where a closing delimiter is: the first `mark` from `from` with no space before it, skipping code spans; a single
+ * `*` or `_` skips doubled ones. -1 when there is none.
+ */
+function closing(s: string, from: number, mark: string): number {
+  for (let j = from + 1; j <= s.length - mark.length; j++) {
+    if (s[j] === '`') {
+      const span = codeSpan(s, j)
+      if (span.close !== -1) {
+        j = span.close + span.run - 1
+        continue
+      }
+    }
+    if (s.startsWith(mark, j) && !/\s/.test(s[j - 1]!)) {
+      if (mark.length === 1 && (s[j + 1] === mark || s[j - 1] === mark)) {
+        j++
+        continue
+      }
+      return j
+    }
+  }
+  return -1
+}
+
+/** A `[label](href)` link at i: its label, href and the index after it; null when the text there is not one. */
+function readLink(s: string, i: number): { label: string; href: string; end: number } | null {
+  let depth = 0
+  let j = i
+  for (; j < s.length; j++) {
+    if (s[j] === '\\') {
+      j++
+      continue
+    }
+    if (s[j] === '[') depth++
+    else if (s[j] === ']' && --depth === 0) break
+  }
+  if (j >= s.length || s[j + 1] !== '(') return null
+  let parens = 0
+  let k = j + 1
+  for (; k < s.length; k++) {
+    if (s[k] === '(') parens++
+    else if (s[k] === ')' && --parens === 0) break
+    else if (s[k] === '\n') return null
+  }
+  if (k >= s.length) return null
+  const target = s.slice(j + 2, k).trim()
+  const href = (/^<([^>]*)>/.exec(target)?.[1] ?? target.split(/\s+/)[0] ?? '').trim()
+  return { label: s.slice(i + 1, j), href, end: k + 1 }
+}
+
+const TRAILING_PUNCTUATION = '.,;:!?\'"*_'
+
+/** A bare URL without the punctuation that ends the sentence around it, or a closing paren it did not open. */
+function trimUrl(url: string): string {
+  let opens = 0
+  let closes = 0
+  for (const c of url) {
+    if (c === '(') opens++
+    else if (c === ')') closes++
+  }
+  let end = url.length
+  while (end > 0) {
+    const c = url[end - 1]!
+    if (TRAILING_PUNCTUATION.includes(c)) end--
+    else if (c === ')' && closes > opens) {
+      closes--
+      end--
+    } else break
+  }
+  return url.slice(0, end)
+}
+
+/** Links the thread opens, in the browser: what main's opener accepts (http and https); anything else shows as text. */
+export const isOpenableHref = (href: string): boolean => httpUrl(href) !== null

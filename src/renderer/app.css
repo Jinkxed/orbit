@@ -1,0 +1,26 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg-base);
+}
+
+/* A search hit, or a card its pinned tab brought into view (useFocusFlash): a soft accent wash, widened past the
+   element's edge so the text keeps its place, fading out. */
+[data-flash] {
+  border-radius: var(--border-radius-xs);
+  animation: flash 1.6s ease-out;
+}
+
+@keyframes flash {
+  from,
+  40% {
+    background: var(--bg-accent-light-blue);
+    box-shadow: 0 0 0 var(--padding-sm) var(--bg-accent-light-blue);
+  }
+  to {
+    background: transparent;
+    box-shadow: 0 0 0 var(--padding-sm) transparent;
+  }
+}

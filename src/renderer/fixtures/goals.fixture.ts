@@ -1,0 +1,1909 @@
+/**
+ * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
+ * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
+ */
+import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
+import { attachmentExtension, attachmentKind, attachmentsTitle, isPdf, pdfNames, withImages } from '../../shared/attachments'
+import type { Attachment, StoredAttachment } from '../../shared/attachments'
+import { DEFAULT_MODEL, findModel } from '../../shared/models'
+import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
+import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
+import { describePending } from '../../shared/pendingPrompt'
+import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
+import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, sessionKey, withFiles } from '../../shared/thread'
+import type { TaskStep } from '../../shared/taskList'
+import type { LinearTicket, TicketStateType } from '../../shared/tickets'
+import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
+import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/status'
+import { todayLocal } from '../../shared/dates'
+import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
+import { HOUSEKEEPING_KEY } from '../../shared/housekeeping'
+import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, setupState } from '../../shared/agents'
+import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
+import type { OutsideApproval } from '../../shared/outsideApproval'
+import type { StorageKind } from '../../shared/storage'
+import { CLOSED_LIST_MS, checkDate, checkText, foldText, stateForClose, undoKind } from '../../shared/todos'
+import type {
+  AgentChoice,
+  ArtifactVersion,
+  BackgroundJob,
+  BoardGroup,
+  BoardLayout,
+  ChangeEvent,
+  Decision,
+  ForYouOp,
+  Goal,
+  HandoffPacket,
+  HandoffRequest,
+  NormalizedEvent,
+  OrbitBridge,
+  OutsideRow,
+  PendingRequest,
+  Provider,
+  Run,
+  RunEvent,
+  SearchHit,
+  Todo,
+  TodoActor,
+  TodoEventKind,
+  TodoSuggestion,
+  WorktreeCleanup,
+} from '../../shared/types'
+
+/** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
+const FIXTURE_JOBS: BackgroundJob[] = [
+  {
+    id: 'a1f0c2',
+    kind: 'agent',
+    name: 'Build approval box',
+    startedAt: new Date(Date.now() - 7 * 60_000).toISOString(),
+    activity: { tool: { name: 'Edit', summary: 'src/renderer/thread/OutsideApprovalCard.tsx' }, text: null, at: new Date(Date.now() - 20_000).toISOString() },
+  },
+  { id: 'b9k2m1', kind: 'shell', name: 'codex review', startedAt: new Date(Date.now() - 3 * 60_000).toISOString(), activity: null },
+]
+
+export type FixtureBridge = OrbitBridge & {
+  readonly fixture: true
+  /** A new outside session appears, as a watcher scan would list it. */
+  addOutside(row: OutsideRow): void
+  /** The For You session pauses (with its reason) or resumes, as main's runner would after three failures or Retry. */
+  setForYouPaused(reason: string | null): void
+  /** The packaged app downloads an update, or drops one that failed (null), as main's updater would tell it. */
+  setUpdate(version: string | null): void
+}
+
+export interface FixtureSeed {
+  goals?: Goal[]
+  runs?: Run[]
+  events?: RunEvent[]
+  pending?: PendingRequest[]
+  decisions?: Decision[]
+  /** Current file versions, as artifacts.current returns them. */
+  artifacts?: ArtifactVersion[]
+  settings?: Record<string, string>
+  /** Outside sessions awaiting filing. */
+  outside?: OutsideRow[]
+  /** Chad's groups and pins, as board.layout returns them. */
+  board?: BoardLayout
+  /** Follow-ups, as todos.list returns them; each one's lastEvent becomes an event undo can reverse. */
+  todos?: Todo[]
+  suggestions?: TodoSuggestion[]
+  /** Why the For You session is paused; absent or null while it runs. */
+  forYouPaused?: string | null
+  /** Outside sessions' threads, by outside id; a session without one reads as unreadable. */
+  threads?: Record<string, Thread>
+  /** Outside sessions' task lists, by outside id, as their records leave them. */
+  taskLists?: Record<string, TaskStep[]>
+  /** Goal-less runs Chad marked done: run id to ISO time. */
+  runsDone?: Record<string, string>
+  /** Claude's settings file as the approval hook finds it; absent: readable, so the hook follows the setting. */
+  approvalHook?: 'unreadable'
+  /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
+  codexApprovalHook?: 'unreadable' | 'needs_trust'
+  /** The whole input of a cut approval, by approval id, as Show full input fetches it. */
+  outsideApprovalInputs?: Record<string, string>
+  /**
+   * Tool approvals outside sessions wait on. The fixture's rows have no native refs, so `sessionId` names the outside
+   * session's id (or a goal-less run's native ref).
+   */
+  outsideApprovals?: OutsideApproval[]
+  /**
+   * What cleaning up a done card's worktree reports without force, by row id; absent: 'none'. A forced cleanup of a
+   * row listed here removes it ('removed', with the name and branch given); of any other row, 'none'.
+   */
+  worktreeCleanup?: Record<string, WorktreeCleanup>
+  /** Storage folders that do not exist yet, so opening one fails as main's would. */
+  missingStorage?: StorageKind[]
+  /** The downloaded update's version; absent: none. */
+  update?: string
+  /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
+  blockedFolders?: Record<string, string[]>
+  /**
+   * What agent detection finds. Absent: every lookup failed (all unknown), so setup never shows and every default stays
+   * Claude's, as with no detection at all.
+   */
+  agents?: DetectedAgents
+}
+
+export const isFixtureBridge = (b: OrbitBridge): b is FixtureBridge => (b as Partial<FixtureBridge>).fixture === true
+
+const clone = <T>(v: T): T => structuredClone(v)
+let counter = 0
+const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++counter}`
+
+/** A comparison call the fixture does not support. */
+const unsupported = async (): Promise<never> => {
+  throw new Error('Comparisons are not in the fixture yet')
+}
+
+/**
+ * An in-memory bridge with the same behavior the UI relies on: status derived from runs and pending requests, a
+ * pending request answered once, a change broadcast after every mutation. With `simulate`, runs reply after a moment.
+ */
+export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: boolean } = {}): FixtureBridge {
+  const goals = clone(seed.goals ?? [])
+  const runs = clone(seed.runs ?? [])
+  const events = clone(seed.events ?? [])
+  const pending = clone(seed.pending ?? [])
+  const decisions = clone(seed.decisions ?? [])
+  const artifacts = clone(seed.artifacts ?? [])
+  const settings = new Map(Object.entries(seed.settings ?? {}))
+  const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
+  const outside = clone(seed.outside ?? [])
+  const todos = clone(seed.todos ?? [])
+  const suggestions = clone(seed.suggestions ?? [])
+  /** What undo restores: the todo's fields before and after each change (a seeded lastEvent has no before: it was an add). */
+  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'goalId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
+  const todoFields = (t: Todo, deleted = false): TodoFields => ({ text: t.text, dueOn: t.dueOn, goalId: t.goalId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted })
+  const todoEvents = new Map<string, { todoId: string; before: TodoFields | null; after: TodoFields }>(
+    todos.flatMap((t) => (t.lastEvent ? [[t.lastEvent.id, { todoId: t.id, before: null, after: todoFields(t) }] as const] : [])),
+  )
+  const removedTodos = new Set<string>()
+  let forYouPaused = seed.forYouPaused ?? null
+  let update = seed.update ?? null
+  const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
+  const threads = new Map(Object.entries(clone(seed.threads ?? {})))
+  const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
+  const runsDone = new Map(Object.entries(seed.runsDone ?? {}))
+  let outsideApprovals = clone(seed.outsideApprovals ?? [])
+  const worktreeCleanup = new Map(Object.entries(clone(seed.worktreeCleanup ?? {})))
+  const approvalsOf = (provider: Provider, sessionId: string | null) => clone(outsideApprovals.filter((a) => a.provider === provider && a.sessionId === sessionId))
+  /** A run that continues an outside session's history (a fork, or one Orbit took over): that history comes first. */
+  const runHistory = new Map<string, ThreadItem[]>()
+  /** Filed sessions' runs, so filing twice returns the same run. */
+  const filed = new Map<string, string>()
+  /** The board row each run started from a thread view was started under (main keeps runs.parent_ref; the fixture's rows have no native refs). */
+  const runParents = new Map<string, string>()
+  const listeners = new Set<(e: ChangeEvent) => void>()
+  /** Chad's board arrangement, kept like main's board_groups and board_cards (a dissolved group is gone). */
+  const boardGroups: BoardGroup[] = clone(seed.board?.groups ?? [])
+  const groupOf = new Map(Object.entries(seed.board?.groupOf ?? {}))
+  let pinned = [...(seed.board?.pinned ?? [])]
+  let cursor = Math.max(0, ...events.map((e) => e.cursor))
+
+  const emit = (e: ChangeEvent = { kind: 'goals' }) => {
+    for (const cb of [...listeners]) cb(e)
+  }
+
+  /** Like main: a goal's run change is a goal broadcast; a goal-less run's is a sessions broadcast and its thread's. */
+  const runChanged = (r: Run) => {
+    if (r.goalId) emit({ kind: 'goals', goalId: r.goalId })
+    else {
+      emit({ kind: 'sessions' })
+      emit({ kind: 'thread', key: sessionKey({ type: 'run', id: r.id }) })
+    }
+  }
+
+  /** A goal with runs or requests takes the derived status; a bare seeded goal keeps the status it was given. */
+  const withStatus = (seeded: Goal): Goal => {
+    const goalRuns = runs.filter((r) => r.goalId === seeded.id)
+    const goalPending = pending.filter((p) => goalRuns.some((r) => r.id === p.runId))
+    const g = { ...seeded, providers: [...new Set(goalRuns.map((r) => r.provider))] }
+    if (goalRuns.length === 0 && goalPending.length === 0) {
+      if (g.doneAt) return { ...g, status: 'done' }
+      return g.status === 'done' ? { ...g, status: 'ready' } : g
+    }
+    const derived = deriveGoalStatus(
+      { doneAt: g.doneAt, runs: goalRuns, pending: goalPending },
+      new Date(),
+    )
+    return { ...g, ...derived }
+  }
+
+  const goal = (id: string) => {
+    const g = goals.find((x) => x.id === id)
+    if (!g) throw new Error(`Unknown goal ${id}`)
+    return g
+  }
+  const run = (id: string) => {
+    const r = runs.find((x) => x.id === id)
+    if (!r) throw new Error(`Unknown run ${id}`)
+    return r
+  }
+
+  const todo = (id: string) => {
+    const t = todos.find((x) => x.id === id && !removedTodos.has(x.id))
+    if (!t) throw new Error(`Unknown todo ${id}`)
+    return t
+  }
+
+  /**
+   * Applies a change to a todo like main does: the fields change, an event records them, the list is told (unless
+   * `tell` is false, for a caller that tells once). Returns the event's id.
+   */
+  const changeTodo = (t: Todo, kind: TodoEventKind, by: TodoActor, change: (t: Todo) => void, tell = true): string => {
+    const before = kind === 'added' ? null : todoFields(t, removedTodos.has(t.id))
+    change(t)
+    const id = nextId('todo-event')
+    todoEvents.set(id, { todoId: t.id, before, after: todoFields(t, removedTodos.has(t.id)) })
+    t.lastEvent = { id, by, kind }
+    if (tell) emit({ kind: 'todos' })
+    return id
+  }
+
+  const isOpenTodo = (id: string) => todos.some((t) => t.id === id && !removedTodos.has(t.id) && t.state === 'open')
+  const closeAs = (x: Todo, state: Todo['state'], by: TodoActor) => {
+    x.state = state
+    x.closedAt = new Date().toISOString()
+    x.closedBy = by
+  }
+
+  /** Whether a suggested op could still apply, by main's rule: its todos are open; an add matches no open item and names a real goal. */
+  const stillApplies = (op: ForYouOp): boolean => {
+    if (op.op === 'add') {
+      return (op.goal === null || goals.some((g) => g.id === op.goal)) && !todos.some((t) => isOpenTodo(t.id) && foldText(t.text) === foldText(op.text))
+    }
+    return (op.op === 'merge' ? [op.keep, ...op.drop] : [op.id]).every(isOpenTodo)
+  }
+
+  /** Applies an accepted op as For You's change, like main's applyOp; the caller tells the list once. The fixture has no turn endings, so an add has no source. */
+  const applySuggested = (op: ForYouOp) => {
+    const by: TodoActor = 'for_you'
+    switch (op.op) {
+      case 'add': {
+        const t: Todo = {
+          id: nextId('todo'), text: checkText(op.text), dueOn: checkDate(op.due), goalId: op.goal, origin: 'session', source: null,
+          state: 'open', createdBy: by, createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+        }
+        todos.unshift(t)
+        changeTodo(t, 'added', by, () => {}, false)
+        return
+      }
+      case 'close':
+        changeTodo(todo(op.id), 'closed', by, (x) => closeAs(x, 'done', by), false)
+        return
+      case 'merge':
+        for (const id of op.drop) changeTodo(todo(id), 'merged', by, (x) => closeAs(x, 'dismissed', by), false)
+        return
+      case 'edit': {
+        const t = todo(op.id)
+        const next = { text: op.text === undefined ? t.text : checkText(op.text), dueOn: op.due === undefined ? t.dueOn : checkDate(op.due) }
+        if (next.text !== t.text || next.dueOn !== t.dueOn) changeTodo(t, 'edited', by, (x) => Object.assign(x, next), false)
+      }
+    }
+  }
+
+  const suggestion = (id: string) => {
+    const s = suggestions.find((x) => x.id === id)
+    if (!s) throw new Error(`Unknown suggestion ${id}`)
+    return s
+  }
+
+  const decision = (id: string) => {
+    const d = decisions.find((x) => x.id === id)
+    if (!d) throw new Error(`Unknown decision ${id}`)
+    return d
+  }
+
+  /** Same contents as main's buildPacket: the goal's own decisions (not dismissed), open questions and files. */
+  const packetFor = (goalId: string, fromRunId: string): HandoffPacket => {
+    const g = goal(goalId)
+    if (run(fromRunId).goalId !== goalId) throw new Error('The run to hand off from is not a run of this goal')
+    const goalRuns = runs.filter((r) => r.goalId === goalId)
+    const first = events.find((e) => e.runId === goalRuns[0]?.id && e.event.type === 'message')
+    return {
+      goalId,
+      objective: first?.event.type === 'message' ? `${g.title}: ${first.event.text}` : g.title,
+      decisions: decisions
+        .filter((d) => d.goalId === goalId && d.state !== 'dismissed')
+        .sort((a, b) => Number(b.state === 'confirmed') - Number(a.state === 'confirmed') || a.createdAt.localeCompare(b.createdAt))
+        .map((d) => ({ id: d.id, text: d.text, madeBy: d.madeBy, source: d.source })),
+      openQuestions: pending
+        .filter((p) => p.kind === 'question' && p.state === 'open' && goalRuns.some((r) => r.id === p.runId))
+        .flatMap((p) => {
+          const view = describePending(p)
+          return view.kind === 'question' ? view.questions.map((q, i) => ({ id: `${p.id}:${i}`, text: q.text })) : []
+        }),
+      files: artifacts
+        .filter((a) => a.goalId === goalId)
+        .map((a) => ({ versionId: a.id, path: a.path, sha256: a.sha256, changedSince: a.changedSince })),
+      fromRunId,
+    }
+  }
+
+  /** Like main: only what the preview showed is sent, stored as the first message with its two parts apart. */
+  const handoffMessage = (goalId: string, instruction: string, req: HandoffRequest): NormalizedEvent => {
+    const all = packetFor(goalId, req.fromRunId)
+    const shownDecisions = new Set(req.decisions.map((d) => d.id))
+    const shownQuestions = new Set(req.questionIds)
+    const shownFiles = new Set(req.files.map((f) => f.versionId))
+    const packet: HandoffPacket = {
+      ...all,
+      decisions: all.decisions.filter((d) => shownDecisions.has(d.id)),
+      openQuestions: all.openQuestions.filter((q) => shownQuestions.has(q.id)),
+      files: all.files.filter((f) => shownFiles.has(f.versionId)),
+    }
+    const context = renderContext(packet, req.removed)
+    return {
+      type: 'message',
+      role: 'user',
+      text: `${instruction}\n\n${context}`,
+      final: true,
+      handoff: { instruction, context, items: contextItems(packet, req.removed) },
+    }
+  }
+
+  const append = (runId: string, event: NormalizedEvent) => {
+    const seq = events.filter((e) => e.runId === runId).length + 1
+    const at = new Date().toISOString()
+    events.push({ runId, seq, cursor: ++cursor, at, event })
+    run(runId).lastEventAt = at
+  }
+
+  const simulateReply = (runId: string) => {
+    if (!opts.simulate) return
+    setTimeout(() => {
+      const r = runs.find((x) => x.id === runId)
+      if (!r || r.status !== 'running') return
+      append(runId, { type: 'tool.started', name: 'Read', summary: `${r.folder}/notes.md` })
+      runChanged(r)
+      setTimeout(() => {
+        if (r.status !== 'running') return
+        append(runId, { type: 'message', role: 'assistant', text: 'Done. The draft is updated in notes.md.', final: true })
+        r.status = 'idle'
+        r.hasOutput = true
+        r.outputSeenAt = null
+        runChanged(r)
+      }, 900)
+    }, 700)
+  }
+
+
+  /** Home as the fixture spells it: rows show folders under it as ~, the composer works with absolute ones. */
+  const HOME = '/Users/you'
+
+  /**
+   * Attached files "saved" like main saves them: each gets a path under the attachments folder, kept as a data URL; a
+   * PDF keeps its file name.
+   */
+  const imageFiles = new Map<string, string>()
+  const saveAttachments = (images: Attachment[] = []): StoredAttachment[] =>
+    images.map((i) => {
+      const path = `${HOME}/Library/Application Support/Orbit/Data/attachments/${nextId('file')}.${attachmentExtension(i.mediaType)}`
+      imageFiles.set(path, `data:${i.mediaType};base64,${i.data}`)
+      return { ...attachmentKind(i), path }
+    })
+  /** A user message as main stores it, with its saved files when it has any. */
+  const userMessage = (text: string, images: StoredAttachment[]): NormalizedEvent => ({ type: 'message', role: 'user', text, final: true, ...withImages(images) })
+  /**
+   * Saved files as the thread shows them, as main reads them from the provider's record: the images as data URLs, the
+   * PDFs by name.
+   */
+  const threadAttachments = (images: StoredAttachment[]): { images?: string[]; files?: string[] } => ({
+    ...withImages(images.flatMap((i) => (isPdf(i) ? [] : (imageFiles.get(i.path) ?? [])))),
+    ...withFiles(pdfNames(images)),
+  })
+  const absolute = (folder: string) => (folder.startsWith('~') ? HOME + folder.slice(1) : folder)
+  const homeRelative = (folder: string) => relativeTo(folder, HOME)
+
+  /** A run's thread from its stored events, as main reads it from the provider's record: tool calls between texts fold. */
+  const runThread = (r: Run): Thread => {
+    const items: ThreadItem[] = [...(runHistory.get(r.id) ?? [])]
+    for (const e of events.filter((x) => x.runId === r.id)) {
+      const ev = e.event
+      const id = `${r.id}:${e.seq}`
+      if (ev.type === 'message' && ev.final && ev.role === 'user') items.push({ kind: 'user', id, text: ev.text, at: e.at, ...threadAttachments(ev.images ?? []) })
+      else if (ev.type === 'message' && ev.final) items.push({ kind: 'assistant', id, text: ev.text, at: e.at })
+      else if (ev.type === 'tool.started') addToolCall(items, id, { name: ev.name, summary: ev.summary ?? '' })
+    }
+    return { items, truncated: false }
+  }
+
+  const openPending = (runId: string) => pending.filter((p) => p.runId === runId && p.state === 'open')
+
+  /** A goal-less run as a board row, like main's looseRunRows. */
+  const runRow = (r: Run): OutsideRow => {
+    const first = events.find((e) => e.runId === r.id && e.event.type === 'message' && e.event.role === 'user')
+    const at = r.lastEventAt ?? r.startedAt
+    const waitingReason = runWaitingReason(r, openPending(r.id).map((p) => p.kind))
+    return {
+      id: r.id,
+      kind: 'run',
+      provider: r.provider,
+      title: runDisplayTitle(r),
+      sync: r.sessionSync,
+      firstMessage: first?.event.type === 'message' ? first.event.text : r.title,
+      folder: homeRelative(r.folder),
+      lastActivityAt: at,
+      suggestion: null,
+      lastTurn: LAST_TURN[r.status],
+      recordActivityAt: at,
+      opensIn: r.provider === 'codex' ? 'codex' : null,
+      resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
+      needsYou: waitingReason !== undefined,
+      ...(waitingReason ? { waitingReason } : {}),
+      seenAt: r.outputSeenAt,
+      markedDoneAt: runsDone.get(r.id) ?? null,
+      parentId: boardParent(runParents.get(r.id)),
+      cardKey: sessionCardKey(r.provider, r.nativeRef, r.id),
+    }
+  }
+
+  const boardGroup = (id: string) => {
+    const g = boardGroups.find((x) => x.id === id)
+    if (!g) throw new Error(`Unknown group ${id}`)
+    return g
+  }
+  const sizeOf = (groupId: string) => [...groupOf.values()].filter((g) => g === groupId).length
+  /** Takes a card out of its group; a group left under two members dissolves (its pin goes with it). */
+  const leaveGroup = (cardKey: string) => {
+    const id = groupOf.get(cardKey)
+    if (id === undefined) return
+    groupOf.delete(cardKey)
+    if (sizeOf(id) < 2) dissolve(id)
+  }
+  const dissolve = (id: string) => {
+    for (const [key, g] of [...groupOf]) if (g === id) groupOf.delete(key)
+    boardGroups.splice(boardGroups.findIndex((g) => g.id === id), 1)
+    pinned = pinned.filter((k) => k !== groupCardKey(id))
+  }
+  /** Like main's settle: members carry no pin. An unpinned group takes the tab place of its first pinned member. */
+  const settle = () => {
+    const placed = new Set(pinned)
+    pinned = pinned.flatMap((k) => {
+      const groupId = groupOf.get(k)
+      if (groupId === undefined) return [k]
+      const groupKey = groupCardKey(groupId)
+      if (placed.has(groupKey)) return []
+      placed.add(groupKey)
+      return [groupKey]
+    })
+  }
+  /** Like main's dropCard: a card that left the board for good leaves its group and pins. */
+  const dropCard = (cardKey: string) => {
+    leaveGroup(cardKey)
+    pinned = pinned.filter((k) => k !== cardKey)
+  }
+
+  /** A child's recorded parent while that row is still on the board (a goal-less run or an outside session); else none. */
+  const boardParent = (id: string | undefined): string | null => {
+    if (!id) return null
+    if (outside.some((o) => o.id === id)) return id
+    if (runs.some((r) => r.id === id && r.goalId === null)) return id
+    const filedRun = filed.get(id)
+    return filedRun && runs.some((r) => r.id === filedRun && r.goalId === null) ? filedRun : null
+  }
+
+  /** What a new session under a card starts with, built like main's sessions.childDefaults. */
+  const childDefaults = (ref: SessionRef): ChildDefaults => {
+    const r = ref.type === 'run' ? looseRun(ref.id) : null
+    const o = ref.type === 'outside' ? outside.find((x) => x.id === ref.id) : undefined
+    if (!r && !o) throw new Error(`Unknown session ${ref.id}`)
+    const provider = r?.provider ?? o!.provider
+    const working = r ? isActive(r.status) : o!.lastTurn === 'in_progress'
+    // Like main: the parent's own provider forks natively once its turn ends; the other carries its readable record.
+    const readable = r !== null || threads.has(o!.id)
+    const blocked = (to: Run['provider']): string | null =>
+      to === provider ? (!NATIVE_FORK[to] ? FORK_NO_NATIVE : working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
+    return {
+      parent: ref,
+      provider,
+      model: r && findModel(r.model)?.provider === provider ? r.model : DEFAULT_MODEL[provider].model,
+      fast: r?.fast ?? false,
+      folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
+      forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini') },
+      live: working,
+    }
+  }
+
+  /** Where an outside row runs, as a sentence names it: its app, else a terminal. */
+  const placeOf = (o: OutsideRow) => OUTSIDE_PLACE[o.opensIn === 'codex' ? 'codex_app' : o.opensIn === 'claude' ? 'claude' : 'terminal']
+
+  const looseRun = (id: string) => {
+    const r = run(id)
+    if (r.goalId !== null) throw new Error('That run belongs to a goal')
+    return r
+  }
+
+  /** Replies held until a session's turn ends; the fixture's turns never end, so they stay held. */
+  const heldReplies = new Map<string, HeldReply>()
+
+  /** What the thread view shows, built like main's sessions.thread. */
+  const sessionThread = (ref: SessionRef): SessionThread => {
+    if (ref.type === 'run') {
+      const r = looseRun(ref.id)
+      const row = runRow(r)
+      return {
+        ref,
+        provider: r.provider,
+        title: runDisplayTitle(r),
+        sync: r.sessionSync,
+        renamable: r.nativeRef !== null,
+        folder: row.folder,
+        status: runState(r, Date.now()),
+        working: isActive(r.status),
+        thread: runThread(r),
+        run: clone(r),
+        pending: clone(openPending(r.id)),
+        approvals: approvalsOf(r.provider, r.nativeRef),
+        opensIn: row.opensIn,
+        resumeCommand: row.resumeCommand,
+        reply: { mode: 'continue', message: null },
+        held: null,
+        shells: [],
+        shellsKey: sessionKey(ref),
+        queued: [],
+        tasks: null,
+        ...(blockedFolders.has(r.id) ? { blockedFolders: clone(blockedFolders.get(r.id)!) } : {}),
+      }
+    }
+    const fixtureTasks = (steps: typeof taskLists extends Map<string, infer T> ? T | undefined : never, working: boolean, own: typeof FIXTURE_JOBS) => {
+      const jobs = own.length ? own : working ? FIXTURE_JOBS : []
+      return steps || jobs.length ? { steps: clone(steps ?? []), turnOpen: working, jobs: clone(jobs) } : null
+    }
+    const o = outside.find((x) => x.id === ref.id)
+    if (!o) throw new Error(`Unknown session ${ref.id}`)
+    const desktop = o.provider === 'claude' && o.opensIn === 'claude'
+    const working = o.lastTurn === 'in_progress'
+    const steps = taskLists.get(o.id)
+    return {
+      ref,
+      provider: o.provider,
+      title: o.title ?? o.firstMessage,
+      sync: o.sync,
+      renamable: true,
+      folder: o.folder,
+      ...(o.worktree ? { worktree: clone(o.worktree) } : {}),
+      ...(o.tickets?.length ? { tickets: clone(o.tickets) } : {}),
+      status: working
+        ? { text: 'Working', tone: 'tertiary' }
+        : o.needsYou
+          ? { text: 'Waiting for you', tone: 'tertiary' }
+          : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
+      working: false,
+      thread: clone(threads.get(o.id) ?? null),
+      run: null,
+      // The fixture's working sessions show two background jobs; a session with stored jobs shows its own, list or not.
+      tasks: fixtureTasks(steps, working, o.jobs ?? []),
+      pending: [],
+      approvals: approvalsOf(o.provider, o.id),
+      opensIn: o.opensIn,
+      resumeCommand: o.resumeCommand,
+      // A desktop session the fixture treats as open in Claude: the reply goes into it there.
+      reply: desktop
+        ? { mode: 'continue', message: `Sends into the session open in ${placeOf(o)}, as a message from Orbit` }
+        : working
+          ? { mode: 'hold', message: `Still working in ${placeOf(o)}: your reply sends when it is quiet` }
+          : { mode: 'continue', message: null },
+      held: clone(heldReplies.get(o.id) ?? null),
+      shells: [],
+      shellsKey: sessionKey(ref),
+      queued: [],
+    }
+  }
+
+  /**
+   * A new goal-less run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
+   * native ref it carries).
+   */
+  const startLoose = (input: AgentChoice & { folder: string; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
+    const now = new Date().toISOString()
+    const r: Run = {
+      id: nextId('run'),
+      stepId: nextId('step'),
+      goalId: null,
+      provider: input.provider,
+      model: input.model,
+      effort: input.effort,
+      fast: input.fast,
+      permissionProfile: input.permissionProfile,
+      folder: input.folder,
+      nativeRef: input.nativeRef ?? crypto.randomUUID(),
+      origin,
+      status: 'running',
+      error: null,
+      startedAt: now,
+      lastEventAt: now,
+      endedAt: null,
+      hasOutput: false,
+      outputSeenAt: null,
+      title: input.text.slice(0, 60) || attachmentsTitle(input.images),
+      generatedTitle: null,
+      sessionTitle: null,
+      sessionSync: null,
+      updateLine: null,
+      filesTruncated: false,
+      waitsOnYou: false,
+      handedOffFrom: null,
+      stepAction: null,
+      outside: null,
+    }
+    runs.push(r)
+    if (parent) runParents.set(r.id, parent)
+    if (history.length > 0) runHistory.set(r.id, history)
+    append(r.id, userMessage(input.text, input.images ?? []))
+    runChanged(r)
+    simulateReply(r.id)
+    return r
+  }
+
+  const bridge: FixtureBridge = {
+    fixture: true,
+    // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.
+    addOutside: (row) => {
+      outside.push(clone(row))
+      emit({ kind: 'outside' })
+    },
+    setForYouPaused: (reason) => {
+      forYouPaused = reason
+      emit({ kind: 'foryou' })
+    },
+    foryou: {
+      // A canned reply (after a moment when simulating, like a short model turn); refused like main while For You is off.
+      tell: async (text) => {
+        if (settings.get(FOR_YOU_MODE_KEY) === 'off') throw new Error('For You is off')
+        if (!text.trim()) throw new Error('Invalid message')
+        if (opts.simulate) await new Promise((r) => setTimeout(r, 600))
+        return { reply: `Noted: "${text.trim()}". Nothing on the list needed to change.` }
+      },
+      status: async () => ({ paused: forYouPaused }),
+      resume: async () => {
+        if (forYouPaused === null) return
+        forYouPaused = null
+        emit({ kind: 'foryou' })
+      },
+    },
+    outside: {
+      list: async () => clone(outside).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      setDone: async (id, done) => {
+        const o = outside.find((x) => x.id === id)
+        if (!o) throw new Error(`Unknown outside session ${id}`)
+        o.markedDoneAt = done ? new Date().toISOString() : null
+        emit({ kind: 'outside' })
+      },
+      open: async (id) => {
+        const o = outside.find((x) => x.id === id)
+        // The fixture opens nothing; it only refuses what main would.
+        if (!o?.opensIn) throw new Error('This session has no app to open it in.')
+      },
+      // Like main: one step and run (origin external) per session, showing its first message; nothing is driven.
+      file: async (id, goalId) => {
+        const known = filed.get(id)
+        if (known) return clone(run(known))
+        const at = outside.findIndex((o) => o.id === id)
+        if (at < 0) throw new Error(`Unknown outside session ${id}`)
+        const g = goal(goalId)
+        const o = outside[at]!
+        const now = new Date().toISOString()
+        const r: Run = {
+          id: nextId('run'),
+          stepId: nextId('step'),
+          goalId,
+          provider: o.provider,
+          model: UNKNOWN_MODEL,
+          effort: null,
+          fast: false,
+          permissionProfile: 'auto',
+          folder: o.folder ?? g.homeFolder,
+          nativeRef: nextId('native'),
+          origin: 'external',
+          status: 'idle',
+          error: null,
+          startedAt: now,
+          lastEventAt: now,
+          endedAt: null,
+          hasOutput: false,
+          outputSeenAt: null,
+          title: (o.title ?? o.firstMessage).slice(0, 40),
+          generatedTitle: null,
+          sessionTitle: null,
+          sessionSync: null,
+          updateLine: null,
+          filesTruncated: false,
+          waitsOnYou: false,
+          handedOffFrom: null,
+          stepAction: 'external',
+          outside: { startedIn: startedIn(o.provider), driven: false, lastTurn: 'completed', recordActivityAt: o.lastActivityAt, sessionStartedAt: null, jobs: [] },
+        }
+        runs.push(r)
+        append(r.id, { type: 'message', role: 'user', text: o.firstMessage, final: true })
+        outside.splice(at, 1)
+        filed.set(id, r.id)
+        dropCard(o.cardKey)
+        emit({ kind: 'outside' })
+        emit({ kind: 'board' })
+        emit({ kind: 'goals', goalId })
+        return clone(r)
+      },
+      dismiss: async (id) => {
+        const at = outside.findIndex((o) => o.id === id)
+        if (at >= 0) dropCard(outside.splice(at, 1)[0]!.cardKey)
+        emit({ kind: 'board' })
+        emit({ kind: 'outside' })
+      },
+      scan: async () => {},
+    },
+    todos: {
+      list: async () => {
+        // Like main: the same window (a superset the renderer narrows to the last 7 local days), open ones first
+        // (newest first), then the recently closed (newest closed first).
+        const cutoff = Date.now() - CLOSED_LIST_MS
+        const shown = todos
+          .filter((t) => !removedTodos.has(t.id) && (t.state === 'open' || Date.parse(t.closedAt ?? '') >= cutoff))
+          .sort((a, b) => Number(a.state !== 'open') - Number(b.state !== 'open') || (b.closedAt ?? b.createdAt).localeCompare(a.closedAt ?? a.createdAt))
+        return clone({ todos: shown, suggestions: suggestions.filter((s) => s.state === 'pending') })
+      },
+      create: async (input) => {
+        const t: Todo = {
+          id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? goal(input.goalId).id : null, origin: 'manual', source: null,
+          state: 'open', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+        }
+        todos.unshift(t)
+        changeTodo(t, 'added', 'chad', () => {})
+        return clone(t)
+      },
+      update: async (id, patch) => {
+        const t = todo(id)
+        const next = {
+          text: patch.text === undefined ? t.text : checkText(patch.text),
+          dueOn: patch.dueOn === undefined ? t.dueOn : checkDate(patch.dueOn),
+          goalId: patch.goalId === undefined ? t.goalId : patch.goalId && goal(patch.goalId).id,
+        }
+        // Like main, a patch that changes nothing writes no event.
+        if (next.text === t.text && next.dueOn === t.dueOn && next.goalId === t.goalId) return
+        changeTodo(t, 'edited', 'chad', (x) => Object.assign(x, next))
+      },
+      close: async (id, kind = 'closed') => {
+        const t = todo(id)
+        const state = stateForClose(kind)
+        if (t.state === state) return
+        changeTodo(t, kind, 'chad', (x) => {
+          x.state = state
+          x.closedAt = new Date().toISOString()
+          x.closedBy = 'chad'
+        })
+      },
+      reopen: async (id) => {
+        const t = todo(id)
+        if (t.state === 'open') return
+        changeTodo(t, 'reopened', 'chad', (x) => {
+          x.state = 'open'
+          x.closedAt = null
+          x.closedBy = null
+        })
+      },
+      undo: async (eventId) => {
+        const e = todoEvents.get(eventId)
+        if (!e) throw new Error(`Unknown todo event ${eventId}`)
+        const t = todos.find((x) => x.id === e.todoId)!
+        // Main's rule: write back each field the event changed (an add, with no before, is removed from the list).
+        const now = todoFields(t, removedTodos.has(t.id))
+        const target: TodoFields = { ...now }
+        if (!e.before) target.deleted = true
+        else for (const key of Object.keys(e.before) as (keyof TodoFields)[]) if (e.before[key] !== e.after[key]) Object.assign(target, { [key]: e.before[key] })
+        // Like main, an undo that would change nothing (already reverted) records nothing.
+        if ((Object.keys(now) as (keyof TodoFields)[]).every((key) => target[key] === now[key])) return
+        changeTodo(t, undoKind(now, target), 'chad', (x) => {
+          const { deleted, ...fields } = target
+          Object.assign(x, fields)
+          if (deleted) removedTodos.add(x.id)
+          else removedTodos.delete(x.id)
+        })
+      },
+      // Like main: resolves to the id of the event that records the delete.
+      remove: async (id) => changeTodo(todo(id), 'dismissed', 'chad', (x) => void removedTodos.add(x.id)),
+      // The fixture opens nothing; it only refuses what main would.
+      openSource: async (id) => {
+        if (!todo(id).source?.opens) throw new Error('This session has no app to open it in.')
+      },
+      // Like main: a pending suggestion applies (or goes stale), and the list is told once; any other state is left alone.
+      acceptSuggestion: async (id) => {
+        const s = suggestion(id)
+        if (s.state !== 'pending') return
+        if (stillApplies(s.op)) {
+          applySuggested(s.op)
+          s.state = 'accepted'
+        } else s.state = 'stale'
+        emit({ kind: 'todos' })
+      },
+      dismissSuggestion: async (id) => {
+        const s = suggestion(id)
+        if (s.state !== 'pending') return
+        s.state = 'dismissed'
+        emit({ kind: 'todos' })
+      },
+    },
+    // Voice in the fixture: turn by turn everywhere, no live voices, and no transcription (no main process here).
+    voice: {
+      availability: async () => ({ engine: 'turns', reason: 'Live voice needs the app' }),
+      liveVoices: async () => null,
+      startLive: async () => {
+        throw new Error('Live voice needs the app')
+      },
+      stopLive: async () => {},
+      sttStart: async () => {
+        throw new Error('Dictation needs the app')
+      },
+      sttAudio: () => {},
+      sttFinish: async () => '',
+      sttCancel: () => {},
+      onEvent: () => () => {},
+    },
+    search: async (query) => {
+      const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+      if (terms.length === 0) return []
+      const rows: SearchHit[] = [
+        ...goals.map((x) => ({ goalId: x.id, kind: 'goal' as const, refId: x.id, text: x.title })),
+        ...decisions
+          .filter((d) => d.state !== 'dismissed')
+          .map((d) => ({ goalId: d.goalId, kind: 'decision' as const, refId: d.id, text: d.text })),
+        ...artifacts.map((a) => ({ goalId: a.goalId, kind: 'file' as const, refId: a.artifactId, text: a.path })),
+        // Like main, a goal-less run is no goal's search hit.
+        ...runs.flatMap((r) => (r.goalId ? [{ goalId: r.goalId, kind: 'run' as const, refId: r.id, text: r.title }] : [])),
+      ]
+      return rows.filter((r) => goals.some((x) => x.id === r.goalId) && terms.every((t) => r.text.toLowerCase().includes(t)))
+    },
+    goals: {
+      list: async () => clone([...goals].sort((a, b) => a.tabPosition - b.tabPosition).map(withStatus)),
+      create: async (input) => {
+        const id = nextId('goal')
+        const g: Goal = {
+          id,
+          title: input.title,
+          slug: id,
+          icon: input.icon,
+          color: input.color,
+          tabPosition: Math.max(-1, ...goals.map((x) => x.tabPosition)) + 1,
+          tabOpen: true,
+          homeFolder: `~/Library/Application Support/Orbit/Data/projects/${id}`,
+          doneAt: null,
+          status: 'ready',
+          summary: '',
+          updateLine: null,
+          lastActivityAt: new Date().toISOString(),
+          providers: [],
+          background: 0,
+        }
+        goals.push(g)
+        emit()
+        return clone(g)
+      },
+      update: async (id, patch) => {
+        Object.assign(goal(id), patch)
+        emit()
+      },
+      reorder: async (ids) => {
+        ids.forEach((id, i) => (goal(id).tabPosition = i))
+        emit()
+      },
+      setTabOpen: async (id, open) => {
+        goal(id).tabOpen = open
+        emit()
+      },
+      markDone: async (id) => {
+        goal(id).doneAt = new Date().toISOString()
+        emit()
+      },
+      reopen: async (id) => {
+        goal(id).doneAt = null
+        emit()
+      },
+    },
+    runs: {
+      start: async (goalId, provider, instruction, o) => {
+        const g = goal(goalId)
+        const last = runs.filter((r) => r.goalId === goalId).at(-1)
+        const now = new Date().toISOString()
+        const r: Run = {
+          id: nextId('run'),
+          stepId: nextId('step'),
+          goalId,
+          provider,
+          model: o.model || DEFAULT_MODEL[provider].model,
+          effort: o.effort,
+          fast: false,
+          permissionProfile: 'auto',
+          folder: last?.folder ?? g.homeFolder,
+          nativeRef: nextId('native'),
+          origin: 'orbit',
+          status: 'running',
+          error: null,
+          startedAt: now,
+          lastEventAt: now,
+          endedAt: null,
+          hasOutput: false,
+          outputSeenAt: null,
+          title: instruction.slice(0, 40),
+          generatedTitle: null,
+          sessionTitle: null,
+          sessionSync: null,
+          updateLine: null,
+          filesTruncated: false,
+          waitsOnYou: false,
+          handedOffFrom: o.handoff?.fromRunId ?? null,
+          stepAction: null,
+          outside: null,
+        }
+        const images = saveAttachments(o.images)
+        const firstMessage = o.handoff
+          ? { ...handoffMessage(goalId, instruction, o.handoff), ...withImages(images) }
+          : userMessage(instruction, images)
+        runs.push(r)
+        append(r.id, firstMessage)
+        emit({ kind: 'goals', goalId })
+        simulateReply(r.id)
+        return clone(r)
+      },
+      setFast: async (runId, fast) => {
+        const r = run(runId)
+        r.fast = fast
+        runChanged(r)
+      },
+      continue: async (runId, text, images) => {
+        const r = run(runId)
+        append(runId, userMessage(text, saveAttachments(images)))
+        r.status = 'running'
+        r.error = null
+        runChanged(r)
+        simulateReply(runId)
+      },
+      // Same claim as main: the open delivery is resolved before anything is sent.
+      resolveDelivery: async (runId, action) => {
+        const mine = events.filter((e) => e.runId === runId).map((e) => e.event)
+        const open = mine[openDeliveryIndex(mine)]
+        if (open?.type !== 'delivery.uncertain') return { ok: false }
+        append(runId, { type: 'delivery.resolved' })
+        if (action === 'resend') await bridge.runs.continue(runId, open.text)
+        else runChanged(run(runId))
+        return { ok: true }
+      },
+      interrupt: async (runId) => {
+        const r = run(runId)
+        if (r.status === 'failed' || r.status === 'completed') return
+        r.status = 'interrupted'
+        for (const p of pending) if (p.runId === runId && p.state === 'open') p.state = 'expired'
+        runChanged(r)
+      },
+      listForGoal: async (goalId) => clone(runs.filter((r) => r.goalId === goalId)),
+      events: async (goalId, after = 0) => {
+        const order = runs.filter((r) => r.goalId === goalId).map((r) => r.id)
+        return clone(
+          events
+            .filter((e) => order.includes(e.runId) && e.cursor > after)
+            .sort((a, b) => order.indexOf(a.runId) - order.indexOf(b.runId) || a.seq - b.seq),
+        )
+      },
+      markSeen: async (runId) => {
+        const r = run(runId)
+        if (!r.hasOutput || r.outputSeenAt) return
+        r.outputSeenAt = new Date().toISOString()
+        runChanged(r)
+      },
+      previewHandoff: async (goalId, fromRunId) => packetFor(goalId, fromRunId),
+    },
+    pending: {
+      list: async (goalId) => {
+        const ids = runs.filter((r) => r.goalId === goalId).map((r) => r.id)
+        return clone(pending.filter((p) => ids.includes(p.runId)))
+      },
+      answer: async (pendingId) => {
+        const p = pending.find((x) => x.id === pendingId)
+        if (!p) return { ok: false, reason: 'not_found' }
+        if (p.state === 'expired') return { ok: false, reason: 'expired' }
+        if (p.state !== 'open') return { ok: false, reason: 'already_answered' }
+        p.state = 'answered'
+        runChanged(run(p.runId))
+        return { ok: true }
+      },
+    },
+    settings: {
+      get: async (key) => settings.get(key) ?? null,
+      set: async (key, value) => {
+        settings.set(key, value)
+        emit({ kind: 'settings', key })
+      },
+    },
+    agents: {
+      // As main does: with exactly one agent installed and no usable preferred one, it is stored before the answer.
+      detect: async () => {
+        const state = setupState(agents, settings.get(AGENT_PREFERRED_KEY) ?? null)
+        if (state.kind === 'auto') settings.set(AGENT_PREFERRED_KEY, state.agent)
+        return { detected: clone(agents), preferred: settings.get(AGENT_PREFERRED_KEY) ?? null }
+      },
+    },
+    themes: {
+      list: async () => ({ themes: [], errors: [] }),
+      setGround: async () => {},
+    },
+    // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
+    approvalHook: (() => {
+      const FILE: Record<HookProvider, string> = { claude: '~/.claude/settings.json', codex: '~/.codex/hooks.json' }
+      const seeded = (provider: HookProvider) => (provider === 'claude' ? seed.approvalHook : seed.codexApprovalHook)
+      const status = async (provider: HookProvider) => ({
+        state: approvalHookOn(settings.get(APPROVAL_HOOK_KEYS[provider])) ? (seeded(provider) ?? ('installed' as const)) : ('absent' as const),
+        path: FILE[provider],
+      })
+      return {
+        status,
+        set: async (provider: HookProvider, on: boolean) => {
+          settings.set(APPROVAL_HOOK_KEYS[provider], on ? 'on' : 'off')
+          emit({ kind: 'settings', key: APPROVAL_HOOK_KEYS[provider] })
+          return status(provider)
+        },
+      }
+    })(),
+    // Like main: the default folders, and a folder that does not exist yet fails to open with Finder's reason.
+    storage: {
+      locations: async () => [
+        { kind: 'claude' as const, path: '~/.claude/projects' },
+        { kind: 'codex' as const, path: '~/.codex/sessions' },
+        { kind: 'gemini' as const, path: '~/.gemini/antigravity-cli/brain' },
+        { kind: 'orbit' as const, path: '~/Library/Application Support/Orbit/Data' },
+      ],
+      reveal: async (kind: StorageKind) => {
+        if (seed.missingStorage?.includes(kind)) throw new Error('The file couldn’t be opened because it doesn’t exist.')
+      },
+    },
+    // Like main: an answer takes the box away once, and a second answer finds it gone.
+    approvals: {
+      answer: async (approvalId: string) => {
+        const before = outsideApprovals.length
+        outsideApprovals = outsideApprovals.filter((a) => a.id !== approvalId)
+        if (outsideApprovals.length === before) return { ok: false as const, reason: 'gone' as const }
+        emit({ kind: 'outside' })
+        emit({ kind: 'sessions' })
+        return { ok: true as const }
+      },
+      full: async (approvalId: string) => seed.outsideApprovalInputs?.[approvalId] ?? null,
+    },
+    decisions: {
+      // Same order and rules as the store: confirmed first, then candidates, each oldest first; dismissed hidden.
+      list: async (goalId) =>
+        clone(
+          decisions
+            .filter((d) => d.goalId === goalId && d.state !== 'dismissed')
+            .sort((a, b) => Number(b.state === 'confirmed') - Number(a.state === 'confirmed') || a.createdAt.localeCompare(b.createdAt)),
+        ),
+      addOwn: async (goalId, text) => {
+        goal(goalId)
+        const now = new Date().toISOString()
+        const d: Decision = {
+          id: nextId('decision'),
+          goalId,
+          text: text.trim(),
+          state: 'confirmed',
+          madeBy: 'chad',
+          sourceRunId: null,
+          source: null,
+          evidence: [],
+          createdAt: now,
+          updatedAt: now,
+        }
+        decisions.push(d)
+        emit({ kind: 'goals', goalId })
+        return clone(d)
+      },
+      confirm: async (id, text) => {
+        const d = decision(id)
+        if (text !== undefined && text.trim()) d.text = text.trim()
+        d.state = 'confirmed'
+        d.madeBy = 'chad'
+        d.updatedAt = new Date().toISOString()
+        emit({ kind: 'goals', goalId: d.goalId })
+        return clone(d)
+      },
+      dismiss: async (id) => {
+        const d = decision(id)
+        d.state = 'dismissed'
+        emit({ kind: 'goals', goalId: d.goalId })
+      },
+    },
+    // The fixture has no comparisons: it lists none and rejects everything else.
+    comparisons: {
+      previewOpinion: unsupported,
+      previewReview: unsupported,
+      start: unsupported,
+      list: async () => [],
+      adopt: unsupported,
+      snapshotText: unsupported,
+      revealSnapshot: unsupported,
+    },
+    artifacts: {
+      current: async (goalId) => clone(artifacts.filter((a) => a.goalId === goalId)),
+    },
+    openExternal: async (url) => {
+      if (!/^https?:\/\//.test(url)) throw new Error('Only http and https links open externally')
+      window.open(url, '_blank', 'noopener')
+    },
+    // A browser has no System Settings to open.
+    openPrivacySettings: async () => {},
+    updates: {
+      ready: async () => update,
+      // Like main: only a downloaded update installs; the fixture has no app to restart.
+      install: async () => {
+        if (update === null) throw new Error('No update is downloaded yet')
+      },
+    },
+    setUpdate: (version) => {
+      update = version
+      emit({ kind: 'update', version })
+    },
+    // Older than Fable 5.2's fast mode needs, so the fixture shows the greyed Fast row.
+    claudeVersion: async () => '2.1.319',
+    board: {
+      layout: async () => clone({ groups: boardGroups, groupOf: Object.fromEntries(groupOf), pinned }),
+      // Like main: at least two distinct session cards.
+      group: async (cardKeys, label) => {
+        if (!cardKeys.every(isSessionCardKey)) throw new Error('Invalid session card')
+        if (new Set(cardKeys).size !== cardKeys.length || cardKeys.length < 2) throw new Error('A group needs at least two distinct cards')
+        const g: BoardGroup = { id: nextId('group'), label: checkGroupLabel(label) }
+        cardKeys.forEach(leaveGroup)
+        boardGroups.push(g)
+        for (const key of cardKeys) groupOf.set(key, g.id)
+        settle()
+        emit({ kind: 'board' })
+        return clone(g)
+      },
+      join: async (cardKey, groupId) => {
+        if (!isSessionCardKey(cardKey)) throw new Error('Only session cards join groups')
+        boardGroup(groupId)
+        if (groupOf.get(cardKey) === groupId) return
+        if (sizeOf(groupId) >= GROUP_KEYS_MAX) throw new Error('That group is full')
+        leaveGroup(cardKey)
+        groupOf.set(cardKey, groupId)
+        settle()
+        emit({ kind: 'board' })
+      },
+      leave: async (cardKey) => {
+        leaveGroup(cardKey)
+        emit({ kind: 'board' })
+      },
+      rename: async (groupId, label) => {
+        boardGroup(groupId).label = checkGroupLabel(label)
+        emit({ kind: 'board' })
+      },
+      ungroup: async (groupId) => {
+        boardGroup(groupId)
+        dissolve(groupId)
+        emit({ kind: 'board' })
+      },
+      // A new pin goes last; pinning twice or unpinning what is not pinned changes nothing. Like main, a group's pin
+      // needs the group live (a dissolved one is gone here).
+      pin: async (cardKey, on) => {
+        const card = parseCardKey(cardKey)
+        if (!card) throw new Error(`Cannot pin ${cardKey}`)
+        if (on && card.kind === 'group') boardGroup(card.groupId)
+        if (on && groupOf.has(cardKey)) throw new Error('A card in a group is pinned through its group')
+        if (on && !pinned.includes(cardKey)) pinned.push(cardKey)
+        if (!on) pinned = pinned.filter((k) => k !== cardKey)
+        emit({ kind: 'board' })
+      },
+      // Like main: both keys must be pinned; moving a tab before itself changes nothing.
+      movePin: async (cardKey, beforeKey) => {
+        for (const k of [cardKey, beforeKey]) if (k !== null && !pinned.includes(k)) throw new Error(`${k} is not pinned`)
+        if (cardKey === beforeKey) return
+        const rest = pinned.filter((k) => k !== cardKey)
+        rest.splice(beforeKey === null ? rest.length : rest.indexOf(beforeKey), 0, cardKey)
+        pinned = rest
+        emit({ kind: 'board' })
+      },
+      // Like main: without force a cleanup that would lose work keeps everything; a removal happens once.
+      cleanUpWorktree: async (row, force) => {
+        const found = worktreeCleanup.get(row.id)
+        if (!found || found.status === 'none') return { status: 'none' }
+        if (found.status === 'kept' && !force) return clone(found)
+        worktreeCleanup.delete(row.id)
+        return { status: 'removed', name: found.name, branch: found.branch }
+      },
+    },
+    sessions: {
+      list: async () =>
+        clone(runs.filter((r) => r.goalId === null).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      // Like main: the folder must be absolute (the fixture has no disk, so any absolute folder exists).
+      start: async (input) => {
+        if (!input.text.trim() && !input.images?.length) throw new Error('Invalid message')
+        if (!input.folder.startsWith('/')) throw new Error(`No folder at ${input.folder}`)
+        const { parent, images, ...rest } = input
+        if (parent?.fork) {
+          const blocked = childDefaults(parent.ref).forkBlocked[input.provider]
+          if (blocked) throw new Error(blocked)
+        }
+        // A fork on the parent's provider carries its history first, as the native forks do; across providers the
+        // parent's context follows the prompt.
+        const view = parent?.fork ? sessionThread(parent.ref) : null
+        const items = view?.thread?.items ?? []
+        const native = view !== null && view.provider === input.provider
+        const context = view?.thread && !native ? sessionContextOf({ title: view.title, folder: view.folder, thread: view.thread }) : null
+        const text = context ? `${input.text.trim()}\n\n${context}` : input.text.trim()
+        const r = startLoose({ ...rest, text, images: saveAttachments(images) }, native ? items : [], 'orbit', parent?.ref.id)
+        return clone(r)
+      },
+      thread: async (ref) => sessionThread(ref),
+      childDefaults: async (ref) => clone(childDefaults(ref)),
+      // The fixture's records are its events, and every change it makes already broadcasts the thread.
+      watch: async () => {},
+      unwatch: async () => {},
+      // The fixture has no disk to run commands on.
+      shell: async () => {
+        throw new Error('The fixture runs no shell commands')
+      },
+      stopShell: async () => {},
+      warmShell: async () => {},
+      reply: async (ref, text, images) => {
+        if (ref.type === 'run') {
+          await bridge.runs.continue(looseRun(ref.id).id, text, images)
+          return ref
+        }
+        const view = sessionThread(ref)
+        if (view.reply.mode === 'blocked') throw new Error(view.reply.message ?? 'Orbit cannot reply to this session now')
+        if (view.reply.mode === 'hold') {
+          heldReplies.set(ref.id, holdReply(heldReplies.get(ref.id), { text, images: saveAttachments(images) }))
+          emit({ kind: 'thread', key: sessionKey(ref) })
+          return ref
+        }
+        const o = outside.find((x) => x.id === ref.id)!
+        const history = view.thread?.items ?? []
+        const base = {
+          provider: o.provider,
+          model: DEFAULT_MODEL[o.provider].model,
+          effort: DEFAULT_MODEL[o.provider].effort ?? null,
+          fast: false,
+          folder: absolute(o.folder ?? '~'),
+          permissionProfile: 'auto' as const,
+          text,
+          images: saveAttachments(images),
+        }
+        // A desktop session open in Claude takes the reply there and keeps its card; any other continues in place,
+        // filed as a goal-less run, so its card becomes the run's.
+        if (view.reply.message) {
+          const t = threads.get(o.id) ?? { items: [], truncated: false }
+          t.items.push({ kind: 'user', id: `${o.id}-r${t.items.length}`, text, at: new Date().toISOString(), ...threadAttachments(base.images) })
+          threads.set(o.id, t)
+          emit({ kind: 'thread', key: sessionKey(ref) })
+          return ref
+        }
+        // Like main, the run carries the session's native ref, so its card key, group and pin stay as they were.
+        const card = parseCardKey(o.cardKey)
+        if (card?.kind !== 'session') throw new Error(`Outside session ${o.id} has no native ref`)
+        // A side session stays under the session that started it, as main keeps its parent ref.
+        const r = startLoose({ ...base, nativeRef: card.nativeRef }, history, 'external', o.parentId ?? undefined)
+        r.title = (o.title ?? o.firstMessage).slice(0, 60)
+        outside.splice(outside.indexOf(o), 1)
+        emit({ kind: 'outside' })
+        return { type: 'run', id: r.id }
+      },
+      // Like main: the name shows at once. The fixture has no app to push to, so it says only what main would: a Gemini
+      // run, or a Claude session with no desktop app copy (any run, or a terminal session), keeps the name in Orbit.
+      rename: async (ref, title) => {
+        const name = checkSessionTitle(title)
+        if (ref.type === 'run') {
+          const r = run(ref.id)
+          r.sessionTitle = name
+          runChanged(r)
+          return { orbitOnly: r.provider !== 'codex' }
+        }
+        const o = outside.find((x) => x.id === ref.id)
+        if (!o) throw new Error(`Unknown session ${ref.id}`)
+        o.title = name
+        emit({ kind: 'outside' })
+        emit({ kind: 'thread', key: sessionKey(ref) })
+        return { orbitOnly: o.provider === 'claude' && o.opensIn !== 'claude' }
+      },
+      setDone: async (runId, done) => {
+        looseRun(runId)
+        if (done) runsDone.set(runId, new Date().toISOString())
+        else runsDone.delete(runId)
+        emit({ kind: 'sessions' })
+      },
+      file: async (runId, goalId) => {
+        const r = looseRun(runId)
+        r.goalId = goal(goalId).id
+        dropCard(sessionCardKey(r.provider, r.nativeRef, r.id))
+        emit({ kind: 'board' })
+        emit({ kind: 'sessions' })
+        emit({ kind: 'goals', goalId })
+      },
+      folders: async () =>
+        [...new Set([...runs].sort((a, b) => (b.lastEventAt ?? b.startedAt).localeCompare(a.lastEventAt ?? a.startedAt)).map((r) => absolute(r.folder)))].slice(0, 12),
+      chooseFolder: async () => `${HOME}/work/new-project`,
+    },
+    // A plain browser has no orbit-attachment: protocol, so the fixture hands back the saved data URL itself.
+    attachments: {
+      url: (path) => imageFiles.get(path) ?? '',
+    },
+    onChange(cb) {
+      listeners.add(cb)
+      return () => listeners.delete(cb)
+    },
+    // The fixture has no orbit:// links.
+    pendingNavigate: async () => null,
+    onNavigate: () => () => {},
+  }
+  return bridge
+}
+
+/** A Linear ticket a sample session created. */
+const linearTicket = (id: string, title: string, statusType: TicketStateType, status: string, description: string | null): LinearTicket => ({
+  id,
+  title,
+  description,
+  url: `https://linear.app/sectionai/issue/${id}`,
+  status,
+  statusType,
+  updatedAt: null,
+})
+
+/**
+ * The agent states the fixture preview can open on (`?agents=<name>`): setup asking between Claude and Codex, setup
+ * with nothing installed, and a machine whose ChatGPT app was removed after housekeeping and For You were set to it.
+ */
+const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<string, string> }> = {
+  choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing' }, settings: {} },
+  none: { agents: everyAgent('missing'), settings: {} },
+  stale: {
+    agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
+    settings: { [AGENT_PREFERRED_KEY]: 'claude', [HOUSEKEEPING_KEY]: 'codex', [FOR_YOU_PROVIDER_KEY]: 'codex' },
+  },
+}
+
+/** The seed with a preview's agents and settings in place of its own preferred agent; unchanged for an unknown name. */
+export function withAgentPreview(seed: FixtureSeed, name: string | null): FixtureSeed {
+  const preview = name ? AGENT_PREVIEWS[name] : undefined
+  if (!preview) return seed
+  const { [AGENT_PREFERRED_KEY]: _preferred, ...settings } = seed.settings ?? {}
+  return { ...seed, agents: preview.agents, settings: { ...settings, ...preview.settings } }
+}
+
+/** The sample workspace the fixture app opens with. */
+export function sampleSeed(now = Date.now()): FixtureSeed {
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const valeTree = { name: 'collector', path: '~/work/vale/.claude/worktrees/collector' }
+  const g = (id: string, title: string, icon: string, color: string, tabPosition: number, extra: Partial<Goal> = {}): Goal => ({
+    id,
+    title,
+    slug: id,
+    icon,
+    color,
+    tabPosition,
+    tabOpen: true,
+    homeFolder: `~/Library/Application Support/Orbit/Data/projects/${id}`,
+    doneAt: null,
+    status: 'ready',
+    summary: '',
+    updateLine: null,
+    lastActivityAt: ago(5),
+    providers: [],
+    background: 0,
+    ...extra,
+  })
+  const r = (id: string, goalId: string | null, provider: Run['provider'], title: string, extra: Partial<Run>): Run => ({
+    id,
+    stepId: `step-${id}`,
+    goalId,
+    provider,
+    model: DEFAULT_MODEL[provider].model,
+    effort: DEFAULT_MODEL[provider].effort ?? null,
+    fast: false,
+    permissionProfile: 'auto',
+    folder: `~/Library/Application Support/Orbit/Data/projects/${goalId}`,
+    nativeRef: `native-${id}`,
+    origin: 'orbit',
+    status: 'idle',
+    error: null,
+    startedAt: ago(40),
+    lastEventAt: ago(1),
+    endedAt: null,
+    hasOutput: false,
+    outputSeenAt: null,
+    title,
+    generatedTitle: null,
+    sessionTitle: null,
+    sessionSync: null,
+    updateLine: null,
+    filesTruncated: false,
+    waitsOnYou: false,
+    handedOffFrom: null,
+    stepAction: null,
+    outside: null,
+    ...extra,
+  })
+  let cursor = 0
+  const ev = (runId: string, seq: number, minAgo: number, event: NormalizedEvent): RunEvent => ({
+    runId,
+    seq,
+    cursor: ++cursor,
+    at: ago(minAgo),
+    event,
+  })
+
+  const decision = (
+    id: string,
+    text: string,
+    state: Decision['state'],
+    madeBy: Decision['madeBy'],
+    minAgo: number,
+    evidence: Decision['evidence'] = [],
+    goalId = 'vendor',
+  ): Decision => ({
+    id,
+    goalId,
+    text,
+    state,
+    madeBy,
+    sourceRunId: madeBy === 'chad' ? null : goalId === 'vendor' ? 'v1' : 'd1',
+    evidence,
+    source: evidence.length > 0 ? 'lookup' : null,
+    createdAt: ago(minAgo),
+    updatedAt: ago(minAgo),
+  })
+  const artifact = (
+    id: string,
+    runId: string,
+    rel: string,
+    minAgo: number,
+    changedSince: boolean,
+    goalId = 'vendor',
+    sha256 = `${id}-sha`,
+  ): ArtifactVersion => ({
+    id,
+    artifactId: `${id}-a`,
+    goalId,
+    path: `~/Library/Application Support/Orbit/Data/projects/${goalId}/${rel}`,
+    sha256,
+    size: 2048,
+    runId,
+    recordedAt: ago(minAgo),
+    changedSince,
+  })
+
+  const approvalPrompt = {
+    method: 'item/commandExecution/requestApproval',
+    params: {
+      command: 'pandoc MSA-v2.docx MSA-v3-redline.docx -o compare.md',
+      cwd: '~/Library/Application Support/Orbit/Data/projects/vendor',
+      reason: 'Writes compare.md in the goal folder',
+    },
+  }
+  const editPath = '/Users/me/Library/Application Support/Orbit/Data/projects/vendor/notes/redline-summary.md'
+  const editPrompt = {
+    tool_name: 'Edit',
+    input: { file_path: editPath },
+    description: 'Adds the three liability changes to the summary',
+    sessionScope: `Edit(/${editPath})`,
+  }
+  const questionPrompt = {
+    tool_name: 'AskUserQuestion',
+    input: {
+      questions: [
+        {
+          header: 'Priority',
+          question: 'Which change should the pushback lead with?',
+          multiSelect: false,
+          options: [
+            { label: 'Liability cap', description: 'Back to 12 months of fees' },
+            { label: 'Data incident indemnity', description: 'Restore coverage for data incidents' },
+            { label: 'Renewal notice', description: 'Back to 60 days' },
+          ],
+        },
+        {
+          header: 'Send to',
+          question: 'Who should the redline summary go to?',
+          multiSelect: true,
+          options: [
+            { label: 'Legal', description: 'Owns the final language' },
+            { label: 'Procurement', description: 'Tracks the renewal date and needs the new notice period before the auto-renewal window opens next quarter' },
+          ],
+        },
+      ],
+    },
+  }
+
+  const pushPrompt = {
+    tool_name: 'Bash',
+    input: { command: 'git push -u origin rename-webhook-handlers' },
+    description: 'Pushes the rename branch to origin',
+  }
+
+  const o = (
+    id: string,
+    provider: 'claude' | 'codex',
+    folder: string | null,
+    line: string,
+    min: number,
+    suggestion: OutsideRow['suggestion'] = null,
+    lastTurn: OutsideRow['lastTurn'] = 'completed',
+  ): OutsideRow => ({
+    id,
+    kind: 'outside',
+    provider,
+    title: null,
+    sync: null,
+    firstMessage: line,
+    folder,
+    lastActivityAt: ago(min),
+    suggestion,
+    lastTurn,
+    recordActivityAt: ago(min),
+    // o7 stands for a Claude session run in a terminal: it has no app, only its resume command.
+    opensIn: id === 'o7' ? null : provider,
+    resumeCommand: resumeCommand({ provider }, id),
+    // o2 stands for a session Claude asked Chad a question in, on a question card.
+    needsYou: id === 'o2',
+    ...(id === 'o2' ? { waitingReason: 'question' as const } : {}),
+    seenAt: null,
+    markedDoneAt: null,
+    parentId: null,
+    // The fixture's sessions have no native refs: the id stands in for one.
+    cardKey: sessionCardKey(provider, `fixture-${id}`),
+  })
+  // o9 stands for a desktop session that started side sessions o10 to o12 (one working, one that asked Chad something in
+  // its last message, one done).
+  const side = (row: OutsideRow, title: string, over: Partial<OutsideRow> = {}): OutsideRow => ({ ...row, title, parentId: 'o9', ...over })
+
+  const day = todayLocal(now)
+  return {
+    settings: { 'ui.layout': 'top', 'ui.selected': 'board', [AGENT_PREFERRED_KEY]: 'claude' },
+    agents: everyAgent('installed'),
+    // A downloaded update, so the preview shows Restart to update.
+    update: '0.2.0',
+    // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
+    blockedFolders: { l2: ['~/Documents'] },
+    todos: [
+      {
+        id: 't1', text: 'Follow up with Elvex', dueOn: day, goalId: null, origin: 'manual', source: null, state: 'open',
+        createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
+      },
+      {
+        id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: 'pricing', origin: 'session',
+        source: { provider: 'claude', nativeRef: 'fixture-session-1', title: 'Retry logic for the pricing sync', opens: true },
+        state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
+      },
+    ],
+    suggestions: [
+      {
+        id: 'ts1',
+        op: {
+          op: 'close',
+          id: 't2',
+          why: 'the retry logic went out in its own PR in the Codex session this afternoon, and the pricing sync has run clean three times since',
+        },
+        targetId: 't2',
+        state: 'pending',
+        createdAt: ago(10),
+      },
+    ],
+    outside: [
+      o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
+      o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
+      o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }),
+      o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
+      o('o5', 'codex', '~/work/research', 'Pull the public pricing pages into a table', 200),
+      o('o6', 'claude', '~/work/research', 'Which of these flows asks for a credit card first?', 260),
+      o('o7', 'claude', null, 'Quick question about date math', 60 * 30),
+      {
+        ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
+        tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
+      },
+      { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions' },
+      side(o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), 'Orbit: collapsible Previous work'),
+      side(o('o11', 'claude', '~/work/orbit', 'Add the approval hook', 8), 'Orbit: approval signal', { needsYou: true, waitingReason: 'text' }),
+      side(o('o12', 'claude', '~/work/orbit', 'Fix the due date editor', 50), 'Orbit: todo due dates', { seenAt: ago(5) }),
+      // o13 stands for a session whose turn ended while a codex review it started runs in the background; its side
+      // session o14 waits on a background test run too, so the card reads In background with both jobs. It runs in a
+      // worktree, so its card shows the branch mark.
+      // It also created the plan's Linear tickets, some finished, so its title leads with their progress chip.
+      {
+        ...o('o13', 'claude', valeTree.path, 'Run the review gate on the collector branch', 6),
+        title: 'Vale: review gate',
+        jobs: [FIXTURE_JOBS[1]!],
+        worktree: valeTree,
+        tickets: [
+          linearTicket('INT-2548', 'Move migrations to Kysely', 'completed', 'Done', 'Atlas community edition cannot migrate views, so the vale schema moves to Kysely migrations.'),
+          linearTicket('INT-2549', 'Port the nine vale views', 'completed', 'Done', 'Nine views in the vale schema need hand-written up and down migrations.'),
+          linearTicket('INT-2550', 'Collector writes through the new pool', 'started', 'In Progress', 'The collector still opens its own pool; route it through the shared one.'),
+          linearTicket('INT-2551', 'Drop the Atlas config', 'canceled', 'Canceled', null),
+          linearTicket('INT-2552', 'Review gate on the collector branch', 'unstarted', 'Todo', 'Run simplify and code review on the final diff before merge.'),
+        ],
+      },
+      { ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4), title: 'Vale: integration suite', parentId: 'o13', jobs: [FIXTURE_JOBS[0]!] },
+      // o15 sits in Chad's "Orbit UI" group with o9 (see board below).
+      { ...o('o15', 'claude', '~/work/orbit', 'Pin and group cards on the board', 30), title: 'Orbit: card tools' },
+    ],
+    // Chad grouped the two Orbit sessions and pinned the pricing table session.
+    board: {
+      groups: [{ id: 'group-orbit', label: 'Orbit UI' }],
+      groupOf: { [sessionCardKey('claude', 'fixture-o9')]: 'group-orbit', [sessionCardKey('claude', 'fixture-o15')]: 'group-orbit' },
+      pinned: [sessionCardKey('codex', 'fixture-o5')],
+    },
+    // o4's session waits on this Bash approval in Claude, answered from its thread view.
+    outsideApprovals: [
+      {
+        id: 'oa1',
+        provider: 'claude',
+        sessionId: 'o4',
+        tool: 'Bash',
+        details: ['node scripts/time-to-value.mjs --flows acme,northwind,globex'],
+        reason: 'Time each onboarding flow to first value',
+        cwd: '~/work/research',
+        always: 'Bash commands that start with "node scripts/time-to-value.mjs" in ~/work/research',
+        cut: null,
+        expandable: false,
+        at: ago(1),
+        expiresAt: new Date(now + 9 * 60_000).toISOString(),
+      },
+    ],
+    taskLists: {
+      o4: [
+        { text: 'Read the three signup pages', status: 'completed' },
+        { text: 'Compare the first screens', status: 'completed' },
+        { text: 'Time each flow to first value', status: 'completed' },
+        { text: 'Write up the timings', status: 'in_progress' },
+        { text: 'Check the Globex export step', status: 'pending' },
+        { text: 'Summarize for the pricing goal', status: 'pending' },
+      ],
+    },
+    threads: {
+      o4: {
+        truncated: false,
+        items: [
+          { kind: 'user', id: 'o4-1', text: 'Summarize three competitor onboarding flows', at: ago(14) },
+          { kind: 'tools', id: 'o4-2', calls: [{ name: 'WebFetch', summary: 'https://example.com/signup' }, { name: 'WebFetch', summary: 'https://example.org/start' }] },
+          {
+            kind: 'assistant',
+            id: 'o4-3',
+            text: '**Short answer:** two of the three ask for a work email first.\n\n## The three flows\n\n1. **Acme** asks for a work email, then a team name.\n2. **Northwind** asks for a work email and sends a code.\n3. **Globex** starts with a template picker and asks for an account only on export.\n\n| Flow | First screen | Account at |\n|:--|:--|:--|\n| Acme | Work email | Step 1 |\n| Northwind | Work email | Step 1 |\n| Globex | Templates | Export |\n\nThe pages I read are in `notes/onboarding.md`; the Globex one is at https://example.org/start.',
+            at: ago(10),
+          },
+          { kind: 'user', id: 'o4-4', text: 'Add the time to first value for each.', at: ago(3) },
+          { kind: 'tools', id: 'o4-5', calls: [{ name: 'Read', summary: 'notes/onboarding.md' }] },
+          { kind: 'shell', id: 'o4-5s', command: 'ls notes', stdout: 'onboarding.md\ntimings.csv', stderr: '', at: ago(3) },
+          {
+            kind: 'assistant',
+            id: 'o4-6',
+            // Every Markdown element and a fenced block per highlighted language, for checking text themes.
+            text: [
+              '### Time to first value',
+              '',
+              'Measured from the first screen to the first *useful* result, ~~including~~ excluding email verification. See the [timing notes](https://example.com/notes) and `notes/onboarding.md`.',
+              '',
+              '> Globex is fastest because it defers the account until export.',
+              '',
+              '- **Acme:** 4 min',
+              '- **Northwind:** 6 min (code by email)',
+              '- **Globex:** under 1 min',
+              '',
+              '#### How it was timed',
+              '',
+              '```ts',
+              '// Seconds from first paint to first result',
+              'export async function timeToValue(flow: Flow): Promise<number> {',
+              "  const start = performance.now()",
+              '  await flow.run({ retries: 3, label: `ttv-${flow.id}` })',
+              '  return (performance.now() - start) / 1000',
+              '}',
+              '```',
+              '',
+              '```json',
+              '{ "flow": "globex", "seconds": 42.5, "account": false, "steps": null }',
+              '```',
+              '',
+              '```diff',
+              '@@ -1,3 +1,3 @@',
+              ' | Flow | First screen |',
+              '-| Globex | Signup |',
+              '+| Globex | Template picker |',
+              '```',
+              '',
+              '```bash',
+              '# rerun the timings',
+              'pnpm ttv --flows "$FLOWS" --out results.json',
+              '```',
+              '',
+              '```python',
+              '@dataclass',
+              'class Result:',
+              '    def seconds(self) -> float:',
+              "        return round(self.ms / 1000, 1)  # one decimal",
+              '```',
+            ].join('\n'),
+            at: ago(2),
+          },
+          {
+            kind: 'assistant',
+            id: 'o4-7',
+            // A decisions answer: numbered items, each a bold label and a few sentences, as agents ask for a call.
+            text: [
+              '## Decisions I need',
+              '',
+              '1. **Scope:** I recommend timing the desktop flows now and mobile as its own pass later. The mobile pages gate on an app install, so their timings would measure the store, not the product.',
+              '2. **Baseline:** I would rerun Acme on a fresh account, because the first run reused a cached team. That changes its number in `results.json`.',
+              '3. **Format:** a table in the pricing doc, unless you want a chart.',
+              '',
+              'Once you answer these, I will write it up and link it from the pricing goal.',
+            ].join('\n'),
+            at: ago(1),
+          },
+          {
+            kind: 'user',
+            id: 'o4-8',
+            // A multi-line reply in Chad's style: his own numbering and blank lines, kept as typed.
+            text: '1. agree\n2. yes, rerun it on a fresh account\n3. table is fine\n\nAlso check whether Globex asks for a card before export. If it does, that changes the story for the pricing goal.',
+            at: ago(0),
+          },
+        ],
+      },
+      o3: {
+        truncated: false,
+        items: [
+          { kind: 'user', id: 'o3-1', text: 'Rebuild the tier comparison table from the workbook', at: ago(48) },
+          {
+            kind: 'tools',
+            id: 'o3-2',
+            calls: [
+              { name: 'shell', summary: 'rg --files -g "*.xlsx"' },
+              { name: 'shell', summary: 'sed -n 1,120p scripts/tiers.py' },
+              { name: 'shell', summary: 'cat data/tiers.csv' },
+            ],
+          },
+          { kind: 'assistant', id: 'o3-3', text: 'The workbook has a fourth tier the table is missing. I added it and regenerated the table:\n\n```sh\npython scripts/tiers.py --out docs/tiers.md\n```', at: ago(44) },
+          { kind: 'tools', id: 'o3-4', calls: [{ name: 'apply_patch', summary: 'scripts/tiers.py' }, { name: 'shell', summary: 'python scripts/tiers.py --out docs/tiers.md' }] },
+          { kind: 'assistant', id: 'o3-5', text: 'Done. `docs/tiers.md` now lists **Starter**, **Team**, **Business** and **Enterprise**.', at: ago(40) },
+        ],
+      },
+      o7: {
+        truncated: true,
+        items: [
+          { kind: 'user', id: 'o7-1', text: 'Quick question about date math', at: ago(60 * 30) },
+          { kind: 'assistant', id: 'o7-2', text: 'Adding a month to January 31 gives February 28 or 29 in most libraries: they clamp to the last day of the month rather than rolling over.', at: ago(60 * 30) },
+        ],
+      },
+    },
+    goals: [
+      g('vendor', 'Vendor contract review', 'shield', 'fg-data-lilac', 0, {
+        updateLine: 'Summarized three redlines: liability cap, data incident indemnity, renewal notice',
+      }),
+      g('pricing', 'Pricing model refresh', 'chart-line', 'fg-data-emerald', 1),
+      g('deck', 'Q4 board deck', 'briefcase', 'fg-data-blue', 2),
+      g('hiring', 'Hiring plan', 'users', 'fg-data-amber', 3, { lastActivityAt: ago(60 * 30) }),
+      g('launch', 'Launch notes', 'rocket', 'fg-data-pink', 4, { doneAt: ago(60 * 26) }),
+      g('interviews', 'Customer interviews', 'message-square', 'fg-data-sky', 5, { tabOpen: false, lastActivityAt: ago(60 * 72) }),
+    ],
+    runs: [
+      r('v1', 'vendor', 'claude', 'Summarize the redlines in the MSA', {
+        startedAt: ago(52),
+        lastEventAt: ago(3),
+        status: 'running',
+        generatedTitle: 'MSA redline summary and liability flags',
+        updateLine: 'Summarized three redlines: liability cap, data incident indemnity, renewal notice',
+      }),
+      r('v2', 'vendor', 'codex', 'Build the clause comparison table', {
+        startedAt: ago(20),
+        lastEventAt: ago(1),
+        status: 'running',
+        filesTruncated: true,
+      }),
+      r('p1', 'pricing', 'codex', 'Rebuild the pricing workbook model', { startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
+      r('d1', 'deck', 'claude', 'Draft the Q4 board deck narrative', { startedAt: ago(180), lastEventAt: ago(150), hasOutput: true }),
+      // Goal-less runs started from the board's composer: one working and waiting on an approval, one finished.
+      r('l1', null, 'claude', 'Rename the billing webhook handlers', {
+        folder: '~/work/ledger',
+        nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14',
+        startedAt: ago(9),
+        lastEventAt: ago(0.5),
+        status: 'running',
+      }),
+      r('l2', null, 'codex', 'Add a dark mode toggle to the docs site', {
+        folder: '~/work/docs-site',
+        nativeRef: '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7',
+        startedAt: ago(70),
+        lastEventAt: ago(48),
+        hasOutput: true,
+        generatedTitle: 'Docs site dark mode toggle',
+      }),
+      r('d2', 'deck', 'codex', 'Build the velocity chart data from the metrics folder', {
+        startedAt: ago(120),
+        lastEventAt: ago(95),
+        hasOutput: true,
+        outputSeenAt: ago(90),
+        handedOffFrom: 'd1',
+      }),
+    ],
+    events: [
+      ev('v1', 1, 52, { type: 'message', role: 'user', text: 'Summarize the redlines in the MSA and flag anything that changes liability.', final: true }),
+      ev('v1', 2, 51, { type: 'tool.started', name: 'Read', summary: 'MSA-v3-redline.docx' }),
+      ev('v1', 3, 48, { type: 'message', role: 'assistant', text: 'Three changes matter: the liability cap moved from 12 to 6 months of fees, indemnity now excludes data incidents, and auto-renewal notice went from 60 to 30 days.', final: true }),
+      ev('v1', 4, 4, { type: 'message', role: 'user', text: 'Which of these should we push back on first?', final: true }),
+      ev('v1', 5, 3, { type: 'request.opened', providerRequestId: 'q1', kind: 'question', prompt: questionPrompt }),
+      ev('v1', 6, 2, { type: 'request.opened', providerRequestId: 'e1', kind: 'approval', prompt: editPrompt }),
+      ev('v2', 1, 20, { type: 'message', role: 'user', text: 'Build a clause comparison table from both versions into compare.md.', final: true }),
+      ev('v2', 2, 18, { type: 'tool.started', name: 'shell', summary: 'pandoc MSA-v2.docx MSA-v3-redline.docx -t markdown' }),
+      ev('v2', 3, 1, { type: 'request.opened', providerRequestId: '7', kind: 'approval', prompt: approvalPrompt }),
+      ev('p1', 1, 14, { type: 'message', role: 'user', text: 'Rebuild the pricing workbook so seat tiers drive the annual totals.', final: true }),
+      ev('p1', 2, 12, { type: 'message', role: 'assistant', text: 'Reading the current workbook and the tier sheet first.', final: false }),
+      ev('p1', 3, 11, { type: 'tool.started', name: 'shell', summary: 'python scripts/read_workbook.py pricing.xlsx' }),
+      ev('p1', 4, 2, { type: 'tool.started', name: 'apply_patch', summary: 'model/tiers.py' }),
+      ev('d1', 1, 180, { type: 'message', role: 'user', text: 'Draft the Q4 board deck narrative from the 3Ps and the metrics folder.', final: true }),
+      ev('d1', 2, 175, { type: 'tool.started', name: 'Glob', summary: 'metrics/**/*.csv' }),
+      ev('d1', 3, 150, { type: 'message', role: 'assistant', text: 'The narrative is in deck-narrative.md: five sections, velocity up 18 percent quarter over quarter, two hiring asks.', final: true }),
+      ev('l1', 1, 9, { type: 'message', role: 'user', text: 'Rename the billing webhook handlers to match the event names, then push the branch.', final: true }),
+      ev('l1', 2, 8.5, { type: 'tool.started', name: 'Grep', summary: 'handleInvoice' }),
+      ev('l1', 3, 8.4, { type: 'tool.started', name: 'Read', summary: 'src/billing/webhooks.ts' }),
+      ev('l1', 4, 8.2, { type: 'tool.started', name: 'Read', summary: 'src/billing/events.ts' }),
+      ev('l1', 5, 7, { type: 'message', role: 'assistant', text: 'Four handlers use the old names. I will rename them to invoice.paid, invoice.failed, subscription.renewed and subscription.cancelled, and update the router and tests.', final: true }),
+      ev('l1', 6, 5, { type: 'tool.started', name: 'Edit', summary: 'src/billing/webhooks.ts' }),
+      ev('l1', 7, 4, { type: 'tool.started', name: 'Edit', summary: 'src/billing/router.ts' }),
+      ev('l1', 8, 3, { type: 'tool.started', name: 'Bash', summary: 'pnpm vitest run tests/billing' }),
+      ev('l1', 9, 1, { type: 'message', role: 'assistant', text: 'Renamed, and the 31 billing tests pass. Pushing the branch next.', final: true }),
+      ev('l1', 10, 0.5, { type: 'request.opened', providerRequestId: 'push1', kind: 'approval', prompt: pushPrompt }),
+      ev('l2', 1, 70, { type: 'message', role: 'user', text: 'Add a dark mode toggle to the docs site header that remembers the choice.', final: true }),
+      ev('l2', 2, 68, { type: 'tool.started', name: 'shell', summary: 'rg -l "ThemeProvider" src' }),
+      ev('l2', 3, 66, { type: 'tool.started', name: 'apply_patch', summary: 'src/components/Header.tsx' }),
+      ev('l2', 4, 60, { type: 'tool.started', name: 'apply_patch', summary: 'src/theme/useTheme.ts' }),
+      ev('l2', 5, 55, { type: 'tool.started', name: 'shell', summary: 'pnpm build' }),
+      ev('l2', 6, 48, { type: 'message', role: 'assistant', text: 'The header has a sun and moon toggle now. The choice is saved in localStorage and falls back to the system setting, and the build passes.', final: true }),
+      ev('d2', 1, 120, { type: 'message', role: 'user', text: 'Build the velocity chart data from the metrics folder into velocity.csv.', final: true }),
+      ev('d2', 2, 110, { type: 'tool.started', name: 'shell', summary: 'python scripts/velocity.py metrics/ > velocity.csv' }),
+      ev('d2', 3, 95, { type: 'message', role: 'assistant', text: 'velocity.csv has 13 weeks of merged PRs per engineer; the chart slide can read it directly.', final: true }),
+    ],
+    decisions: [
+      decision('dec-own', 'Keep the 60 day renewal notice; 30 days is a non-starter', 'confirmed', 'chad', 45),
+      decision('dec-cap', 'push back on the liability cap first, back to 12 months of fees', 'candidate', 'generated', 30, [
+        { label: 'Legal review thread', url: 'https://example.com/legal/msa-thread' },
+        { label: 'MSA v2 signed copy', url: 'https://example.com/drive/msa-v2' },
+      ]),
+      decision('dec-pandoc', 'Use pandoc output as the source for the comparison table', 'candidate', 'generated', 10),
+      decision('dec-deck-own', 'Open with velocity, then the two hiring asks', 'confirmed', 'chad', 160, [], 'deck'),
+      decision('dec-deck-gen', 'keep the deck to five sections', 'candidate', 'generated', 140, [], 'deck'),
+    ],
+    artifacts: [
+      artifact('art-summary', 'v1', 'notes/redline-summary.md', 40, true),
+      artifact('art-compare', 'v2', 'compare.md', 15, false),
+      artifact('art-narrative', 'd1', 'deck-narrative.md', 150, true, 'deck', '3f9a2c71be04d8e6a15c9b0f2e7d4a8c61b3f05e9d2a7c48e1b6f3a0d9c5e27b'),
+      artifact('art-velocity', 'd2', 'velocity.csv', 95, false, 'deck', '8c1e5b2a9f3d70c4e6b18a2d5f9c3e7b04a6d1f8c2e9b5a37d0f4c6e1b8a2d95'),
+    ],
+    pending: [
+      {
+        id: 'pend-push',
+        runId: 'l1',
+        providerRequestId: 'push1',
+        kind: 'approval',
+        state: 'open',
+        prompt: pushPrompt,
+      },
+      {
+        id: 'pend-edit',
+        runId: 'v1',
+        providerRequestId: 'e1',
+        kind: 'approval',
+        state: 'open',
+        prompt: editPrompt,
+      },
+      {
+        id: 'pend-approval',
+        runId: 'v2',
+        providerRequestId: '7',
+        kind: 'approval',
+        state: 'open',
+        prompt: approvalPrompt,
+      },
+      {
+        id: 'pend-question',
+        runId: 'v1',
+        providerRequestId: 'q1',
+        kind: 'question',
+        state: 'open',
+        prompt: questionPrompt,
+      },
+    ],
+  }
+}

@@ -1,0 +1,628 @@
+import { mkdtempSync, watch as watchFs } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, protocol, shell } from 'electron'
+import { savedGround, watchThemes } from './themes'
+import type { DatabaseSync } from 'node:sqlite'
+import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/approvalHook'
+import { ATTACHMENT_SCHEME } from '../shared/attachments'
+import type { Provider } from '../shared/types'
+import { errorMessage } from '../shared/errors'
+import { forYouRunHooks } from './foryou/queue'
+import { ForYouRunner } from './foryou/runner'
+import { serveAttachment } from './attachments'
+import { createAgents } from './agents'
+import { claudeMovedOn } from './approvals/claudeMovedOn'
+import { ApprovalServer } from './approvals/server'
+import { writeApprovalSignal } from './approvals/signal'
+import { approvalEvents, shownInThread } from './approvals/wiring'
+import { RenamePush } from './rename/push'
+import { applyApprovalHook, approvalHookPaths, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
+import { applyTicketStates, openTicketIds } from './store/tickets'
+import { TicketRefresher } from './tickets/refresh'
+import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
+import { USER_SETTINGS, userMcpAllowRules } from './housekeeping/claude'
+import { PendingConversations, sweepConversations } from './housekeeping/gemini'
+import { removeStaleScratchFolders } from './housekeeping/types'
+import { QuitTeardown } from './quitTeardown'
+import { broadcast, notifyTodos, registerIpc, registerUpdateIpc } from './ipc'
+import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
+import { Updater } from './updater'
+import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
+import { guardNavigation, onAppReload } from './navigation'
+import type { ClaudeLiveness } from './outside/liveness'
+import { liveReplies } from './outside/liveReplies'
+import { claudeSource } from './outside/sources/claude'
+import { codexSource } from './outside/sources/codex'
+import { geminiSource } from './outside/sources/gemini'
+import { SessionWatcher } from './outside/watcher'
+import { approvalSocketPath, claudeSignalsDir, dbPath, themesDir } from './paths'
+import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
+import { adoptTerminalEnv, ShellRuns } from './shell'
+import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
+import { ClaudeAdapter } from './providers/claude/adapter'
+import { CodexAdapter } from './providers/codex/adapter'
+import { GeminiAdapter } from './providers/gemini/adapter'
+import { resolveGeminiBin } from './providers/gemini/binary'
+import { openDb } from './store/db'
+import { ensureSearchIndex } from './store/search'
+import { drivenActiveCount, drivenNow } from './store/runs'
+import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
+import { getSetting } from './store/settings'
+import { tellTitleChanges } from './store/sessionTitles'
+import { combineHooks, markQuit, RunSupervisor } from './supervisor'
+import { throttle, throttleByKey } from './throttle'
+import { registerVoiceIpc, sendVoice } from './voice/ipc'
+import { CodexLiveVoice } from './voice/live'
+import { appSpeechBinary, DeviceSpeech } from './voice/speech'
+
+const SMOKE = process.env['ORBIT_SMOKE'] === '1'
+/** Only a launch on the real data root manages the providers' approval hooks; read before smoke sets its temp ORBIT_HOME. */
+const MANAGES_USER_HOOKS = managesUserHooks(process.env)
+/** Run changes for one goal within this window reach the renderer as one broadcast. */
+const GOAL_BROADCAST_MS = 75
+// Smoke runs against a temp ORBIT_HOME so it never touches real data.
+if (SMOKE) process.env['ORBIT_HOME'] = mkdtempSync(join(tmpdir(), 'orbit-smoke-'))
+// One Orbit on the real data root, dev or packaged (see instanceLock): a second launch hands its link (or just the
+// focus) to the first and quits before it opens anything; a dev launch asks again for a moment first, while
+// electron-vite's hot restart stops the old one. Smoke and ORBIT_HOME launches take no lock.
+const ownLock = instanceLock(MANAGES_USER_HOOKS, {
+  request: (retry) => app.requestSingleInstanceLock(retry ? LOCK_RETRY_DATA : undefined),
+  retryMs: app.isPackaged ? 0 : LOCK_RETRY_MS,
+  log: (message) => console.warn(message),
+})
+void ownLock.then((mine) => mine || app.exit(0))
+// An app opened from Finder or the Dock has launchd's minimal environment, and a dev launch's may not be the
+// terminal's either: every launch on the real data root reads the terminal's once the lock is its own, alongside
+// Electron's start. The window opens meanwhile; everything that reads config from process.env (CLAUDE_CONFIG_DIR,
+// CODEX_HOME, PATH, ...) starts only once this settles, and IPC calls wait for it (launchInOrder). Smoke and ORBIT_HOME
+// launches (tests, started from a terminal, which already gave them its environment) skip the shell read, so nothing
+// waits.
+const envAdopted = MANAGES_USER_HOOKS ? ownLock.then((mine) => (mine ? adoptTerminalEnv() : undefined)) : Promise.resolve()
+// Saved attached images load in the renderer from their own scheme, registered before ready as a standard, secure
+// origin (so the page's CSP can allow it by name); its handler is set once the app is ready.
+protocol.registerSchemesAsPrivileged([{ scheme: ATTACHMENT_SCHEME, privileges: { standard: true, secure: true } }])
+
+let db: DatabaseSync
+let claude: ClaudeAdapter | undefined
+let codex: CodexAdapter | undefined
+let gemini: GeminiAdapter | undefined
+let liveVoice: CodexLiveVoice | undefined
+let speech: DeviceSpeech | undefined
+let jobs: HousekeeperJobs | undefined
+/** Every housekeeper made for jobs, the watcher and the ticket refresher. */
+let housekeepers: HousekeeperSource | undefined
+let watcher: SessionWatcher | undefined
+let ticketRefresher: TicketRefresher | undefined
+let liveness: ClaudeLiveness | undefined
+/** Ends this process's window as a poster of replies into live sessions (on quit). */
+let closeReplies: (() => void) | undefined
+let forYouRunner: ForYouRunner | undefined
+let watches: SessionWatches | undefined
+let approvals: ApprovalServer | undefined
+let shellRuns: ShellRuns | undefined
+/** Session renames pushed from Orbit to the provider apps. */
+let renames: RenamePush | undefined
+/** The packaged app's updates; none in any other launch. */
+let updater: Updater | undefined
+
+/**
+ * One session's open approvals changed: its thread views re-read and the board shows it once. A session Orbit has
+ * not listed yet is scanned for at once, so the request never waits unseen.
+ */
+function approvalsChanged(provider: Provider, sessionId: string): void {
+  const { events, unlisted } = approvalEvents(db, provider, sessionId)
+  for (const e of events) broadcast(e)
+  if (unlisted && approvals?.waiting(provider, sessionId)) void watcher?.scan()
+}
+let quitting = false
+/** The quit's last stage: cleanup gets up to 3 s (see ./quitTeardown). */
+const teardown = new QuitTeardown({
+  closeWindows: () => {
+    for (const win of BrowserWindow.getAllWindows()) win.destroy()
+  },
+  quit: () => app.quit(),
+  deadlineMs: 3_000,
+})
+/** The launch check has settled last time's runs; only then are active runs live turns. */
+let runsSettled = false
+
+/** Holds Cmd+Q while Orbit's own turns run: quitting kills their CLI children (see ./quitGuard). */
+const quitGuard = new QuitGuard({
+  // Until the launch check settles last time's runs, none is live: a run left running by a crash is not a turn.
+  activeTurns: () => (runsSettled ? drivenActiveCount(db) : 0),
+  ask: async (n) => {
+    const win = BrowserWindow.getFocusedWindow()
+    const { response } = await (win ? dialog.showMessageBox(win, quitDialog(n)) : dialog.showMessageBox(quitDialog(n)))
+    return quitChoiceAt(response)
+  },
+  hide: () => app.hide(),
+  // Hide, or coming back to Orbit, drops the quit: a later ordinary quit (the Dock's) does not restart into the update
+  // (it still installs on quit).
+  quitDropped: () => updater?.cancelRestart(),
+  // Deferred: a quit-when-idle quits from the supervisor's turn-end hook, which must finish before teardown runs. A
+  // held restart into an update goes ahead as that restart (before-quit, installOnQuit).
+  quit: () => setImmediate(() => app.quit()),
+})
+
+/** Smoke check: the built app has migrated the database in the temp ORBIT_HOME. */
+function smokeDb(): boolean {
+  const row = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('goals','steps','runs','events','pending_requests','settings','decisions')").get() as { n: number }
+  return row.n === 7
+}
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    title: 'Orbit',
+    // The page background as the renderer last drew it (its color theme), painted before the page loads.
+    backgroundColor: savedGround(db).background,
+    titleBarStyle: 'hiddenInset',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  })
+
+  // The page went away: a reload, a crashed renderer or a closed window (on macOS closing it leaves the app running).
+  // None of these runs the page's cleanup, so main ends what the page left behind: live voice, every open dictation, and
+  // the thread views' watches, after which approvals no longer count those sessions as on screen. A reloaded page
+  // watches the threads it shows again as they mount.
+  const pageGone = (): void => {
+    void liveVoice?.stopAll()
+    speech?.cancelAll()
+    watches?.closeAll()
+    approvals?.recheckHolds()
+  }
+  win.webContents.on('render-process-gone', pageGone)
+  win.on('closed', pageGone)
+
+  const devUrl = rendererDevUrl(app.isPackaged, process.env)
+  const file = join(__dirname, '../renderer/index.html')
+  const appUrl = devUrl ?? pathToFileURL(file).href
+  guardNavigation(win.webContents, appUrl)
+  onAppReload(win.webContents, appUrl, pageGone)
+  if (devUrl) {
+    console.log(`[orbit] loading ${devUrl}`)
+    void win.loadURL(devUrl)
+  } else {
+    console.log(`[orbit] loading ${file}`)
+    void win.loadFile(file)
+  }
+
+  if (SMOKE) {
+    win.webContents.once('did-finish-load', () => {
+      void win.webContents.executeJavaScript('typeof window.orbit').then(async (kind: string) => {
+        console.log(`ORBIT_SMOKE preload=${kind}`)
+        let dbOk = false
+        try {
+          dbOk = smokeDb()
+        } catch (err) {
+          console.error(err)
+        }
+        console.log(`ORBIT_SMOKE db=${dbOk ? 'ok' : 'fail'}`)
+        let ipcOk = false
+        try {
+          ipcOk = (await win.webContents.executeJavaScript('window.orbit.goals.list().then((g) => Array.isArray(g))')) === true
+        } catch (err) {
+          console.error(err)
+        }
+        console.log(`ORBIT_SMOKE ipc=${ipcOk ? 'ok' : 'fail'}`)
+        // The renderer mounted the goal tabs against the real bridge (polls up to 5s).
+        let uiOk = false
+        try {
+          uiOk =
+            (await win.webContents.executeJavaScript(
+              `new Promise((resolve) => { let n = 0; const t = setInterval(() => { const ok = !!document.querySelector('[role="tablist"][aria-label="Goals"] [role="tab"]'); if (ok || ++n > 50) { clearInterval(t); resolve(ok) } }, 100) })`,
+            )) === true
+        } catch (err) {
+          console.error(err)
+        }
+        console.log(`ORBIT_SMOKE ui=${uiOk ? 'ok' : 'fail'}`)
+        app.exit(kind === 'object' && dbOk && ipcOk && uiOk ? 0 : 1)
+      })
+    })
+  }
+}
+
+/**
+ * Opens Orbit, synchronously (launchInOrder runs it before any link opens and before the terminal's environment is
+ * in): the store, the services (built only: no constructor reads config from process.env, looks up or starts a CLI),
+ * IPC, whose every call waits for `ready`, the window and the Dock handler. Returns the start launchInOrder runs once the
+ * environment is in: everything that reads it.
+ */
+function openOrbit(ready: Promise<void>): () => Promise<void> {
+  protocol.handle(ATTACHMENT_SCHEME, serveAttachment)
+  db = openDb(dbPath())
+  // Native scrollbars, menus and controls follow the color theme's light or dark, as last drawn.
+  nativeTheme.themeSource = savedGround(db).kind
+  // Theme files added, edited or removed show up live.
+  try {
+    watchThemes(themesDir(), () => broadcast({ kind: 'themes' }))
+  } catch (err) {
+    console.warn(`[themes] ${themesDir()} not watched, theme file edits need a restart: ${errorMessage(err)}`)
+  }
+  ensureSearchIndex(db)
+  // Where the approval hooks live (CLAUDE_CONFIG_DIR, CODEX_HOME): set by the start, from the terminal's environment.
+  let hookPaths: ApprovalHookPaths | null = null
+  // Only a launch on the real data root manages the approval hooks; every test, smoke and acceptance launch overrides
+  // ORBIT_HOME. The forwarders' other end: tool approvals of sessions Orbit does not drive, held until Chad answers in
+  // the thread view, the session moves on in its own app, or the forwarder's wait ends. A session Orbit drives is left
+  // to its run's own approval flow at once; a Codex thread is held only while Chad can see it in Orbit. It listens now,
+  // before the terminal's environment is in: its socket is under ORBIT_HOME, which that environment never changes.
+  if (MANAGES_USER_HOOKS) {
+    approvals = new ApprovalServer({
+      home: homedir(),
+      drivenByOrbit: (provider, sessionId) => drivenNow(db, provider, sessionId),
+      holdsCodex: (sessionId) =>
+        BrowserWindow.getFocusedWindow() !== null || shownInThread(db, (key) => watches?.watching(key) ?? false, 'codex', sessionId),
+      movedOn: (request) => claudeMovedOn(request),
+      // A Claude session waiting on Chad: recorded as its marker (read now and at launch), then the board updates.
+      onNotify: (notify) =>
+        void writeApprovalSignal(claudeSignalsDir(), notify, Date.now()).then(
+          () => watcher?.scan(),
+          (err: unknown) => console.warn(`[orbit] could not record a session waiting on you: ${errorMessage(err)}`),
+        ),
+      // The one rename Orbit posted into a Claude session is allowed unseen, once; every other request shows.
+      autoAllow: (request) => renames?.autoAllow(request) ?? false,
+      onChange: approvalsChanged,
+    })
+    void approvals.listen(approvalSocketPath()).catch((err: unknown) => console.error(`[orbit] could not open the approval socket: ${errorMessage(err)}`))
+  }
+  // Adapters spawn their CLIs lazily: on the first run, or in the start when reconcile reads a Codex run's history
+  // (its app-server, read only), so a launch with no run to reconcile (and smoke) starts no CLI.
+  const [claudeAdapter, codexAdapter, geminiAdapter] = [new ClaudeAdapter(), new CodexAdapter(), new GeminiAdapter()]
+  claude = claudeAdapter
+  codex = codexAdapter
+  gemini = geminiAdapter
+  // Which agent CLIs are installed: detected once the terminal's PATH is in (the start, below, and Check again, whose
+  // IPC call waits for that environment). Every detection stores the one installed agent as preferred when there is
+  // nothing to choose; until the first finishes, defaults read as before (Claude unless one is stored).
+  const agents = createAgents(db)
+  // Run changes name their goal, so the renderer refetches a goal's detail only when it is the one on screen; a
+  // goal-less run's change is one 'sessions' broadcast, throttled on its own.
+  // A sessions change also looks again for thread records not found yet (a run that just started writes its first).
+  const throttledGoal = throttleByKey((goalId) => broadcast({ kind: 'goals', goalId }), GOAL_BROADCAST_MS)
+  const throttledSessions = throttle(() => {
+    broadcast({ kind: 'sessions' })
+    watches?.refresh()
+  }, GOAL_BROADCAST_MS)
+  const broadcastGoal = (goalId: string | null): void => (goalId === null ? throttledSessions() : throttledGoal(goalId))
+  // A session's Linear tickets changed: the board lists reload on 'outside', a run's open thread view on 'sessions'.
+  const broadcastTickets = (): void => {
+    broadcast({ kind: 'outside' })
+    throttledSessions()
+  }
+  // After-turn housekeeping reads the backend setting per job: unset means the preferred agent, a backend found missing
+  // runs on it too, and a later pick needs no restart.
+  const housekeeper = housekeeperFromSettings(db, agents.current)
+  housekeepers = housekeeper
+  const housekeeperJobs = new HousekeeperJobs(db, housekeeper, broadcastGoal)
+  jobs = housekeeperJobs
+  // Each completed turn of Orbit's own runs is queued for the For You session, read from the run's record through
+  // the supervisor (bounded like a restart check); reads happen only after the supervisor exists.
+  const forYou = forYouRunHooks(db, {
+    readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
+    log: (message) => console.error(message),
+  })
+  // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
+  const supervisor = new RunSupervisor(db, { claude, codex, gemini }, broadcastGoal, combineHooks(jobs, forYou, { onCardMoved: () => broadcast({ kind: 'board' }), onTurnEnded: () => quitGuard.turnEnded() }))
+  // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
+  const heldReplies = new HeldReplies(broadcast)
+  // Shell commands Chad runs from a thread view (`!cmd`): each change goes to that view as the commands themselves.
+  shellRuns = new ShellRuns((key, shells) => broadcast({ kind: 'shells', key, shells }))
+  // Which Claude sessions a live CLI holds, kept in the store as it changes, and how a reply reaches a session its own
+  // app or CLI holds (a Claude inbox, a Codex queue). Read only until Chad replies.
+  const { liveness: live, replies, quit: quitReplies, rememberPost } = liveReplies({
+    db,
+    codex,
+    // Orbit's own children register like any CLI; they never count as another process holding a session.
+    ownPids: () => claude?.ownPids() ?? new Set<number>(),
+    openExternal: (url) => shell.openExternal(url),
+    broadcast,
+    onChange: () => {
+      broadcast({ kind: 'outside' })
+      void heldReplies.sendDue()
+    },
+    // A Claude rename queued while no process held the session goes out to the holder the read found (renamePush,
+    // made below, before anything reads the registry); the first read reports every session already running, so one
+    // queued before a restart goes out then.
+    onStarted: (started) => void renamePush.drain(started),
+  })
+  liveness = live
+  closeReplies = quitReplies
+  // Session rename, Orbit to app: a rename goes to Codex over Orbit's app-server, or into the live Claude desktop
+  // session's inbox as one request to call the desktop's own rename tool (its approval allowed unseen above).
+  const renamePush = new RenamePush({ db, codex, liveness: live, broadcast, remember: rememberPost })
+  renames = renamePush
+  // Each provider's sessions started outside Orbit: listed, watched, read and opened through its source. Records are
+  // read through the supervisor, bounded like a restart check. Building them starts nothing.
+  const sources = [
+    claudeSource({ signalsDir: claudeSignalsDir(), readHistory: (nativeRef) => supervisor.readHistory('claude', nativeRef), live: (ids) => live.refresh(ids) }),
+    codexSource({ codex, readHistory: (nativeRef) => supervisor.readHistory('codex', nativeRef) }),
+    geminiSource({ readHistory: (nativeRef) => supervisor.readHistory('gemini', nativeRef) }),
+  ]
+  // The thread view's live updates: one read-only file watch per session it shows, on that session's record.
+  watches = new SessionWatches({
+    resolve: (ref) => recordPathOf({ db, sources }, ref),
+    watchFile: (path, onChange, onGone) => {
+      const w = watchFs(path, { persistent: false }, (event) => (event === 'rename' ? onGone() : onChange()))
+      w.on('error', onGone)
+      return w
+    },
+    broadcast,
+  })
+  // The watcher starts in the start; a scan asked for before then waits for it like every other call.
+  // Closing a thread view lets go of a Codex request held only because it was open there.
+  const threadWatches = {
+    watch: (ref: Parameters<SessionWatches['watch']>[0]) => watches!.watch(ref),
+    unwatch: (ref: Parameters<SessionWatches['unwatch']>[0]) => {
+      watches?.unwatch(ref)
+      approvals?.recheckHolds()
+    },
+  }
+  registerIpc(db, supervisor, jobs, {
+    agents,
+    env: envAdopted,
+    ready,
+    outside: { scan: async () => (await watcher?.scan()) ?? 0, sources, replies },
+    forYou: () => forYouRunner,
+    watches: threadWatches,
+    hookPaths: () => hookPaths,
+    held: heldReplies,
+    approvals: approvals ?? null,
+    pushRename: (provider, ref) => renamePush.push(provider, ref),
+    shells: shellRuns,
+  })
+  // Voice: live on Codex runs through Orbit's own app-server, on-device transcription for every other session.
+  liveVoice = new CodexLiveVoice({ db, codex, runs: supervisor, send: sendVoice })
+  speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
+  registerVoiceIpc(liveVoice, speech, ready)
+  registerUpdateIpc(() => updater ?? null)
+  // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
+  app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
+  createWindow()
+  app.on('activate', () => {
+    // Not during a quit's teardown, which has closed the windows for good.
+    if (!quitting && BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+  // Coming back to Orbit drops a pending quit-when-idle and the restart into an update it was holding, unless the quit
+  // dialog is what Chad came back to (QuitGuard.activated); a system shutdown is never held.
+  app.on('did-become-active', () => quitGuard.activated())
+  powerMonitor.on('shutdown', () => {
+    quitGuard.allow()
+    teardown.release()
+  })
+  // The start, once the terminal's environment is in. A quit already under way starts none of it.
+  return async (): Promise<void> => {
+    if (quitting) return
+    // Agent detection reads the PATH just adopted; it runs alongside the check of last time's runs.
+    void agents.detect().catch((err: unknown) => console.warn(`[orbit] agent detection failed: ${errorMessage(err)}`))
+    // Orbit's approval hooks (Chad's call: on by default, each off in Settings): the scripts are written under
+    // ORBIT_HOME/hooks, then each provider's entries are installed in or removed from its user settings (Claude's
+    // settings.json, Codex's hooks.json, which Chad trusts once in Codex), where the environment puts them.
+    if (approvals) {
+      const paths = approvalHookPaths()
+      hookPaths = paths
+      for (const provider of HOOK_PROVIDERS) {
+        void applyApprovalHook(provider, approvalHookOn(getSetting(db, APPROVAL_HOOK_KEYS[provider])), paths).catch((err: unknown) =>
+          console.error(`[orbit] could not set up the ${provider} approval hook: ${errorMessage(err)}`),
+        )
+      }
+    }
+    // Quit disposes the CLI children without failing runs; on relaunch nothing is live, so each run is settled from its
+    // provider's record before any IPC call can touch it (a Codex read connects Codex's app-server; nothing is sent).
+    // Each read waits up to 10 s, all in parallel; no runs to check settle at once. The window is open meanwhile: every
+    // IPC call waits for the start, and the renderer says it is checking until its first call answers.
+    await supervisor.reconcileAfterRestart()
+    runsSettled = true
+    // File scans a quit dropped (recent runs with no scan recorded) run again; then old scratch folders go.
+    housekeeperJobs.rescanUnscanned()
+    // The approval hook's markers land here; created now, whatever the setting, so the folder watch can start on it.
+    await mkdir(claudeSignalsDir(), { recursive: true }).catch((err: unknown) => console.warn(`[orbit] could not create the approval signals folder: ${errorMessage(err)}`))
+    // Sessions started outside Orbit: scanned now, every minute while a window is open, and whenever one gains focus.
+    // Nothing is filed without Chad's click. A quit already under way starts none of it. Test only:
+    // ORBIT_OUTSIDE_WATCH=0 leaves the watcher off, so a launch that is not about outside sessions never lists the
+    // machine's real ones.
+    if (!quitting && process.env['ORBIT_OUTSIDE_WATCH'] !== '0') {
+      watcher = new SessionWatcher(db, {
+        // Filed sessions Orbit only observes are refreshed from their records through these (read only).
+        sources,
+        housekeeper,
+        // Generated suggestions share after-turn housekeeping's model-call slots.
+        limit: (fn) => housekeeperJobs.limited(fn),
+        onChange: () => {
+          broadcast({ kind: 'outside' })
+          void heldReplies.sendDue()
+        },
+        onRunChange: broadcastGoal,
+        // Both lists carry tickets; 'sessions' also reloads a run's open thread view.
+        onTicketsChange: broadcastTickets,
+        // Session rename, app to Orbit: the sessions a scan found named by their app (or whose Orbit rename landed there)
+        // re-read in every view that shows them, each view told once per scan; onChange, called after, already covers
+        // the board's outside list. A landed rename stops waiting for its confirmation.
+        onTitleChange: (changes) => {
+          for (const c of changes) if (c.result === 'landed') renamePush.landed(c.provider, c.nativeRef)
+          tellTitleChanges(db, changes, (e) => {
+            if (e.kind !== 'outside') broadcast(e)
+          })
+        },
+        // A session Orbit drives is read for what happens there only while no process of Orbit's holds it.
+        orbitHold: (runId) => supervisor.orbitHold(runId),
+        releaseWhenIdle: (runId) => supervisor.releaseWhenIdle(runId),
+        hasWindow: () => BrowserWindow.getAllWindows().length > 0,
+      })
+      watcher.start()
+      // Open Linear tickets' states, re-read every ten minutes through the housekeeping lookup (read only, Claude's own
+      // Linear connector); nothing runs while housekeeping is off.
+      ticketRefresher = new TicketRefresher(housekeeper, broadcastTickets, {
+        openIds: (limit) => openTicketIds(db, limit),
+        apply: (asked, states, at) => applyTicketStates(db, asked, states, at),
+        limit: (fn) => housekeeperJobs.limited(fn),
+      })
+      ticketRefresher.start()
+      live.start()
+      // A session's own record changing (a reply, a turn ending, the desktop app's flags) moves its card within a
+      // moment; the minute interval and focus scans stay as the backstop. Watching is read only.
+      watcher.watchFolders()
+      app.on('browser-window-focus', () => void watcher?.scan())
+      // The For You session reads the turn endings the watcher and runs queue, in batches while a window is open, and
+      // edits the follow-ups. It starts no CLI until the first batch is due, and none while For You is off.
+      forYouRunner = new ForYouRunner(db, {
+        adapters: { claude: claudeAdapter, codex: codexAdapter, gemini: geminiAdapter },
+        agents: agents.current,
+        detected: () => agents.detect(),
+        hasWindow: () => BrowserWindow.getAllWindows().length > 0,
+        onChange: notifyTodos,
+        onStatus: () => broadcast({ kind: 'foryou' }),
+      })
+      forYouRunner.start()
+    }
+    void removeStaleScratchFolders().then((n) => n > 0 && console.log(`[orbit] removed ${n} stale housekeeping folders`))
+    // Gemini housekeeping conversations an earlier Orbit's quit or crash left behind (agy is looked up only if any).
+    void sweepConversations(new PendingConversations(), resolveGeminiBin).then(
+      (n) => n > 0 && console.log(`[orbit] removed ${n} leftover Gemini housekeeping conversations`),
+      (err: unknown) => console.warn(`[orbit] could not remove leftover Gemini housekeeping conversations: ${errorMessage(err)}`),
+    )
+    void userMcpAllowRules().then((rules) => {
+      if (rules.length > 0) {
+        console.warn(`[orbit] ${USER_SETTINGS} permissions.allow pre-approves MCP tools (${rules.join(', ')}); connector lookups load user settings`)
+      }
+    })
+    // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
+    // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
+    if (app.isPackaged && !SMOKE) {
+      void import('electron-updater')
+        .then(({ default: { autoUpdater } }) => {
+          if (quitting) return
+          updater = new Updater(autoUpdater, {
+            onReady: (version) => broadcast({ kind: 'update', version }),
+            quit: () => app.quit(),
+            onInstallFailed: (message) => void dialog.showMessageBox({ type: 'error', message: 'Orbit could not restart into the update', detail: message }),
+            onRestartAbandoned: () => quitGuard.standDown(),
+            log: (message) => console.error(message),
+          })
+          updater.start()
+        })
+        .catch((err: unknown) => console.error(`[orbit] updates are off: ${errorMessage(err)}`))
+    }
+  }
+}
+
+void app
+  .whenReady()
+  .then(() => launchInOrder({ lock: ownLock, open: openOrbit, linksReady, env: envAdopted }))
+  .catch((err: unknown) => {
+    // A launch that fails (the database will not open, the check of last time's runs throws) says why and quits,
+    // instead of leaving a window that can never answer. A quit already under way only logs.
+    console.error(`[orbit] launch failed: ${errorMessage(err)}`)
+    if (quitting) return
+    dialog.showErrorBox('Orbit could not start', errorMessage(err))
+    app.exit(1)
+  })
+
+app.on('before-quit', (event) => {
+  // The teardown below already ran: the quit waits for its cleanup (or the deadline), then goes through.
+  if (teardown.intercept(event)) return
+  // Turns still running: Chad chooses first, and nothing below runs until the quit really goes ahead.
+  if (!quitting && quitGuard.holds()) {
+    event.preventDefault()
+    return
+  }
+  // A quit Chad asked for as "Restart to update" becomes the update's install, which closes the windows and quits again
+  // itself (that quit goes ahead here); one whose install failed leaves Orbit open, saying why. A launch without updates
+  // (dev, smoke) has no updater and quits.
+  if (!quitting && updater?.installOnQuit()) {
+    event.preventDefault()
+    return
+  }
+  // The next launch reads a session written after now as written elsewhere: no CLI of Orbit's outlives the quit.
+  if (!quitting && db) {
+    try {
+      markQuit(db)
+    } catch (err) {
+      console.error(`[orbit] recording the quit time failed: ${errorMessage(err)}`)
+    }
+  }
+  quitting = true
+  // No link, second launch or Dock click opens a window in a process tearing down.
+  deepLinks.close()
+  // Before the adapters, so their children ending is not read as a failed batch.
+  forYouRunner?.dispose()
+  // Live voice ends with Codex's app-server: its stop request cannot go out before the child is killed below, and the
+  // child exiting ends the realtime session; the renderer's peer connection closes with the window.
+  void liveVoice?.dispose()
+  speech?.cancelAll()
+  claude?.dispose()
+  codex?.dispose()
+  gemini?.dispose()
+  // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The
+  // housekeepers' own cleanup (Gemini's saved conversations) is waited on below, bounded.
+  jobs?.dispose()
+  const cleanup = housekeepers?.dispose() ?? Promise.resolve()
+  watcher?.dispose()
+  ticketRefresher?.dispose()
+  liveness?.stop()
+  closeReplies?.()
+  watches?.closeAll()
+  // A shell command still running from a thread view ends with Orbit.
+  shellRuns?.dispose()
+  // Open approvals go back to their apps' own prompts.
+  void approvals?.close()
+  renames?.dispose()
+  updater?.dispose()
+  teardown.start(event, cleanup)
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+// orbit:// links: `orbit://session/<claude|codex|gemini>/<nativeRef>` shows that session's thread. The listener is added while
+// the module loads, before ready, so a link that launches Orbit is not lost (Electron's docs: one added on ready misses
+// it); links open once the launch above has the database and the window.
+const deepLinks = new DeepLinks()
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  deepLinks.open(url)
+})
+// A second launch on the real data root quits (the lock above): its link opens here, or this window comes forward
+// (nothing once Orbit quits: deepLinks is closed). A dev launch's retried requests for the lock come here too; only its
+// first counts.
+app.on('second-instance', (_event, argv, _cwd, data) => {
+  if (isLockRetry(data)) return
+  const url = linkInArgv(argv)
+  if (url) deepLinks.open(url)
+  else deepLinks.show()
+})
+ipcMain.handle(NAVIGATE_PENDING_CHANNEL, () => deepLinks.take())
+
+/** Links held since launch open now; run by launchInOrder right after openOrbit, once IPC and the window exist. */
+function linksReady(): undefined {
+  // Only a launch on the real data root claims the scheme; smoke, tests and acceptance leave it alone. A dev launch
+  // registers the Electron binary with this app's path, as Electron's docs do it. macOS hands a scheme only to an app
+  // whose Info.plist declares it, so a false return is said, not swallowed.
+  if (MANAGES_USER_HOOKS) {
+    const entry = process.argv[1]
+    const registered =
+      process.defaultApp && entry
+        ? app.setAsDefaultProtocolClient(ORBIT_SCHEME, process.execPath, [resolve(entry)])
+        : app.setAsDefaultProtocolClient(ORBIT_SCHEME)
+    if (!registered) console.warn(`[orbit] could not register as the ${ORBIT_SCHEME}:// handler; links to sessions will not open Orbit`)
+  }
+  deepLinks.ready({
+    resolve: (link) => resolveLink(db, link),
+    window: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null,
+    createWindow: () => {
+      createWindow()
+      const win = BrowserWindow.getAllWindows()[0]
+      if (!win) throw new Error('no window opened')
+      return win
+    },
+    log: (message) => console.warn(message),
+  })
+}

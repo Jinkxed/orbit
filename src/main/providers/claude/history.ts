@@ -1,0 +1,700 @@
+import { createHash } from 'node:crypto'
+import { open, readdir, stat } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { cleanFileName, parsePdfLines, PDF_FALLBACK_NAME, PDF_MEDIA_TYPE } from '../../../shared/attachments'
+import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
+import { isRecord } from '../../../shared/guards'
+import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
+import { isMissing } from '../../fsErrors'
+import type { ProviderHistory, ProviderHistoryTurn } from '../types'
+import { liveBackgroundJobs } from '../../../shared/status'
+import type { BackgroundJob } from '../../../shared/types'
+import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
+import { describeJobs } from './jobs'
+
+/** At most this much of a transcript is parsed: its tail. */
+export const CLAUDE_TAIL_BYTES = 2 * 1024 * 1024
+/** How far back, in all, the reader looks for a `last-prompt` line naming a prompt outside the tail. */
+const CLAUDE_PROMPT_SCAN_BYTES = 16 * 1024 * 1024
+/** At most this much of a transcript's head is read to find where a session ran and its first prompt. */
+export const CLAUDE_HEAD_BYTES = 256 * 1024
+/**
+ * The line the head ends in is read whole up to this size: a first prompt carrying pasted images is one line of
+ * several hundred KB that starts inside the head and runs past it.
+ */
+export const CLAUDE_HEAD_LINE_MAX = 16 * 1024 * 1024
+
+/** The first message of a session whose first prompt is only pasted images. */
+export const IMAGE_PROMPT = 'Pasted image'
+/** The first message of a session whose first prompt is only PDFs (with images or without). */
+export const PDF_PROMPT = PDF_FALLBACK_NAME
+/** The first message of a session whose first prompt is only a document that is no PDF (a text document, say). */
+export const DOCUMENT_PROMPT = 'Attached document'
+
+/** Session ids Orbit hands the CLI are UUIDs; anything with a path character never names a transcript. */
+export const SESSION_ID_RE = /^[A-Za-z0-9-]+$/
+/** How the CLI marks an interrupted turn: a user line it writes itself, never a prompt. */
+export const INTERRUPTED_PREFIX = '[Request interrupted by user'
+/** The model the CLI records on messages it writes itself. */
+const SYNTHETIC_MODEL = '<synthetic>'
+/** The newline byte records are split on. */
+export const NEWLINE = 0x0a
+
+export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env['CLAUDE_PROJECTS_DIR'] || join(homedir(), '.claude', 'projects')
+}
+
+/**
+ * The CLI's own transcript for a session: `<projects>/<encoded cwd>/<sessionId>.jsonl`. Every project folder is
+ * checked rather than re-deriving the CLI's cwd encoding; if several hold the id, the newest wins.
+ */
+export async function findTranscript(projectsDir: string, sessionId: string): Promise<string | null> {
+  let dirs: string[]
+  try {
+    dirs = await readdir(projectsDir)
+  } catch (err) {
+    if (isMissing(err)) return null
+    throw err
+  }
+  const found = await Promise.all(
+    dirs.map(async (dir) => {
+      const path = join(projectsDir, dir, `${sessionId}.jsonl`)
+      try {
+        return { path, mtimeMs: (await stat(path)).mtimeMs }
+      } catch (err) {
+        if (isMissing(err)) return null
+        throw err
+      }
+    }),
+  )
+  let best: { path: string; mtimeMs: number } | null = null
+  for (const f of found) if (f && (!best || f.mtimeMs > best.mtimeMs)) best = f
+  return best?.path ?? null
+}
+
+/**
+ * Bytes [start, end) followed by `carry` (the cut head of the chunk after it), split where its whole lines begin:
+ * `body` holds whole lines from byte `bodyStart` on, and `carry` is the first line, cut when start is past 0 (unless
+ * `lineStart` says start is a line start), handed back for the chunk before.
+ */
+export async function readWindow(
+  handle: FileHandle,
+  start: number,
+  end: number,
+  carry: Buffer,
+  lineStart = start === 0,
+): Promise<{ body: Buffer; bodyStart: number; carry: Buffer }> {
+  const buf = Buffer.allocUnsafe(end - start)
+  const { bytesRead } = await handle.read(buf, 0, buf.length, start)
+  const read = buf.subarray(0, bytesRead)
+  const all = carry.length ? Buffer.concat([read, carry]) : read
+  if (lineStart) return { body: all, bodyStart: start, carry: Buffer.alloc(0) }
+  const nl = all.indexOf(NEWLINE)
+  if (nl === -1) return { body: Buffer.alloc(0), bodyStart: end, carry: all }
+  return { body: all.subarray(nl + 1), bodyStart: start + nl + 1, carry: all.subarray(0, nl) }
+}
+
+/**
+ * The whole lines of bytes [start, end) followed by `carry` (the cut head of the chunk after it). When start is
+ * past 0 the first line may be cut, so it is handed back as the next carry instead.
+ */
+async function readLines(handle: FileHandle, start: number, end: number, carry: Buffer): Promise<{ lines: string[]; carry: Buffer }> {
+  const window = await readWindow(handle, start, end, carry)
+  return { lines: window.body.length ? window.body.toString('utf8').split('\n') : [], carry: window.carry }
+}
+
+export interface Entry {
+  uuid?: unknown
+  type?: unknown
+  cwd?: unknown
+  entrypoint?: unknown
+  timestamp?: unknown
+  isMeta?: unknown
+  isSidechain?: unknown
+  isCompactSummary?: unknown
+  isApiErrorMessage?: unknown
+  promptSource?: unknown
+  lastPrompt?: unknown
+  /** Who sent a message the CLI did not get from its own user (`{ kind: 'peer', from, body? }` for an inbox message). */
+  origin?: unknown
+  /** What an `attachment` line carries (`{ type, ... }`), such as a message the person sent while a turn ran. */
+  attachment?: unknown
+  /** A `queue-operation` line's operation (`enqueue`, `dequeue`, `remove`) and, for enqueue and remove, the message. */
+  operation?: unknown
+  content?: unknown
+  message?: { id?: unknown; content?: unknown; stop_reason?: unknown; model?: unknown }
+}
+
+/** The text of a `last-prompt` line (the CLI repeats one after each prompt), or null for any other line. */
+const lastPromptOf = (e: Entry): string | null =>
+  e.type === 'last-prompt' && typeof e.lastPrompt === 'string' ? e.lastPrompt : null
+
+/** The newest `last-prompt` text among these lines, or null. */
+function newestLastPrompt(lines: string[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (!line.includes('"last-prompt"')) continue
+    try {
+      const text = lastPromptOf(JSON.parse(line) as Entry)
+      if (text !== null) return text
+    } catch {
+      // a torn line
+    }
+  }
+  return null
+}
+
+export type Block = { type?: unknown; text?: unknown; name?: unknown; id?: unknown; tool_use_id?: unknown; input?: unknown; title?: unknown; source?: unknown }
+
+/** A PDF a prompt carries (a `document` block of a PDF; a text document is no PDF): its title as shown (cleanFileName), else null. */
+export function pdfDocumentName(b: Block): string | null {
+  if (b.type !== 'document' || !isRecord(b.source) || b.source['media_type'] !== PDF_MEDIA_TYPE) return null
+  return cleanFileName(b.title)
+}
+
+/** The tool Claude asks the person a question with; until its result lands, the turn waits on them. */
+const ASK_TOOL = 'AskUserQuestion'
+
+export const blocks = (content: unknown): Block[] => (Array.isArray(content) ? (content as Block[]) : [])
+export const textOf = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : blocks(content)
+        .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text as string)
+        .join('\n')
+
+/**
+ * Blocks the Claude app and its harness write into a prompt's text, never typed by the person: reminders, events from
+ * other sessions and CI, task notifications, a local command's output, injected context.
+ */
+const INJECTED_TAGS = [
+  'system-reminder',
+  'side-sessions-event',
+  'ci-monitor-event',
+  'task-notification',
+  'local-command-stdout',
+  'local-command-stderr',
+  'local-command-caveat',
+  'user-prompt-submit-hook',
+  'orbit_context',
+  'recent-project-folders',
+]
+const INJECTED_BLOCK_RE = new RegExp(`<(${INJECTED_TAGS.join('|')})(?:\\s[^>]*)?>[\\s\\S]*?</\\1>`, 'g')
+
+/** A prompt's text without the blocks the harness injected into it. */
+export const typedText = (text: string): string => (text.includes('</') ? text.replace(INJECTED_BLOCK_RE, '') : text).trim()
+
+/** Who Orbit's replies into a live session's inbox say they are from (deliver.ts sends it). */
+export const ORBIT_PEER = 'orbit'
+
+/**
+ * A process Orbit posted replies from: its pid, when it started, and the last time Orbit used it (its last post, or
+ * its quit); `end` null while it is the running Orbit. Epoch ms.
+ */
+export interface OrbitPoster {
+  pid: number
+  start: number
+  end: number | null
+  /** The replies it posted, as replyHash: a line from it counts only for text Orbit sent. */
+  sent: string[]
+}
+
+/** Letters and digits only, spaced: what is left of a text whatever the CLI's tag neutralizer did to its markup. */
+export const bareText = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+/** A reply's fingerprint, the same before and after the CLI neutralizes its tags: sha256 of its bare text (or of the text, when it has no letters or digits). */
+export const replyHash = (text: string): string => createHash('sha256').update(bareText(text) || text.trim()).digest('hex')
+
+/**
+ * The processes Orbit posted replies from: a peer line is Orbit's only when the CLI verified its sender as one of these
+ * (origin.verifiedPeerPid) and the line was written while that process was Orbit's (its timestamp in [start, end], with
+ * POSTER_GRACE_MS after a closed end), and only for a message whose text Orbit sent from it (its replyHash among
+ * `sent`), so a later process on a reused pid, even inside the grace, is never taken for Orbit. The `from` a line
+ * names, and anything in its text, are the sender's own words and prove nothing.
+ */
+const orbitPosters = new Map<string, OrbitPoster & { sentSet: Set<string> }>()
+
+/** Trusts these processes as Orbit's own senders (see orbitPosters); one already known by pid and start is replaced. */
+export function trustOrbitPosters(posters: Iterable<OrbitPoster>): void {
+  for (const p of posters) if (Number.isInteger(p.pid) && p.pid > 0) orbitPosters.set(`${p.pid}:${p.start}`, { ...p, sentSet: new Set(p.sent) })
+}
+
+/** Forgets every trusted sender (tests). */
+export function forgetOrbitPosters(): void {
+  orbitPosters.clear()
+}
+
+/**
+ * How long after a closed window's end a line still counts as that poster's: a session reads its inbox only between
+ * tool calls, so a reply posted just before Orbit quit can be written after a long one.
+ */
+export const POSTER_GRACE_MS = 10 * 60_000
+
+/**
+ * The trusted posters with process `pid` whose window holds `at` (epoch ms), up to POSTER_GRACE_MS past a closed
+ * window's end.
+ */
+const postersAt = (pid: number, at: number) =>
+  [...orbitPosters.values()].filter((p) => p.pid === pid && at >= p.start && (p.end === null || at <= p.end + POSTER_GRACE_MS))
+
+/** How the CLI opens a peer message it puts before the model: idle, or read while a turn runs. */
+const PEER_PREFIXES = [
+  'Another Claude session sent a message while you were working:\n',
+  'A peer session sent a message while you were working:\n',
+  'Another Claude session sent a message:\n',
+]
+/**
+ * Whether a message that names no sender reads as machine-written: once the injected blocks are taken off, it opens
+ * with a tag (another session's wrapper, a CI or side-session event, or any wrapper the CLI adds later) or with the
+ * CLI's peer preface. This fails closed: no field marks a line as typed by a person, so only plain text counts.
+ */
+export const machineWritten = (text: string): boolean => {
+  // Shell-mode blocks (`!cmd`, from Claude Code or Orbit) are Chad's own, so they never mark a message as a machine's.
+  // What follows them keeps its indentation, which says nothing of who wrote it.
+  const rest = splitShellBlocks(typedText(text)).text.trimStart()
+  return /^<[A-Za-z][\w-]*[\s/>]/.test(rest) || PEER_PREFIXES.some((p) => rest.startsWith(p))
+}
+/** How the CLI's note after a peer message starts. */
+const PEER_TRAILER = '\n\nThis came from another Claude session'
+/**
+ * One cross-session wrapper at the very start of the text: its anchored opener (attributes only), its body, and the
+ * close that ends the text or comes right before the next wrapper (a close quoted inside the body is part of it).
+ */
+const LEADING_WRAPPER_RE = /^<cross-session-message(?: [a-z-]+="[^"<>]*")*>\n?([\s\S]*?)\n?<\/cross-session-message>(?=\n*(?:<cross-session-message[ >]|$))\n*/
+
+/**
+ * The messages of a peer line as the model reads them: the CLI's opening sentence and closing note taken off, then
+ * either the wrappers at the top level of what is left (read while a turn ran, or merged), each one's body, or that
+ * text itself (the idle form, unwrapped). Only wrappers that start the text count, so a wrapper quoted inside a
+ * message is part of that message.
+ */
+export function peerMessages(content: string): string[] {
+  const prefix = PEER_PREFIXES.find((p) => content.startsWith(p))
+  if (!prefix) return []
+  let rest = content.slice(prefix.length)
+  const trailer = rest.lastIndexOf(PEER_TRAILER)
+  if (trailer !== -1) rest = rest.slice(0, trailer)
+  const wrapped: string[] = []
+  for (let m = LEADING_WRAPPER_RE.exec(rest); m; m = LEADING_WRAPPER_RE.exec(rest)) {
+    wrapped.push(m[1]!)
+    rest = rest.slice(m[0].length)
+  }
+  return wrapped.length ? wrapped : [rest]
+}
+
+/** Whether a line's origin names Orbit as its peer sender (who sent it is then checked against orbitPosters). */
+export const isOrbitOrigin = (origin: unknown): origin is Record<string, unknown> =>
+  isRecord(origin) && origin['kind'] === 'peer' && origin['from'] === ORBIT_PEER
+
+/**
+ * The replies Orbit sent into a live session that one transcript line holds: a user line from a peer whose sender
+ * the CLI verified as Orbit's own process at the time the line was written (orbitPosters) and that names itself
+ * `orbit`. The messages come from what the CLI recorded: each joined member's body (a merged line: all from that one
+ * sender), else origin.body, else the line's text (peerMessages). Empty for any other line, other sessions' messages
+ * included whatever their text says. The text is as the CLI recorded it, before any display clean-up.
+ */
+export function orbitReplies(e: Entry): string[] {
+  const origin = e.origin
+  if (e.type !== 'user' || !isOrbitOrigin(origin)) return []
+  const pid = origin['verifiedPeerPid']
+  const at = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : Number.NaN
+  const posters = typeof pid === 'number' && !Number.isNaN(at) ? postersAt(pid, at) : []
+  if (!posters.length) return []
+  // A merged line's members share the line's verified sender: the CLI's origin schema describes `members` as "the
+  // joined messages" on "a prompt that joins several queued messages from this sender".
+  const members = Array.isArray(origin['members']) ? origin['members'] : null
+  const messages = members
+    ? members.flatMap((m) => (isRecord(m) && typeof m['body'] === 'string' ? [m['body']] : []))
+    : typeof origin['body'] === 'string'
+      ? [origin['body']]
+      : peerMessages(textOf(e.message?.content))
+  // Each message counts only when that poster sent its text: a reused pid inside the window cannot pass its own.
+  return messages.filter((m) => posters.some((p) => p.sentSet.has(replyHash(m))))
+}
+
+/**
+ * The text of the Orbit replies a line holds (orbitReplies), as orbitReplyParts gives it (PDF_PROMPT when PDFs were all
+ * they carried); null when it holds none, or only a rename request.
+ */
+export function orbitReplyText(e: Entry): string | null {
+  const replies = orbitReplies(e)
+  if (!replies.length || isRenameOnly(replies)) return null
+  const { text, files } = orbitReplyParts(replies)
+  return text || (files.length > 0 ? PDF_PROMPT : '')
+}
+
+/**
+ * Orbit replies as Chad wrote them: each without the PDF lines ending it (inboxText), then joined with every reply's
+ * shell commands ahead of their words (joinShellMessages); and those PDFs' names.
+ */
+export function orbitReplyParts(replies: readonly string[]): { text: string; files: string[] } {
+  const parts = replies.map((r) => parsePdfLines(r, 'end'))
+  return { text: joinShellMessages(parts.map((p) => p.text).filter(Boolean)), files: parts.flatMap((p) => p.files) }
+}
+
+const isRenameOnly = (replies: string[]): boolean => replies.every((r) => r.startsWith(RENAME_REQUEST_PREFIX))
+
+/**
+ * Whether the line is a rename request Orbit itself posted (orbitReplies verified its sender and text). Its turn, the
+ * request and Claude's one-word answer, is Orbit's housekeeping: neither a prompt of Chad's nor a reply to show.
+ */
+export function isOrbitRenameRequest(e: Entry): boolean {
+  const replies = orbitReplies(e)
+  return replies.length > 0 && isRenameOnly(replies)
+}
+
+/**
+ * Follows the turn a rename request Orbit posted starts, line by line, so a reader can leave exactly that turn out: the
+ * request, Claude's call to RENAME_TOOL, that call's own result, and the answer RENAME_ANSWER (thinking blocks aside).
+ * `hide(e)` is true only for those lines; any other line ends the turn and is read as usual, so nothing else Claude
+ * does after the request is hidden.
+ */
+export class RenameTurn {
+  private open = false
+  private readonly calls = new Set<string>()
+
+  hide(e: Entry): boolean {
+    // The CLI's bookkeeping beside a message (queue operations, attachments, system lines) is no part of any turn's
+    // conversation: it neither belongs to the rename nor ends it.
+    if (e.type !== 'user' && e.type !== 'assistant') return false
+    if (e.type === 'user' && isOrbitRenameRequest(e)) {
+      this.open = true
+      this.calls.clear()
+      return true
+    }
+    if (this.open && this.expected(e)) return true
+    this.open = false
+    return false
+  }
+
+  private expected(e: Entry): boolean {
+    const content = blocks(e.message?.content)
+    if (e.type === 'assistant') {
+      const calls: string[] = []
+      const ok =
+        content.length > 0 &&
+        content.every((b) => {
+          if (b.type === 'thinking' || b.type === 'redacted_thinking') return true
+          if (b.type === 'text') return typeof b.text === 'string' && b.text.trim() === RENAME_ANSWER
+          if (b.type === 'tool_use' && b.name === RENAME_TOOL && typeof b.id === 'string') return calls.push(b.id) > 0
+          return false
+        })
+      if (ok) for (const id of calls) this.calls.add(id)
+      return ok
+    }
+    if (e.type === 'user') {
+      return content.length > 0 && content.every((b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string' && this.calls.has(b.tool_use_id))
+    }
+    return false
+  }
+}
+
+/**
+ * A prompt the user (or Orbit for the user) typed, without what the harness injected into it; not a tool result,
+ * reminder, summary or task notification, and null when nothing typed is left. A reply Orbit sent into the live
+ * session (orbitReplyText) is one too: Chad typed it in Orbit.
+ */
+export function promptText(e: Entry): string | null {
+  const reply = orbitReplyText(e)
+  if (reply !== null) return reply.trim() || null
+  if (!isPromptEntry(e)) return null
+  const content = e.message?.content
+  const typed = typedText(textOf(content))
+  if (typed) return typed
+  const attached = blocks(content)
+  if (attached.some((b) => pdfDocumentName(b) !== null)) return PDF_PROMPT
+  if (attached.some((b) => b.type === 'image')) return IMAGE_PROMPT
+  return attached.some((b) => b.type === 'document') ? DOCUMENT_PROMPT : null
+}
+
+/** Whether a user line is a prompt someone sent: not meta, a summary, system-sourced or a tool result. */
+export function isPromptEntry(e: Entry): boolean {
+  if (e.isMeta || e.isCompactSummary || e.promptSource === 'system') return false
+  return !blocks(e.message?.content).some((b) => b.type === 'tool_result')
+}
+
+const newer = (a: string | null, b: string): string => (a !== null && Date.parse(a) >= Date.parse(b) ? a : b)
+
+/**
+ * Turns from transcript lines. A turn starts at a prompt; it is completed by an assistant message with
+ * stop_reason end_turn (its text is the final answer), failed by a CLI API error message, interrupted by the
+ * CLI's "[Request interrupted by user]" marker, and otherwise still in progress. Activity before the first prompt
+ * in the window belongs to a turn whose prompt was cut off, so it gets a turn with a null prompt; so does Claude working
+ * again after a turn ended without a typed prompt (a system message, a background task's report).
+ */
+function parseTranscript(
+  lines: string[],
+  /** Told each line that parses, with its index, as parsed (the background scan reads the same entries). */
+  onEntry?: (e: Entry, index: number) => void,
+): Omit<ProviderHistory, 'precision'> & { lastPrompt: string | null; firstAt: string | null; lastModel: string | null; awaitingUser: boolean } {
+  const turns: ProviderHistoryTurn[] = []
+  let turn: ProviderHistoryTurn | null = null
+  let lastActivityAt: string | null = null
+  let firstAt: string | null = null
+  let model: string | null = null
+  let lastPrompt: string | null = null
+  /** The assistant message being assembled: the CLI writes one line per content block, all with one id. */
+  let message: { id: unknown; text: string[] } | null = null
+  /** Questions Claude asked the person that have no answer yet, by tool-use id. */
+  const asked = new Set<string>()
+  /** A new turn from here: the message being assembled and any unanswered question belong to the one before. */
+  const startTurn = (userText: string | null): ProviderHistoryTurn => {
+    turn = { userText, status: 'in_progress', assistantFinal: null, endedAt: null }
+    turns.push(turn)
+    message = null
+    asked.clear()
+    return turn
+  }
+  const current = (): ProviderHistoryTurn => {
+    if (!turn) {
+      turn = { userText: null, status: 'in_progress', assistantFinal: null, endedAt: null }
+      turns.push(turn)
+    }
+    return turn
+  }
+  /** The turn a rename request Orbit posted starts: exactly its expected lines are skipped. */
+  const renaming = new RenameTurn()
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim()) continue
+    let e: Entry
+    try {
+      e = JSON.parse(line) as Entry
+    } catch {
+      continue // a line torn by a crash or a concurrent write
+    }
+    onEntry?.(e, index)
+    lastPrompt = lastPromptOf(e) ?? lastPrompt
+    if (e.isSidechain) continue
+    if (renaming.hide(e)) continue
+    const at = typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null
+    if (at) lastActivityAt = newer(lastActivityAt, at)
+    if (at && firstAt === null) firstAt = at
+    if (e.type === 'user') {
+      for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') asked.delete(b.tool_use_id)
+      const text = promptText(e)
+      if (text === null) continue
+      if (text.startsWith(INTERRUPTED_PREFIX)) {
+        const t = current()
+        if (t.status === 'in_progress') Object.assign(t, { status: 'interrupted', endedAt: at })
+        asked.clear()
+        continue
+      }
+      // A reply Orbit sent while a turn runs is read between tool calls: it joins that turn rather than starting one.
+      if (orbitReplyText(e) !== null && turns.at(-1)?.status === 'in_progress') continue
+      startTurn(text)
+    } else if (e.type === 'assistant') {
+      // The CLI's own messages (an API error, say) carry a placeholder model, never one the session ran on.
+      const m = e.message?.model
+      if (typeof m === 'string' && m && m !== SYNTHETIC_MODEL && !e.isApiErrorMessage) model = m
+      // Claude working again after its turn ended, started by something other than a typed prompt (a background
+      // task's report, a scheduled wake-up, a hook): a new turn, in progress, with no prompt of the person's.
+      const previous = turns.at(-1)
+      if (previous && previous.status !== 'in_progress' && e.message?.stop_reason !== 'end_turn' && !e.isApiErrorMessage) startTurn(null)
+      const t = current()
+      const id = e.message?.id
+      if (!message || message.id !== id) message = { id, text: [] }
+      const text = textOf(e.message?.content)
+      if (text) message.text.push(text)
+      for (const b of blocks(e.message?.content)) if (b.type === 'tool_use' && b.name === ASK_TOOL && typeof b.id === 'string') asked.add(b.id)
+      if (e.isApiErrorMessage) {
+        Object.assign(t, { status: 'failed', assistantFinal: null, endedAt: at })
+      } else if (e.message?.stop_reason === 'end_turn') {
+        // A thinking block ends the turn before its text block lands; keep the text once it does.
+        const final = message.text.join('\n') || t.assistantFinal
+        Object.assign(t, { status: 'completed', assistantFinal: final, endedAt: at })
+      }
+    }
+  }
+  const awaitingUser = asked.size > 0 && turns.at(-1)?.status === 'in_progress'
+  return { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser }
+}
+
+/**
+ * Read-only: the transcript is never written. Null when no transcript exists for the session. Only the last
+ * CLAUDE_TAIL_BYTES are parsed. When the last turn's prompt lies before them, it is named by the newest
+ * `last-prompt` line, looked for in the window and then further back in 2 MB steps, CLAUDE_PROMPT_SCAN_BYTES in
+ * all; that line holds the CLI's display form of the prompt (whitespace collapsed, long prompts cut to 200
+ * characters plus an ellipsis). With none found the prompt stays null. Background jobs still running are counted from
+ * the same tail lines on a transcript's first read, then from only what was written since (see ./background), and
+ * named, a running agent with its latest step (see ./jobs).
+ */
+export async function readClaudeHistory(
+  nativeRef: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ProviderHistory | null> {
+  if (!SESSION_ID_RE.test(nativeRef)) return null
+  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
+  if (!path) return null
+  const handle = await open(path, 'r')
+  try {
+    const { size } = await handle.stat()
+    let start = Math.max(0, size - CLAUDE_TAIL_BYTES)
+    let { lines, carry } = await readLines(handle, start, size, Buffer.alloc(0))
+    // Background jobs: a first scan reads the tail lines parsed here (all but the last, which no newline ends yet);
+    // a later one only what was written since it.
+    const jobs = tailScan(path, size)
+    const whole = lines.length - 1
+    const onEntry = jobs
+      ? (e: Entry, i: number) => {
+          if (i < whole) applyEntry(e as ScanEntry, jobs)
+        }
+      : undefined
+    const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser } = parseTranscript(lines, onEntry)
+    // A window that holds no whole line (all of it one line, cut at both ends) finishes at its start.
+    const scannedTo = lines.length ? size - Buffer.byteLength(lines.at(-1)!) : start
+    const started = jobs ? finishTailScan(path, scannedTo, jobs) : await resumeScan(path, handle, size)
+    // The session's start is known only when the window holds the whole transcript.
+    const startedAt = start === 0 ? firstAt : null
+    const last = turns.at(-1)
+    if (last && last.userText === null) {
+      let found = lastPrompt
+      const floor = Math.max(0, size - CLAUDE_PROMPT_SCAN_BYTES)
+      while (found === null && start > floor) {
+        const end = start
+        start = Math.max(floor, end - CLAUDE_TAIL_BYTES)
+        ;({ lines, carry } = await readLines(handle, start, end, carry))
+        found = newestLastPrompt(lines)
+      }
+      last.userText = found
+    }
+    // Claude's transcript stamps carry milliseconds.
+    // Each running job by name, with a running agent's latest step from its own transcript.
+    const named = started.length ? await describeJobs(path, started) : []
+    return {
+      turns,
+      lastActivityAt,
+      precision: 'ms',
+      startedAt,
+      ...(model ? { model } : {}),
+      ...(awaitingUser ? { awaitingUser } : {}),
+      ...(named.length ? { jobs: named } : {}),
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * The rest of a line cut at byte `from`: `cut` (its bytes before `from`) and what follows, read in head-sized chunks up
+ * to its newline. `whole` is false when the end of the file came first (the line may still be being written; a torn
+ * one then fails to parse). Null past CLAUDE_HEAD_LINE_MAX.
+ */
+async function finishLine(handle: FileHandle, size: number, from: number, cut: Buffer): Promise<{ line: string; whole: boolean } | null> {
+  const chunks = [cut]
+  let length = cut.length
+  for (let at = from; at < size; ) {
+    if (length >= CLAUDE_HEAD_LINE_MAX) return null
+    const buf = Buffer.alloc(Math.min(CLAUDE_HEAD_BYTES, size - at))
+    const { bytesRead } = await handle.read(buf, 0, buf.length, at)
+    if (bytesRead === 0) break // cut shorter since its stat
+    const read = buf.subarray(0, bytesRead)
+    const nl = read.indexOf(NEWLINE)
+    if (nl !== -1) return { line: Buffer.concat([...chunks, read.subarray(0, nl)]).toString('utf8'), whole: true }
+    chunks.push(read)
+    length += bytesRead
+    at += bytesRead
+  }
+  return { line: Buffer.concat(chunks).toString('utf8'), whole: false }
+}
+
+/**
+ * The head's whole lines, then (only if the caller reads on) the line the head cuts, read whole by finishLine (at the
+ * end of the file, the last line without its newline). `state.final` turns false when what it yielded could still change
+ * as the file grows: the head is the whole file, or the cut line reached the end of the file.
+ */
+async function* headLines(handle: FileHandle, size: number, state: { final: boolean }): AsyncGenerator<string> {
+  const buf = Buffer.alloc(Math.min(size, CLAUDE_HEAD_BYTES))
+  // A file cut shorter since its stat yields what is there, never zero-filled bytes.
+  const head = buf.subarray(0, (await handle.read(buf, 0, buf.length, 0)).bytesRead)
+  if (head.length < CLAUDE_HEAD_BYTES) state.final = false
+  // Split as bytes, so a character cut at the head's end stays whole in the cut line.
+  const lastNl = head.lastIndexOf(NEWLINE)
+  yield* head.subarray(0, lastNl + 1).toString('utf8').split('\n')
+  const cut = head.subarray(lastNl + 1)
+  if (!cut.length) return
+  const rest = await finishLine(handle, size, head.length, cut)
+  if (rest && !rest.whole) state.final = false
+  if (rest) yield rest.line
+}
+
+/** What a transcript's head says: see readClaudeHead. */
+export interface ClaudeHead {
+  folder: string | null
+  firstMessage: string | null
+  entrypoint: string | null
+  startedAt: number | null
+  /** The file growing cannot change this: a prompt was found, or the head and the line it cuts are complete. */
+  final: boolean
+}
+
+/**
+ * Read-only: where a session ran (the first `cwd` any line names), the client that started it (the first `entrypoint`,
+ * such as `claude-desktop`, `cli` or `sdk-py`), its first timestamp (when it started) and its first typed prompt, from the first
+ * CLAUDE_HEAD_BYTES of the transcript at `path`. When none of the head's whole lines is a prompt, the line the head
+ * cuts is read whole (up to CLAUDE_HEAD_LINE_MAX): a first prompt carrying pasted images runs past the head. A prompt
+ * that starts past the head, or none at all, reads as null; so does a folder no line in the head names.
+ */
+export async function readClaudeHead(path: string): Promise<ClaudeHead> {
+  const handle = await open(path, 'r')
+  try {
+    const { size } = await handle.stat()
+    const state = { final: true }
+    let folder: string | null = null
+    let entrypoint: string | null = null
+    let startedAt: number | null = null
+    for await (const line of headLines(handle, size, state)) {
+      if (!line.trim()) continue
+      let e: Entry
+      try {
+        e = JSON.parse(line) as Entry
+      } catch {
+        continue
+      }
+      if (folder === null && typeof e.cwd === 'string' && e.cwd) folder = e.cwd
+      if (entrypoint === null && typeof e.entrypoint === 'string' && e.entrypoint) entrypoint = e.entrypoint
+      if (startedAt === null && typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp))) startedAt = Date.parse(e.timestamp)
+      if (e.type !== 'user' || e.isSidechain) continue
+      const text = promptText(e)
+      if (text === null || !text.trim() || text.startsWith(INTERRUPTED_PREFIX)) continue
+      return { folder, firstMessage: text, entrypoint, startedAt, final: true }
+    }
+    return { folder, firstMessage: null, entrypoint, startedAt, final: state.final }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Read-only: the background jobs a session's transcript shows still running, by liveBackgroundJobs' rule, as cheaply
+ * as the background scan allows: a transcript scanned before is read only from where that scan stopped (the same
+ * cached scan readClaudeHistory keeps), and only a first read parses its tail through readClaudeHistory. A running
+ * agent's own transcript is read only when the session's has gone quiet, since a long agent writing keeps them live.
+ * The session's newest write is its transcript's modification time. Empty when there is no transcript.
+ */
+export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<BackgroundJob[]> {
+  if (!SESSION_ID_RE.test(nativeRef)) return []
+  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
+  if (!path) return []
+  const handle = await open(path, 'r')
+  let started: JobStart[]
+  let written: string
+  try {
+    const { size, mtimeMs } = await handle.stat()
+    written = new Date(mtimeMs).toISOString()
+    if (tailScan(path, size) !== null) {
+      await handle.close()
+      const history = await readClaudeHistory(nativeRef, env)
+      return liveBackgroundJobs(history?.jobs, written, now)
+    }
+    started = await resumeScan(path, handle, size)
+  } finally {
+    await handle.close().catch(() => {})
+  }
+  if (!started.length) return []
+  const quick = started.map((j): BackgroundJob => ({ id: j.id, kind: j.kind, name: j.name, startedAt: j.startedAt, activity: null }))
+  const live = liveBackgroundJobs(quick, written, now)
+  return live.length ? live : liveBackgroundJobs(await describeJobs(path, started), written, now)
+}

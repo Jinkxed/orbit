@@ -1,0 +1,13 @@
+/* A group card: a session card's frame and band, with its members as side-session rows (sideSessions.module.css). */
+
+/* The group mark beside the column icon, quiet like the host mark. */
+.mark {
+  flex-shrink: 0;
+  color: var(--fg-tertiary);
+}
+
+/* The label field takes the band's width while Chad renames the group. */
+.label {
+  flex: 1;
+  min-width: 0;
+}

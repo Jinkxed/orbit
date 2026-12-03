@@ -1,0 +1,224 @@
+/* Top strip: one row under the window's traffic lights, which take the first 80px. The strip drags the window. */
+.strip {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+  min-height: var(--size-height-standard-md);
+  padding: 0 var(--padding-2xl) 0 calc(var(--padding-6xl) + var(--padding-sm));
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  -webkit-app-region: drag;
+}
+
+.tabs {
+  /* Contains the tabs' absolutely positioned (visually hidden) labels, so scrolled-out ones are clipped too. */
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--padding-xl);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  /* Tabs shrink and ellipsize their titles down to a readable width; past that the strip scrolls. */
+  flex: 0 1 auto;
+  min-width: 120px;
+  max-width: 240px;
+  padding: var(--padding-md) 0;
+  border: none;
+  border-bottom: var(--border-width-thick) solid transparent;
+  background: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+}
+
+/* Board and For You are short and never shrink. */
+.tab[data-value='board'],
+.tab[data-value='for-you'] {
+  flex: none;
+  min-width: 0;
+}
+
+.tab:hover {
+  color: var(--fg-secondary);
+}
+
+.tab[aria-selected='true'] {
+  color: var(--fg-primary);
+  border-bottom-color: var(--fg-primary);
+}
+
+.tab:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+}
+
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+}
+
+/* While a session's thread shows, its title sits in the window's center: equal columns either side keep it centered
+   whatever the tabs and controls take, and the tabs scroll within theirs. */
+.strip[data-titled] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* No padding, so the columns are even about the window's center; the strip's insets move onto its ends. */
+  padding-inline: 0;
+}
+
+.strip[data-titled] .tabs {
+  justify-self: start;
+  max-width: calc(100% - var(--padding-6xl) - var(--padding-sm));
+  margin-left: calc(var(--padding-6xl) + var(--padding-sm));
+}
+
+.strip[data-titled] .end {
+  justify-self: end;
+  margin-right: var(--padding-2xl);
+}
+
+.stripTitle {
+  composes: title;
+  max-width: min(480px, 40vw);
+  margin: 0;
+}
+
+/* The open session's tickets before its title: the title is running text, so the gap a flex row gives is a margin. */
+.stripMark {
+  margin-right: var(--gap-sm);
+}
+
+.noDrag,
+.controls {
+  -webkit-app-region: no-drag;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+}
+
+/* Left rail: a column the width of the design system's navigation, ruled off from the content. */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+  box-sizing: border-box;
+  width: 248px;
+  flex: none;
+  height: 100%;
+  padding: var(--padding-4xl) var(--padding-md) var(--padding-lg);
+  border-right: var(--border-width-thin) solid var(--border-primary);
+  -webkit-app-region: drag;
+}
+
+.railHead,
+.vertical,
+.railFoot {
+  -webkit-app-region: no-drag;
+}
+
+.railHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vertical {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.railLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.railFoot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--padding-sm);
+}
+
+/* The New menu's root; the tooltip trigger takes its child's size, not the design system's full width. */
+.newMenuRight {
+  left: auto;
+  right: 0;
+  min-width: 160px;
+}
+
+.newMenuLeft {
+  left: 0;
+  right: auto;
+  min-width: 160px;
+}
+
+/* The count of due and overdue follow-ups on the For You tab. */
+.count {
+  margin-left: var(--gap-sm);
+  color: var(--fg-secondary);
+}
+
+.menuAnchor {
+  position: fixed;
+  z-index: 10;
+}
+
+.menu {
+  width: 200px;
+}
+
+.menuDisabled {
+  color: var(--fg-disabled);
+  cursor: default;
+}
+
+/* The strip's short status: a dot in the status color, its label in the tab's accessible name and tooltip. */
+.dot {
+  flex: none;
+  width: var(--padding-sm);
+  height: var(--padding-sm);
+  border-radius: var(--border-radius-rounded);
+}
+
+.dot[data-status='needs_you'] {
+  background: var(--fg-system-destructive);
+}
+
+.dot[data-status='working'] {
+  background: var(--fg-accent-blue);
+}
+
+.dot[data-status='ready_to_review'] {
+  background: var(--fg-system-success);
+}
+
+.dot[data-status='done'] {
+  background: var(--fg-disabled);
+}

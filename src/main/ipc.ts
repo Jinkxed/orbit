@@ -1,0 +1,563 @@
+import { homedir } from 'node:os'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
+import type { DatabaseSync } from 'node:sqlite'
+import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
+import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
+import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
+import { findModel } from '../shared/models'
+import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, WorktreeCleanup } from '../shared/types'
+import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
+import { previewHandoff } from './context/packet'
+import { acceptMessage, sendOrDiscard } from './attachments'
+import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
+import type { ApprovalServer } from './approvals/server'
+import { parseHandoffRequest } from './handoffRequest'
+import { WriterHeldError } from './providers/types'
+import { createGoal, listGoals, markDone, reopen, reorderTabs, setTabOpen, updateGoal } from './store/goals'
+import { isValidAnswer } from '../shared/answer'
+import { fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
+import { currentVersions } from './store/artifacts'
+import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
+import { getComparison, listComparisons } from './store/comparisons'
+import { readSnapshotText } from './store/snapshots'
+import { addOwn, confirm, dismiss, listForGoal as listDecisions } from './store/decisions'
+import { search } from './store/search'
+import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
+import { getSetting, setSetting } from './store/settings'
+import { readThemeFiles, setGround } from './themes'
+import { themesDir } from './paths'
+import { isStorageKind } from '../shared/storage'
+import { storageDir, storageLocations } from './storage'
+import { openExternalUrl, openPrivacySettings } from './navigation'
+import type { Updater } from './updater'
+import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
+import { worktreeOf } from './outside/worktree'
+import { macOSBlocks } from './folderGrant'
+import { cleanUpWorktree } from './outside/worktreeCleanup'
+import { childDefaults, parseSessionRef, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession } from './sessions'
+import { warmTerminalEnv, type ShellRuns } from './shell'
+import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
+import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
+import type { SessionSource } from './outside/sources/types'
+import { getExternalSession, markSeen, setMarkedDone } from './store/external'
+import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
+import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
+import type { ForYouRunner } from './foryou/runner'
+import type { HousekeeperJobs } from './housekeeper-jobs'
+import type { RunSupervisor } from './supervisor'
+import type { Agents } from './agents'
+
+export const CHANGE_CHANNEL = 'orbit:change'
+const MAX_QUERY = 200
+/** The longest Tell For You message main sends on. */
+const MAX_TELL = 4_000
+
+export function broadcast(event: ChangeEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(CHANGE_CHANNEL, event)
+}
+
+/** Tells every window a run changed: its goal's, or the board's sessions for a goal-less run. */
+export function broadcastRun(goalId: string | null): void {
+  broadcast(goalId === null ? { kind: 'sessions' } : { kind: 'goals', goalId })
+}
+
+/** Tells every window the follow-ups changed; called after any change to a todo or suggestion, Chad's or For You's. */
+export function notifyTodos(): void {
+  broadcast({ kind: 'todos' })
+}
+
+const optional = <T>(v: unknown, ok: (v: unknown) => v is T, what: string): T | null | undefined => {
+  if (v === undefined || v === null) return v
+  if (!ok(v)) throw new Error(`Invalid ${what}`)
+  return v
+}
+const isString = (v: unknown): v is string => typeof v === 'string'
+
+/** A todo patch from the renderer, shape only: text a string, due date and goal a string or null, each optional. The store checks the values. */
+function parseTodoPatch(v: unknown): TodoPatch {
+  const p = (v ?? {}) as { text?: unknown; dueOn?: unknown; goalId?: unknown }
+  if (p.text !== undefined && !isString(p.text)) throw new Error('Invalid todo text')
+  return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date'), goalId: optional(p.goalId, isString, 'goal') }
+}
+
+/**
+ * Sends a session's new name on to its provider app, recording how that stands in its sync. `orbitOnly`: the app has
+ * no copy of the session to rename (a Claude session with no desktop id).
+ */
+export type PushRename = (provider: Provider, nativeRef: string) => Promise<{ orbitOnly: boolean }>
+
+/** A new todo from the renderer, shape only: a string text plus the patch fields. */
+function parseNewTodo(v: unknown): NewTodo {
+  const text = (v as { text?: unknown } | null)?.text
+  if (!isString(text)) throw new Error('Invalid todo text')
+  const { dueOn, goalId } = parseTodoPatch(v)
+  return { text, dueOn, goalId }
+}
+
+export interface IpcOptions {
+  /** Agent detection: the launch one, and Check again. */
+  agents: Pick<Agents, 'detect'>
+  /** The terminal's environment is in (PATH included): agent detection waits for this alone, not for `ready`. */
+  env?: Promise<unknown>
+  ready?: Promise<unknown>
+  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'> }
+  forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
+  watches?: Pick<SessionWatches, 'watch' | 'unwatch'>
+  /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
+  hookPaths?: () => ApprovalHookPaths | null
+  held?: HeldReplies
+  approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
+  pushRename?: PushRename
+  shells?: ShellRuns
+}
+
+/**
+ * Registers every orbit:* handler. Each mutation broadcasts a change event after it succeeds. Every call waits for
+ * `ready` (the launch's start: the terminal's environment in, last time's runs checked), so the window can open first
+ * and nothing reads or acts on a run before it is settled.
+ */
+export function registerIpc(
+  db: DatabaseSync,
+  supervisor: RunSupervisor,
+  jobs: Pick<HousekeeperJobs, 'artifactsSettled'>,
+  {
+    agents,
+    env = Promise.resolve(),
+    ready = Promise.resolve(),
+    outside = { scan: async () => 0, sources: [], replies: {} },
+    forYou = () => undefined,
+    watches,
+    hookPaths = () => null,
+    held,
+    approvals = null,
+    pushRename = async () => ({ orbitOnly: false }),
+    shells,
+  }: IpcOptions,
+): void {
+  // A session with a tool approval open in Orbit shows Needs you on the board.
+  const waiting = approvals ? (provider: Provider, ref: string) => approvals.waiting(provider, ref) : undefined
+  const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
+    ipcMain.handle(channel, async (e, ...args) => {
+      await ready
+      return fn(e, ...(args as never[]))
+    })
+  /** A write that tells every window `event` once it succeeds. */
+  const mutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R, event: ChangeEvent = { kind: 'goals' }) =>
+    handle(channel, (_e, ...args) => {
+      const result = fn(...(args as unknown as A))
+      broadcast(event)
+      return result
+    })
+  const board: ChangeEvent = { kind: 'board' }
+
+  handle('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }))
+  mutate('orbit:goals:create', (input: NewGoal) => createGoal(db, input))
+  mutate('orbit:goals:update', (id: string, patch: GoalPatch) => updateGoal(db, id, patch))
+  mutate('orbit:goals:reorder', (ids: string[]) => reorderTabs(db, ids))
+  mutate('orbit:goals:setTabOpen', (id: string, open: boolean) => setTabOpen(db, id, open))
+  mutate('orbit:goals:markDone', (id: string) => markDone(db, id))
+  mutate('orbit:goals:reopen', (id: string) => reopen(db, id))
+
+  handle('orbit:pending:list', (_e, goalId: string) => listPendingForGoal(db, goalId))
+  // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
+  handle('orbit:pending:answer', (_e, pendingId: string, answer: RequestAnswer) => {
+    if (!isValidAnswer(answer)) throw new Error('Invalid answer')
+    return supervisor.answer(pendingId, answer)
+  })
+
+  // The supervisor broadcasts its own changes; folder and defaults are decided in main. The message is accepted (its
+  // images saved once) after the other checks, and a send refused before the run records it removes those images.
+  handle('orbit:runs:start', async (_e, goalId: string, provider: Provider, instruction: unknown, opts: StartRunOptions) => {
+    const model = findModel(opts?.model)
+    if (!model || model.provider !== provider) throw new Error(`Unknown ${provider} model ${String(opts?.model)}`)
+    if (typeof opts.fast !== 'boolean') throw new Error('Invalid fast mode')
+    const handoff = opts.handoff === undefined ? undefined : parseHandoffRequest(opts.handoff)
+    const message = await acceptMessage(instruction, opts.images)
+    return sendOrDiscard(message, () => supervisor.startRun(goalId, provider, message, { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }))
+  })
+  handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
+    previewHandoff(db, goalId, fromRunId, jobs),
+  )
+  // A writer-held refusal comes after the run recorded the message, so its images stay with that record.
+  handle('orbit:runs:continue', async (_e, runId: string, text: unknown, images: unknown) => {
+    const message = await acceptMessage(text, images)
+    return sendOrDiscard(message, () => supervisor.continueRun(runId, message), (err) => err instanceof WriterHeldError)
+  })
+  handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
+  handle('orbit:runs:setFast', (_e, runId: unknown, fast: unknown) => {
+    if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
+    if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
+    supervisor.setFast(runId, fast)
+  })
+  // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
+  handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown) => {
+    if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
+    if (action !== 'resend' && action !== 'dismiss') throw new Error('Invalid delivery action')
+    return supervisor.resolveDelivery(runId, action)
+  })
+  handle('orbit:runs:listForGoal', (_e, goalId: string) => listForGoal(db, goalId))
+  handle('orbit:runs:events', (_e, goalId: string, after?: number) =>
+    listEventsForGoal(db, goalId, Number.isInteger(after) && (after as number) > 0 ? (after as number) : 0),
+  )
+  handle('orbit:runs:markSeen', (_e, runId: string) => {
+    const run = getRun(db, runId)
+    if (run && markOutputSeen(db, runId)) broadcastRun(run.goalId)
+  })
+
+  // Settings and theme files answer at once, not after the launch check: the renderer reads its theme before first
+  // paint, and neither depends on runs.
+  ipcMain.handle('orbit:settings:get', (_e, key: string) => getSetting(db, key))
+  handle('orbit:settings:set', (_e, key: string, value: string) => {
+    setSetting(db, key, value)
+    broadcast({ kind: 'settings', key })
+  })
+  // Agent detection answers at once too: setup decides from it before the board opens.
+  // Detection reads PATH, so it waits for the terminal's environment; not for the check of last time's runs.
+  ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
+    await env
+    return agents.detect(fresh === true)
+  })
+  // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.
+  ipcMain.handle('orbit:themes:list', () => readThemeFiles(themesDir()))
+  handle('orbit:themes:setGround', (_e, ground: unknown) => setGround(db, ground))
+  // A provider's approval hook toggle installs or removes Orbit's entries in that provider's user settings first,
+  // saved only once that worked. Without hook paths (a launch with ORBIT_HOME overridden) it only saves the setting,
+  // and both calls answer null.
+  const hookProviderArg = (p: unknown): HookProvider => {
+    if (!isHookProvider(p)) throw new Error('Invalid provider')
+    return p
+  }
+  handle('orbit:approvalHook:set', async (_e, p: unknown, on: unknown) => {
+    const which = hookProviderArg(p)
+    if (typeof on !== 'boolean') throw new Error('Invalid approval hook choice')
+    const result = await setApprovalHook(db, which, on, hookPaths())
+    broadcast({ kind: 'settings', key: APPROVAL_HOOK_KEYS[which] })
+    return result
+  })
+  handle('orbit:approvalHook:status', (_e, p: unknown) => {
+    const paths = hookPaths()
+    return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
+  })
+  // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
+  handle('orbit:storage:locations', () => storageLocations())
+  handle('orbit:storage:reveal', async (_e, kind: unknown) => {
+    if (!isStorageKind(kind)) throw new Error(`Unknown storage location: ${JSON.stringify(kind)}`)
+    const failed = await shell.openPath(storageDir(kind))
+    if (failed) throw new Error(failed)
+  })
+  // An answer to a tool approval an outside session waits on, written back to its hook, and the whole input of one
+  // whose preview is cut. Without the approval socket (a launch that does not manage the hooks) there is none.
+  handle('orbit:approvals:answer', (_e, approvalId: unknown, answer: unknown, sawFull: unknown) => {
+    if (typeof approvalId !== 'string' || !isOutsideApprovalAnswer(answer)) throw new Error('Invalid approval answer')
+    return approvals ? approvals.answer(approvalId, answer, sawFull === true) : { ok: false, reason: 'gone' }
+  })
+  handle('orbit:approvals:full', (_e, approvalId: unknown) => {
+    if (typeof approvalId !== 'string') throw new Error('Invalid approval')
+    return approvals ? approvals.full(approvalId) : null
+  })
+
+  const decisionText = (text: unknown): string => {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Empty decision')
+    return text
+  }
+  handle('orbit:decisions:list', (_e, goalId: string) => listDecisions(db, goalId))
+  handle('orbit:decisions:addOwn', (_e, goalId: string, text: unknown) => {
+    const d = addOwn(db, goalId, decisionText(text))
+    broadcast({ kind: 'goals', goalId })
+    return d
+  })
+  handle('orbit:decisions:confirm', (_e, id: string, text?: unknown) => {
+    const d = confirm(db, id, text === undefined ? undefined : decisionText(text))
+    broadcast({ kind: 'goals', goalId: d.goalId })
+    return d
+  })
+  handle('orbit:decisions:dismiss', (_e, id: string) => {
+    broadcast({ kind: 'goals', goalId: dismiss(db, id) })
+  })
+  const id = (v: unknown, what: string): string => {
+    if (typeof v !== 'string' || !v) throw new Error(`Invalid ${what}`)
+    return v
+  }
+  const compare = { db, supervisor, jobs }
+  handle('orbit:comparisons:previewOpinion', (_e, goalId: unknown, runId: unknown) =>
+    previewOpinion(compare, id(goalId, 'goal'), id(runId, 'run')),
+  )
+  handle('orbit:comparisons:previewReview', (_e, goalId: unknown, target: unknown) =>
+    previewReview(compare, id(goalId, 'goal'), parseTarget(target)),
+  )
+  handle('orbit:comparisons:start', async (_e, goalId: unknown, req: unknown) => {
+    const goal = id(goalId, 'goal')
+    const run = await startComparison(compare, goal, parseCompareRequest(req))
+    broadcast({ kind: 'goals', goalId: goal })
+    return run
+  })
+  handle('orbit:comparisons:list', (_e, goalId: unknown) => listComparisons(db, id(goalId, 'goal')))
+  handle('orbit:comparisons:adopt', async (_e, reviewRunId: unknown, findingIds: unknown, requestId: unknown) => {
+    const run = await adopt(compare, ...parseAdoptArgs(reviewRunId, findingIds, requestId))
+    broadcastRun(run.goalId)
+    return run
+  })
+  // Only the snapshot path main stored for the comparison is ever read or revealed; the renderer names an id.
+  const snapshotOf = (comparisonId: unknown): string => {
+    const c = getComparison(db, id(comparisonId, 'comparison'))
+    if (!c || !c.snapshotPath) throw new Error('That comparison has no snapshot')
+    return c.snapshotPath
+  }
+  handle('orbit:comparisons:snapshotText', (_e, comparisonId: unknown) => readSnapshotText(snapshotOf(comparisonId)))
+  handle('orbit:comparisons:revealSnapshot', (_e, comparisonId: unknown) => {
+    shell.showItemInFolder(snapshotOf(comparisonId))
+  })
+  // Outside sessions reach a goal only through orbit:outside:file, Chad's click; filing reads the session's record
+  // and starts no CLI.
+  handle('orbit:outside:list', () => outsideRows(db, homedir(), outside.sources, { waiting }))
+  // Filing under a goal or dismissing takes the session's card off the board, out of its group and pins. The outside
+  // list is told with the board once the session is claimed, before the history read, so no window shows the new
+  // layout over the old list.
+  handle('orbit:outside:file', async (_e, sessionId: unknown, goalId: unknown) => {
+    const run = await fileOutsideSession(db, id(sessionId, 'session'), id(goalId, 'goal'), {
+      readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
+      onClaimed: () => {
+        broadcast({ kind: 'outside' })
+        broadcast(board)
+      },
+    })
+    broadcast({ kind: 'outside' })
+    broadcastRun(run.goalId)
+    return run
+  })
+  handle('orbit:outside:dismiss', (_e, sessionId: unknown) => {
+    dismissOutsideSession(db, id(sessionId, 'session'))
+    broadcast(board)
+    broadcast({ kind: 'outside' })
+  })
+  // Opens a session in its own app: the link is built here by its source from stored ids (claude:// or codex://
+  // only), never taken from the renderer. A session that only resumes in a terminal has no app to open. A run (a
+  // goal-less run's card, or a filed session's thread view) opens the same way, by its provider and native ref.
+  handle('orbit:outside:open', async (_e, sessionId: unknown) => {
+    const sid = id(sessionId, 'session')
+    const session = getExternalSession(db, sid)
+    if (!session) {
+      const run = getRun(db, sid)
+      const url = run ? runOpenWays(outside.sources, run).url : null
+      if (!run || !url) throw new Error('This session has no app to open it in.')
+      await shell.openExternal(url)
+      if (markOutputSeen(db, run.id)) broadcastRun(run.goalId)
+      return
+    }
+    const url = openWays(outside.sources, session).url
+    if (!url) throw new Error('This session has no app to open it in.')
+    await shell.openExternal(url)
+    markSeen(db, session.id)
+    broadcast({ kind: 'outside' })
+  })
+  handle('orbit:outside:setDone', (_e, sessionId: unknown, done: unknown) => {
+    setMarkedDone(db, id(sessionId, 'session'), done === true)
+    broadcast({ kind: 'outside' })
+  })
+  handle('orbit:outside:scan', async () => {
+    await outside.scan()
+  })
+  // Chad's board arrangement: groups of session cards and pins. Key formats and labels are checked here; the store
+  // checks the rest (a group's cards, that a group is live, that a card is pinned). Keys and groups are capped in size.
+  const KEY_MAX = 512
+  const keyOf =
+    (check: (key: string) => boolean, what: string) =>
+    (v: unknown): string => {
+      if (typeof v !== 'string' || v.length > KEY_MAX || !check(v)) throw new Error(`Invalid ${what}`)
+      return v
+    }
+  const sessionKey = keyOf(isSessionCardKey, 'session card')
+  const pinnableKey = keyOf(isPinnableKey, 'card')
+  handle('orbit:board:layout', () => boardLayout(db))
+  mutate(
+    'orbit:board:group',
+    (keys: unknown, label: unknown) => {
+      if (!Array.isArray(keys) || keys.length > GROUP_KEYS_MAX) throw new Error('Invalid session cards')
+      return makeGroup(db, keys.map(sessionKey), checkGroupLabel(label))
+    },
+    board,
+  )
+  mutate('orbit:board:join', (key: unknown, groupId: unknown) => joinGroup(db, sessionKey(key), id(groupId, 'group')), board)
+  mutate('orbit:board:leave', (key: unknown) => leaveGroup(db, sessionKey(key)), board)
+  mutate('orbit:board:rename', (groupId: unknown, label: unknown) => renameGroup(db, id(groupId, 'group'), checkGroupLabel(label)), board)
+  mutate('orbit:board:ungroup', (groupId: unknown) => ungroup(db, id(groupId, 'group')), board)
+  mutate(
+    'orbit:board:pin',
+    (key: unknown, pinned: unknown) => {
+      if (typeof pinned !== 'boolean') throw new Error('Invalid pinned')
+      setPinned(db, pinnableKey(key), pinned)
+    },
+    board,
+  )
+  mutate('orbit:board:movePin', (key: unknown, beforeKey: unknown) => movePin(db, pinnableKey(key), beforeKey === null ? null : pinnableKey(beforeKey)), board)
+  // Marking a card done cleans up the git worktree its session ran in. The folder is looked up here from the row's kind
+  // and id, never taken from the renderer. The row's list is told however it ends: a failed remote delete comes after
+  // the local removal, and a reload after a kept or refused one costs nothing.
+  handle('orbit:board:cleanUpWorktree', async (_e, kind: unknown, rowId: unknown, force: unknown): Promise<WorktreeCleanup> => {
+    if (kind !== 'outside' && kind !== 'run') throw new Error('Invalid row kind')
+    if (typeof force !== 'boolean') throw new Error('Invalid force')
+    const rid = id(rowId, 'session')
+    const folder = kind === 'run' ? getRun(db, rid)?.folder : getExternalSession(db, rid)?.folder
+    if (folder === undefined) throw new Error('Unknown session')
+    const tree = folder ? worktreeOf(folder) : null
+    if (!tree) return { status: 'none' }
+    const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
+    try {
+      return await cleanUpWorktree(tree, force)
+    } finally {
+      broadcast(changed)
+    }
+  })
+  // Board sessions: goal-less runs and the thread view. Starting and replying go through the supervisor, which
+  // broadcasts the run's changes itself; a reply that files an outside session also tells the outside list.
+  const sessions: SessionsDeps = {
+    db,
+    supervisor,
+    sources: outside.sources,
+    home: homedir(),
+    folderChecks: macOSBlocks(),
+    threadChanged: (key) => broadcast({ kind: 'thread', key }),
+    ...(held ? { held } : {}),
+    ...(approvals ? { approvals } : {}),
+    ...(shells ? { shells } : {}),
+    ...outside.replies,
+  }
+  held?.bind(sessions)
+  handle('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }))
+  handle('orbit:sessions:start', (_e, input: unknown) => startSession(sessions, input))
+  handle('orbit:sessions:thread', (_e, ref: unknown) => sessionThread(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
+  handle('orbit:sessions:unwatch', (_e, ref: unknown) => {
+    watches?.unwatch(parseSessionRef(ref))
+  })
+  // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
+  // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
+  // his words.
+  handle('orbit:sessions:reply', async (_e, ref: unknown, text: unknown, images: unknown) => {
+    const from = parseSessionRef(ref)
+    try {
+      refuseReplyEarly(sessions, from)
+      const message = await acceptMessage(text, images)
+      const recorded = (err: unknown) => err instanceof RecordedReplyError
+      const send = (carried: ShellRun[]) => sendOrDiscard(message, () => replyToSession(sessions, from, { ...message, shells: carried }), recorded)
+      return await (shells ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
+    } finally {
+      if (from.type === 'outside') broadcast({ kind: 'outside' })
+      broadcast({ kind: 'sessions' })
+    }
+  })
+  handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown) => {
+    if (!shells) throw new Error('Shell commands are not available')
+    if (typeof command !== 'string' || !command.trim()) throw new Error(EMPTY_COMMAND)
+    const from = parseSessionRef(ref)
+    shells.start(shellKey(sessions, from), sessionFolder(sessions, from), command.trim())
+  })
+  // A `!` typed in a composer: the terminal's environment is read now, so the command does not wait on the shell profile.
+  // A failure is reported by the command that needs it.
+  handle('orbit:sessions:warmShell', () => {
+    void warmTerminalEnv().catch(() => {})
+  })
+  handle('orbit:sessions:stopShell', (_e, ref: unknown, runId: unknown) => {
+    if (runId !== undefined && typeof runId !== 'string') throw new Error('Invalid command')
+    shells?.stop(shellKey(sessions, parseSessionRef(ref)), runId)
+  })
+  // A rename is keyed by the provider session (an outside row's, or its run's once the run has started one), stored and
+  // shown at once, then pushed to the session's app, which tells the views of each state it records. A name the
+  // session already has changes and pushes nothing.
+  handle('orbit:sessions:rename', async (_e, ref: unknown, title: unknown) => {
+    const resolved = resolveSession(db, parseSessionRef(ref))
+    const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
+    if (!nativeRef) throw new Error('This session has not started yet, so it has no name to change')
+    if (!renameInOrbit(db, provider, nativeRef, title)) return { orbitOnly: false }
+    tellTitleChanges(db, [{ provider, nativeRef }], broadcast)
+    const { orbitOnly } = await pushRename(provider, nativeRef)
+    return { orbitOnly }
+  })
+  handle('orbit:sessions:setDone', (_e, runId: unknown, done: unknown) => {
+    if (typeof done !== 'boolean') throw new Error('Invalid done')
+    if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('That run is not a session on the board')
+    broadcast({ kind: 'sessions' })
+  })
+  handle('orbit:sessions:file', (_e, runId: unknown, goalId: unknown) => {
+    const goal = id(goalId, 'goal')
+    fileLooseRun(db, id(runId, 'run'), goal)
+    broadcast(board)
+    broadcast({ kind: 'sessions' })
+    broadcast({ kind: 'goals', goalId: goal })
+  })
+  handle('orbit:sessions:folders', () => recentFolders(db))
+  handle('orbit:sessions:chooseFolder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const props: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] }
+    const result = win ? await dialog.showOpenDialog(win, props) : await dialog.showOpenDialog(props)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  // Follow-ups: every change here is Chad's (For You's own changes come from its session in main). A change tells the
+  // tab to refresh; one that changed nothing (a no-op edit, closing a closed todo) tells nothing.
+  const todoMutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) =>
+    handle(channel, (_e, ...args) => {
+      const result = fn(...(args as unknown as A))
+      if (result !== false) notifyTodos()
+      return result
+    })
+  handle('orbit:todos:list', () => listTodos(db, Date.now(), outside.sources))
+  todoMutate('orbit:todos:create', (input: unknown) =>
+    createTodo(db, { ...parseNewTodo(input), by: 'chad', origin: 'manual' }, outside.sources),
+  )
+  todoMutate('orbit:todos:update', (todoId: unknown, patch: unknown) => updateTodo(db, id(todoId, 'todo'), parseTodoPatch(patch), 'chad'))
+  todoMutate('orbit:todos:close', (todoId: unknown, kind: unknown) => {
+    if (kind !== undefined && kind !== 'closed' && kind !== 'dismissed') throw new Error('Invalid close kind')
+    return closeTodo(db, id(todoId, 'todo'), 'chad', kind ?? 'closed')
+  })
+  todoMutate('orbit:todos:reopen', (todoId: unknown) => reopenTodo(db, id(todoId, 'todo'), 'chad'))
+  todoMutate('orbit:todos:undo', (eventId: unknown) => undoEvent(db, id(eventId, 'event')))
+  todoMutate('orbit:todos:remove', (todoId: unknown) => deleteTodo(db, id(todoId, 'todo')))
+  // Accepting applies For You's proposed change (or marks it stale when it no longer applies); dismissing drops it.
+  todoMutate('orbit:todos:suggestions:accept', (suggestionId: unknown) => acceptSuggestion(db, id(suggestionId, 'suggestion')))
+  todoMutate('orbit:todos:suggestions:dismiss', (suggestionId: unknown) => dismissSuggestion(db, id(suggestionId, 'suggestion')))
+  // Like orbit:outside:open, the link is built in main from the stored ids; unlike it, nothing is marked seen.
+  handle('orbit:todos:openSource', async (_e, todoId: unknown) => {
+    const source = todoSource(db, id(todoId, 'todo'))
+    const url = source && openWays(outside.sources, source).url
+    if (!url) throw new Error('This session has no app to open it in.')
+    await shell.openExternal(url)
+  })
+  // The For You session: Chad's message goes out as its own batch; the runner tells the list and the status itself.
+  // Before the runner starts (or with the watcher off) there is nothing to tell, and nothing is paused.
+  handle('orbit:foryou:tell', (_e, text: unknown) => {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Invalid message')
+    if (text.length > MAX_TELL) throw new Error(`A message to For You is at most ${MAX_TELL} characters`)
+    const runner = forYou()
+    if (!runner) throw new Error('For You is not running')
+    return runner.tell(text.trim())
+  })
+  handle('orbit:foryou:status', () => forYou()?.status() ?? { paused: null })
+  handle('orbit:foryou:resume', () => {
+    forYou()?.resume()
+  })
+  handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId))
+  handle('orbit:search', (_e, query: unknown) => {
+    if (typeof query !== 'string') throw new Error('Invalid query')
+    return search(db, query.trim().slice(0, MAX_QUERY))
+  })
+  handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))
+  // No argument: the one System Settings page a folder notice opens.
+  handle('orbit:openPrivacySettings', () => openPrivacySettings((u) => shell.openExternal(u)))
+  handle('orbit:claude:version', () => supervisor.cliVersion('claude'))
+}
+
+/**
+ * The packaged app's update: the downloaded version, and the restart that installs it. Without an updater (a launch that
+ * is not the packaged app, or before its updater loads) none is ready and install refuses. A download reaches the
+ * renderer as an 'update' event.
+ */
+export function registerUpdateIpc(updater: () => Pick<Updater, 'ready' | 'install'> | null): void {
+  ipcMain.handle('orbit:update:ready', () => updater()?.ready() ?? null)
+  ipcMain.handle('orbit:update:install', () => {
+    const u = updater()
+    if (!u) throw new Error('Updates come only with the packaged app')
+    u.install()
+  })
+}

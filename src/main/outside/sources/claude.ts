@@ -1,0 +1,418 @@
+import { readdir, readFile, rm, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, join, sep } from 'node:path'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
+import { errorMessage } from '../../../shared/errors'
+import { isRecord } from '../../../shared/guards'
+import { startedIn } from '../../../shared/outside'
+import { resumeCommand } from '../../../shared/runs'
+import { isMissing, isUnreadable } from '../../fsErrors'
+import { claudeProjectsDir, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
+import { describeJobs, subagentsDir } from '../../providers/claude/jobs'
+import type { ClaudeHead } from '../../providers/claude/history'
+import type { ProviderHistory } from '../../providers/types'
+import { claudeTranscriptPath, parseClaudeThread } from '../thread/claude'
+import type { LiveSnapshot } from '../liveness'
+import type { AppState, OutsideSession, SessionSource } from './types'
+import { nonEmpty } from './util'
+
+const TRANSCRIPT_RE = /\.jsonl$/
+/** A subagent's transcript as the CLI names it in the session's subagents folder. */
+const SUBAGENT_RECORD_RE = /^agent-[\w-]+\.jsonl$/
+
+/** The transcripts a session's subagents wrote (`<transcript without .jsonl>/subagents/agent-*.jsonl`), by name; [] when none. */
+export async function subagentRecords(transcriptPath: string): Promise<string[]> {
+  const dir = subagentsDir(transcriptPath)
+  try {
+    return (await readdir(dir))
+      .filter((name) => SUBAGENT_RECORD_RE.test(name))
+      .sort()
+      .map((name) => join(dir, name))
+  } catch (err) {
+    if (isMissing(err)) return []
+    throw err
+  }
+}
+
+/** Where the Claude desktop app keeps per-session metadata: $CLAUDE_DESKTOP_SESSIONS_DIR, else its Application Support folder. */
+export function claudeDesktopSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env['CLAUDE_DESKTOP_SESSIONS_DIR'] || join(homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions')
+}
+
+/**
+ * Transcript heads by path, kept once final (see ClaudeHead): the CLI only appends to a transcript, so a final head
+ * stands while the file is at least the size it was read at (one replaced by a smaller file is read again). Spares
+ * re-reading a long first line, such as a prompt carrying pasted images, on every scan.
+ */
+const headCache = new Map<string, { size: number; head: ClaudeHead }>()
+
+/** Desktop metadata files by path: the mtime they were read at and what they held (null: not a usable file). */
+const desktopCache = new Map<string, { mtimeMs: number; entry: DesktopEntry | null }>()
+
+/** One desktop metadata file: the CLI session it names, its state (parent not yet resolved), and the desktop id of the session that started it. */
+interface DesktopEntry {
+  cliSessionId: string
+  parentDesktopId: string | null
+  meta: Omit<AppState, 'parentRef'>
+}
+
+/**
+ * Read-only: the Claude desktop app's per-session metadata (`<account>/<org>/local_<id>.json`), keyed by the CLI
+ * session id its transcript is named after. A file is read again only when its mtime changed since the last call;
+ * removed files drop out. Unreadable or malformed files are skipped. A side session's parent (`spawnedFrom.sessionId`,
+ * a desktop id) reads as the CLI session id its own file names; null when no file names it.
+ */
+export async function readDesktopMetadata(env: NodeJS.ProcessEnv = process.env): Promise<Map<string, AppState>> {
+  const dir = claudeDesktopSessionsDir(env)
+  const byCliSession = new Map<string, AppState>()
+  let names: string[]
+  try {
+    names = await readdir(dir, { recursive: true })
+  } catch (err) {
+    if (isMissing(err)) return byCliSession
+    throw err
+  }
+  const seen = new Set<string>()
+  const entries: DesktopEntry[] = []
+  for (const name of names) {
+    const file = basename(name)
+    if (!file.startsWith('local_') || !file.endsWith('.json')) continue
+    const path = join(dir, name)
+    seen.add(path)
+    let mtimeMs: number
+    try {
+      mtimeMs = (await stat(path)).mtimeMs
+    } catch {
+      continue
+    }
+    const cached = desktopCache.get(path)
+    const entry = cached?.mtimeMs === mtimeMs ? cached.entry : await readDesktopFile(path)
+    desktopCache.set(path, { mtimeMs, entry })
+    if (entry) entries.push(entry)
+  }
+  const cliByDesktop = new Map(entries.flatMap((e) => (e.meta.desktopSessionId ? [[e.meta.desktopSessionId, e.cliSessionId] as const] : [])))
+  for (const e of entries) {
+    const parentRef = (e.parentDesktopId && cliByDesktop.get(e.parentDesktopId)) || null
+    byCliSession.set(e.cliSessionId, { ...e.meta, parentRef })
+  }
+  for (const path of desktopCache.keys()) {
+    if (path.startsWith(dir + sep) && !seen.has(path)) desktopCache.delete(path)
+  }
+  return byCliSession
+}
+
+const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null)
+
+/** The desktop app's postTurnSummary as AppState.summary; null when absent or without a category. Empty strings are null. */
+function readSummary(raw: unknown): AppState['summary'] {
+  const r = asRecord(raw)
+  const category = nonEmpty(r?.['status_category'])
+  if (!r || !category) return null
+  return { category, needsAction: nonEmpty(r['needs_action']), detail: nonEmpty(r['status_detail']), turnRef: nonEmpty(r['summarizes_uuid']) }
+}
+
+/**
+ * The last turn ended waiting on Chad: the app's post-turn summary calls it blocked, or its wrap-up names something he
+ * must do (a decision, an approval, a step only he can take), and he has typed nothing since the turn ended. A reply
+ * starts a new turn, so the wait ends with it.
+ */
+function endedWaitingOnChad(
+  meta: { lastTurnEdgeAt?: unknown; latestUserFrameAt?: unknown },
+  summary: AppState['summary'],
+  wrapUp: Record<string, unknown> | null,
+): boolean {
+  const asked = summary?.category === 'blocked' || nonEmpty(wrapUp?.['needsUser']) !== null
+  const repliedSince =
+    typeof meta.latestUserFrameAt === 'number' && typeof meta.lastTurnEdgeAt === 'number' && meta.latestUserFrameAt > meta.lastTurnEdgeAt
+  return asked && !repliedSince
+}
+
+async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
+  let meta: {
+    cliSessionId?: unknown
+    sessionId?: unknown
+    title?: unknown
+    cwd?: unknown
+    isArchived?: unknown
+    scheduledTaskId?: unknown
+    lastFocusedAt?: unknown
+    interruptedAwaitingPerson?: unknown
+    interruptedByQuitAt?: unknown
+    postTurnSummary?: unknown
+    turnWrapUp?: unknown
+    lastTurnEdgeAt?: unknown
+    latestUserFrameAt?: unknown
+    spawnedFrom?: unknown
+  }
+  try {
+    meta = JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    return null
+  }
+  if (typeof meta.cliSessionId !== 'string') return null
+  const summary = readSummary(meta.postTurnSummary)
+  const wrapUp = asRecord(meta.turnWrapUp)
+  return {
+    cliSessionId: meta.cliSessionId,
+    parentDesktopId: nonEmpty(asRecord(meta.spawnedFrom)?.['sessionId']),
+    meta: {
+      title: nonEmpty(meta.title),
+      desktopSessionId: typeof meta.sessionId === 'string' && /^local_[\w-]+$/.test(meta.sessionId) ? meta.sessionId : null,
+      lastFocusedAt: typeof meta.lastFocusedAt === 'number' ? meta.lastFocusedAt : null,
+      awaitingPerson: (meta.interruptedAwaitingPerson === true && typeof meta.interruptedByQuitAt === 'number') || endedWaitingOnChad(meta, summary, wrapUp),
+      cwd: nonEmpty(meta.cwd),
+      archived: meta.isArchived === true,
+      scheduled: typeof meta.scheduledTaskId === 'string' && meta.scheduledTaskId !== '',
+      summary,
+      wrapUp: nonEmpty(wrapUp?.['description']),
+    },
+  }
+}
+
+/**
+ * Read-only: Claude Code sessions whose transcript (`<projects>/<encoded cwd>/<sessionId>.jsonl`) changed at or after
+ * `since`. The folder and first prompt come from the transcript's first 256 KB; a session with no prompt there is not
+ * listed. The title comes from the desktop app's metadata when it has the session. Last activity is the transcript's
+ * mtime, the same clock as the cursor. A session whose entry point is an SDK's (`sdk-py`, `sdk-ts`, ...) is listed
+ * as excluded; one started by the `cli` entry point was started in a terminal. The listing yields to the event loop
+ * after each file it reads, so a first scan of hundreds of transcripts never holds the main process; `onFile` is told
+ * after each one. `desktop` is the desktop metadata when the caller already read it (readDesktopMetadata); absent, it
+ * is read here. A transcript that cannot be read (EACCES, EPERM, EISDIR) is skipped and logged; one removed meanwhile
+ * is skipped.
+ */
+export async function listClaudeSessions(
+  since: number,
+  opts: {
+    env?: NodeJS.ProcessEnv
+    onFile?: (path: string) => void
+    desktop?: Map<string, AppState>
+    log?: (message: string) => void
+  } = {},
+): Promise<OutsideSession[]> {
+  const { env = process.env, onFile, desktop, log = console.warn } = opts
+  const skip = (path: string, err: unknown): void => log(`[orbit] skipping unreadable Claude transcript ${path}: ${errorMessage(err)}`)
+  const projectsDir = claudeProjectsDir(env)
+  let dirs: string[]
+  try {
+    dirs = await readdir(projectsDir)
+  } catch (err) {
+    if (isMissing(err)) return []
+    throw err
+  }
+  const changed: { path: string; nativeRef: string; mtimeMs: number; size: number }[] = []
+  const present = new Set<string>()
+  for (const dir of dirs) {
+    let files: string[]
+    try {
+      files = await readdir(join(projectsDir, dir))
+    } catch (err) {
+      if (isMissing(err)) continue
+      throw err
+    }
+    for (const file of files) {
+      if (!TRANSCRIPT_RE.test(file)) continue
+      const nativeRef = file.replace(TRANSCRIPT_RE, '')
+      if (!SESSION_ID_RE.test(nativeRef)) continue
+      const path = join(projectsDir, dir, file)
+      present.add(path)
+      try {
+        const s = await stat(path)
+        if (s.isFile() && s.mtimeMs >= since) changed.push({ path, nativeRef, mtimeMs: s.mtimeMs, size: s.size })
+      } catch (err) {
+        if (isUnreadable(err)) skip(path, err)
+        else if (!isMissing(err)) throw err
+      }
+    }
+  }
+  // A transcript gone from disk drops its cached head.
+  for (const path of headCache.keys()) if (path.startsWith(projectsDir + sep) && !present.has(path)) headCache.delete(path)
+  if (!changed.length) return []
+  const meta = desktop ?? (await readDesktopMetadata(env))
+  const sessions: OutsideSession[] = []
+  for (const { path, nativeRef, mtimeMs, size } of changed) {
+    let head: ClaudeHead
+    const cached = headCache.get(path)
+    try {
+      head = cached && size >= cached.size ? cached.head : await readClaudeHead(path)
+    } catch (err) {
+      headCache.delete(path)
+      if (isMissing(err)) continue // removed since the stat
+      if (!isUnreadable(err)) throw err
+      skip(path, err)
+      continue
+    } finally {
+      onFile?.(path)
+      await yieldToEventLoop()
+    }
+    if (head.final) headCache.set(path, { size, head })
+    if (head.firstMessage === null) continue
+    const known = meta.get(nativeRef)
+    sessions.push({
+      provider: 'claude',
+      nativeRef,
+      folder: head.folder ?? known?.cwd ?? null,
+      title: known?.title ?? null,
+      firstMessage: head.firstMessage,
+      lastActivityAt: Math.floor(mtimeMs),
+      startedAt: head.startedAt,
+      startedIn: startedIn('claude', head.entrypoint),
+      excluded: head.entrypoint?.startsWith('sdk-') ? 'sdk entry point' : null,
+      archived: known?.archived ?? false,
+      scheduled: known?.scheduled ?? false,
+      parentRef: known?.parentRef ?? null,
+    })
+  }
+  return sessions
+}
+
+/** A marker older than this is deleted: an approval prompt is not left waiting for a day. */
+const SIGNAL_MAX_AGE_MS = 24 * 3_600_000
+
+/**
+ * Which sessions wait on a tool approval now, from the markers Orbit's approval hook leaves in `dir`
+ * (`<session_id>.json`: session_id, transcript_path, at). A session waits while its marker is at or after its
+ * transcript's mtime: approving or denying writes the tool result, which moves the mtime past it. Orbit owns `dir`, and
+ * this is the only place it deletes files there: a marker over 24 h old (reported as not waiting, so a wait it set is
+ * cleared), one whose transcript is gone, and one that is not a marker. A missing dir is no markers.
+ */
+export async function readApprovalSignals(dir: string, now = Date.now()): Promise<Map<string, boolean>> {
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch (err) {
+    if (isMissing(err)) return new Map()
+    throw err
+  }
+  const read = async (name: string): Promise<[string, boolean] | null> => {
+    const path = join(dir, name)
+    // A marker that cannot be removed now is tried again at the next scan; the scan goes on.
+    const drop = () => rm(path, { force: true }).catch(() => {})
+    let text: string
+    try {
+      text = await readFile(path, 'utf8')
+    } catch {
+      return null // gone, or not readable now (tried again at the next scan); only a marker that read as bad is dropped
+    }
+    const marker = parseMarker(text, name)
+    if (!marker) return drop().then(() => null)
+    let transcriptMtime: number
+    try {
+      transcriptMtime = (await stat(marker.transcriptPath)).mtimeMs
+    } catch (err) {
+      return isMissing(err) ? drop().then(() => null) : null
+    }
+    if (now - marker.at > SIGNAL_MAX_AGE_MS) return drop().then(() => [marker.sessionId, false])
+    return [marker.sessionId, marker.at >= transcriptMtime]
+  }
+  const markers = names.filter((name) => !name.startsWith('.') && name.endsWith('.json'))
+  return new Map((await Promise.all(markers.map(read))).filter((entry) => entry !== null))
+}
+
+interface Marker {
+  sessionId: string
+  transcriptPath: string
+  at: number
+}
+
+/** A marker file's contents, or null when it is not one: bad JSON, a missing field, or a name that is not its session. */
+function parseMarker(text: string, name: string): Marker | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isRecord(raw)) return null
+  const { session_id: sessionId, transcript_path: transcriptPath, at } = raw
+  if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId) || `${sessionId}.json` !== name) return null
+  if (typeof transcriptPath !== 'string' || typeof at !== 'number') return null
+  return { sessionId, transcriptPath, at }
+}
+
+/**
+ * The app state with whether a live process holds each session now (`live`, null when unknown; LiveSnapshot.isRunning).
+ * Entries are copied, never changed, since the desktop cache holds them.
+ */
+function withHostRunning(state: Map<string, AppState>, live: LiveSnapshot | null): Map<string, AppState> {
+  for (const [ref, s] of state) state.set(ref, { ...s, hostRunning: live ? live.isRunning(ref, s.desktopSessionId) : null })
+  return state
+}
+
+/** No desktop metadata: a session the approval hook saw in a terminal. */
+const TERMINAL_STATE: AppState = {
+  title: null,
+  desktopSessionId: null,
+  lastFocusedAt: null,
+  awaitingPerson: false,
+  cwd: null,
+  archived: false,
+  scheduled: false,
+  summary: null,
+  wrapUp: null,
+  parentRef: null,
+}
+
+/**
+ * The desktop metadata with the approval waits folded in: a desktop session waits when either says so (its other
+ * fields kept); a session the desktop app does not have gets a terminal entry. Entries are copied, never changed, since
+ * the desktop cache holds them.
+ */
+function withApprovalWaits(state: Map<string, AppState>, waits: Map<string, boolean>): Map<string, AppState> {
+  for (const [sessionId, waiting] of waits) {
+    const known = state.get(sessionId) ?? TERMINAL_STATE
+    state.set(sessionId, { ...known, awaitingPerson: known.awaitingPerson || waiting })
+  }
+  return state
+}
+
+/**
+ * The Claude source: Claude Code sessions from the CLI transcripts, with the desktop app's per-session state. A
+ * session the desktop app has archived, or made a scheduled task's, counts as archived.
+ */
+export function claudeSource(deps: {
+  env?: NodeJS.ProcessEnv
+  /** Where Orbit's approval hook leaves its markers (claudeSignalsDir); absent, approval waits are not read. */
+  signalsDir?: string
+  readHistory: (nativeRef: string) => Promise<ProviderHistory | null>
+  log?: (message: string) => void
+  /**
+   * Which sessions a live process holds now, given the desktop sessions the app knows (ClaudeLiveness.refresh); null
+   * when unknown.
+   */
+  live: (desktopSessionIds: string[]) => Promise<LiveSnapshot | null>
+}): SessionSource {
+  const env = deps.env ?? process.env
+  const { signalsDir } = deps
+  return {
+    provider: 'claude',
+    // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before).
+    listingVersion: 2,
+    list: (since, ctx) => listClaudeSessions(since, { env, desktop: ctx.appState, log: deps.log }),
+    // A transcript is stamped by mtime and listed with a 1s margin, so a cursor stays this far behind the listing start.
+    cursorCap: (listStart) => listStart - 1000,
+    // The signals dir is created at launch, so the folder watch can start on it.
+    folders: () => [claudeProjectsDir(env), claudeDesktopSessionsDir(env), ...(signalsDir ? [signalsDir] : [])],
+    appState: async () => {
+      const [state, waits] = await Promise.all([readDesktopMetadata(env), signalsDir ? readApprovalSignals(signalsDir) : new Map<string, boolean>()])
+      const live = await deps.live([...state.values()].flatMap((s) => (s.desktopSessionId ? [s.desktopSessionId] : [])))
+      // Liveness last, so a terminal session the approval hook saw gets it too.
+      return withHostRunning(withApprovalWaits(state, waits), live)
+    },
+    archived: async (refs) => {
+      const meta = await readDesktopMetadata(env)
+      return new Set(refs.filter((ref) => meta.get(ref)?.archived || meta.get(ref)?.scheduled))
+    },
+    readHistory: deps.readHistory,
+    refreshJobs: async (ref, jobs) => {
+      const path = await claudeTranscriptPath(ref, env)
+      return path ? describeJobs(path, jobs) : [...jobs]
+    },
+    recordPath: (ref) => claudeTranscriptPath(ref, env),
+    subRecords: subagentRecords,
+    parseThread: parseClaudeThread,
+    open: (s) => ({
+      url: s.desktopSessionId ? `claude://code/continue?session=${encodeURIComponent(s.desktopSessionId)}` : null,
+      resume: resumeCommand({ provider: 'claude' }, s.nativeRef),
+    }),
+  }
+}

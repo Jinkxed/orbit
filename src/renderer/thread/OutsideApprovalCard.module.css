@@ -1,0 +1,6 @@
+/* A long command or patch scrolls inside a bounded box instead of pushing the composer away. Paired with
+   PendingCard's .command (monospace, keeps its lines, long ones wrap). */
+.detail {
+  max-height: 12rem;
+  overflow-y: auto;
+}

@@ -1,0 +1,135 @@
+/*
+ * Settings: a sidebar on its own surface (--sidebar-bg), ruled off as the rail is, and the chosen section on the base
+ * beside it. Each scrolls on its own. The page's own width, not the window's, decides when the sidebar becomes a band
+ * across the top: the left rail takes its share first.
+ */
+.page {
+  height: 100%;
+  container-type: inline-size;
+}
+
+/* The row sits one level inside the size container: a container's own @container rules cannot restyle it. */
+.frame {
+  display: flex;
+  height: 100%;
+}
+
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  box-sizing: border-box;
+  /* The rail's width, the design system's navigation width. */
+  width: 248px;
+  padding: var(--padding-xl) var(--padding-md);
+  overflow-y: auto;
+  background: var(--sidebar-bg);
+  border-right: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* The ghost button's own inset, pulled back so its arrow lines up with the title and the section labels. */
+.back {
+  align-self: flex-start;
+  margin-left: calc(var(--padding-md) - var(--padding-sm));
+}
+
+.page :is(h1, h2) {
+  margin: 0;
+}
+
+.title {
+  padding: 0 var(--padding-md) var(--padding-sm);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--padding-3xl);
+}
+
+/* One section at a readable measure. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-lg);
+  max-width: 640px;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+/* A section's rows, a hairline between each: its label at the left, its control at the right. */
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--padding-md);
+  min-height: 52px;
+  padding: var(--padding-sm) 0;
+}
+
+.row ~ .row {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* A row's status or error line sits under it, inside the row's band. */
+.group > :not(.row) {
+  padding-bottom: var(--padding-md);
+}
+
+/* A theme picker's wrapper only scopes its list; the row lays out the picker itself. */
+.themeSelect {
+  display: contents;
+}
+
+/* Too narrow for the sidebar beside a section (a small window, the left rail open): it becomes a band on top. */
+@container (max-width: 640px) {
+  .frame {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .sidebar {
+    width: auto;
+    border-right: none;
+    border-bottom: var(--border-width-thin) solid var(--border-primary);
+  }
+
+  .main {
+    padding: var(--padding-xl) var(--padding-md);
+  }
+}
+
+/*
+ * Supported features: hairlines between rows, as a section's rows have. The feature column is held to about a third
+ * so each provider column has room for its qualifiers.
+ */
+.features tbody tr {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.features th:first-child {
+  width: 36%;
+  padding-right: var(--padding-md);
+}
+
+.features :is(td, th) + :is(td, th) {
+  padding-left: var(--padding-md);
+}
+
+/* A bulleted list: the design system's Stack drops list markers, so this stays a plain list. */
+.unsupported {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+  margin: 0;
+  padding-left: var(--padding-lg);
+}
