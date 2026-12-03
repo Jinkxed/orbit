@@ -1,12 +1,13 @@
 import { Text, VisuallyHidden } from '@orbit/design-system'
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { formatElapsed, jobLabel } from '../../shared/jobs'
 import { taskListLine, taskProgress, tasksSettled, type TaskStatus } from '../../shared/taskList'
 import { plural } from '../../shared/text'
 import type { SessionTasks } from '../../shared/thread'
 import type { BackgroundJob } from '../../shared/types'
 import { STATUS_LOOK } from '../goal/look'
+import { useNow } from '../state/useNow'
 import { ToolKindIcon } from '../theme/icons'
 import { StepLine } from './StepLine'
 import styles from './TaskList.module.css'
@@ -22,16 +23,6 @@ const jobsLine = (n: number): string => `${plural(n, 'job', 'jobs')} running in 
 
 /** How often the jobs' elapsed times move on. */
 const ELAPSED_TICK_MS = 5_000
-
-/** Now, moving on every `ms` while mounted. */
-function useNow(ms: number): number {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(timer)
-  }, [ms])
-  return now
-}
 
 /** A running agent's latest step in a thread's own words: its last tool call (icon, tool and target) or its last line. */
 const JobActivity = ({ activity }: { activity: BackgroundJob['activity'] }) => (

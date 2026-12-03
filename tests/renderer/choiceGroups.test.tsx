@@ -166,3 +166,19 @@ describe('RadioGroup keys', () => {
     expect(one).not.toHaveAttribute('data-hierarchy')
   })
 })
+
+describe('InputControlItem', () => {
+  it('a checked row can be disabled: it reads as checked, styles as disabled and answers nothing', () => {
+    const onToggle = vi.fn()
+    render(<InputControlItem variant="checkbox" label="Show" state="selected" disabled onToggle={onToggle} />)
+    const box = screen.getByRole('checkbox', { name: 'Show' })
+    expect(box).toHaveAttribute('aria-checked', 'true')
+    expect(box).toHaveAttribute('aria-disabled', 'true')
+    expect(box).toHaveAttribute('data-state', 'disabled')
+    expect(box).toHaveAttribute('tabindex', '-1')
+    expect(box.querySelector('svg')).not.toBeNull()
+    fireEvent.click(box)
+    fireEvent.keyDown(box, { key: ' ', code: 'Space' })
+    expect(onToggle).not.toHaveBeenCalled()
+  })
+})

@@ -95,8 +95,11 @@ export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, 
 export const runNeedsYou = (r: { status: RunStatus; waitsOnYou: boolean }, hasOpenPending: boolean): boolean =>
   hasOpenPending || runWaitingReason(r, []) !== undefined
 
-/** A running run not heard from in `after` (STALE_AFTER_MS by default) reads "last seen working". */
-export function isStale(lastEventAt: string | null, now: Date | number, after = STALE_AFTER_MS): boolean {
+/**
+ * A running run not heard from in `after` (STALE_AFTER_MS by default) reads "last seen working". `lastEventAt` is ISO
+ * text or epoch ms.
+ */
+export function isStale(lastEventAt: string | number | null, now: Date | number, after = STALE_AFTER_MS): boolean {
   if (!lastEventAt) return false
   return new Date(now).getTime() - new Date(lastEventAt).getTime() >= after
 }

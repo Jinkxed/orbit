@@ -26,6 +26,8 @@ export interface InputControlItemProps extends Omit<HTMLAttributes<HTMLDivElemen
   label: ReactNode
   variant?: InputControlItemVariant
   state?: InputControlItemState
+  /** Disables the row whatever its state, so a `selected` row can be checked and locked at once. */
+  disabled?: boolean
   /** On a click, Space or Enter. */
   onToggle?: () => void
 }
@@ -34,11 +36,11 @@ export interface InputControlItemProps extends Omit<HTMLAttributes<HTMLDivElemen
 const TabStopSync = createContext<(() => void) | null>(null)
 
 export const InputControlItem = forwardRef<HTMLDivElement, InputControlItemProps>(function InputControlItem(
-  { label, variant = 'radio', state = 'enabled', onToggle, className, onClick, onKeyDown, ...props },
+  { label, variant = 'radio', state = 'enabled', disabled: locked = false, onToggle, className, onClick, onKeyDown, ...props },
   ref,
 ) {
   const checked = state === 'selected'
-  const disabled = state === 'disabled'
+  const disabled = locked || state === 'disabled'
   const sync = useContext(TabStopSync)
   const grouped = variant === 'radio' && sync !== null
 
@@ -71,7 +73,7 @@ export const InputControlItem = forwardRef<HTMLDivElement, InputControlItemProps
       {...props}
       className={cx(styles.row, className)}
       data-variant={variant}
-      data-state={state}
+      data-state={disabled ? 'disabled' : state}
       role={variant}
       tabIndex={grouped || disabled ? -1 : 0}
       aria-checked={checked}

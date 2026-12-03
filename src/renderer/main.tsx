@@ -14,7 +14,7 @@ async function boot() {
   // Fixture data only outside Electron (no preload bridge) and only when asked for; the build drops this branch otherwise.
   if (!window.orbit && import.meta.env.VITE_ORBIT_FIXTURES === '1') {
     const { createFixtureBridge, sampleSeed, withAgentPreview } = await import('./fixtures/goals.fixture')
-    // `?agents=choose|none|stale` opens on that agent state, for setup and the Settings rows that follow it.
+    // `?agents=choose|none|one|stale` opens on that agent state, for setup and the Settings rows that follow it.
     const seed = withAgentPreview(sampleSeed(), new URLSearchParams(window.location.search).get('agents'))
     window.orbit = createFixtureBridge(seed, { simulate: true })
   }

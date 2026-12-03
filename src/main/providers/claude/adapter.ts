@@ -310,8 +310,18 @@ export class ClaudeAdapter implements ProviderAdapter {
   private unreachableRuns = new Map<string, number | null>()
   /** The last failed attempt to take each run back from its keeper, until one succeeds. */
   private attachFailed = new Map<string, AttachFailure>()
-  /** The run whose older generation is being handled (replayOlder): only its output is emitted, marked historical. */
+  /**
+   * The run whose older generation is being handled (replayOlder, only at launch): only its output is emitted, marked
+   * historical and replayed.
+   */
   private replayingOlder: string | null = null
+  /**
+   * A kept line from before this launch is being handled (a live keeper's buffered lines, or a dead keeper's), with when
+   * its keeper received it (`at`, epoch ms; undefined from a keeper that gives none): every event it emits is marked
+   * replayed, since when Orbit stores it says nothing of when it happened, and a turn start or end it emits carries that
+   * time (withKeptTime). Null while no such line is.
+   */
+  private replayingKept: { at: number | undefined } | null = null
   /** How many events were emitted so far: a kept line that emitted none (and changed nothing) need not be stored. */
   private emitted = 0
   /**
@@ -1108,9 +1118,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     })
     if (child instanceof KeptChild) {
       child.stdout.resume()
-      child.on('out', (n: number, line: string) => {
+      child.on('out', (n: number, line: string, buffered = false, at?: number) => {
         if (proc.detached) return
-        this.onKeptLine(session, proc, n, line)
+        this.onKeptLine(session, proc, n, line, buffered, at)
         child.ack(n)
       })
       child.on('delivered', () => {
@@ -1129,19 +1139,31 @@ export class ClaudeAdapter implements ProviderAdapter {
    * A kept child's stdout line n, handled once. A line at or below the last one handled (by this Orbit, or the one
    * whose state was stored) was handled before and is only acked, except a request the keeper says its child still
    * waits on, which opens again here (the supervisor shows a request it already shows once). The line's events and
-   * the state after it are stored in one commit, so a crash can neither lose nor repeat them.
+   * the state after it are stored in one commit, so a crash can neither lose nor repeat them. `at`: when its keeper
+   * received it (epoch ms), if it says.
    */
-  private onKeptLine(session: Session, proc: Proc, n: number, line: string): void {
+  private onKeptLine(session: Session, proc: Proc, n: number, line: string, buffered: boolean, at?: number): void {
     if (session.proc !== proc) return
     const m = parseJsonObject<StreamMessage>(line)
     const seen = n <= proc.handledN
     if (seen && !(m && isCanUseTool(m) && proc.reopen.has(requestIdOf(m)))) return
     this.commitKept(session, proc, () => {
-      if (m) this.onMessage(session, proc, m)
+      if (m) this.whileReplaying(buffered ? { at } : null, () => this.onMessage(session, proc, m))
       proc.handledN = Math.max(proc.handledN, n)
       // A control request opens a request or answers the child: a replay would do either again.
       return m?.type === 'control_request'
     })
+  }
+
+  /** Runs `handle` with replayingKept set to `replaying`: the buffered line being handled, or null for a live one. */
+  private whileReplaying(replaying: { at: number | undefined } | null, handle: () => void): void {
+    const before = this.replayingKept
+    this.replayingKept = replaying
+    try {
+      handle()
+    } finally {
+      this.replayingKept = before
+    }
   }
 
   /** Stores the session's turn state for its keeper when a write or an interrupt changed it, for a reattach to start from. */
@@ -1190,10 +1212,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.sessions.set(cfg.runId, session)
     this.unreachableRuns.delete(cfg.runId)
     const proc = this.wire(session, exitedChild(), 'claude', this.storedState(cfg.runId, gen))
-    for (const { n, line } of dead.lines) this.onKeptLine(session, proc, n, line)
+    for (const { n, line, at } of dead.lines) this.onKeptLine(session, proc, n, line, true, at)
     proc.stderrTail.push(...dead.stderrTail)
     const { code, signal, at } = dead.exited
-    this.onProcGone(session, proc, `claude exited (${signal ? `signal ${signal}` : `code ${code}`})`)
+    // The child exited while Orbit was closed: a turn it left running failed then, not now.
+    this.onProcGone(session, proc, `claude exited (${signal ? `signal ${signal}` : `code ${code}`})`, at)
     const exitedAt = Date.parse(at)
     this.released.set(cfg.runId, exitedAt)
     if (dead.meta?.childPid) this.recentPids.set(dead.meta.childPid, exitedAt)
@@ -1258,8 +1281,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     proc.controls.clear()
   }
 
-  /** A busy run fails with the stderr tail; an idle run resumes in a new child on the next send. */
-  private onProcGone(session: Session, proc: Proc, reason: string): void {
+  /**
+   * A busy run fails with the stderr tail; an idle run resumes in a new child on the next send. `exitedAt` (ISO): the
+   * child exited then, while Orbit was closed, so the failure is replayed and carries that time.
+   */
+  private onProcGone(session: Session, proc: Proc, reason: string, exitedAt?: string): void {
     if (proc.gone) return
     proc.gone = true
     if (!proc.stopped) this.noteReleased(session, proc)
@@ -1272,13 +1298,18 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (!session.busy) return
     this.sessions.delete(session.cfg.runId)
     this.hub.forget(session.cfg.runId)
-    this.fail(session, LOGIN_RE.test(tail.join('\n')) ? NOT_LOGGED_IN : message)
+    const failure = LOGIN_RE.test(tail.join('\n')) ? NOT_LOGGED_IN : message
+    this.fail(session, failure, exitedAt)
   }
 
-  private fail(session: Session, message: string): void {
+  /**
+   * Ends the turn as failed. `exitedAt` (ISO): the child exited then, while Orbit was closed, so the failure is stored
+   * replayed and carries that time as its completedAt.
+   */
+  private fail(session: Session, message: string, exitedAt?: string): void {
     session.busy = false
     session.heldText = null
-    this.emit(session.cfg.runId, { type: 'run.failed', message })
+    this.emit(session.cfg.runId, { type: 'run.failed', message, ...(exitedAt === undefined ? {} : { completedAt: exitedAt, replayed: true }) })
   }
 
   private onMessage(session: Session, proc: Proc, m: StreamMessage): void {
@@ -1440,8 +1471,9 @@ export class ClaudeAdapter implements ProviderAdapter {
   private emit(runId: string, e: NormalizedEvent): void {
     if (this.replayingOlder === runId) {
       if (e.type !== 'message' && e.type !== 'tool.started') return
-      e = { ...e, historical: true }
+      e = { ...e, historical: true, replayed: true }
     }
+    if (this.replayingKept) e = { ...withKeptTime(e, this.replayingKept.at), replayed: true }
     this.emitted++
     this.hub.emit(runId, e)
   }
@@ -1563,6 +1595,19 @@ function readKeptState(state: unknown): KeptState {
     speedNotice: text(s['speedNotice']),
     handled: isRecord(s['handled']) ? Object.fromEntries(Object.entries(s['handled']).filter((e): e is [string, number] => Number.isInteger(e[1]))) : {},
   }
+}
+
+/**
+ * An event of a buffered kept line with the time its keeper received that line (`at`, epoch ms), when it is a turn's
+ * start (startedAt) or end (completedAt, unless it has its own): the provider's time for it, which the week's agent hours
+ * count by. Unchanged with no time.
+ */
+function withKeptTime(e: NormalizedEvent, at: number | undefined): NormalizedEvent {
+  if (at === undefined) return e
+  const iso = new Date(at).toISOString()
+  if (e.type === 'turn.started') return { ...e, startedAt: iso }
+  if ((e.type === 'turn.completed' || e.type === 'run.failed') && e.completedAt === undefined) return { ...e, completedAt: iso }
+  return e
 }
 
 /** The stand-in for a replayed keeper's child, which has exited: it says nothing, and what is written to it goes nowhere. */

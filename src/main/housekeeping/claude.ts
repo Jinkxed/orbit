@@ -1,11 +1,12 @@
 import { execFile, spawn as spawnChild } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { lstat, readdir, readFile, rmdir } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { isRecord } from '../../shared/guards'
 import { TICKET_ID, wholeTicketId } from '../../shared/tickets'
+import { claudeSettingsPath } from '../hooks/claudeSettings'
 import { parseJsonObject } from '../jsonl'
 import { claudeChildEnv, resolveClaudeBin } from '../providers/claude/binary'
+import { claudeProjectsDir } from '../providers/claude/history'
 import { type ChildLike, collectStderr, retryingLookup, withStderr } from '../providers/common'
 import { baseName, resultTexts } from '../tickets/parse'
 import { connectorPermissions, connectorScope, usesConnectors } from './connectors'
@@ -18,6 +19,7 @@ import {
   type HousekeepingTask,
   LiveCalls,
   runCall,
+  SCRATCH_PREFIX,
   type TicketsOutput,
   scratchFolder,
 } from './types'
@@ -40,7 +42,7 @@ export function parseMcpList(text: string): string[] {
   return [...new Set(names)]
 }
 
-/** `claude mcp list` from an empty folder, so no project .mcp.json joins the list. */
+/** `claude mcp list` from an empty folder, so no project .mcp.json joins the list; the folder's project goes with it. */
 function listConnectedServers(bin: string): Promise<string[]> {
   const folder = scratchFolder()
   return new Promise<string[]>((resolve, reject) => {
@@ -48,17 +50,87 @@ function listConnectedServers(bin: string): Promise<string[]> {
       if (err) return reject(new Error(`housekeeping lookup: claude mcp list failed: ${err.message}`))
       resolve(parseMcpList(out))
     })
-  }).finally(folder.remove)
+  }).finally(() => {
+    folder.remove()
+    void removeScratchProject(folder.path)
+  })
 }
 
-export const USER_SETTINGS = join(homedir(), '.claude', 'settings.json')
+/** Whether `path` holds nothing but folders (empty ones, or ones holding only folders). */
+async function onlyFolders(path: string): Promise<boolean> {
+  const entries = await readdir(path, { withFileTypes: true, recursive: true })
+  return entries.every((e) => e.isDirectory())
+}
+
+/** Whether `path` is a real folder, not a symlink to one (lstat, which never follows the link). */
+async function realFolder(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => null))?.isDirectory() ?? false
+}
 
 /**
- * The `mcp__` entries in the user's permissions.allow (read only, never written). Lookups load user settings, so
- * such a rule would pre-approve that MCP tool there; the deny list still covers write verbs and other servers, but
- * Orbit warns at startup so a new rule is noticed. [] when the file is missing or unreadable.
+ * Removes `path` and the folders under it, deepest first, each only while empty (a plain rmdir, never a recursive
+ * delete): a file there, even one a CLI writes meanwhile, keeps its folder and every folder above it. A symlink is never
+ * followed, at `path` or below it: it is not a folder here, so it keeps its folder too. Answers whether `path` went;
+ * never rejects.
  */
-export async function userMcpAllowRules(file = USER_SETTINGS): Promise<string[]> {
+export async function removeFolderTree(path: string): Promise<boolean> {
+  try {
+    if (!(await realFolder(path))) return false
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      if (entry.isDirectory()) await removeFolderTree(join(path, entry.name))
+    }
+    await rmdir(path)
+    return true
+  } catch {
+    // holds a file, gone meanwhile, or not ours to remove
+    return false
+  }
+}
+
+/**
+ * Removes each folder in `projectsDir` whose name `matches` and that holds nothing but folders; returns how many. An
+ * entry that is a symlink is no folder of Claude's, so the folders it points at (outside `projectsDir`) are never read
+ * or removed.
+ */
+async function removeEmptyProjects(projectsDir: string, matches: (name: string) => boolean): Promise<number> {
+  let removed = 0
+  const dirs = await readdir(projectsDir).catch(() => [] as string[])
+  for (const dir of dirs) {
+    if (!matches(dir)) continue
+    const path = join(projectsDir, dir)
+    if (!(await realFolder(path))) continue
+    // Checked first, so a folder holding a file is left whole; the removal itself still never deletes a file.
+    if ((await onlyFolders(path).catch(() => false)) && (await removeFolderTree(path))) removed++
+  }
+  return removed
+}
+
+/**
+ * Removes the project folder Claude made for `scratch`, when it holds nothing but empty folders: the CLI makes one
+ * (with an empty memory folder) for every folder it starts in, even with no session persisted. The folder is found by
+ * the scratch folder's random name, which the CLI's path encoding keeps as it is (letters, digits and dashes), so that
+ * encoding is not re-derived here. Best effort: a folder that cannot be read or removed is left alone.
+ */
+export async function removeScratchProject(scratch: string, projectsDir = claudeProjectsDir()): Promise<void> {
+  const suffix = `-${basename(scratch)}`
+  await removeEmptyProjects(projectsDir, (dir) => dir.endsWith(suffix))
+}
+
+/**
+ * Removes every empty project folder Claude made for one of Orbit's scratch folders (launches before
+ * removeScratchProject existed left hundreds); a folder holding any file is kept. Returns how many went.
+ */
+export function removeEmptyScratchProjects(projectsDir = claudeProjectsDir()): Promise<number> {
+  return removeEmptyProjects(projectsDir, (dir) => dir.includes(`-${SCRATCH_PREFIX}`))
+}
+
+/**
+ * The `mcp__` entries in the user's permissions.allow (read only, never written), in the settings file the CLI loads
+ * (claudeSettingsPath, which honors $CLAUDE_CONFIG_DIR). Lookups load user settings, so such a rule would pre-approve
+ * that MCP tool there; the deny list still covers write verbs and other servers, but Orbit warns at startup so a new
+ * rule is noticed. [] when the file is missing or unreadable.
+ */
+export async function userMcpAllowRules(file = claudeSettingsPath()): Promise<string[]> {
   try {
     const allow = (JSON.parse(await readFile(file, 'utf8')) as { permissions?: { allow?: unknown } }).permissions?.allow
     return Array.isArray(allow) ? allow.filter((r): r is string => typeof r === 'string' && r.startsWith('mcp__')) : []
@@ -73,6 +145,8 @@ export interface ClaudeHousekeeperDeps {
   /** Listed MCP server names in tool-name form, any status; defaults to `claude mcp list`. */
   listServers?: (bin: string) => Promise<string[]>
   timeoutMs?: number
+  /** Claude's projects folder, where each call's scratch folder gets a project folder; claudeProjectsDir by default. */
+  projectsDir?: string
 }
 
 /**
@@ -124,6 +198,7 @@ export class ClaudeHousekeeper implements Housekeeper {
       },
       spawn: (cwd) => (this.deps.spawn ?? defaultSpawn)(bin, args, { cwd }),
       parse: (child) => collect(task, child, TASKS[task].prompt(input)),
+      cleanup: (cwd) => removeScratchProject(cwd, this.deps.projectsDir),
     }).catch((err: unknown) => {
       this.bin.reset()
       throw err

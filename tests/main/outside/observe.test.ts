@@ -68,6 +68,7 @@ const turn = (over: Partial<ProviderHistoryTurn> = {}): ProviderHistoryTurn => (
   userText: 'Placeholder question',
   status: 'completed',
   assistantFinal: 'Placeholder answer',
+  startedAt: null,
   endedAt: ENDED,
   ...over,
 })
@@ -147,10 +148,10 @@ describe('observing filed outside sessions', () => {
     await w.scan()
 
     expect(messages(run.id)).toEqual([
-      { type: 'message', role: 'user', text: 'First question', final: true },
-      { type: 'message', role: 'assistant', text: 'First answer', final: true },
-      { type: 'message', role: 'user', text: 'Second question', final: true },
-      { type: 'message', role: 'assistant', text: 'Second answer', final: true },
+      { type: 'message', role: 'user', text: 'First question', final: true, replayed: true },
+      { type: 'message', role: 'assistant', text: 'First answer', final: true, replayed: true },
+      { type: 'message', role: 'user', text: 'Second question', final: true, replayed: true },
+      { type: 'message', role: 'assistant', text: 'Second answer', final: true, replayed: true },
     ])
     const after = getRun(db, run.id)!
     // New output to see; the run's last activity is the record's, not the scan's.
@@ -316,7 +317,7 @@ describe('observing filed outside sessions', () => {
     })
     await watcher().scan()
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
-    expect(messages(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Done now', final: true })
+    expect(messages(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Done now', final: true, replayed: true })
   })
 
   it("a filed session's running turn stores its latest step; a step that moved is a change, and the turn's end clears it", () => {

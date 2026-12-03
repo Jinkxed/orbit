@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -67,12 +67,17 @@ function makeConfig(over: Partial<ClaudeKeeperConfig> & Record<string, unknown> 
   return { folder: keeperDir(runId, gen), cfg, text: JSON.stringify(cfg) }
 }
 
-/** A stand-in lsof that answers for `pid` with `exe` after `delaySec` (on every call, or only the first: `once`). */
+/**
+ * A stand-in lsof that answers for `pid` with `exe` after `delaySec` (on every call, or only the first: `once`). It is
+ * run once (a warm-up call it answers at once) before it is returned: macOS checks a new executable on its first run,
+ * which can take seconds under load and would count against the timeouts the tests measure.
+ */
 function fakeLsof(exe: string, delaySec: number, once: boolean): string {
   const path = join(home, `lsof-${randomUUID().slice(0, 8)}`)
   const mark = `${path}.called`
   const wait = once ? `if [ ! -e '${mark}' ]; then touch '${mark}'; sleep ${delaySec}; fi` : `sleep ${delaySec}`
-  writeFileSync(path, `#!/bin/sh\n${wait}\nprintf 'p%s\\nftxt\\nn%s\\n' "$5" '${exe}'\n`, { mode: 0o755 })
+  writeFileSync(path, `#!/bin/sh\n[ "$1" = warm ] && exit 0\n${wait}\nprintf 'p%s\\nftxt\\nn%s\\n' "$5" '${exe}'\n`, { mode: 0o755 })
+  execFileSync(path, ['warm'])
   return path
 }
 

@@ -70,6 +70,12 @@ export interface KeeperMeta {
 export interface KeptLine {
   n: number
   line: string
+  /**
+   * When the keeper received the line (epoch ms), so a client that replays it after a relaunch knows when it happened.
+   * Absent from a keeper an Orbit without it started; the field only adds to the envelope and the buffer line, so either
+   * side still reads the other and the protocol number stays.
+   */
+  at?: number
 }
 
 export interface KeeperHello {
@@ -84,6 +90,13 @@ export interface KeeperHello {
    * a client may show again. A replayed request not listed here was answered, and the child has the answer.
    */
   open: string[]
+  /**
+   * The number of the last child stdout line the keeper had when this client connected: a line it sends numbered at or
+   * below it was written before this connection (replayed from the buffer), one above it comes live. Absent from a
+   * keeper an Orbit without it started, whose buffered lines are then the ones that arrive with its hello; the field
+   * only adds to the hello, so either side still reads the other and the protocol number stays.
+   */
+  keptThrough?: number
 }
 
 /** Keeper to client. */
@@ -160,6 +173,9 @@ export const bufferLine = (l: KeptLine): string => `${JSON.stringify(l)}\n`
 /** A buffer.jsonl line marking every line up to `acked` as acked. */
 export const ackMark = (acked: number): string => `${JSON.stringify({ acked })}\n`
 
+/** A kept line, with its receipt time only when `at` is one (an integer). */
+export const keptLine = (n: number, line: string, at: unknown): KeptLine => (Number.isInteger(at) ? { n, line, at: at as number } : { n, line })
+
 /** The lines of a buffer.jsonl no client acked: each `{ n, line }` above the latest `{ acked }` mark, in order. */
 export function parseKeeperBuffer(text: string): KeptLine[] {
   let acked = 0
@@ -168,7 +184,7 @@ export function parseKeeperBuffer(text: string): KeptLine[] {
     const entry = parseJsonObject<Partial<KeptLine> & { acked?: unknown }>(raw)
     if (!entry) continue
     if (Number.isInteger(entry.acked)) acked = Math.max(acked, entry.acked as number)
-    else if (Number.isInteger(entry.n) && typeof entry.line === 'string') lines.push({ n: entry.n!, line: entry.line })
+    else if (Number.isInteger(entry.n) && typeof entry.line === 'string') lines.push(keptLine(entry.n!, entry.line, entry.at))
   }
   return lines.filter((l) => l.n > acked)
 }

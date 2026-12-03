@@ -50,6 +50,11 @@ import type { ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import type { RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
+import type { UsageService } from './usage/service'
+import { HIDDEN_KEY } from '../shared/agents'
+import type { createHours } from './hours'
+
+type Hours = ReturnType<typeof createHours>
 
 export const CHANGE_CHANNEL = 'orbit:change'
 const MAX_QUERY = 200
@@ -113,6 +118,10 @@ export interface IpcOptions {
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
   pushRename?: PushRename
   shells?: ShellRuns
+  /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage). */
+  onSetting?: (key: string) => void
+  /** Check again finished its fresh detection, before it is answered (usage is read again for what it found). */
+  onAgentsChecked?: () => void
 }
 
 /**
@@ -136,6 +145,8 @@ export function registerIpc(
     approvals = null,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
+    onSetting,
+    onAgentsChecked,
   }: IpcOptions,
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
@@ -221,12 +232,16 @@ export function registerIpc(
   handle('orbit:settings:set', (_e, key: string, value: string) => {
     setSetting(db, key, value)
     broadcast({ kind: 'settings', key })
+    onSetting?.(key)
   })
   // Agent detection answers at once too: setup decides from it before the board opens.
   // Detection reads PATH, so it waits for the terminal's environment; not for the check of last time's runs.
+  // Check again (fresh) also reads usage again, for the providers it found (onAgentsChecked).
   ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
     await env
-    return agents.detect(fresh === true)
+    const detection = await agents.detect(fresh === true)
+    if (fresh === true) onAgentsChecked?.()
+    return detection
   })
   // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.
   ipcMain.handle('orbit:themes:list', () => readThemeFiles(themesDir()))
@@ -566,6 +581,28 @@ export function registerIpc(
   // No argument: the one System Settings page a folder notice opens.
   handle('orbit:openPrivacySettings', () => openPrivacySettings((u) => shell.openExternal(u)))
   handle('orbit:claude:version', () => supervisor.cliVersion('claude'))
+}
+
+/** What usage does when a setting changes: hiding or showing a provider drops its reading at once, or reads it now. */
+export const usageOnSetting =
+  (usage: Pick<UsageService, 'visibilityChanged'>) =>
+  (key: string): void => {
+    if (key === HIDDEN_KEY) void usage.visibilityChanged()
+  }
+
+/**
+ * Usage and hours: the last usage snapshot (never waits on a CLI; main refreshes it itself) and this week's hours (a
+ * short incremental scan of outside sessions, then the sums), which waits for `ready` (the launch's start, as
+ * registerIpc's calls do).
+ */
+export function registerUsageIpc(usage: Pick<UsageService, 'snapshot'>, hours: Pick<Hours, 'get'>, ready: Promise<unknown> = Promise.resolve()): void {
+  ipcMain.handle('orbit:usage:get', () => usage.snapshot())
+  // The scan reads session records, so like every registerIpc call it waits for the launch's start: the shell's
+  // environment (PATH, CODEX_HOME, Claude's folders) is in before any record is looked for.
+  ipcMain.handle('orbit:hours:get', async () => {
+    await ready
+    return hours.get()
+  })
 }
 
 /**

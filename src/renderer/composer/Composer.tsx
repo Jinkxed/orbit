@@ -7,7 +7,7 @@ import type { AgentChoice, HandoffPacket, HandoffRequest, Run } from '../../shar
 import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { HandoffPreview } from './HandoffPreview'
 import { ModelPicker } from './ModelPicker'
-import { PROVIDER_LABEL, continueChoice, initialChoice } from './send'
+import { PROVIDER_LABEL, continueChoice, initialChoice, useShownChoice } from './send'
 import type { SendAction } from './send'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
@@ -45,10 +45,11 @@ export interface ComposerProps {
 export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agent }: ComposerProps) {
   const [text, setText] = useState('')
   const [newRun, setNewRun] = useState(lastRun === null)
-  // With no run yet, a new run starts on the preferred agent, following it until a model is picked here.
+  // With no run yet, a new run starts on the preferred agent, following it until a model is picked here. A new run
+  // never starts on a hidden provider (shownChoice); continuing the last run keeps its own.
   const { preferred } = useAgents()
   const [picked, setPicked] = useState<AgentChoice | null>(null)
-  const choice = picked ?? initialChoice(lastRun, preferred)
+  const choice = useShownChoice(picked ?? initialChoice(lastRun, preferred))
   const [preview, setPreview] = useState<HandoffPacket | null>(null)
   // One send at a time: locks from the click until the work settles; a rejection keeps the text and shows the error.
   const { run, busy: sending, error } = useAction()

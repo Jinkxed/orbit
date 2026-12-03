@@ -70,12 +70,15 @@ describe('readGeminiHistory', () => {
           userText: 'Create a file hello.txt containing the word orbit, then run `cat hello.txt` and tell me what it printed.',
           status: 'completed',
           assistantFinal: 'Created [hello.txt](file:///tmp/orbit-acp-probe/ws/hello.txt) and ran `cat hello.txt`, which printed:\n\n```\norbit\n```',
+          // Each turn starts at its prompt step.
+          startedAt: '2026-12-02T15:59:01Z',
           endedAt: '2026-12-02T15:59:19Z',
         },
         {
           userText: 'What word is in hello.txt? Answer from memory, no tools. Then count slowly from 1 to 200, one number per line.',
           status: 'failed',
           assistantFinal: null,
+          startedAt: '2026-12-02T15:59:51Z',
           endedAt: '2026-12-02T15:59:51Z',
         },
       ],
@@ -102,6 +105,7 @@ describe('readGeminiHistory', () => {
         userText: '<bash-input>echo hi</bash-input><bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr>\n\nWhat did the command I ran print? Answer with just that word, no tools.',
         status: 'completed',
         assistantFinal: 'hi',
+        startedAt: expect.any(String),
         endedAt: expect.any(String),
       },
     ])
@@ -132,6 +136,7 @@ describe('readGeminiHistory', () => {
         userText: expect.stringMatching(/^Write notes\.txt with lines a, b, c;/),
         status: 'in_progress',
         assistantFinal: null,
+        startedAt: '2026-12-02T16:34:37Z',
         endedAt: null,
       },
     ])

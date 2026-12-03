@@ -10,6 +10,8 @@ import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
 import { OpenStartedPicker } from './OpenStartedPicker'
+import { ProvidersSettings } from './ProvidersSettings'
+import { ScheduleSettings } from './ScheduleSettings'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
@@ -28,6 +30,8 @@ const NAV_LABELS = [
 
 const SECTIONS = [
   { value: 'general', label: 'General' },
+  { value: 'providers', label: 'Providers' },
+  { value: 'schedule', label: 'Schedule' },
   { value: 'approvals', label: 'Approvals' },
   { value: 'for-you', label: 'Tasks' },
   { value: 'appearance', label: 'Appearance' },
@@ -41,7 +45,9 @@ type Section = (typeof SECTIONS)[number]['value']
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
  * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
- * whether new sessions open, the housekeeping backend, and the version with Check for updates; Approvals the Claude and Codex approval hooks; then Tasks,
+ * whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
+ * presence, whether it is shown, and its usage; Schedule the work days and hours behind the agents-to-you hours ratio,
+ * with this week's; Approvals the Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
  * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
  * takes, returns to where Settings was opened from.
@@ -130,6 +136,10 @@ export function SettingsPage({
             <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />
           </div>
         )
+      case 'providers':
+        return <ProvidersSettings />
+      case 'schedule':
+        return <ScheduleSettings settings={settings} />
       case 'approvals':
         return (
           <div className={styles.group}>

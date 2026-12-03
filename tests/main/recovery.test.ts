@@ -19,6 +19,7 @@ const turn = (over: Partial<ProviderHistoryTurn> = {}): ProviderHistoryTurn => (
   userText: 'Fix the login bug',
   status: 'completed',
   assistantFinal: 'Fixed it.',
+  startedAt: null,
   endedAt: LATER,
   ...over,
 })

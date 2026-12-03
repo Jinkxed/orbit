@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS events (
 );
 -- A run's events of given types (its thread's notices, its last turn's end) without reading the rest of the run's.
 CREATE INDEX IF NOT EXISTS idx_events_run_type ON events(run_id, type, seq);
+-- A run's turn starts by time, for the week's agent hours (drivenTurnMs, and outsideTurnMs's check for turns Orbit drove).
+CREATE INDEX IF NOT EXISTS idx_events_turn_started ON events(run_id, at) WHERE type = 'turn.started';
 
 CREATE TABLE IF NOT EXISTS pending_requests (
   id TEXT PRIMARY KEY,
@@ -254,6 +256,32 @@ CREATE TABLE IF NOT EXISTS external_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_external_sessions_state ON external_sessions(state, last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_external_sessions_run ON external_sessions(run_id);
+
+-- Turns of outside sessions (Claude and Codex) as their own records show them, for the week's agent hours: one row per
+-- turn, keyed by its start (epoch ms) and its provider identity. ended_at is null while the turn runs; a later read of
+-- the record moves it. Orbit's own turns are not here: they are counted from the events table.
+CREATE TABLE IF NOT EXISTS agent_turns (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  -- The provider's identity for the turn (a Codex turn id, the uuid of the Claude line that began it), which a fork's
+  -- copy of the turn shares; '' when the record gives none. Copies are counted once by it. It is part of the key
+  -- because Codex records starts in whole seconds, so two turns of one thread can share a start.
+  turn_key TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (provider, native_ref, started_at, turn_key)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_turns_started ON agent_turns(started_at);
+
+-- The activity (epoch ms) each outside session's turns were last read into agent_turns at: the hours scan reads a
+-- session again only once its activity moves past it. It is also the last known activity that ends a turn left open once
+-- its session goes quiet, when the session's listing is gone.
+CREATE TABLE IF NOT EXISTS agent_turn_reads (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  activity INTEGER NOT NULL,
+  PRIMARY KEY (provider, native_ref)
+);
 
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and
 -- results (Orbit has no Linear connection). Two clocks: title, description and url are guarded by updated_at, Linear's

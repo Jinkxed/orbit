@@ -60,6 +60,7 @@ const turn = (over: Partial<ProviderHistoryTurn> = {}): ProviderHistoryTurn => (
   userText: 'Placeholder ask',
   status: 'completed',
   assistantFinal: 'Placeholder answer',
+  startedAt: null,
   endedAt: iso(Date.now() - 30 * MIN),
   ...over,
 })

@@ -1,5 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { AGENT_PREFERRED_KEY, type AgentDetection, type AgentPresence, type DetectedAgents, preferredAgent, type SetupState, setupState } from '../shared/agents'
+import {
+  AGENT_PREFERRED_KEY,
+  type AgentDetection,
+  type AgentPresence,
+  type DetectedAgents,
+  HIDDEN_KEY,
+  parseHidden,
+  preferredAgent,
+  type SetupState,
+  setupState,
+  withHidden,
+} from '../shared/agents'
 import type { Provider } from '../shared/types'
 import { codexBinPath } from './providers/codex/binary'
 import { childPath, findOnPath, isExecutable } from './providers/common'
@@ -68,8 +79,8 @@ export function createAgentDetector(
 }
 
 /**
- * After detection: with exactly one agent installed and no usable preferred one (setupState `auto`), stores it as the
- * preferred agent and returns it. Every other state writes nothing (null): a choice is the setup page's.
+ * After detection: with exactly one agent installed and not hidden, and no usable preferred one (setupState `auto`),
+ * stores it as the preferred agent and returns it. Every other state writes nothing (null): a choice is the setup page's.
  */
 export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents): Provider | null {
   const state = readSetupState(db, detected)
@@ -80,15 +91,22 @@ export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents): Provi
 
 /** Detection as main uses it: every finished detection auto-picks (applyAutoPick) before it is answered. */
 export interface Agents {
-  /** The last finished detection, or null before the first one finishes. */
+  /**
+   * The last finished detection with hidden providers read as missing (shownAgents), or null before the first one
+   * finishes: what housekeeping and Tasks decide from.
+   */
   current(): DetectedAgents | null
-  /** Detects (`fresh` runs it again, for Check again) and answers with the preferred agent as stored after it. */
+  /**
+   * Detects (`fresh` runs it again, for Check again) and answers with the preferred agent as stored after it. The
+   * detection answered is as found, hidden providers included: the renderer applies the hidden set itself and shows
+   * hidden but installed providers in Settings.
+   */
   detect(fresh?: boolean): Promise<AgentDetection>
 }
 
 export function createAgents(db: DatabaseSync, detector: AgentDetector = createAgentDetector()): Agents {
   return {
-    current: () => detector.current(),
+    current: () => shownAgents(db, detector.current()),
     async detect(fresh) {
       const detected = await detector.detect(fresh)
       applyAutoPick(db, detected)
@@ -97,10 +115,16 @@ export function createAgents(db: DatabaseSync, detector: AgentDetector = createA
   }
 }
 
-/** The setup state (setupState) for `detected` and the stored preferred agent. */
-export const readSetupState = (db: DatabaseSync, detected: DetectedAgents | null): SetupState =>
-  setupState(detected, getSetting(db, AGENT_PREFERRED_KEY))
+/** The providers Chad hid, read from the store on every call so a change applies at once. */
+export const readHidden = (db: DatabaseSync): Provider[] => parseHidden(getSetting(db, HIDDEN_KEY))
 
-/** The agent defaults follow (preferredAgent), from the stored preferred agent and `detected`. */
+/** `detected` with the providers hidden now read as missing (withHidden). */
+export const shownAgents = (db: DatabaseSync, detected: DetectedAgents | null): DetectedAgents | null => withHidden(detected, readHidden(db))
+
+/** The setup state (setupState) for `detected`, hidden providers read as missing, and the stored preferred agent. */
+export const readSetupState = (db: DatabaseSync, detected: DetectedAgents | null): SetupState =>
+  setupState(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))
+
+/** The agent defaults follow (preferredAgent), from the stored preferred agent and `detected`, hidden ones read as missing. */
 export const readPreferredAgent = (db: DatabaseSync, detected: DetectedAgents | null): Provider =>
-  preferredAgent(detected, getSetting(db, AGENT_PREFERRED_KEY))
+  preferredAgent(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))

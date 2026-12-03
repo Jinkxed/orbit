@@ -955,7 +955,7 @@ describe('SessionWatcher waiting checks', () => {
   const iso = (ms: number) => new Date(ms).toISOString()
   /** A record whose one turn ended (or runs) with `final`, last written at `at`. */
   const record = (status: ProviderHistoryTurn['status'], at: number, final: string | null = status === 'completed' ? QUESTION : null): ProviderHistory => ({
-    turns: [{ userText: 'Placeholder ask', status, assistantFinal: final, endedAt: status === 'in_progress' ? null : iso(at) }],
+    turns: [{ userText: 'Placeholder ask', status, assistantFinal: final, startedAt: null, endedAt: status === 'in_progress' ? null : iso(at) }],
     lastActivityAt: iso(at),
     precision: 'ms',
   })
@@ -1240,7 +1240,7 @@ describe('SessionWatcher waiting checks', () => {
     const s = claude({ lastActivityAt: NOW - 10_000 })
     // The turn asked at NOW - 120s; lines the session wrote as it exited moved the record to NOW - 10s.
     const asked: ProviderHistory = {
-      turns: [{ userText: 'Placeholder ask', status: 'completed', assistantFinal: QUESTION, endedAt: iso(NOW - 120_000) }],
+      turns: [{ userText: 'Placeholder ask', status: 'completed', assistantFinal: QUESTION, startedAt: null, endedAt: iso(NOW - 120_000) }],
       lastActivityAt: iso(NOW - 10_000),
       precision: 'ms',
     }

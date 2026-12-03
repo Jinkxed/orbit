@@ -57,8 +57,19 @@
 }
 
 .pickers {
+  flex: 1;
   min-width: 0;
   flex-wrap: wrap;
+}
+
+/* The week's agents-to-you hours ratio, last in the row and pushed to its right end, beside the mic and Send; the
+   other controls start where they did without it. Quiet words (RatioChip sets their type and tone), like a reply's
+   fixed model and folder. */
+.ratio {
+  margin-left: auto;
+  padding: 0 var(--padding-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fact {

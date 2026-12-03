@@ -106,6 +106,9 @@ function launch(stored: Record<string, NormalizedEvent[]> = {}, sentAt: Record<s
 /** A turn.started as the adapter emits it, with the optional turnId the store keeps for the replay. */
 const turnStarted = (turnId: string) => ({ type: 'turn.started', turnId }) as NormalizedEvent
 
+/** Events as a reattach emits them: each marked replayed. */
+const replayed = (events: NormalizedEvent[]): NormalizedEvent[] => events.map((e) => ({ ...e, replayed: true }))
+
 const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
 
 describe('CodexAdapter.reattach', () => {
@@ -130,11 +133,11 @@ describe('CodexAdapter.reattach', () => {
     ]
     const first = launch({ 'run-1': stored })
     await expect(first.adapter.reattach(cfg('run-1', 't-done'))).resolves.toBe('replayed')
-    expect(first.of('run-1')).toEqual([
+    expect(first.of('run-1')).toEqual(replayed([
       { type: 'message', role: 'assistant', text: 'Running it', final: false, itemId: 'msg-1' },
       { type: 'message', role: 'assistant', text: 'FINISHED', final: true, itemId: 'msg-2' },
-      { type: 'turn.completed' },
-    ])
+      { type: 'turn.completed', completedAt: '1970-01-01T00:00:02.000Z' } as NormalizedEvent,
+    ]))
     expect(first.adapter.activeThreads()).toEqual([])
     await first.adapter.dispose()
 
@@ -274,11 +277,11 @@ describe('CodexAdapter.reattach', () => {
     })
     const next = launch({ 'run-d': stored })
     await expect(next.adapter.reattach(cfg('run-d', 't-delivered'))).resolves.toBe('replayed')
-    expect(next.of('run-d')).toEqual([
-      turnStarted('turn-1'),
+    expect(next.of('run-d')).toEqual(replayed([
+      { ...turnStarted('turn-1'), startedAt: '1970-01-01T00:00:01.000Z' } as NormalizedEvent,
       { type: 'message', role: 'assistant', text: 'Second answer', final: true, itemId: 'msg-1' },
-      { type: 'turn.completed' },
-    ])
+      { type: 'turn.completed', completedAt: '1970-01-01T00:00:02.000Z' } as NormalizedEvent,
+    ]))
   })
 
   it('the same text sent twice: a turn that ended before the second send is not its answer, one that ended after it is', async () => {
@@ -309,11 +312,58 @@ describe('CodexAdapter.reattach', () => {
     await fake('fake/thread', { thread: { id: 't-twice-sent', status: idle, turns: [firstTurn, secondTurn] } })
     const next = launch({ 'run-s': stored }, { 'run-s': sentAt })
     await expect(next.adapter.reattach(cfg('run-s', 't-twice-sent'))).resolves.toBe('replayed')
-    expect(next.of('run-s')).toEqual([
-      turnStarted('turn-1'),
+    expect(next.of('run-s')).toEqual(replayed([
+      { ...turnStarted('turn-1'), startedAt: new Date(Math.floor(second / 1000) * 1000).toISOString() } as NormalizedEvent,
       { type: 'message', role: 'assistant', text: 'Still green', final: true, itemId: 'msg-1' },
-      { type: 'turn.completed' },
+      { type: 'turn.completed', completedAt: new Date(Math.floor(second / 1000) * 1000).toISOString() } as NormalizedEvent,
+    ]))
+  })
+
+  it("a replayed turn end carries the provider's completion time, so the turn does not count the time Orbit was closed", async () => {
+    const fake = await control()
+    const done = { ...turn('turn-1', 'completed', [user('u-1'), said('msg-1', 'FINISHED', 'final_answer')]), startedAt: 1795716093, completedAt: 1795716097 }
+    const failed = { ...turn('turn-2', 'failed', [user('u-2')]), startedAt: 1795716100, completedAt: 1795716105, error: { message: 'boom' } }
+    await fake('fake/thread', { thread: { id: 't-closed', status: idle, turns: [done, failed] } })
+    const stored: NormalizedEvent[] = [{ type: 'message', role: 'user', text: 'go', final: true }, turnStarted('turn-1')]
+    const { adapter, of } = launch({ 'run-c': stored })
+
+    await expect(adapter.reattach(cfg('run-c', 't-closed'))).resolves.toBe('replayed')
+
+    expect(of('run-c').filter((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toEqual(replayed([
+      { type: 'turn.completed', completedAt: '2026-11-26T18:01:37.000Z' },
+      { type: 'run.failed', message: 'boom', completedAt: '2026-11-26T18:01:45.000Z' },
+    ]))
+  })
+
+  it("a replayed turn start carries the provider's start time, so the turn does not start at the launch", async () => {
+    const fake = await control()
+    const first = { ...turn('turn-1', 'completed', [user('u-1'), said('msg-1', 'Earlier', 'final_answer')]), startedAt: 1795716000, completedAt: 1795716010 }
+    const later = { ...turn('turn-2', 'completed', [user('u-2'), said('msg-2', 'FINISHED', 'final_answer')]), startedAt: 1795716093, completedAt: 1795716097 }
+    await fake('fake/thread', { thread: { id: 't-later', status: idle, turns: [first, later] } })
+    // Orbit stored the first turn; the second ran while it was closed.
+    const stored: NormalizedEvent[] = [{ type: 'message', role: 'user', text: 'go', final: true }, turnStarted('turn-1'), { type: 'message', role: 'assistant', text: 'Earlier', final: true, itemId: 'msg-1' }]
+    const { adapter, of } = launch({ 'run-s': stored })
+
+    await expect(adapter.reattach(cfg('run-s', 't-later'))).resolves.toBe('replayed')
+
+    expect(of('run-s').find((e) => e.type === 'turn.started')).toEqual({ type: 'turn.started', turnId: 'turn-2', startedAt: '2026-11-26T18:01:33.000Z', replayed: true })
+  })
+
+  it('marks everything a reattach replays, an end with no completion time too, so the hours never end the turn at the launch', async () => {
+    const fake = await control()
+    const done = { ...turn('turn-1', 'completed', [user('u-1'), cmd('exec-1'), said('msg-1', 'FINISHED', 'final_answer')]), startedAt: 1795716093, completedAt: null }
+    await fake('fake/thread', { thread: { id: 't-untimed', status: idle, turns: [done] } })
+    const stored: NormalizedEvent[] = [{ type: 'message', role: 'user', text: 'go', final: true }, turnStarted('turn-1')]
+    const { adapter, of } = launch({ 'run-u': stored })
+
+    await expect(adapter.reattach(cfg('run-u', 't-untimed'))).resolves.toBe('replayed')
+
+    expect(of('run-u').map((e) => [e.type, e.replayed])).toEqual([
+      ['tool.started', true],
+      ['message', true],
+      ['turn.completed', true],
     ])
+    expect(of('run-u').at(-1)).toEqual({ type: 'turn.completed', replayed: true })
   })
 
   it("a turn whose final answer Orbit stored but whose end it did not ends flagged as having had one, so the run keeps its output", async () => {
@@ -329,7 +379,7 @@ describe('CodexAdapter.reattach', () => {
     ]
     const { adapter, of } = launch({ 'run-f': stored })
     await expect(adapter.reattach(cfg('run-f', 't-final'))).resolves.toBe('replayed')
-    expect(of('run-f')).toEqual([{ type: 'turn.completed', hadFinal: true } as NormalizedEvent])
+    expect(of('run-f')).toEqual(replayed([{ type: 'turn.completed', hadFinal: true, completedAt: '1970-01-01T00:00:02.000Z' }]))
   })
 
   it('a reattach that finds nothing to take back lets the thread go: no later message reaches the run, and the thread is unsubscribed', async () => {
@@ -361,7 +411,7 @@ describe('CodexAdapter.reattach', () => {
     ]
     const { adapter, of } = launch({ 'run-h': stored })
     await expect(adapter.reattach(cfg('run-h', 't-started'))).resolves.toBe('attached')
-    expect(of('run-h')).toEqual([{ type: 'tool.started', name: 'command', summary: 'sleep 25', itemId: 'exec-1' }])
+    expect(of('run-h')).toEqual(replayed([{ type: 'tool.started', name: 'command', summary: 'sleep 25', itemId: 'exec-1' }]))
   })
 
   it('a request on a thread no run here holds is left unanswered, for the next client that resumes it', async () => {

@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyAutoPick, createAgents } from '../../src/main/agents'
+import { applyAutoPick, createAgents, readPreferredAgent, readSetupState } from '../../src/main/agents'
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent } from '../../src/shared/agents'
+import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 
 let root: string
 let db: DatabaseSync
@@ -100,5 +100,57 @@ describe('createAgents', () => {
     expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: null })
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')
     expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: 'codex' })
+  })
+})
+
+describe('hidden providers', () => {
+  const hide = (...providers: string[]) => setSetting(db, HIDDEN_KEY, JSON.stringify(providers))
+
+  it('a stored preferred agent that is hidden resolves to another installed agent', () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    expect(readPreferredAgent(db, everyAgent('installed'))).toBe('codex')
+    hide('codex')
+    expect(readPreferredAgent(db, everyAgent('installed'))).toBe('claude')
+    expect(readSetupState(db, everyAgent('installed'))).toEqual({ kind: 'choose', installed: ['claude', 'gemini'], stale: 'codex' })
+  })
+
+  it('auto-picks the one installed agent left when the other is hidden', () => {
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    hide('codex')
+    expect(applyAutoPick(db, two)).toBe('claude')
+    expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('claude')
+  })
+
+  it('reads the hidden set on every call, so a change applies at once', () => {
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    expect(readSetupState(db, two).kind).toBe('choose')
+    hide('claude')
+    expect(readSetupState(db, two)).toEqual({ kind: 'auto', agent: 'codex' })
+    hide()
+    expect(readSetupState(db, two).kind).toBe('choose')
+  })
+
+  it('never hides the last installed agent: hiding every installed one hides none', async () => {
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    hide('claude', 'codex')
+    expect(readPreferredAgent(db, two)).toBe('codex')
+    expect(readSetupState(db, two)).toEqual({ kind: 'ready', agent: 'codex' })
+    const agents = createAgents(db, { current: () => two, detect: async () => two })
+    expect(agents.current()).toEqual(two)
+
+    const one: DetectedAgents = { claude: 'missing', codex: 'installed', gemini: 'missing' }
+    db.prepare('DELETE FROM settings WHERE key = ?').run(AGENT_PREFERRED_KEY)
+    hide('codex')
+    expect(readSetupState(db, one)).toEqual({ kind: 'auto', agent: 'codex' })
+    expect(readPreferredAgent(db, one)).toBe('codex')
+  })
+
+  it('detect() answers the raw detection, and current() the detection with hidden providers missing', async () => {
+    hide('gemini')
+    const found = everyAgent('installed')
+    const agents = createAgents(db, { current: () => found, detect: async () => found })
+    expect((await agents.detect()).detected).toEqual(found)
+    expect(agents.current()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'missing' })
   })
 })

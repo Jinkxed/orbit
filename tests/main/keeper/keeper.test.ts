@@ -100,14 +100,14 @@ async function startKeeper(deps: Partial<KeeperDeps> = {}, jobsCheckMs = 60_000,
 
 interface Attached {
   child: KeptChild
-  lines: { n: number; m: Json }[]
+  lines: { n: number; m: Json; buffered: boolean }[]
 }
 
 async function attach(k: Kept): Promise<Attached> {
   const child = await attachKept(k.runId, k.gen)
   clients.push(child)
   const lines: Attached['lines'] = []
-  child.on('out', (n: number, line: string) => lines.push({ n, m: JSON.parse(line) as Json }))
+  child.on('out', (n: number, line: string, buffered: boolean) => lines.push({ n, m: JSON.parse(line) as Json, buffered }))
   return { child, lines }
 }
 
@@ -144,18 +144,45 @@ describe('claude keeper', () => {
     await a.child.detach()
 
     const b = await attach(k)
+    // The keeper had written 3 lines when b connected: those it replays are marked buffered.
+    expect(b.child.hello?.keptThrough).toBe(3)
     await waitFor(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3]))
     b.child.ack(3)
     await waitFor(() => expect(bufferNs(k)).toEqual([]))
     // Numbering carries on across clients.
     b.child.stdin.write(userLine('again'))
     await waitFor(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3, 4, 5, 6]))
+    expect(b.lines.map((l) => l.buffered)).toEqual([true, true, false, false, false])
     b.child.ack(6)
     await b.child.detach()
 
     const c = await attach(k)
+    expect(c.child.hello?.keptThrough).toBe(6)
     c.child.stdin.write(userLine('third'))
     await waitFor(() => expect(c.lines.map((l) => l.n)).toEqual([7, 8, 9]))
+    expect(c.lines.every((l) => !l.buffered)).toBe(true)
+  })
+
+  it('stamps each line with when the keeper received it, in its envelope and its buffer, so a replay knows when it happened', async () => {
+    const k = await startKeeper()
+    const a = await attach(k)
+    const times: (number | undefined)[] = []
+    a.child.on('out', (_n: number, _line: string, _buffered: boolean, at?: number) => times.push(at))
+    const before = Date.now()
+    a.child.stdin.write(userLine('hi'))
+    await waitFor(() => expect(times).toHaveLength(3))
+    const after = Date.now()
+    for (const at of times) expect(at).toBeGreaterThanOrEqual(before)
+    for (const at of times) expect(at).toBeLessThanOrEqual(after)
+    const kept = parseKeeperBuffer(readFileSync(join(keeperDir(k.runId, k.gen), KEEPER_FILES.buffer), 'utf8'))
+    expect(kept.map((l) => l.at)).toEqual(times)
+    await a.child.detach()
+
+    // Replayed to the next client with the time it was received, not when it is sent again.
+    const b = await attach(k)
+    const again: (number | undefined)[] = []
+    b.child.on('out', (_n: number, _line: string, _buffered: boolean, at?: number) => again.push(at))
+    await waitFor(() => expect(again).toEqual(times))
   })
 
   it('refuses a second client while one is attached', async () => {
@@ -668,6 +695,61 @@ describe('KeptChild', () => {
       expect(await child.detach(2000)).toBe(true)
     } finally {
       server2.close()
+    }
+  })
+
+  it('marks a line buffered by its number, not by when it arrives: a backlog read over several socket reads is replayed whole', async () => {
+    const runId = randomUUID()
+    const gen = newKeeperGen()
+    mkdirSync(join(home, 'run'), { recursive: true })
+    let peer: Socket | null = null
+    // A keeper that had written lines 1 to 3 before this client: it sends 1 and 2 behind its hello, 3 a read later.
+    const server = createServer((s) => {
+      peer = s
+      s.write(`${JSON.stringify({ t: 'hello', protocol: KEEPER_PROTOCOL, childPid: 1, busy: true, exited: null, open: [], keptThrough: 3 })}\n`)
+      s.write(`${JSON.stringify({ t: 'out', n: 1, line: 'a' })}\n${JSON.stringify({ t: 'out', n: 2, line: 'b' })}\n`)
+      s.on('data', () => {})
+    })
+    await new Promise<void>((r) => server.listen(keeperSocket(runId, gen), r))
+    try {
+      const child = await attachKept(runId, gen)
+      clients.push(child)
+      const heard: [number, boolean][] = []
+      child.on('out', (n: number, _line: string, buffered: boolean) => heard.push([n, buffered]))
+      await waitFor(() => expect(heard).toHaveLength(2))
+      await sleep(30)
+      peer!.write(`${JSON.stringify({ t: 'out', n: 3, line: 'c' })}\n`)
+      await waitFor(() => expect(heard).toHaveLength(3))
+      peer!.write(`${JSON.stringify({ t: 'out', n: 4, line: 'd' })}\n`)
+      await waitFor(() => expect(heard).toEqual([[1, true], [2, true], [3, true], [4, false]]))
+    } finally {
+      server.close()
+    }
+  })
+
+  it('without keptThrough (a keeper an earlier Orbit started), marks the lines sent right behind its hello buffered and later ones live', async () => {
+    const runId = randomUUID()
+    const gen = newKeeperGen()
+    mkdirSync(join(home, 'run'), { recursive: true })
+    let peer: Socket | null = null
+    const server = createServer((s) => {
+      peer = s
+      s.write(`${JSON.stringify({ t: 'hello', protocol: KEEPER_PROTOCOL, childPid: 1, busy: true, exited: null, open: [] })}\n${JSON.stringify({ t: 'out', n: 1, line: 'a' })}\n${JSON.stringify({ t: 'out', n: 2, line: 'b' })}\n`)
+      s.on('data', () => {})
+    })
+    await new Promise<void>((r) => server.listen(keeperSocket(runId, gen), r))
+    try {
+      const child = await attachKept(runId, gen)
+      clients.push(child)
+      const heard: [number, boolean, number | undefined][] = []
+      child.on('out', (n: number, _line: string, buffered: boolean, at?: number) => heard.push([n, buffered, at]))
+      await waitFor(() => expect(heard).toHaveLength(2))
+      await sleep(30)
+      peer!.write(`${JSON.stringify({ t: 'out', n: 3, line: 'c' })}\n`)
+      // Nor does it stamp its lines with when it received them.
+      await waitFor(() => expect(heard).toEqual([[1, true, undefined], [2, true, undefined], [3, false, undefined]]))
+    } finally {
+      server.close()
     }
   })
 

@@ -53,6 +53,7 @@ const turn = (i: number, over: Partial<ProviderHistoryTurn> = {}): ProviderHisto
   userText: `Placeholder question ${i}`,
   status: 'completed',
   assistantFinal: `Placeholder answer ${i}`,
+  startedAt: null,
   endedAt: iso(BASE + i * 1_000),
   ...over,
 })

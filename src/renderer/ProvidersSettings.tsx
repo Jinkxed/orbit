@@ -1,0 +1,169 @@
+import { Button, InputControlItem, Text } from '@orbit/design-system'
+import { useState } from 'react'
+import { effectiveHidden, installedAgents } from '../shared/agents'
+import type { AgentPresence } from '../shared/agents'
+import { errorMessage } from '../shared/errors'
+import { PROVIDERS } from '../shared/types'
+import type { Provider } from '../shared/types'
+import { severityOf } from '../shared/usage'
+import type { ProviderUsage, UsageWindow } from '../shared/usage'
+import { HOST_COLOR, HostMark } from './board/brands'
+import { SettingsError } from './HousekeepingPicker'
+import { PROVIDER_NAME } from './providerNames'
+import styles from './Settings.module.css'
+import { useAgents } from './state/useAgents'
+import { useNow } from './state/useNow'
+import { saveFailed } from './state/useSettingsChoice'
+import { failedLine, SEVERITY_TONE, windowParts } from './usage/format'
+import { useUsage } from './usage/useUsage'
+
+const PRESENCE: Record<AgentPresence, string> = { installed: 'Installed', missing: 'Not found', unknown: 'Could not check' }
+
+/** How often the resets' weekday-or-date wording is brought up to date. */
+const RESET_TICK_MS = 60_000
+
+/**
+ * The Providers section of Settings: each provider in order with its brand mark, whether detection found it, a Show
+ * checkbox, and under it the usage its CLI last reported (every window, how much is used, when it resets) or why there
+ * is none. Turning Show off stores the provider in `providers.hidden` (useAgents' setHidden), which hides it everywhere
+ * at once (pickers, setup, defaults, the usage corner); the last installed provider still shown cannot be hidden, so
+ * Orbit always has an agent. Usage comes from the UsageProvider; main reads it again itself after a provider is hidden
+ * or shown, and after Check again's fresh detection.
+ */
+export function ProvidersSettings() {
+  const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
+  const snapshot = useUsage() ?? {}
+  const now = useNow(RESET_TICK_MS)
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const installed = raw ? installedAgents(raw) : []
+  /** Hiding `p` would leave no installed provider shown: it is installed and hiding it too would hide nothing in effect (effectiveHidden). */
+  const lastShown = (p: Provider) => installed.includes(p) && effectiveHidden(raw, [...hidden, p]).length === 0
+
+  /**
+   * Stores the hidden set with `provider` shown or hidden, starting from the stored set rather than the one in effect, so
+   * a provider shown only by the keep-one-visible fallback keeps its stored choice. Hiding an installed provider that the
+   * fallback would show anyway (every other installed one is stored hidden) shows the other installed ones instead: the
+   * click is the newer choice, and stored choices for providers not installed stay.
+   */
+  const setShown = (provider: Provider, show: boolean) => {
+    setError(null)
+    let next = PROVIDERS.filter((p) => (p === provider ? !show : storedHidden.includes(p)))
+    if (!show && installed.includes(provider) && !effectiveHidden(raw, next).includes(provider)) {
+      next = next.filter((p) => p === provider || !installed.includes(p))
+    }
+    setHidden(next).catch((err: unknown) => setError(saveFailed(err)))
+  }
+
+  const check = async () => {
+    setChecking(true)
+    setError(null)
+    try {
+      await refresh()
+    } catch (err) {
+      setError(`Could not check: ${errorMessage(err)}`)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <>
+      <div role="group" aria-label="Providers" className={styles.group}>
+        {PROVIDERS.map((p) => {
+          const name = PROVIDER_NAME[p]
+          const presence = raw?.[p]
+          const shown = !hidden.includes(p)
+          const last = shown && lastShown(p)
+          return (
+            <div key={p} role="group" aria-label={name} className={styles.provider}>
+              <div className={styles.row}>
+                <span className={styles.providerName}>
+                  <span className={styles.mark} style={{ color: HOST_COLOR[p] }}>
+                    <HostMark provider={p} size={16} />
+                  </span>
+                  <Text variant="body-sm" tone="secondary">
+                    {name}
+                  </Text>
+                  <Text variant="body-sm" tone="tertiary">
+                    {checking || !presence ? 'Checking' : PRESENCE[presence]}
+                  </Text>
+                </span>
+                <InputControlItem
+                  variant="checkbox"
+                  className={styles.show}
+                  label={
+                    <Text as="span" variant="body-sm" tone="inherit">
+                      Show
+                    </Text>
+                  }
+                  aria-label={`Show ${name}`}
+                  state={shown ? 'selected' : 'enabled'}
+                  disabled={last}
+                  onToggle={() => setShown(p, !shown)}
+                />
+              </div>
+              {shown && presence === 'installed' && <Usage usage={snapshot[p]} now={now} />}
+            </div>
+          )
+        })}
+      </div>
+      <div>
+        <Button hierarchy="secondary" size="xs" disabled={checking} onClick={() => void check()}>
+          {checking ? 'Checking' : 'Check again'}
+        </Button>
+      </div>
+      {error && <SettingsError error={error} />}
+    </>
+  )
+}
+
+/**
+ * A shown, installed provider's usage: its windows, or why it has none, or that it has not been read yet. Windows kept
+ * from an earlier good check say under them why the last check failed.
+ */
+function Usage({ usage, now }: { usage: ProviderUsage | undefined; now: number }) {
+  if (!usage || (usage.state === 'ok' && usage.windows.length === 0))
+    return (
+      <Text variant="body-sm" tone="tertiary" className={styles.usageNote}>
+        {usage ? 'No limits reported' : 'Usage not read yet'}
+      </Text>
+    )
+  if (usage.state !== 'ok')
+    return (
+      <Text variant="body-sm" tone={usage.state === 'error' ? 'system-warning' : 'tertiary'} className={styles.usageNote}>
+        {usage.reason ?? 'Usage is not available.'}
+      </Text>
+    )
+  return (
+    <div className={styles.usage}>
+      {usage.windows.map((w) => (
+        <Window key={`${w.kind}:${w.label}`} window={w} now={now} />
+      ))}
+      {usage.error && (
+        <Text variant="body-sm" tone="system-warning" className={styles.usageFailed}>
+          {failedLine(usage.error)}
+        </Text>
+      )}
+    </div>
+  )
+}
+
+/** One window's line: its label, how much is used (tinted from 75% and 90%), and when it resets. */
+function Window({ window: w, now }: { window: UsageWindow; now: number }) {
+  const { label, used, reset } = windowParts(w, now)
+  return (
+    <>
+      <Text variant="body-sm" tone="tertiary">
+        {label}
+      </Text>
+      <Text variant="body-sm" tone={SEVERITY_TONE[severityOf(w.percentUsed)]}>
+        {used}
+      </Text>
+      <Text variant="body-sm" tone="tertiary">
+        {reset ?? ''}
+      </Text>
+    </>
+  )
+}

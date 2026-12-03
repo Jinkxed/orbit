@@ -488,7 +488,8 @@ export class RunSupervisor {
     // The log notes a record that is missing or unreadable, once per change; a run with no note had it found.
     if (record !== (lastRecoveryRecord(this.db, run.id) ?? 'found')) appendEvent(this.db, run.id, { type: 'recovery.record', record })
     if (outcome.kind === 'recovered') {
-      appendEvent(this.db, run.id, { type: 'message', role: 'assistant', text: outcome.assistantFinal, final: true, recovered: true })
+      // Read from the record at launch, not seen live: replayed, as observe.ts marks the answers it imports.
+      appendEvent(this.db, run.id, { type: 'message', role: 'assistant', text: outcome.assistantFinal, final: true, recovered: true, replayed: true })
       this.transition(run, 'idle', { error: null, hasOutput: true, allowTerminal: true })
       // The turn those requests belonged to is over, and the CLI that held them is gone: they can never be answered.
       expirePending(this.db, run.id)

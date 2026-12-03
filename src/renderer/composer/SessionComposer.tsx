@@ -15,6 +15,7 @@ import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import { SettingsError } from '../HousekeepingPicker'
 import { useSettingsChoice } from '../state/useSettingsChoice'
+import { RatioChip } from '../usage/RatioChip'
 import type { VoiceStart } from '../views'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
@@ -24,7 +25,7 @@ import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
 import { RunSettings, type RunAgent } from './RunSettings'
-import { choiceForModel, newSessionChoice, PROVIDER_LABEL } from './send'
+import { choiceForModel, newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
 import styles from './SessionComposer.module.css'
 import { useAttachments } from './useAttachments'
 
@@ -357,6 +358,7 @@ function ComposerShell({
           <HStack gap="gap-xs" align="center" className={styles.pickers}>
             <AttachButton attachments={attachments} disabled={sending} />
             {pickers}
+            <RatioChip className={styles.ratio} />
           </HStack>
           <HStack gap="gap-xs" align="center" className={styles.actions}>
             {voice.available && <VoiceControls voice={voice} />}
@@ -453,11 +455,11 @@ function useStartPicks(mode: StartComposerMode) {
   const child = mode.child?.defaults ?? null
   const { preferred } = useAgents()
   // Follows the preferred agent (detection can settle it after mount, and Settings can change it under a covered
-  // board) until a model is picked here; a pick then stays.
+  // board) until a model is picked here; a pick then stays, unless its provider is hidden (then the preferred agent's).
   const [picked, setPicked] = useState<AgentChoice | null>(null)
-  const choice =
-    picked ??
-    (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : newSessionChoice(preferred, child?.fast))
+  const choice = useShownChoice(
+    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : newSessionChoice(preferred, child?.fast)),
+  )
   // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
   // board's remembered folder.
   const [childFolder, setChildFolder] = useState(child?.folder ?? null)

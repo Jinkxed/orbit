@@ -41,13 +41,30 @@ export type ReattachResult = 'attached' | 'replayed' | 'none'
 
 /** One user turn as the provider recorded it. */
 export interface ProviderHistoryTurn {
+  /**
+   * The provider's identity for the turn, which a fork's copy of it keeps: a Codex turn's id, or the uuid of the Claude
+   * transcript line that began it. Null when the record does not show it (the line that began it lies before the read
+   * window); absent for providers that do not read it.
+   */
+  turnId?: string | null
   /** The prompt; null when the record no longer shows it (outside the read window, or items not loaded). */
   userText: string | null
   status: 'completed' | 'in_progress' | 'interrupted' | 'failed'
   /** The final assistant answer of a completed turn; null otherwise. */
   assistantFinal: string | null
+  /**
+   * ISO time the turn started: its prompt, or for a turn whose prompt the record does not show, its first activity
+   * read. Null when the record gives no time for it.
+   */
+  startedAt: string | null
   /** ISO time the turn ended; null while it has no recorded end. */
   endedAt: string | null
+  /**
+   * ISO time of the turn's last activity the record shows (its last line, or its items' latest time); null when the
+   * record gives none. A turn with no recorded end that a later turn follows ended about here (its process died
+   * mid-turn). Absent for providers that do not read it.
+   */
+  lastAt?: string | null
 }
 
 /** A provider's own record of a session, oldest turn first. */

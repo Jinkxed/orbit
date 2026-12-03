@@ -1,12 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Composer } from '../../src/renderer/composer/Composer'
 import { ModelPicker } from '../../src/renderer/composer/ModelPicker'
 import { useAgents } from '../../src/renderer/state/useAgents'
-import { everyAgent } from '../../src/shared/agents'
-import { choiceForModel, initialChoice } from '../../src/renderer/composer/send'
+import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
+import { choiceForModel, initialChoice, newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import type { AgentChoice } from '../../src/shared/types'
@@ -30,6 +31,41 @@ describe('ModelPicker with detection', () => {
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('option', { name: 'Gemini 4 Hydrogen' }))
     expect(onChange).toHaveBeenCalledWith(choiceForModel('gemini-4-hydrogen'))
+  })
+
+  it("leaves a hidden provider's models out, at the top and under More", async () => {
+    renderWithAgents(everyAgent('installed'), () => <ModelPicker choice={choiceForModel('claude-opus-5-5')} onChange={() => {}} />, { [HIDDEN_KEY]: '["codex"]' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    const names = screen.getAllByRole('option').map((o) => o.textContent ?? '')
+    expect(names.some((n) => n.startsWith('GPT'))).toBe(false)
+    expect(names).toContain('Opus 5.5')
+    expect(names).toContain('Gemini 4 Hydrogen')
+    expect(screen.queryByText('Not installed')).not.toBeInTheDocument()
+  })
+
+  it('a new session whose pick goes hidden starts on the preferred agent instead', async () => {
+    const onStart = vi.fn(async () => {})
+    let settings!: Parameters<Parameters<typeof renderWithAgents>[1]>[0]
+    renderWithAgents(everyAgent('installed'), (s) => {
+      settings = s
+      return <SessionComposer mode={{ kind: 'start', onStart, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: s }} />
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }))
+    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    await act(() => settings.set(HIDDEN_KEY, '["codex"]'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5' })))
+  })
+
+  it('a pick on a hidden provider falls back to the preferred agent; any other pick stays', () => {
+    const sol = choiceForModel('gpt-6.2-sol')
+    expect(shownChoice(sol, ['codex'], 'gemini')).toEqual(newSessionChoice('gemini'))
+    expect(shownChoice(sol, ['gemini'], 'claude')).toBe(sol)
+    expect(shownChoice(sol, [], 'claude')).toBe(sol)
   })
 
   it('without detection marks nothing', () => {

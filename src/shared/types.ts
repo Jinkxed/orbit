@@ -9,6 +9,8 @@ import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCa
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { AgentDetection } from './agents'
+import type { UsageSnapshot } from './usage'
+import type { WeekHours } from './schedule'
 
 export type GoalStatus = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
 
@@ -88,6 +90,8 @@ export type ChangeEvent =
   | { kind: 'board' }
   /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */
   | ({ kind: 'update' } & UpdateState)
+  /** A provider's usage changed (a refresh finished, or Codex pushed a rate-limit update); usage.get() reads it. */
+  | { kind: 'usage' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -551,6 +555,18 @@ export interface OrbitBridge {
   }
   /** The installed Claude Code version ("2.1.319"); null when claude is not found or its version does not read. */
   claudeVersion(): Promise<string | null>
+  usage: {
+    /**
+     * The last usage read of every visible, installed provider; a provider not read yet is absent. Main reads usage
+     * again itself (on a timer, after turns, on Check again and on hiding or showing a provider) and says so with a
+     * `usage` change.
+     */
+    get(): Promise<UsageSnapshot>
+  }
+  hours: {
+    /** This week's agent hours, scheduled human hours elapsed so far and their ratio. */
+    get(): Promise<WeekHours>
+  }
   /** Subscribe to main-process change broadcasts. Returns an unsubscribe function. */
   onChange(cb: (event: ChangeEvent) => void): () => void
   /**
@@ -708,8 +724,14 @@ export interface HandoffRequest {
 /** The provider's record of a session when Orbit checked it after a restart. */
 export type RecoveryRecord = 'found' | 'missing' | 'unreadable'
 
-/** What adapters emit, normalized across providers. */
-export type NormalizedEvent =
+/**
+ * What adapters emit, normalized across providers. `replayed`, on any of them: an event Orbit did not see live, stored
+ * from what the provider did while Orbit was closed (a reattach's Claude keeper buffered lines or older generation's
+ * output, a Codex thread's turns) or read from a session's record (the answers an observed outside session or a run
+ * recovered at launch imports), so when Orbit stored it is not when it happened. The week's agent hours never end a turn
+ * at such an event's time.
+ */
+export type NormalizedEvent = (
   | { type: 'run.started'; nativeRef: string }
   /**
    * handoff: on a run's first message when it started with a handoff. text is everything the agent received;
@@ -741,14 +763,23 @@ export type NormalizedEvent =
   | { type: 'tool.started'; name: string; summary: string; paths?: string[]; itemId?: string; historical?: true }
   | { type: 'request.opened'; providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }
   | { type: 'request.closed'; providerRequestId: string }
-  /** turnId: the Codex turn it began, so a reattach knows which turns Orbit already stored. */
-  | { type: 'turn.started'; turnId?: string }
+  /**
+   * turnId: the Codex turn it began, so a reattach knows which turns Orbit already stored. startedAt: when the provider
+   * began the turn (ISO), on a start a reattach replays at launch for a turn that began while Orbit was closed (a Codex
+   * thread's turn, a Claude keeper's buffered line), so the week's agent hours start the turn there and not when Orbit
+   * stored it. A replayed start with no startedAt starts when Orbit stored it.
+   */
+  | { type: 'turn.started'; turnId?: string; startedAt?: string }
   /**
    * hadFinal: a completed turn whose final answer was stored before its end was seen (a Codex replay at reattach), so
-   * the run has output as if the final answer had come live in this turn.
+   * the run has output as if the final answer had come live in this turn. completedAt: when the provider recorded the
+   * turn's end (ISO), on an end a reattach replays at launch for a turn that finished while Orbit was closed, so the
+   * week's agent hours end the turn there and not when Orbit stored it. A replayed end with no completedAt has no time
+   * of its own: the turn ended at some point before the launch.
    */
-  | { type: 'turn.completed'; hadFinal?: true }
-  | { type: 'run.failed'; message: string }
+  | { type: 'turn.completed'; hadFinal?: true; completedAt?: string }
+  /** completedAt: as on turn.completed, for a failed turn's end. */
+  | { type: 'run.failed'; message: string; completedAt?: string }
   /**
    * The run asked for fast mode and the CLI runs it at standard speed instead (usage credits off, an organization
    * that has not enabled it, a tier the account cannot use): the run is then recorded as standard speed. temporary:
@@ -775,6 +806,7 @@ export type NormalizedEvent =
    * defaultModel when the outside session's model was unknown and the provider's default was used.
    */
   | { type: 'external.driven'; model: string; defaultModel: boolean }
+) & { replayed?: true }
 
 /** The most files one changed-files scan examines; past it the run is marked filesTruncated. */
 export const MAX_SCANNED_FILES = 5000

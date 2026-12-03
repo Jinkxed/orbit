@@ -4,6 +4,7 @@ import type { Attachment } from '../../shared/attachments'
 import { DEFAULT_MODEL, defaultEffort, effortsFor, findModel, supportsFast } from '../../shared/models'
 import { UNKNOWN_MODEL } from '../../shared/outside'
 import type { AgentChoice, Goal, HandoffRequest, OrbitBridge, Provider, Run } from '../../shared/types'
+import { useAgents } from '../state/useAgents'
 
 /** Where a composer message goes: the last run, or an explicitly requested new run (with a previewed handoff). */
 export type SendAction =
@@ -14,6 +15,20 @@ export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', code
 
 /** A new session's starting choice: the preferred agent on its default model and effort, at standard speed unless `fast`. */
 export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice => choiceForModel(DEFAULT_MODEL[preferred].model, fast)
+
+/**
+ * What a new session or run starts on: the choice, unless its provider is hidden (`hidden`, in effect), when it is the
+ * preferred agent's (newSessionChoice) instead, so nothing new starts on a provider Chad hid. Existing runs are never
+ * passed through here: they keep their provider.
+ */
+export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider): AgentChoice =>
+  hidden.includes(choice.provider) ? newSessionChoice(preferred, choice.fast) : choice
+
+/** The choice as shown (shownChoice), read against the hidden set and preferred agent in effect (useAgents). */
+export function useShownChoice(choice: AgentChoice): AgentChoice {
+  const { hidden, preferred } = useAgents()
+  return shownChoice(choice, hidden, preferred)
+}
 
 /**
  * The last run's provider, model, effort and speed, else a new session's choice (newSessionChoice). An outside

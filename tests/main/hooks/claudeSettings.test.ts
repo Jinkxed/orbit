@@ -13,6 +13,7 @@ import {
   ORBIT_HOOK_TAG,
   removeApprovalHook,
 } from '../../../src/main/hooks/claudeSettings'
+import { claudeConfigDir } from '../../../src/main/providers/claude/configDir'
 
 let root: string
 let settingsPath: string
@@ -79,6 +80,12 @@ describe('claudeSettingsPath', () => {
   it('is $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json', () => {
     expect(claudeSettingsPath({ CLAUDE_CONFIG_DIR: '/x/cfg' })).toBe('/x/cfg/settings.json')
     expect(claudeSettingsPath({})).toMatch(/\/\.claude\/settings\.json$/)
+  })
+
+  it('is settings.json in the folder claudeConfigDir names, the one every Claude path is read from', () => {
+    for (const env of [{ CLAUDE_CONFIG_DIR: '/x/cfg' }, {}, { CLAUDE_CONFIG_DIR: '' }]) {
+      expect(claudeSettingsPath(env)).toBe(join(claudeConfigDir(env), 'settings.json'))
+    }
   })
 })
 

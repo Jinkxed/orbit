@@ -85,6 +85,72 @@
   padding-bottom: var(--padding-md);
 }
 
+/*
+ * Providers: each provider is a row and the usage lines under it, one band, a hairline between bands as between rows.
+ * The usage lines indent past the brand mark so they line up under the provider's name.
+ */
+.provider ~ .provider {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.provider > :not(.row) {
+  padding-bottom: var(--padding-md);
+}
+
+.providerName {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+.mark {
+  display: flex;
+  flex: none;
+}
+
+/* The Show checkbox keeps to the page's ground rather than a field's fill. */
+.provider .show[data-state] {
+  --item-fill: transparent;
+  padding-inline: var(--padding-sm) 0;
+}
+
+/* A provider's usage, pulled up into its row's band so the lines read as the provider's. */
+.usage,
+.usageNote {
+  margin-top: calc(-1 * var(--padding-md));
+  padding-left: calc(var(--size-height-contained-xs) + var(--gap-lg));
+}
+
+/* A window per line: its label, how much is used, when it resets, each column aligned down the provider's lines. */
+.usage {
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
+  column-gap: var(--padding-lg);
+  row-gap: var(--gap-xs);
+}
+
+/* Why the last check failed, under the windows an earlier check read, across every column. */
+.usageFailed {
+  grid-column: 1 / -1;
+}
+
+/* Schedule: the day chips side by side, and the two times with "to" between them. */
+.days,
+.times {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+}
+
+.times {
+  gap: var(--gap-lg);
+}
+
+.time {
+  width: 136px;
+}
+
 /* A theme picker's wrapper only scopes its list; the row lays out the picker itself. */
 .themeSelect {
   display: contents;

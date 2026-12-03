@@ -2,7 +2,7 @@ import { Dropdown, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, use
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { agentLabel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
-import type { AgentChoice } from '../../shared/types'
+import type { AgentChoice, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useClaudeVersion } from './claudeVersion'
 import { choiceForModel } from './send'
@@ -19,8 +19,9 @@ const LEVEL = `${EFFORT}:`
  * and its default effort, see choiceForModel). Under the models, an Effort row opens to the model's levels (effortsFor);
  * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
  * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
- * an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot be picked.
- * A session already running (its model fixed) shows RunSettings instead.
+ * an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot be picked;
+ * a hidden provider's models are not listed at all. A session already running (its model fixed) shows RunSettings
+ * instead.
  */
 export function ModelPicker({
   choice,
@@ -37,20 +38,27 @@ export function ModelPicker({
   const { model: value, effort, fast } = choice
   const shown = note ? `${agentLabel(value, fast, effort)} ${note}` : agentLabel(value, fast, effort)
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
-  const rest = PICKER_MORE
+  // Only a provider detection found missing is marked; one not yet detected, or whose lookup failed, is offered as
+  // before. A hidden provider (in effect) is left out.
+  const { detected, hidden } = useAgents()
+  const providerOf = (row: string): Provider | undefined => findModel(row)?.provider
+  const listed = (row: string) => {
+    const provider = providerOf(row)
+    return provider === undefined || !hidden.includes(provider)
+  }
+  const top = PICKER_ORDER.filter(listed)
+  const rest = PICKER_MORE.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   const [effortOpen, setEffortOpen] = useState(false)
   const levels = effortsFor(value)
   const effortRows = levels.length > 0 ? [EFFORT, ...(effortOpen ? levels.map((l) => LEVEL + l) : [])] : []
   const settingRows = [...effortRows, ...(supportsFast(value) ? [FAST] : [])]
-  const rows = [...PICKER_ORDER, MORE, ...(moreOpen ? rest : []), ...settingRows]
+  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...settingRows]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
-  // Only a provider detection found missing; one not yet detected, or whose lookup failed, is offered as before.
-  const { detected } = useAgents()
   const notInstalled = (row: string) => {
-    const provider = findModel(row)?.provider
+    const provider = providerOf(row)
     return provider !== undefined && detected?.[provider] === 'missing'
   }
 

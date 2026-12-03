@@ -156,6 +156,12 @@ const orbit: OrbitBridge = {
     install: () => ipcRenderer.invoke('orbit:update:install'),
   },
   claudeVersion: () => ipcRenderer.invoke('orbit:claude:version'),
+  usage: {
+    get: () => ipcRenderer.invoke('orbit:usage:get'),
+  },
+  hours: {
+    get: () => ipcRenderer.invoke('orbit:hours:get'),
+  },
   onChange(cb) {
     const listener = (_e: unknown, event: ChangeEvent): void => cb(event)
     ipcRenderer.on('orbit:change', listener)

@@ -169,7 +169,7 @@ const found = (...tickets: LinearTicket[]): Found[] => tickets.map((ticket) => (
 
 /** A record Orbit can resume: one finished turn. */
 const finished = (ref: string): void => void
-  claude.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+  claude.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
 
 describe('parseSessionRef and parseNewSession', () => {
   it('accepts a well-formed ref and refuses anything else', () => {
@@ -691,7 +691,7 @@ describe('sessionThread', () => {
   it('an observed filed outside run is blocked for the continueBlock reasons; a filed outside ref shows its run', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000a7'
     const id = outsideSession('codex', ref)
-    codex.history.set(ref, { turns: [{ userText: 'x', status: 'in_progress', assistantFinal: null, endedAt: null }], lastActivityAt: new Date(NOW).toISOString() })
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }], lastActivityAt: new Date(NOW).toISOString() })
     const run = await fileOutsideSession(db, id, null, { readHistory: (p, r) => sup.readHistory(p, r) })
     const t = await sessionThread(deps, { type: 'outside', id })
     expect(t.ref).toEqual({ type: 'run', id: run.id })
@@ -930,7 +930,7 @@ describe('replyToSession', () => {
 
   it('continues a Codex thread in place: files it with no goal and takes it over', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000b3'
-    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     const id = outsideSession('codex', ref)
     const next = await replyToSession(deps, { type: 'outside', id }, msg('Continue'))
     const run = getRun(db, next.id)!
@@ -942,7 +942,7 @@ describe('replyToSession', () => {
 
   it('a terminal Claude session continues in place too', async () => {
     const ref = '00000000-0000-4000-8000-0000000000b4'
-    claude.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    claude.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     const id = outsideSession('claude', ref, { startedIn: 'terminal' })
     await replyToSession(deps, { type: 'outside', id }, msg('Continue'))
     expect(claude.callsOf('resume')[0]!.cfg).toMatchObject({ nativeRef: ref })
@@ -952,7 +952,7 @@ describe('replyToSession', () => {
 
   it('maps the Codex writer lock to opening the Codex app', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000b5'
-    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
     const id = outsideSession('codex', ref)
     await expect(replyToSession(deps, { type: 'outside', id }, msg('Continue'))).rejects.toThrow(CODEX_WRITER_HELD)
@@ -964,7 +964,7 @@ describe('replyToSession', () => {
 
   it('queues a reply on a Codex thread the Codex app holds, for the app to run, never resuming beside it', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000c5'
-    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
     const id = outsideSession('codex', ref)
     const codexQueue = vi.fn(async () => {})
@@ -979,7 +979,7 @@ describe('replyToSession', () => {
 
   it('falls back to opening the Codex app when the queue is missing or refuses', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000c6'
-    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
     const id = outsideSession('codex', ref)
     const missing = vi.fn(async () => { throw new QueueUnavailableError('Method not found') })
@@ -1279,7 +1279,7 @@ describe('replyToSession', () => {
 
     it('a reply the Codex app holds is queued with its saved images', async () => {
       const ref = '019a0000-0000-7000-8000-0000000000e3'
-      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
       codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
       const id = outsideSession('codex', ref)
       const codexQueue = vi.fn(async (_threadId: string, _message: UserMessage) => {})
@@ -1291,7 +1291,7 @@ describe('replyToSession', () => {
 
     it('a Codex reply refused after its run recorded it says so (RecordedReplyError); one refused before does not', async () => {
       const ref = '019a0000-0000-7000-8000-0000000000e7'
-      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
       codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
       const id = outsideSession('codex', ref)
       const refused = vi.fn(async () => {
@@ -1309,7 +1309,7 @@ describe('replyToSession', () => {
 
     it('an outside session continued in place (the fallback route) sends the images with the reply', async () => {
       const ref = '019a0000-0000-7000-8000-0000000000e4'
-      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+      codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
       const id = outsideSession('codex', ref)
       const next = await replyWith(deps, { type: 'outside', id }, 'Continue', [png])
       expect(codex.callsOf('send').map((c) => [c.text, c.images])).toEqual([['Continue', [saved('image/png', 'png')]]])

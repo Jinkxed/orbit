@@ -68,6 +68,7 @@ const turn = (over: Partial<ProviderHistoryTurn>): ProviderHistoryTurn => ({
   userText: 'Placeholder question',
   status: 'completed',
   assistantFinal: 'Placeholder answer',
+  startedAt: null,
   endedAt: '2026-11-26T11:59:00.000Z',
   ...over,
 })
@@ -142,10 +143,10 @@ describe('filing outside sessions', () => {
       instruction: 'Placeholder desktop title',
       action: 'external',
     })
-    // Only the last completed turn is imported: its user message, then its final answer.
+    // Only the last completed turn is imported: its user message, then its final answer, both replayed (read, not seen live).
     expect(listEventsForGoal(db, chosen).map((e) => e.event)).toEqual([
-      { type: 'message', role: 'user', text: 'Second question', final: true },
-      { type: 'message', role: 'assistant', text: 'Second answer', final: true },
+      { type: 'message', role: 'user', text: 'Second question', final: true, replayed: true },
+      { type: 'message', role: 'assistant', text: 'Second answer', final: true, replayed: true },
     ])
     // Filing read the record and drove nothing.
     expect(claude.calls).toEqual([{ method: 'readHistory', nativeRef: s.nativeRef }])
@@ -178,8 +179,8 @@ describe('filing outside sessions', () => {
     // The earlier completed turn's answer is output to see, even while the next turn runs.
     expect(run).toMatchObject({ provider: 'codex', origin: 'external', status: 'running', hasOutput: true })
     expect(listEventsForGoal(db, g).map((e) => e.event)).toEqual([
-      { type: 'message', role: 'user', text: 'Done question', final: true },
-      { type: 'message', role: 'assistant', text: 'Done answer', final: true },
+      { type: 'message', role: 'user', text: 'Done question', final: true, replayed: true },
+      { type: 'message', role: 'assistant', text: 'Done answer', final: true, replayed: true },
     ])
     expect(driven(codex)).toEqual([])
   })

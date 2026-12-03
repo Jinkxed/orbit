@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { QuitTeardown } from '../../src/main/quitTeardown'
+import { allCleanup, QuitTeardown } from '../../src/main/quitTeardown'
 import { deferred } from '../deferred'
 
 /** A teardown whose windows and quit are recorded, and a before-quit event that says whether it was prevented. */
@@ -116,5 +116,34 @@ describe('QuitTeardown', () => {
     const { teardown, calls, event } = setup()
     teardown.start(event(), Promise.reject(new Error('agy busy')))
     await vi.waitFor(() => expect(calls).toEqual(['closeWindows', 'quit']))
+  })
+})
+
+describe('allCleanup', () => {
+  it('settles once every part has, whatever the others do', async () => {
+    const slow = deferred<void>()
+    let settled = false
+    const all = allCleanup([Promise.reject(new Error('agy busy')), slow.promise, undefined]).catch(() => {})
+    void all.then(() => (settled = true))
+    await new Promise((r) => setImmediate(r))
+    expect(settled).toBe(false)
+    slow.resolve()
+    await all
+    expect(settled).toBe(true)
+  })
+
+  it('rejects with every failure, so the teardown logs each, on a shutdown as on a quit', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(allCleanup([Promise.reject(new Error('agy busy')), Promise.resolve(), Promise.reject(new Error('usage CLI stuck'))])).rejects.toThrow(
+      'agy busy; usage CLI stuck',
+    )
+    const { teardown, event } = setup()
+    teardown.release()
+    teardown.start(event(), allCleanup([Promise.reject(new Error('agy busy')), Promise.resolve()]))
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[orbit] quit: agy busy'))
+  })
+
+  it('resolves when every part succeeds', async () => {
+    await expect(allCleanup([Promise.resolve(1), undefined])).resolves.toBeUndefined()
   })
 })

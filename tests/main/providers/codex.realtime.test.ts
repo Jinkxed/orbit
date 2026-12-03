@@ -123,7 +123,16 @@ describe('CodexAdapter live voice', () => {
     )
     const history = await adapter.readHistory(THREAD)
     expect(history!.turns).toEqual([
-      { userText: 'List the files in this folder and count the text files', status: 'completed', assistantFinal: 'There is one text file.', endedAt: new Date(1_796_000_090_000).toISOString() },
+      {
+        turnId: 'turn-d',
+        userText: 'List the files in this folder and count the text files',
+        status: 'completed',
+        assistantFinal: 'There is one text file.',
+        startedAt: new Date(1_796_000_010_000).toISOString(),
+        endedAt: new Date(1_796_000_090_000).toISOString(),
+        // Its items carry no times.
+        lastAt: null,
+      },
     ])
   })
 

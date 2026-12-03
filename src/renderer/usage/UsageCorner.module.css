@@ -1,0 +1,56 @@
+/* Spans the content area so the corner can size itself to it; only the corner itself takes the pointer. */
+.frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  container-type: inline-size;
+}
+
+/* The bottom-right corner, in the gutter beside the centred 800px composer and level with its control row. No surface
+   of its own: the marks and figures sit on the view's background. */
+.corner {
+  position: absolute;
+  right: var(--padding-xl);
+  bottom: calc(var(--padding-xl) + var(--padding-lg));
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+  pointer-events: auto;
+}
+
+/* The figure's type and tone come from its Text (UsageCorner.tsx). */
+.item {
+  align-items: center;
+  gap: var(--gap-md);
+  padding: var(--gap-xs) var(--gap-sm);
+  white-space: nowrap;
+}
+
+.mark {
+  display: inline-flex;
+  color: var(--fg-tertiary);
+}
+
+/* Figures keep one width, so a changing percent never nudges the marks beside it. */
+.value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Without room for the row beside the composer, the items stack in the narrower gutter, right-aligned. */
+@container (max-width: 1279px) {
+  .corner {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--gap-sm);
+    right: var(--padding-md);
+    bottom: var(--padding-xl);
+  }
+}
+
+/* Without even that gutter the composer fills the width; the corner steps aside (Settings' Providers tab has the same
+   figures). */
+@container (max-width: 959px) {
+  .corner {
+    display: none;
+  }
+}

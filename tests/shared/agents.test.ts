@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentFor, type DetectedAgents, everyAgent, installedAgents, preferredAgent, runnable, setupState } from '../../src/shared/agents'
+import { agentFor, type DetectedAgents, effectiveHidden, everyAgent, installedAgents, parseHidden, preferredAgent, runnable, setupState, withHidden } from '../../src/shared/agents'
 import { housekeepingChoice } from '../../src/shared/housekeeping'
 import { PROVIDERS } from '../../src/shared/types'
 
@@ -144,5 +144,69 @@ describe('housekeepingChoice', () => {
 
   it('a stored backend found missing stays shown, runs on the preferred agent, and is named stale', () => {
     expect(housekeepingChoice('codex', 'claude', d('installed', 'missing', 'installed'))).toEqual({ shown: 'codex', runs: 'claude', stale: 'codex' })
+  })
+})
+
+describe('parseHidden', () => {
+  it('reads a JSON array of providers, dropping unknown values and repeats', () => {
+    expect(parseHidden('["codex"]')).toEqual(['codex'])
+    expect(parseHidden('["gemini","nope",3,"gemini","claude"]')).toEqual(['gemini', 'claude'])
+  })
+
+  it('is empty when unset, not JSON or not an array', () => {
+    expect(parseHidden(null)).toEqual([])
+    expect(parseHidden('nope')).toEqual([])
+    expect(parseHidden('{"codex":true}')).toEqual([])
+    expect(parseHidden('"codex"')).toEqual([])
+  })
+})
+
+describe('withHidden', () => {
+  it('reads every hidden provider as missing and leaves the rest as detected', () => {
+    expect(withHidden(everyAgent('installed'), ['codex'])).toEqual({ claude: 'installed', codex: 'missing', gemini: 'installed' })
+    expect(withHidden(d('unknown', 'installed', 'missing'), ['claude', 'gemini'])).toEqual(d('missing', 'installed', 'missing'))
+  })
+
+  it('ignores the hidden set when it would leave no installed provider', () => {
+    const one = d('installed', 'missing', 'unknown')
+    expect(withHidden(one, ['claude'])).toBe(one)
+    const two = d('installed', 'installed', 'missing')
+    expect(withHidden(two, ['claude', 'codex'])).toBe(two)
+    expect(preferredAgent(withHidden(two, ['claude', 'codex']), null)).toBe('claude')
+    expect(setupState(withHidden(one, ['claude']), null)).toEqual({ kind: 'pending' })
+    // Nothing installed at all: there is nothing hiding could leave, so the detection stands as found.
+    const none = everyAgent('missing')
+    expect(withHidden(none, ['codex'])).toBe(none)
+  })
+
+  it('answers the same detection when nothing is hidden, and null before detection', () => {
+    const found = everyAgent('installed')
+    expect(withHidden(found, [])).toBe(found)
+    expect(withHidden(null, ['codex'])).toBeNull()
+  })
+
+  it('lets setup, the preferred agent and pickers treat a hidden provider as not installed', () => {
+    const shown = withHidden(everyAgent('installed'), ['codex'])
+    expect(preferredAgent(shown, 'codex')).toBe('claude')
+    expect(setupState(withHidden(d('installed', 'installed', 'missing'), ['codex']), null)).toEqual({ kind: 'auto', agent: 'claude' })
+    expect(runnable(PROVIDERS, null, shown)).toEqual(['claude', 'gemini'])
+  })
+})
+
+describe('effectiveHidden', () => {
+  it('is the hidden set while hiding it leaves an installed provider', () => {
+    expect(effectiveHidden(everyAgent('installed'), ['codex', 'gemini'])).toEqual(['codex', 'gemini'])
+    expect(effectiveHidden(d('installed', 'missing', 'installed'), ['codex'])).toEqual(['codex'])
+  })
+
+  it('is empty when hiding would leave no installed provider, the same fallback withHidden makes', () => {
+    const two = d('installed', 'installed', 'missing')
+    expect(effectiveHidden(two, ['claude', 'codex'])).toEqual([])
+    expect(withHidden(two, ['claude', 'codex'])).toBe(two)
+    expect(effectiveHidden(everyAgent('missing'), ['codex'])).toEqual([])
+  })
+
+  it('is the hidden set as stored before detection answers', () => {
+    expect(effectiveHidden(null, ['codex'])).toEqual(['codex'])
   })
 })

@@ -33,6 +33,7 @@ import {
   keeperSocket,
   keepersRoot,
   newKeeperGen,
+  keptLine,
   parseKeeperBuffer,
   runKeepersDir,
   envelopeLines,
@@ -359,8 +360,9 @@ export function releasedAs(runId: string, gen: string): KeeperRelease | null {
 /**
  * A child kept by a keeper, over the keeper's socket. stdin lines go to the child, its stdout and stderr come back,
  * 'close' fires when it exits, and kill sends the signal through the keeper. Each stdout line is emitted as
- * ('out', n, line), and written to `stdout` only while nothing listens for 'out'; `ack(n)` lets the keeper drop every
- * line up to n. `detach()` lets go without stopping the child: nothing the keeper sends after it is delivered, so a
+ * ('out', n, line, buffered, at), buffered when the keeper had it before this connection (deliver), `at` when the keeper
+ * received it (epoch ms; undefined from a keeper that sends none), and written to `stdout` only while nothing listens for
+ * 'out'; `ack(n)` lets the keeper drop every line up to n. `detach()` lets go without stopping the child: nothing the keeper sends after it is delivered, so a
  * line or an exit in flight stays the keeper's, for the next client.
  */
 export class KeptChild extends EventEmitter implements ChildLike {
@@ -561,7 +563,7 @@ export class KeptChild extends EventEmitter implements ChildLike {
         setImmediate(() => {
           const held = this.held ?? []
           this.held = null
-          for (const m of held) this.deliver(m)
+          for (const m of held) this.deliver(m, true)
         })
         return resolve(msg)
       case 'refused':
@@ -571,13 +573,22 @@ export class KeptChild extends EventEmitter implements ChildLike {
     }
   }
 
-  private deliver(msg: KeeperMessage): void {
+  /**
+   * Passes an envelope on. 'out' gets a third argument, `buffered`: the line was written before this connection (its
+   * number is at or below the hello's keptThrough), however many socket reads its replay spans. A keeper an earlier
+   * Orbit started sends no keptThrough; its buffered lines are then the ones that arrived with its hello (`held`), the
+   * replay it sends right behind it, so a backlog never reads as live.
+   */
+  private deliver(msg: KeeperMessage, held = false): void {
     // Let go: what the keeper sends now is the next client's (it stays unacked in the keeper's buffer).
     if (this.detaching) return
     switch (msg.t) {
       case 'out':
         if (this.listenerCount('out') === 0) this.stdout.write(`${msg.line}\n`)
-        else this.emit('out', msg.n, msg.line)
+        else {
+          const keptThrough = this.hello?.keptThrough
+          this.emit('out', msg.n, msg.line, keptThrough === undefined ? held : msg.n <= keptThrough, keptLine(msg.n, msg.line, msg.at).at)
+        }
         return
       case 'err':
         this.stderr.write(msg.text)

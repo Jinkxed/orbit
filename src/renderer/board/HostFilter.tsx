@@ -1,6 +1,7 @@
 import { Button, HoverTooltip } from '@orbit/design-system'
 import { useState } from 'react'
 import { isProvider, PROVIDERS, type Provider } from '../../shared/types'
+import { useAgents } from '../state/useAgents'
 import styles from './Board.module.css'
 import { HOST, HOST_COLOR, HostMark } from './brands'
 
@@ -34,13 +35,15 @@ export function useHostFilter(): HostFilterState {
 /**
  * Each host's mark (Anthropic, OpenAI, Google) as a single-choice filter: clicking one shows only that host's work,
  * clicking it again shows everything. Each mark is its brand's hue in the theme's accent (HOST_COLOR); once one is
- * chosen the others dim, so the board's state reads at a glance.
+ * chosen the others dim, so the board's state reads at a glance. A hidden provider has no mark, unless it is the one
+ * chosen, which stays so the filter can be cleared.
  */
 export function HostFilter({ host, onChange, shown = true }: { host: Provider | null; onChange(host: Provider | null): void; shown?: boolean }) {
+  const { hidden } = useAgents()
   return (
     // Not shown, it keeps its place (out of sight, reach and the accessibility tree), so what sits beside it holds still.
     <div role="group" aria-label="Filter by host" className={styles.hostFilter} style={shown ? undefined : { visibility: 'hidden' }}>
-      {PROVIDERS.map((h) => {
+      {PROVIDERS.filter((h) => h === host || !hidden.includes(h)).map((h) => {
         const on = host === h
         return (
           <HoverTooltip key={h} content={on ? 'Show all hosts' : `Show only ${HOST[h]}`} focusable={false}>

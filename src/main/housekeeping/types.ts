@@ -87,7 +87,7 @@ export interface TicketsOutput {
  * Tracks a child's exit; the returned stop() sends SIGTERM, then SIGKILL if it still runs KILL_GRACE_MS later.
  * Calling it again while the child is stopping does nothing.
  */
-export function stopper(child: ChildLike): () => void {
+export function stopper(child: { on(event: 'close', cb: () => void): unknown; kill(signal?: NodeJS.Signals): boolean }): () => void {
   let closed = false
   let stopping = false
   child.on('close', () => (closed = true))
@@ -161,12 +161,18 @@ export interface CallSteps {
   spawn(cwd: string): ChildLike
   /** Reads the task output from the running child. */
   parse(child: ChildLike, cwd: string): Promise<unknown>
+  /**
+   * Removes what the CLI left for the scratch folder `cwd` outside it (Claude's project folder), once the call ended
+   * and the folder is gone. Best effort: it never rejects, and the call does not wait for it.
+   */
+  cleanup?(cwd: string): Promise<void>
 }
 
 /**
  * One housekeeping call: registers it with `calls` (so dispose cancels it), runs it in a fresh scratch folder, and
  * bounds the whole call, prepare included, by `timeoutMs`. A call stopped during prepare spawns nothing; a timeout
- * or a cancel stops the child (SIGTERM, then SIGKILL). The child is stopped and the folder removed however it ends.
+ * or a cancel stops the child (SIGTERM, then SIGKILL). The child is stopped and the folder removed however it ends,
+ * then the backend's cleanup runs for it.
  */
 export async function runCall(calls: LiveCalls, task: HousekeepingTask, timeoutMs: number, steps: CallSteps): Promise<unknown> {
   let stopped = false
@@ -199,5 +205,6 @@ export async function runCall(calls: LiveCalls, task: HousekeepingTask, timeoutM
     close()
     stopChild?.()
     folder.remove()
+    void steps.cleanup?.(folder.path)
   }
 }

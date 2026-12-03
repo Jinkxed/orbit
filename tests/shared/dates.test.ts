@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { addDays, dueLabel, isDue, todayLocal } from '../../src/shared/dates'
+import { addDays, dueLabel, isDue, msFromIso, todayLocal } from '../../src/shared/dates'
 
 const originalTz = process.env.TZ
 afterEach(() => {
@@ -53,5 +53,15 @@ describe('dueLabel', () => {
     expect(dueLabel('2026-12-14', today)).toBe('Dec 14')
     expect(dueLabel('2026-11-20', today)).toBe('Nov 20')
     expect(dueLabel('2027-01-08', today)).toBe('Jan 8, 2027')
+  })
+})
+
+describe('msFromIso', () => {
+  it('reads an ISO time as epoch ms, and anything else as null', () => {
+    expect(msFromIso('2026-12-03T10:00:00.000Z')).toBe(Date.UTC(2026, 11, 3, 10))
+    expect(msFromIso(null)).toBeNull()
+    expect(msFromIso(undefined)).toBeNull()
+    expect(msFromIso('')).toBeNull()
+    expect(msFromIso('not a time')).toBeNull()
   })
 })

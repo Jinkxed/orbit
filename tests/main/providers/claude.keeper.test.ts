@@ -342,9 +342,13 @@ describe('claude adapter through a keeper', () => {
     const exit = readExit(run.runId)
     const { childPid } = readMeta(run.runId)
 
+    const resultAt = parseKeeperBuffer(readFileSync(join(dirOf(run.runId), KEEPER_FILES.buffer), 'utf8')).find((l) => (JSON.parse(l.line) as Json)['type'] === 'result')!.at!
+
     const b = r.make()
     expect(await b.reattach({ ...run, nativeRef })).toBe('replayed')
     expect(kinds(r.events[1]!).slice(-2)).toEqual(['message', 'turn.completed'])
+    // Its end is marked replayed (it happened before this launch, whenever Orbit stores it), at when its keeper got it.
+    expect(r.events[1]!.findLast((x) => x.e.type === 'turn.completed')?.e).toEqual({ type: 'turn.completed', completedAt: new Date(resultAt).toISOString(), replayed: true })
     expect(messages(r.events[1]!).at(-1)).toEqual({ text: 'ticked 3', final: true })
     expect([...kinds(r.events[0]!), ...kinds(r.events[1]!)].filter((t) => t === 'turn.completed')).toHaveLength(1)
     expect(b.hold(run.runId)).toEqual({ live: false, goneAt: Date.parse(exit.at) })
@@ -442,6 +446,53 @@ describe('claude adapter through a keeper', () => {
     expect(messages(r.events[1]!)).toEqual([{ text: 'echo: again', final: true }])
     expect(r.spawned).toHaveLength(1)
     expect(readMeta(run.runId).childPid).toBe(childPid)
+  })
+
+  it("marks the end of a turn a live keeper buffered while Orbit was closed as replayed, and not a turn's end that comes after", async () => {
+    const r = rig()
+    // A job keeps the child (and its keeper) alive after its turn ends with no client.
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('tick 3'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    // The turn ends while no Orbit is attached: its result waits in the keeper's buffer.
+    const buffered = () => parseKeeperBuffer(readFileSync(join(dirOf(run.runId), KEEPER_FILES.buffer), 'utf8'))
+    await waitFor(() => expect(buffered().some((l) => (JSON.parse(l.line) as Json)['type'] === 'result')).toBe(true))
+    const resultAt = buffered().find((l) => (JSON.parse(l.line) as Json)['type'] === 'result')!.at!
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    expect(r.events[1]!.findLast((x) => x.e.type === 'turn.completed')?.e).toEqual({ type: 'turn.completed', completedAt: new Date(resultAt).toISOString(), replayed: true })
+    // Every event of a buffered line is marked, its work as well as its end: Orbit stores them all at this launch.
+    const replayed = r.events[1]!.filter((x) => x.e.type !== 'heartbeat')
+    expect(replayed.map((x) => x.e.type)).toContain('message')
+    expect(replayed.every((x) => 'replayed' in x.e && x.e.replayed)).toBe(true)
+
+    await b.send(run.runId, msg('again'))
+    await waitFor(() => expect(kinds(r.events[1]!).filter((t) => t === 'turn.completed')).toHaveLength(2))
+    expect(r.events[1]!.findLast((x) => x.e.type === 'turn.completed')?.e).toEqual({ type: 'turn.completed' })
+    expect(r.events[1]!.slice(replayed.length).some((x) => 'replayed' in x.e)).toBe(false)
+  })
+
+  it("fails a turn whose child died while Orbit was closed at the child's exit time, as replayed", async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    await a.dispose()
+    // The child dies mid-turn with no Orbit attached; its keeper records the exit and ends too.
+    process.kill(readMeta(run.runId).childPid!, 'SIGKILL')
+    await r.keeperExit(run.runId)
+    const exit = readExit(run.runId)
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('replayed')
+    const failed = r.events[1]!.findLast((x) => x.e.type === 'run.failed')?.e
+    expect(failed).toMatchObject({ type: 'run.failed', completedAt: exit.at, replayed: true })
   })
 
   it('a reattached child keeps the speed it launched at: a speed change pending at the quit relaunches it once its turn ends', async () => {
@@ -833,7 +884,7 @@ describe('claude adapter: a run held by another Orbit', () => {
     expect(await c.reattach({ ...run, nativeRef })).toBe('attached')
     await sleep(150)
     expect(r.events[2]!.map((x) => x.e).filter((e) => e.type !== 'heartbeat')).toEqual([
-      { type: 'message', role: 'assistant', text: 'finished elsewhere', final: true, historical: true },
+      { type: 'message', role: 'assistant', text: 'finished elsewhere', final: true, historical: true, replayed: true },
     ])
   })
 
@@ -946,7 +997,7 @@ describe('claude adapter: a reattach that waits for its open requests', () => {
    * A stand-in keeper at a new generation of the run: it says hello, busy, with `open` requests its child waits on, then
    * sends only what the test sends, so their lines never come on their own.
    */
-  async function waitingKeeper(runId: string, open: string[]) {
+  async function waitingKeeper(runId: string, open: string[], keptThrough?: number) {
     const gen = newKeeperGen()
     mkdirSync(keeperDir(runId, gen), { recursive: true, mode: 0o700 })
     mkdirSync(join(home, 'run'), { recursive: true, mode: 0o700 })
@@ -954,7 +1005,7 @@ describe('claude adapter: a reattach that waits for its open requests', () => {
     const server: Server = createServer((socket) => {
       socket.on('error', () => {})
       clients.push(socket)
-      socket.write(`${JSON.stringify({ t: 'hello', protocol: KEEPER_PROTOCOL, childPid: null, busy: true, exited: null, open })}\n`)
+      socket.write(`${JSON.stringify({ t: 'hello', protocol: KEEPER_PROTOCOL, childPid: null, busy: true, exited: null, open, keptThrough })}\n`)
     })
     await new Promise<void>((r) => server.listen(keeperSocket(runId, gen), r))
     const close = () => {
@@ -968,6 +1019,37 @@ describe('claude adapter: a reattach that waits for its open requests', () => {
     for (let i = 0; i < 2000 && !pred(); i++) await new Promise((r) => setImmediate(r))
     expect(pred()).toBe(true)
   }
+
+  it('a turn start and end the keeper buffered carry when it received them; one with no time, and a live one, carry none', async () => {
+    const run = newRun()
+    const k = await waitingKeeper(run.runId, [], 4)
+    const r = rig()
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef: randomUUID() })).toBe('attached')
+    const init = JSON.stringify({ type: 'system', subtype: 'init' })
+    const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Done' })
+    // A turn that ran 22:00 to 22:40 while Orbit was closed.
+    const startedAt = Date.UTC(2026, 11, 2, 22)
+    const endedAt = startedAt + 40 * 60_000
+    k.send({ t: 'out', n: 1, line: init, at: startedAt })
+    k.send({ t: 'out', n: 2, line: result, at: endedAt })
+    // Buffered with no time (a keeper an earlier Orbit started), then live.
+    k.send({ t: 'out', n: 3, line: init })
+    k.send({ t: 'out', n: 4, line: result })
+    k.send({ t: 'out', n: 5, line: init, at: Date.now() })
+    k.send({ t: 'out', n: 6, line: result, at: Date.now() })
+    await waitFor(() => expect(kinds(r.events[0]!).filter((t) => t === 'turn.completed')).toHaveLength(3))
+
+    expect(r.events[0]!.map((x) => x.e).filter((e) => e.type === 'turn.started' || e.type === 'turn.completed')).toEqual([
+      { type: 'turn.started', startedAt: new Date(startedAt).toISOString(), replayed: true },
+      { type: 'turn.completed', completedAt: new Date(endedAt).toISOString(), replayed: true },
+      { type: 'turn.started', replayed: true },
+      { type: 'turn.completed', replayed: true },
+      { type: 'turn.started' },
+      { type: 'turn.completed' },
+    ])
+    k.close()
+  })
 
   it('an attempt aborted while it waits lets the keeper go at once and emits nothing more into the run', async () => {
     const run = newRun()

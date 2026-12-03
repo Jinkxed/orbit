@@ -1,7 +1,8 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ClaudeHousekeeper, ISOLATED_SETTINGS, claudeArgs, parseMcpList } from '../../../src/main/housekeeping/claude'
+import { ClaudeHousekeeper, ISOLATED_SETTINGS, claudeArgs, parseMcpList, removeFolderTree } from '../../../src/main/housekeeping/claude'
 import { CONNECTOR_FAMILIES, WRITE_VERBS, connectorPermissions } from '../../../src/main/housekeeping/connectors'
 import { HOUSEKEEPING_TIMEOUT_MS, KILL_GRACE_MS } from '../../../src/main/housekeeping/types'
 import { FakeClaudeOneShot, claudeResult } from './fakes'
@@ -113,6 +114,29 @@ describe('ClaudeHousekeeper', () => {
     expect(a!.cwd).not.toBe(b!.cwd)
     expect(a!.cwdWasEmpty && b!.cwdWasEmpty).toBe(true)
     expect(existsSync(a!.cwd) || existsSync(b!.cwd)).toBe(false)
+  })
+
+  it("removes the project folder Claude made for each call's scratch folder", async () => {
+    const projects = mkdtempSync(join(tmpdir(), 'orbit-test-projects-'))
+    try {
+      const made: string[] = []
+      const hk = new ClaudeHousekeeper({
+        bin: async () => '/fake/claude',
+        projectsDir: projects,
+        spawn: (_bin, _args, opts) => {
+          // What the CLI does in a folder it has not seen: a project folder with an empty memory folder.
+          const dir = join(projects, realpathSync(opts.cwd).replace(/[^A-Za-z0-9]/g, '-'))
+          mkdirSync(join(dir, 'memory'), { recursive: true })
+          made.push(dir)
+          return new FakeClaudeOneShot({ stdout: claudeResult({ title: 'T' }) })
+        },
+      })
+      await hk.run('title', 'a')
+      expect(made).toHaveLength(1)
+      await vi.waitFor(() => expect(existsSync(made[0]!)).toBe(false))
+    } finally {
+      rmSync(projects, { recursive: true, force: true })
+    }
   })
 
   it('every call disables hooks and the shell and file tools', () => {
@@ -517,6 +541,41 @@ describe('user MCP allow rules check', () => {
       expect(await userMcpAllowRules(join(dir, 'missing.json'))).toEqual([])
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("reads the settings in CLAUDE_CONFIG_DIR by default, the file the CLI's lookups load", async () => {
+    const { userMcpAllowRules } = await import('../../../src/main/housekeeping/claude')
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-config-'))
+    vi.stubEnv('CLAUDE_CONFIG_DIR', dir)
+    try {
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ permissions: { allow: ['mcp__granola'] } }))
+      expect(await userMcpAllowRules()).toEqual(['mcp__granola'])
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('removeFolderTree', () => {
+  it('removes a tree of empty folders, deepest first', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-test-tree-'))
+    mkdirSync(join(root, 'memory', 'deep'), { recursive: true })
+    mkdirSync(join(root, 'other'))
+    expect(await removeFolderTree(root)).toBe(true)
+    expect(existsSync(root)).toBe(false)
+  })
+
+  it('keeps a folder holding a file, and the file, as a CLI writing one meanwhile would leave it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-test-tree-'))
+    try {
+      mkdirSync(join(root, 'memory'), { recursive: true })
+      writeFileSync(join(root, 'memory', 'session.jsonl'), '{}\n')
+      expect(await removeFolderTree(root)).toBe(false)
+      expect(existsSync(join(root, 'memory', 'session.jsonl'))).toBe(true)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })

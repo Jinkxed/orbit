@@ -11,6 +11,7 @@ import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutOpenTurn } from './rollout'
 import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
+import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
@@ -29,6 +30,10 @@ import { waitAtMost, withDeadline } from '../../timeout'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { delegationInput, unwrapDelegation } from './delegation'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
+import type { GetAccountRateLimitsParams } from './protocol/v2/GetAccountRateLimitsParams'
+import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
+import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot'
+import { mergeRateLimits } from './rateLimits'
 import type { ThreadQueueAddParams } from './protocol/v2/ThreadQueueAddParams'
 import type { ThreadQueueAddResponse } from './protocol/v2/ThreadQueueAddResponse'
 import type { RequestId } from './protocol/RequestId'
@@ -351,6 +356,11 @@ export class CodexAdapter implements ProviderAdapter {
   private fileChangePaths = new Map<string, string[]>()
   private hub = new EventHub()
   private realtimeListeners = new Set<(runId: string, e: RealtimeEvent) => void>()
+  /** The account's rate limits as last read or updated, so a sparse update has something to merge into. */
+  private rateLimits: RateLimitSnapshot | null = null
+  private rateLimitListeners = new Set<(limits: RateLimitSnapshot) => void>()
+  /** For each rate-limit read in flight, the updates pushed since it was sent, which are newer than its answer. */
+  private rateLimitPushes = new Set<RateLimitSnapshot[]>()
   /** The user's MCP server names for tool-less runs, listed again when config.toml changes or a listing failed. */
   private userServers = mcpServerCache()
   /** Keys of requests already answered, so a repeat answer is a no-op, even after the request closed. */
@@ -440,14 +450,42 @@ export class CodexAdapter implements ProviderAdapter {
 
   /**
    * A JSON-RPC request; the calls a run waits on get a deadline (`ms`, else the call timeout), and a call past its
-   * deadline is dropped from the client so nothing waits on it.
+   * deadline is dropped from the client so nothing waits on it. `signal` drops it too, rejecting with its reason.
    */
-  private request(rpc: JsonRpcClient, method: string, params: unknown, ms?: number): Promise<unknown> {
-    if (ms === undefined && !TIMED_METHODS.has(method)) return rpc.request(method, params)
+  private request(rpc: JsonRpcClient, method: string, params: unknown, ms?: number, signal?: AbortSignal): Promise<unknown> {
+    if (ms === undefined && !TIMED_METHODS.has(method)) return rpc.request(method, params, signal)
     const limit = ms ?? this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS
     const giveUp = new AbortController()
     const message = timeoutMessage(method, limit)
-    return withDeadline(rpc.request(method, params, giveUp.signal), limit, message, () => giveUp.abort(new Error(message)))
+    const stop = signal ? AbortSignal.any([giveUp.signal, signal]) : giveUp.signal
+    return withDeadline(rpc.request(method, params, stop), limit, message, () => giveUp.abort(new Error(message)))
+  }
+
+  /**
+   * The account's rate limits (the response's single-limit snapshot) through account/rateLimits/read on Orbit's own
+   * app-server, without the separate reset-credit lookup (a background poll). The call has the call timeout, and
+   * `signal` drops it (rejecting with its reason). Updates pushed while it was in flight are newer than its answer, so
+   * they are merged over it. Kept as the base later updates merge into.
+   */
+  async readRateLimits(signal?: AbortSignal): Promise<RateLimitSnapshot> {
+    const rpc = await this.connect()
+    const params: GetAccountRateLimitsParams = { excludeResetCreditDetails: true }
+    const pushed: RateLimitSnapshot[] = []
+    this.rateLimitPushes.add(pushed)
+    try {
+      const res = (await this.request(rpc, 'account/rateLimits/read', params, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, signal)) as GetAccountRateLimitsResponse
+      const limits = pushed.reduce(mergeRateLimits, res.rateLimits)
+      this.rateLimits = limits
+      return limits
+    } finally {
+      this.rateLimitPushes.delete(pushed)
+    }
+  }
+
+  /** The account's rate limits each time the app-server pushes an update, merged into the last read or update. */
+  onRateLimits(cb: (limits: RateLimitSnapshot) => void): () => void {
+    this.rateLimitListeners.add(cb)
+    return () => this.rateLimitListeners.delete(cb)
   }
 
   /**
@@ -705,10 +743,12 @@ export class CodexAdapter implements ProviderAdapter {
     if (latest.status !== 'inProgress' && text !== null && (!carries(latest, text, stored) || endedBefore(latest, sent.lastUserAt))) return 'none'
     const found = turns.findLastIndex((t) => stored.has(t.id) || t.items.some((item) => stored.has(item.id)))
     session.seen = new Set(stored)
+    // What happened while Orbit was closed, stored now: marked replayed (NormalizedEvent).
+    const emit = (e: NormalizedEvent) => this.emit(session.runId, { ...e, replayed: true })
     for (const [i, turn] of turns.slice(found < 0 ? turns.length - 1 : found).entries()) {
       // A turn after the one Orbit last stored anything of: Orbit saw none of it.
       const unseen = i > 0
-      if (unseen) this.emit(session.runId, turnStarted(turn.id))
+      if (unseen) emit(turnStarted(turn.id, isoFromSeconds(turn.startedAt)))
       const running = turn.status === 'inProgress'
       const items = turn.items.filter((item) => !stored.has(item.id))
       if (running && items.at(-1)?.type === 'agentMessage') session.heldAnswer = items.pop() as AgentMessageItem
@@ -717,7 +757,7 @@ export class CodexAdapter implements ProviderAdapter {
         session.seen.add(item.id)
         if (running && item.type === 'fileChange') this.fileChangePaths.set(`${session.threadId}:${item.id}`, item.changes.map((c) => c.path))
         const e = item.type === 'agentMessage' ? answerEvent(item) : startedEvent(item)
-        if (e) this.emit(session.runId, e)
+        if (e) emit(e)
         emitted ||= e !== null
       }
       if (running) {
@@ -726,7 +766,7 @@ export class CodexAdapter implements ProviderAdapter {
       }
       session.finishedTurns.add(turn.id)
       // The run is active, so its last turn's end was not stored; an earlier turn whose every item was stored had its end stored too.
-      if (unseen || emitted || turn === latest) this.emit(session.runId, turnEndEvent(turn, finalStored(turn, stored)))
+      if (unseen || emitted || turn === latest) emit(turnEndEvent(turn, finalStored(turn, stored), isoFromSeconds(turn.completedAt)))
     }
     return latest.status === 'inProgress' ? 'attached' : 'replayed'
   }
@@ -1228,6 +1268,13 @@ export class CodexAdapter implements ProviderAdapter {
       case 'thread/realtime/closed':
         this.onRealtimeNotification(conn, n.params.threadId, { type: 'closed', reason: n.params.reason })
         return
+      case 'account/rateLimits/updated': {
+        const limits = mergeRateLimits(this.rateLimits, n.params.rateLimits)
+        this.rateLimits = limits
+        for (const pushed of this.rateLimitPushes) pushed.push(n.params.rateLimits)
+        for (const cb of this.rateLimitListeners) cb(limits)
+        return
+      }
       default: {
         // Voice audio, item and started notifications are not the run working.
         if (n.method.startsWith('thread/realtime/')) return
@@ -1315,8 +1362,6 @@ const HISTORY_STATUS: Record<Turn['status'], ProviderHistoryTurn['status']> = {
   failed: 'failed',
 }
 
-const isoFromSeconds = (s: number | null): string | null => (s === null ? null : new Date(s * 1000).toISOString())
-
 /** The newest of the thread's updatedAt and its turns' start and end times. */
 function lastActivity(thread: Thread): string | null {
   const times = [thread.updatedAt, ...thread.turns.flatMap((t) => [t.startedAt, t.completedAt])]
@@ -1325,13 +1370,17 @@ function lastActivity(thread: Thread): string | null {
 }
 
 /**
- * A recorded turn: its last user message (a steer adds one; null when the items are not loaded), and its last
- * answer that is not commentary.
+ * A recorded turn: its last user message (a steer adds one; null when the items are not loaded), its last answer that
+ * is not commentary, and its last activity: the latest time its items carry (each item's completion, else its start),
+ * null when none does.
  */
 function historyTurn(turn: Turn): ProviderHistoryTurn {
   let userText: string | null = null
   let answer: string | null = null
+  let lastMs: number | null = null
   for (const item of turn.items) {
+    const at = item.completedAtMs ?? item.startedAtMs ?? null
+    if (at !== null && (lastMs === null || at > lastMs)) lastMs = at
     if (item.type === 'userMessage') {
       userText = unwrapDelegation(userMessageText(item))
     } else if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.phase !== 'partial_answer') {
@@ -1340,10 +1389,13 @@ function historyTurn(turn: Turn): ProviderHistoryTurn {
   }
   const status = HISTORY_STATUS[turn.status]
   return {
+    turnId: turn.id,
     userText,
     status,
     assistantFinal: status === 'completed' ? answer : null,
+    startedAt: isoFromSeconds(turn.startedAt),
     endedAt: isoFromSeconds(turn.completedAt),
+    lastAt: lastMs === null ? null : new Date(lastMs).toISOString(),
   }
 }
 
@@ -1366,15 +1418,27 @@ const answerEvent = (item: AgentMessageItem): NormalizedEvent => ({ type: 'messa
 
 /**
  * A turn's end. `hadFinal` marks a completed turn whose final answer Orbit stored before it saw the end (a replay), so
- * the run is known to have its output though no final message comes with this end.
+ * the run is known to have its output though no final message comes with this end. `completedAt` (ISO): when the
+ * provider recorded the end, given for a turn that finished while Orbit was closed, since Orbit stores it only now (the
+ * caller marks the event itself replayed); absent or null when unknown.
  */
-const turnEndEvent = (turn: Turn, hadFinal = false): NormalizedEvent =>
-  turn.status === 'failed'
-    ? { type: 'run.failed', message: turn.error?.message ?? 'Codex turn failed' }
-    : { type: 'turn.completed', ...(hadFinal ? { hadFinal: true } : {}) }
+function turnEndEvent(turn: Turn, hadFinal = false, completedAt?: string | null): NormalizedEvent {
+  const at = completedAt == null ? {} : { completedAt }
+  return turn.status === 'failed'
+    ? { type: 'run.failed', message: turn.error?.message ?? 'Codex turn failed', ...at }
+    : { type: 'turn.completed', ...(hadFinal ? { hadFinal: true } : {}), ...at }
+}
 
-/** A turn's start, with its id so a replay can tell one Orbit stored (the turnId field of turn.started). */
-const turnStarted = (turnId: string): NormalizedEvent => ({ type: 'turn.started', turnId })
+/**
+ * A turn's start, with its id so a replay can tell one Orbit stored (the turnId field of turn.started). `startedAt` (ISO):
+ * when the provider began it, given for a turn that began while Orbit was closed (the caller marks the event replayed);
+ * absent or null when unknown.
+ */
+const turnStarted = (turnId: string, startedAt?: string | null): NormalizedEvent => ({
+  type: 'turn.started',
+  turnId,
+  ...(startedAt == null ? {} : { startedAt }),
+})
 
 /** Whether the turn's final answer (its last answer that is not commentary) is among the item ids Orbit stored. */
 function finalStored(turn: Turn, stored: Set<string>): boolean {

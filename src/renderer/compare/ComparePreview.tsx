@@ -7,7 +7,7 @@ import type { AgentChoice, CompareKind, CompareRequest, OpinionPacket, ReviewPac
 import { Hash, Row, Section, lookupCandidates, toggle } from '../composer/HandoffPreview'
 import preview from '../composer/HandoffPreview.module.css'
 import { ModelPicker } from '../composer/ModelPicker'
-import { PROVIDER_LABEL } from '../composer/send'
+import { PROVIDER_LABEL, useShownChoice } from '../composer/send'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
 import { MadeBy } from '../goal/Generated'
@@ -76,7 +76,9 @@ function PreviewBody({
   const inPlace = opinion?.folder === 'answered'
   const [changed] = useState(() => new Set((opinion?.files ?? []).filter((f) => f.changedSince).map((f) => f.versionId)))
   const [requestId] = useState(() => crypto.randomUUID())
-  const [choice, setChoice] = useState<AgentChoice>(defaultChoice)
+  const [picked, setChoice] = useState<AgentChoice>(defaultChoice)
+  // A pick whose provider is hidden meanwhile answers on the preferred agent instead.
+  const choice = useShownChoice(picked)
   const [note, setNote] = useState('')
   const [removedDecisions, setRemovedDecisions] = useState<Set<string>>(() => lookupCandidates(packet))
   const [removedFiles, setRemovedFiles] = useState<Set<string>>(changed)

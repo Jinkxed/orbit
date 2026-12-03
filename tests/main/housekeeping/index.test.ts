@@ -300,6 +300,31 @@ describe('runCall', () => {
     expect(existsSync(cwd)).toBe(false)
     expect(child.signals).toEqual(['SIGTERM'])
   })
+
+  it("runs the backend's cleanup for the scratch folder once it is gone, however the call ends", async () => {
+    const { LiveCalls, runCall } = await import('../../../src/main/housekeeping/types')
+    const { existsSync } = await import('node:fs')
+    const seen: { cwd: string; existed: boolean }[] = []
+    const cleanup = async (cwd: string) => void seen.push({ cwd, existed: existsSync(cwd) })
+    let cwd = ''
+    await runCall(new LiveCalls(), 'title', 60_000, {
+      spawn: (folder) => ((cwd = folder), new FakeClaudeOneShot({ hang: true })),
+      parse: async () => 'done',
+      cleanup,
+    })
+    await expect(
+      runCall(new LiveCalls(), 'title', 60_000, {
+        spawn: () => new FakeClaudeOneShot({ hang: true }),
+        parse: async () => {
+          throw new Error('bad output')
+        },
+        cleanup,
+      }),
+    ).rejects.toThrow('bad output')
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toEqual({ cwd, existed: false })
+    expect(seen[1]!.existed).toBe(false)
+  })
 })
 
 describe('judgeWaiting', () => {

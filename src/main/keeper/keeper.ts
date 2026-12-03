@@ -221,7 +221,7 @@ class ClaudeKeeper {
 
   private onLine(line: string): void {
     if (!line.trim() || this.exited) return
-    const entry: KeptLine = { n: ++this.n, line }
+    const entry: KeptLine = { n: ++this.n, line, at: Date.now() }
     this.unacked.push(entry)
     // A line buffer.jsonl could not take is still kept in memory, and replayed to the next client of this keeper.
     if (this.bufferFd !== null) {
@@ -270,6 +270,7 @@ class ClaudeKeeper {
       exited: this.exited,
       // A child that exited waits on nothing.
       open: this.exited ? [] : [...this.open.keys()],
+      keptThrough: this.n,
     })
     // Requests still open whose lines were acked come again first (their numbers are all below the unacked ones).
     const reopened = [...this.open.values()].filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)

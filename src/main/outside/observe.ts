@@ -33,7 +33,7 @@ import type { AppState } from './sources/types'
 export const OBSERVE_PER_SCAN = 50
 
 /** The record's last turn as watching sees it: one still open in another process is in progress. */
-export const watchedLastTurn = (history: ProviderHistory | null): ProviderHistoryTurn['status'] | null =>
+export const watchedLastTurn = (history: Pick<ProviderHistory, 'turns' | 'openElsewhere'> | null): ProviderHistoryTurn['status'] | null =>
   history?.openElsewhere ? 'in_progress' : (history?.turns.at(-1)?.status ?? null)
 /** Records read at once during a scan. */
 const OBSERVE_CONCURRENCY = 4
@@ -123,9 +123,10 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
       const keys = candidates.map(({ turn }) => pairKey(turn.userText, turn.assistantFinal!))
       fresh = candidates.length > 0 ? candidates.slice(alreadyImported(keys, importedPairs(db, runId))) : []
     }
+    // Imported from the record, not seen live: replayed, so the week's agent hours never end a turn at their time.
     for (const { turn: t } of fresh) {
-      if (t.userText !== null) appendEvent(db, runId, { type: 'message', role: 'user', text: t.userText, final: true })
-      appendEvent(db, runId, { type: 'message', role: 'assistant', text: t.assistantFinal!, final: true })
+      if (t.userText !== null) appendEvent(db, runId, { type: 'message', role: 'user', text: t.userText, final: true, replayed: true })
+      appendEvent(db, runId, { type: 'message', role: 'assistant', text: t.assistantFinal!, final: true, replayed: true })
     }
     const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
     const lastTurn = watchedLastTurn(history)

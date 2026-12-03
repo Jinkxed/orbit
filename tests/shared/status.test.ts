@@ -195,6 +195,9 @@ describe('status helpers', () => {
     expect(isStale(at(STALE_AFTER_MS), NOW)).toBe(true)
     expect(isStale(at(STALE_AFTER_MS), NOW.getTime())).toBe(true)
     expect(isStale(null, NOW)).toBe(false)
+    // Epoch ms reads the same as ISO text.
+    expect(isStale(NOW.getTime() - STALE_AFTER_MS + 1, NOW)).toBe(false)
+    expect(isStale(NOW.getTime() - STALE_AFTER_MS, NOW)).toBe(true)
   })
 
   it('formatTime reads hour and minute with a plain space', () => {

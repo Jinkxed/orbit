@@ -23,6 +23,15 @@ describe('parseKeeperBuffer', () => {
     ])
   })
 
+  it("keeps each line's receipt time, and reads a line an older keeper wrote without one as having none", () => {
+    const text = [bufferLine({ n: 1, line: 'a', at: 1_795_716_000_123 }), bufferLine({ n: 2, line: 'b' }), '{"n":3,"line":"c","at":"soon"}\n'].join('')
+    expect(parseKeeperBuffer(text)).toEqual([
+      { n: 1, line: 'a', at: 1_795_716_000_123 },
+      { n: 2, line: 'b' },
+      { n: 3, line: 'c' },
+    ])
+  })
+
   it('reads an empty buffer as no lines', () => {
     expect(parseKeeperBuffer('')).toEqual([])
   })

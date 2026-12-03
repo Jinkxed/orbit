@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { open, readdir, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { cleanFileName, FILE_FALLBACK_NAME, parseFileLines, PDF_FALLBACK_NAME, PDF_MEDIA_TYPE } from '../../../shared/attachments'
 import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
@@ -12,6 +11,7 @@ import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 import { liveBackgroundJobs } from '../../../shared/status'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
+import { claudeConfigDir } from './configDir'
 import { describeJobs, stepOf } from './jobs'
 
 /** At most this much of a transcript is parsed: its tail. */
@@ -46,8 +46,12 @@ const SYNTHETIC_MODEL = '<synthetic>'
 /** The newline byte records are split on. */
 export const NEWLINE = 0x0a
 
+/**
+ * Where the CLI keeps its session transcripts: CLAUDE_PROJECTS_DIR (Orbit's own override), else the projects folder in
+ * claudeConfigDir ($CLAUDE_CONFIG_DIR, which the CLI honors, else ~/.claude).
+ */
 export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env['CLAUDE_PROJECTS_DIR'] || join(homedir(), '.claude', 'projects')
+  return env['CLAUDE_PROJECTS_DIR'] || join(claudeConfigDir(env), 'projects')
 }
 
 /**
@@ -452,10 +456,16 @@ const newer = (a: string | null, b: string): string => (a !== null && Date.parse
  * stop_reason end_turn (its text is the final answer), failed by a CLI API error message, interrupted by the
  * CLI's "[Request interrupted by user]" marker, and otherwise still in progress. Activity before the first prompt
  * in the window belongs to a turn whose prompt was cut off, so it gets a turn with a null prompt; so does Claude working
- * again after a turn ended without a typed prompt (a system message, a background task's report).
+ * again after a turn ended without a typed prompt (a system message, a background task's report). Each turn's lastAt is
+ * its last line's time, and its turnId the uuid of the line that began it.
  */
 function parseTranscript(
   lines: string[],
+  /**
+   * The lines start partway into the transcript (a tail window): a turn already running at the first of them began on a
+   * line not read, so its start is unknown (null), where its first line read would move as the window does.
+   */
+  cut: boolean,
   /** Told each line that parses, with its index, as parsed (the background scan reads the same entries). */
   onEntry?: (e: Entry, index: number) => void,
 ): Omit<ProviderHistory, 'precision'> & { lastPrompt: string | null; firstAt: string | null; lastModel: string | null; awaitingUser: boolean } {
@@ -471,18 +481,25 @@ function parseTranscript(
   let message: { id: unknown; text: string[] } | null = null
   /** Questions Claude asked the person that have no answer yet, by tool-use id. */
   const asked = new Set<string>()
-  /** A new turn from here: the message being assembled and any unanswered question belong to the one before. */
-  const startTurn = (userText: string | null): ProviderHistoryTurn => {
-    turn = { userText, status: 'in_progress', assistantFinal: null, endedAt: null }
+  /**
+   * A new turn from here, started at the time of the line that starts it: the message being assembled and any
+   * unanswered question belong to the one before.
+   */
+  const startTurn = (userText: string | null, startedAt: string | null, turnId: string | null): ProviderHistoryTurn => {
+    turn = { turnId, userText, status: 'in_progress', assistantFinal: null, startedAt, endedAt: null, lastAt: startedAt }
     turns.push(turn)
     message = null
     said = []
     asked.clear()
     return turn
   }
-  const current = (): ProviderHistoryTurn => {
+  /**
+   * The open turn; before the first prompt, one started at `at` when the window holds the whole transcript, else one
+   * whose prompt was cut off, its start unknown.
+   */
+  const current = (at: string | null, turnId: string | null): ProviderHistoryTurn => {
     if (!turn) {
-      turn = { userText: null, status: 'in_progress', assistantFinal: null, endedAt: null }
+      turn = { turnId: cut ? null : turnId, userText: null, status: 'in_progress', assistantFinal: null, startedAt: cut ? null : at, endedAt: null, lastAt: at }
       turns.push(turn)
     }
     return turn
@@ -502,43 +519,50 @@ function parseTranscript(
     if (e.isSidechain) continue
     if (renaming.hide(e)) continue
     const at = typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null
+    const uuid = typeof e.uuid === 'string' ? e.uuid : null
     if (at) lastActivityAt = newer(lastActivityAt, at)
     if (at && firstAt === null) firstAt = at
-    if (e.type === 'user') {
-      for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') asked.delete(b.tool_use_id)
-      const text = promptText(e)
-      if (text === null) continue
-      if (text.startsWith(INTERRUPTED_PREFIX)) {
-        const t = current()
-        if (t.status === 'in_progress') Object.assign(t, { status: 'interrupted', endedAt: at })
-        asked.clear()
-        continue
+    // The line belongs to the turn open once it is read (a prompt to the turn it starts), whose last line it is so far.
+    try {
+      if (e.type === 'user') {
+        for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') asked.delete(b.tool_use_id)
+        const text = promptText(e)
+        if (text === null) continue
+        if (text.startsWith(INTERRUPTED_PREFIX)) {
+          const t = current(at, uuid)
+          if (t.status === 'in_progress') Object.assign(t, { status: 'interrupted', endedAt: at })
+          asked.clear()
+          continue
+        }
+        // A reply Orbit sent while a turn runs is read between tool calls: it joins that turn rather than starting one.
+        if (orbitReplyText(e) !== null && turns.at(-1)?.status === 'in_progress') continue
+        startTurn(text, at, uuid)
+      } else if (e.type === 'assistant') {
+        // The CLI's own messages (an API error, say) carry a placeholder model, never one the session ran on.
+        const m = e.message?.model
+        if (typeof m === 'string' && m && m !== SYNTHETIC_MODEL && !e.isApiErrorMessage) model = m
+        // Claude working again after its turn ended, started by something other than a typed prompt (a background
+        // task's report, a scheduled wake-up, a hook): a new turn, in progress, with no prompt of the person's.
+        const previous = turns.at(-1)
+        if (previous && previous.status !== 'in_progress' && e.message?.stop_reason !== 'end_turn' && !e.isApiErrorMessage) startTurn(null, at, uuid)
+        const t = current(at, uuid)
+        said.push(e)
+        const id = e.message?.id
+        if (!message || message.id !== id) message = { id, text: [] }
+        const text = textOf(e.message?.content)
+        if (text) message.text.push(text)
+        for (const b of blocks(e.message?.content)) if (b.type === 'tool_use' && b.name === ASK_TOOL && typeof b.id === 'string') asked.add(b.id)
+        if (e.isApiErrorMessage) {
+          Object.assign(t, { status: 'failed', assistantFinal: null, endedAt: at })
+        } else if (e.message?.stop_reason === 'end_turn') {
+          // A thinking block ends the turn before its text block lands; keep the text once it does.
+          const final = message.text.join('\n') || t.assistantFinal
+          Object.assign(t, { status: 'completed', assistantFinal: final, endedAt: at })
+        }
       }
-      // A reply Orbit sent while a turn runs is read between tool calls: it joins that turn rather than starting one.
-      if (orbitReplyText(e) !== null && turns.at(-1)?.status === 'in_progress') continue
-      startTurn(text)
-    } else if (e.type === 'assistant') {
-      // The CLI's own messages (an API error, say) carry a placeholder model, never one the session ran on.
-      const m = e.message?.model
-      if (typeof m === 'string' && m && m !== SYNTHETIC_MODEL && !e.isApiErrorMessage) model = m
-      // Claude working again after its turn ended, started by something other than a typed prompt (a background
-      // task's report, a scheduled wake-up, a hook): a new turn, in progress, with no prompt of the person's.
-      const previous = turns.at(-1)
-      if (previous && previous.status !== 'in_progress' && e.message?.stop_reason !== 'end_turn' && !e.isApiErrorMessage) startTurn(null)
-      const t = current()
-      said.push(e)
-      const id = e.message?.id
-      if (!message || message.id !== id) message = { id, text: [] }
-      const text = textOf(e.message?.content)
-      if (text) message.text.push(text)
-      for (const b of blocks(e.message?.content)) if (b.type === 'tool_use' && b.name === ASK_TOOL && typeof b.id === 'string') asked.add(b.id)
-      if (e.isApiErrorMessage) {
-        Object.assign(t, { status: 'failed', assistantFinal: null, endedAt: at })
-      } else if (e.message?.stop_reason === 'end_turn') {
-        // A thinking block ends the turn before its text block lands; keep the text once it does.
-        const final = message.text.join('\n') || t.assistantFinal
-        Object.assign(t, { status: 'completed', assistantFinal: final, endedAt: at })
-      }
+    } finally {
+      const t = turns.at(-1)
+      if (at && t) t.lastAt = newer(t.lastAt ?? null, at)
     }
   }
   const open = turns.at(-1)?.status === 'in_progress'
@@ -578,7 +602,7 @@ export async function readClaudeHistory(
           if (i < whole) applyEntry(e as ScanEntry, jobs)
         }
       : undefined
-    const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, step } = parseTranscript(lines, onEntry)
+    const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, step } = parseTranscript(lines, start > 0, onEntry)
     // A window that holds no whole line (all of it one line, cut at both ends) finishes at its start.
     const scannedTo = lines.length ? size - Buffer.byteLength(lines.at(-1)!) : start
     const started = jobs ? finishTailScan(path, scannedTo, jobs) : await resumeScan(path, handle, size)

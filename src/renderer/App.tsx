@@ -30,6 +30,9 @@ import { SessionComposer } from './composer/SessionComposer'
 import { familyPanelProps } from './thread/FamilyTabs'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
+import { UsageCorner } from './usage/UsageCorner'
+import { UsageProvider } from './usage/useUsage'
+import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
 import { BOARD, goalView, sessionView, viewKey } from './views'
 import styles from './App.module.css'
@@ -52,7 +55,13 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     // needs a recent enough CLI).
     <ClaudeVersionProvider read={bridge.claudeVersion}>
       <AgentsProvider bridge={bridge}>
-        <Shell bridge={bridge} />
+        {/* Every composer's hours ratio reads this week's hours from one place, and the usage corner and Settings'
+            Providers tab read usage from one place. */}
+        <WeekHoursProvider bridge={bridge}>
+          <UsageProvider bridge={bridge}>
+            <Shell bridge={bridge} />
+          </UsageProvider>
+        </WeekHoursProvider>
       </AgentsProvider>
     </ClaudeVersionProvider>
   )
@@ -420,6 +429,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   )}
                 </div>
               </Covered.Provider>
+              {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it. Hidden, not unmounted, under
+                  Settings or setup, so it is there at once on Back. */}
+              {viewReady && <UsageCorner hidden={covered} />}
               {settingsOpen && (
                 // Under setup too, Settings stays mounted but unseen and out of reach, like the view under it.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>

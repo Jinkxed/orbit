@@ -9,7 +9,7 @@ import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import type { ForYouOp } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
-import { everyAgent } from '../../src/shared/agents'
+import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import type { Updater } from '../../src/main/updater'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -23,7 +23,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { registerIpc, registerUpdateIpc } = await import('../../src/main/ipc')
+const { registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } = await import('../../src/main/ipc')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
 const { dbPath } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
@@ -77,6 +77,44 @@ describe('registerIpc before the launch check finishes', () => {
   })
 })
 
+describe('hours channel', () => {
+  it("holds a call until the launch's start is done, so the scan reads records with the shell's environment in", async () => {
+    let release!: () => void
+    const ready = new Promise<void>((r) => (release = r))
+    const hours = { get: vi.fn(async () => ({ weekStart: 0, agentMs: 0, humanMs: 0, ratio: null })) }
+    // Only the hours channel is exercised here: the usage side is a stand-in.
+    registerUsageIpc({ snapshot: () => ({}) } as never, hours, ready)
+
+    const answer = handlers.get('orbit:hours:get')!({})
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hours.get).not.toHaveBeenCalled()
+
+    release()
+    await expect(answer).resolves.toMatchObject({ agentMs: 0 })
+    expect(hours.get).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('usage channel', () => {
+  it('answers the last usage snapshot at once, and has no channel to make the renderer read usage again', async () => {
+    const snap = { claude: { provider: 'claude', state: 'ok', headline: null, windows: [], checkedAt: '2026-12-03T17:00:00.000Z' } }
+    const usage = { snapshot: vi.fn(() => snap) }
+    registerUsageIpc(usage as never, { get: vi.fn() } as never)
+    await expect(Promise.resolve(handlers.get('orbit:usage:get')!({}))).resolves.toEqual(snap)
+    expect(handlers.has('orbit:usage:refresh')).toBe(false)
+  })
+
+  it('reads usage visibility again when the hidden providers setting changes, and for no other setting', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const usage = { visibilityChanged: vi.fn(async () => ({})) }
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, ready: Promise.resolve(), onSetting: usageOnSetting(usage) })
+    await handlers.get('orbit:settings:set')!({}, 'ui.layout', 'top')
+    expect(usage.visibilityChanged).not.toHaveBeenCalled()
+    await handlers.get('orbit:settings:set')!({}, HIDDEN_KEY, '["codex"]')
+    expect(usage.visibilityChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('agent detection channel', () => {
   it('waits for the terminal environment (it reads PATH) but not for the launch check', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
@@ -106,6 +144,19 @@ describe('agent detection channel', () => {
     await handlers.get('orbit:agents:detect')!({}, 'yes')
     expect(detect.mock.calls).toEqual([[false], [true], [false]])
   })
+
+  it('calls onAgentsChecked after a fresh detection only, once it finished', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'missing' }, preferred: 'claude' } as const
+    const order: string[] = []
+    const detect = vi.fn(async (fresh?: boolean) => (order.push(`detect:${fresh}`), found))
+    const onAgentsChecked = vi.fn(() => void order.push('checked'))
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: { detect }, ready: new Promise<void>(() => {}), onAgentsChecked })
+    await handlers.get('orbit:agents:detect')!({})
+    expect(onAgentsChecked).not.toHaveBeenCalled()
+    await expect(handlers.get('orbit:agents:detect')!({}, true)).resolves.toEqual(found)
+    expect(order).toEqual(['detect:false', 'detect:true', 'checked'])
+  })
 })
 
 describe('outside session channels', () => {
@@ -123,7 +174,7 @@ describe('outside session channels', () => {
       provider: 'claude', nativeRef: ref, folder: '/Users/placeholder/fixture/outside', title: null, firstMessage: 'Placeholder ask', lastActivityAt: 1,
     })
     claude.history.set(ref, {
-      turns: [{ userText: 'Placeholder ask', status: 'completed', assistantFinal: 'Placeholder answer', endedAt: '2026-11-26T11:00:00.000Z' }],
+      turns: [{ userText: 'Placeholder ask', status: 'completed', assistantFinal: 'Placeholder answer', startedAt: null, endedAt: '2026-11-26T11:00:00.000Z' }],
       lastActivityAt: '2026-11-26T11:00:00.000Z',
     })
 

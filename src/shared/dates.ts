@@ -1,5 +1,15 @@
 const pad = (n: number) => String(n).padStart(2, '0')
 
+/** Epoch seconds (as Codex's app-server gives times) as ISO text; null stays null. */
+export const isoFromSeconds = (s: number | null): string | null => (s === null ? null : new Date(s * 1000).toISOString())
+
+/** An ISO time as epoch ms; null when absent or not a time. */
+export function msFromIso(iso: string | null | undefined): number | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  return Number.isNaN(ms) ? null : ms
+}
+
 /** Today's date in the machine's local time as YYYY-MM-DD; a todo is due by the day on the wall, not in UTC. */
 export function todayLocal(now: number = Date.now()): string {
   const d = new Date(now)

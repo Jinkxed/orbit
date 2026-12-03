@@ -228,7 +228,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
     const { claude, sup, hooks } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed in auth.ts.', endedAt: soon() }],
+        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed in auth.ts.', startedAt: null, endedAt: soon() }],
         lastActivityAt: soon(),
       }),
     )
@@ -236,7 +236,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
     const after = getRun(db, run.id)!
     expect(after).toMatchObject({ status: 'idle', hasOutput: true, error: null })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true, recovered: true })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true, recovered: true, replayed: true })
     expect(goalStatus()).toBe('ready_to_review')
     expect(hooks).toEqual([`ended:${run.id}`, `completed:${run.id}`])
     expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
@@ -253,7 +253,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
     const { sup, hooks } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Fix the login bug', status: 'in_progress', assistantFinal: null, endedAt: null }],
+        turns: [{ userText: 'Fix the login bug', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }],
         lastActivityAt: soon(),
       }),
     )
@@ -272,7 +272,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
     const { claude, sup } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Draft the memo', status: 'completed', assistantFinal: 'Memo.', endedAt: new Date(Date.now() - 1000).toISOString() }],
+        turns: [{ userText: 'Draft the memo', status: 'completed', assistantFinal: 'Memo.', startedAt: null, endedAt: new Date(Date.now() - 1000).toISOString() }],
         lastActivityAt: new Date(Date.now() - 1000).toISOString(),
       }),
     )
@@ -287,7 +287,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
     const { claude, sup } = relaunch((c) => {
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
         lastActivityAt: soon(),
       })
       c.historyError = new Error('EACCES')
@@ -309,7 +309,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     // Readable at last: the turn that finished while closed is recovered, and the run is checked.
     const third = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
         lastActivityAt: soon(),
       }),
     )
@@ -317,7 +317,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null })
     expect(eventsOf(run.id).slice(-2)).toEqual([
       { type: 'recovery.record', record: 'found' },
-      { type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true },
+      { type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true, replayed: true },
     ])
     expect((db.prepare('SELECT recovery_checked_at AS at FROM runs WHERE id = ?').get(run.id) as { at: number | null }).at).not.toBeNull()
   })
@@ -359,7 +359,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
           setTimeout(
             () =>
               resolve({
-                turns: [{ userText: 'Run B', status: 'completed', assistantFinal: 'B done.', endedAt: soon() }],
+                turns: [{ userText: 'Run B', status: 'completed', assistantFinal: 'B done.', startedAt: null, endedAt: soon() }],
                 lastActivityAt: soon(),
                 precision: 'ms',
               }),
@@ -389,7 +389,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     db.prepare('UPDATE runs SET status = ?, error = ? WHERE id IN (?, ?)').run('interrupted', CLOSED_WHILE_ACTIVE, recent.id, old.id)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(Date.now() - day - 60_000, old.id)
     const record = (text: string) => ({
-      turns: [{ userText: text, status: 'completed' as const, assistantFinal: `${text} done.`, endedAt: soon() }],
+      turns: [{ userText: text, status: 'completed' as const, assistantFinal: `${text} done.`, startedAt: null, endedAt: soon() }],
       lastActivityAt: soon(),
     })
     const { claude, sup, hooks } = relaunch((c) => {
@@ -409,7 +409,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['open'])
     const { sup } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
-        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+        turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
         lastActivityAt: soon(),
       }),
     )
@@ -973,14 +973,14 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
     const { claude, sup, held } = heldRelaunch(run, async () => 'none', 20)
     claude.history.set(`fake-${run.id}`, {
-      turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+      turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
       lastActivityAt: soon(),
     })
     await sup.reconcileAfterRestart()
     expect(claude.callsOf('readHistory')).toEqual([])
     held.now = false
     await vi.waitFor(() => expect(getRun(db, run.id)).toMatchObject({ status: 'idle', error: null }), { timeout: 3000 })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true, replayed: true })
   })
 
   it('a run that cannot reattach keeps today’s behaviour: reconciled from its record', async () => {
@@ -993,11 +993,11 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
       },
       (c) => {
         c.history.set(`fake-${run.id}`, {
-          turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+          turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
           lastActivityAt: soon(),
         })
         c.history.set(`fake-${failed.id}`, {
-          turns: [{ userText: 'Fix the logout bug', status: 'in_progress', assistantFinal: null, endedAt: null }],
+          turns: [{ userText: 'Fix the logout bug', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }],
           lastActivityAt: soon(),
         })
       },
@@ -1007,7 +1007,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     expect(asked.map((c) => c.runId).sort()).toEqual([run.id, failed.id].sort())
     expect(claude.callsOf('readHistory').map((c) => c.nativeRef).sort()).toEqual([`fake-${run.id}`, `fake-${failed.id}`].sort())
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true, replayed: true })
     expect(getRun(db, failed.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
   })
 
@@ -1023,7 +1023,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
         },
         (c) =>
           c.history.set(`fake-${run.id}`, {
-            turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', endedAt: soon() }],
+            turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
             lastActivityAt: soon(),
           }),
       )
@@ -1042,7 +1042,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
       vi.useRealTimers()
     }
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed.', final: true, recovered: true, replayed: true })
   })
 
   it('a run an earlier launch interrupted, taken back from its keeper, is not checked against its record again', async () => {

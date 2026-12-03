@@ -11,9 +11,19 @@ export interface QuitTeardownDeps {
 }
 
 /**
+ * The quit's cleanup from several parts (an absent one is skipped): it waits for every part whatever the others do, so
+ * one failing never cuts another short, then rejects with every failure's message joined, which QuitTeardown logs.
+ */
+export async function allCleanup(parts: (Promise<unknown> | undefined)[]): Promise<void> {
+  const failed = (await Promise.allSettled(parts)).filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+  if (failed.length > 0) throw new Error(failed.map((r) => errorMessage(r.reason)).join('; '))
+}
+
+/**
  * The quit's last stage, after Orbit's own teardown: the windows close at once, then the quit waits for cleanup
- * (housekeeping's saved conversations) up to the deadline, and goes through once. Every quit meanwhile (a second Cmd+Q,
- * a closed last window) is held, so none exits early. What cleanup leaves is removed by the next launch's sweep.
+ * (housekeeping's saved conversations, the usage reads' CLIs and scratch folders) up to the deadline, and goes through
+ * once. Every quit meanwhile (a second Cmd+Q, a closed last window) is held, so none exits early. What cleanup leaves is
+ * removed by the next launch's sweep.
  */
 export class QuitTeardown {
   /** `released`: a system shutdown came before teardown, so teardown runs without holding the quit. */

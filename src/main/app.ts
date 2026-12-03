@@ -14,23 +14,31 @@ import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
-import { createAgents } from './agents'
+import { createAgents, readPreferredAgent } from './agents'
+import { createUsageService, readsUsage, type UsageService } from './usage/service'
+import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
+import { parseCodexRateLimits } from './usage/parse'
+import { createHours } from './hours'
+import { installedAgents } from '../shared/agents'
+import { parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
+import { weeklyResetsAt } from '../shared/usage'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
 import { writeApprovalSignal } from './approvals/signal'
 import { approvalEvents, shownInThread } from './approvals/wiring'
 import { RenamePush } from './rename/push'
 import { applyApprovalHook, approvalHookPaths, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
+import { claudeSettingsPath } from './hooks/claudeSettings'
 import { applyTicketStates, openTicketIds } from './store/tickets'
 import { TicketRefresher } from './tickets/refresh'
 import { GitProgressPoller } from './git/progress'
 import { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from './store/gitProgress'
 import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
-import { USER_SETTINGS, userMcpAllowRules } from './housekeeping/claude'
+import { removeEmptyScratchProjects, userMcpAllowRules } from './housekeeping/claude'
 import { PendingConversations, sweepConversations } from './housekeeping/gemini'
 import { removeStaleScratchFolders } from './housekeeping/types'
-import { QuitTeardown } from './quitTeardown'
-import { broadcast, notifyTodos, registerIpc, registerUpdateIpc } from './ipc'
+import { allCleanup, QuitTeardown } from './quitTeardown'
+import { broadcast, notifyTodos, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } from './ipc'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
@@ -128,6 +136,8 @@ let updaterLoad: Promise<Updater | undefined> = Promise.resolve(undefined)
  * once it settled, and a launch that fails after it starts the watcher again.
  */
 let watcherStopped: Promise<void> | undefined
+let usage: UsageService | undefined
+let stopCodexLimits: (() => void) | undefined
 
 /**
  * One session's open approvals changed: its thread views re-read and the board shows it once. A session Orbit has
@@ -322,6 +332,32 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // IPC call waits for that environment). Every detection stores the one installed agent as preferred when there is
   // nothing to choose; until the first finishes, defaults read as before (Claude unless one is stored).
   const agents = createAgents(db)
+  // Each provider's usage, read from its own CLI: only installed providers Chad has not hidden (nothing before the first
+  // detection), refreshed every five minutes and after a provider's turn ends; Codex also pushes its rate limits live.
+  // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
+  const usageService = createUsageService({
+    visible: () => {
+      const detected = agents.current()
+      return detected ? installedAgents(detected) : []
+    },
+    fetchers: {
+      claude: (signal) => fetchClaudeUsage(signal),
+      codex: (signal) => fetchCodexUsage(codexAdapter, signal),
+      gemini: (signal) => fetchAgyUsage(signal),
+    },
+    onChange: () => broadcast({ kind: 'usage' }),
+    active: () => BrowserWindow.getAllWindows().some((w) => w.isVisible() && !w.isMinimized()),
+  })
+  usage = usageService
+  stopCodexLimits = codexAdapter.onRateLimits((limits) => usageService.apply('codex', parseCodexRateLimits(limits)))
+  // This week's agent hours against Chad's scheduled hours; the week follows the default agent's weekly reset.
+  const hours = createHours({
+    db,
+    schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
+    weeklyResetsAt: () => weeklyResetsAt(usageService.snapshot()[readPreferredAgent(db, agents.current())]),
+    // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open.
+    readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
+  })
   // Run changes name their goal, so the renderer refetches a goal's detail only when it is the one on screen; a
   // goal-less run's change is one 'sessions' broadcast, throttled on its own.
   // A sessions change also looks again for thread records not found yet (a run that just started writes its first).
@@ -357,7 +393,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcastGoal,
     combineHooks(jobs, forYou, {
       onCardMoved: () => broadcast({ kind: 'board' }),
-      onTurnEnded: () => quitGuard.turnEnded(),
+      onTurnEnded: (run) => {
+        quitGuard.turnEnded()
+        usageService.turnEnded(run.provider)
+      },
       onThreadChanged: (run) => broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: run.id }) }),
     }),
   )
@@ -432,7 +471,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     approvals: approvals ?? null,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
+    // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once.
+    onSetting: usageOnSetting(usageService),
+    // Check again reads usage again too, for the providers it found (the renderer hears it as a usage change).
+    onAgentsChecked: () => void usageService.refresh(),
   })
+  registerUsageIpc(usageService, hours, ready)
   // Voice: live on Codex runs through Orbit's own app-server, on-device transcription for every other session.
   liveVoice = new CodexLiveVoice({ db, codex, runs: supervisor, send: sendVoice })
   speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
@@ -441,6 +485,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
+  // Usage reads skipped while Orbit was out of view are caught up when Chad comes back to it.
+  app.on('browser-window-focus', () => usage?.resume())
   createWindow()
   app.on('activate', () => {
     // Not during a quit's teardown, which has closed the windows for good.
@@ -462,7 +508,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   return async (): Promise<void> => {
     if (quitGuard.quitting) return
     // Agent detection reads the PATH just adopted; it runs alongside the check of last time's runs.
-    void agents.detect().catch((err: unknown) => console.warn(`[orbit] agent detection failed: ${errorMessage(err)}`))
+    // Usage reads start once it has answered, so they ask only installed providers.
+    void agents
+      .detect()
+      .catch((err: unknown) => console.warn(`[orbit] agent detection failed: ${errorMessage(err)}`))
+      .finally(() => {
+        if (!quitGuard.quitting && usage && readsUsage(process.env, SMOKE)) usage.start()
+      })
     // Orbit's approval hooks (Chad's call: on by default, each off in Settings): the scripts are written under
     // ORBIT_HOME/hooks, then each provider's entries are installed in or removed from its user settings (Claude's
     // settings.json, Codex's hooks.json, which Chad trusts once in Codex), where the environment puts them.
@@ -561,6 +613,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       forYouRunner.start()
     }
     void removeStaleScratchFolders().then((n) => n > 0 && console.log(`[orbit] removed ${n} stale housekeeping folders`))
+    void removeEmptyScratchProjects().then((n) => n > 0 && console.log(`[orbit] removed ${n} empty Claude project folders left by housekeeping`))
     // Gemini housekeeping conversations an earlier Orbit's quit or crash left behind (agy is looked up only if any).
     void sweepConversations(new PendingConversations(), resolveGeminiBin).then(
       (n) => n > 0 && console.log(`[orbit] removed ${n} leftover Gemini housekeeping conversations`),
@@ -568,7 +621,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     )
     void userMcpAllowRules().then((rules) => {
       if (rules.length > 0) {
-        console.warn(`[orbit] ${USER_SETTINGS} permissions.allow pre-approves MCP tools (${rules.join(', ')}); connector lookups load user settings`)
+        console.warn(`[orbit] ${claudeSettingsPath()} permissions.allow pre-approves MCP tools (${rules.join(', ')}); connector lookups load user settings`)
       }
     })
     // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
@@ -640,12 +693,16 @@ app.on('before-quit', (event) => {
   speech?.cancelAll()
   gemini?.dispose()
   // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The
-  // housekeepers' own cleanup (Gemini's saved conversations) is waited on below, bounded.
+  // housekeepers' own cleanup (Gemini's saved conversations) and the usage reads' (their CLIs exited, SIGKILLed if need
+  // be, and their scratch folders gone) are waited on below, bounded.
   jobs?.dispose()
-  const cleanup = housekeepers?.dispose() ?? Promise.resolve()
+  // Each is waited on whatever the other does: a failed housekeeping cleanup never lets the quit leave a usage CLI
+  // behind, and is still logged.
+  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop()])
   watcher?.dispose()
   ticketRefresher?.dispose()
   gitProgress?.dispose()
+  stopCodexLimits?.()
   liveness?.stop()
   closeReplies?.()
   watches?.closeAll()

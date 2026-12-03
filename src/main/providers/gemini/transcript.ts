@@ -167,8 +167,8 @@ function parseSteps(lines: RecordLine[]): {
   let promptedFirst = false
   /** The newest turn's latest step: its newest PLANNER_RESPONSE's last tool call, else its text. */
   let latest: SessionStep | null = null
-  const current = (): OpenTurn => {
-    if (!turns.length) turns.push({ turn: { userText: null, status: 'in_progress', assistantFinal: null, endedAt: null }, lastAt: null })
+  const current = (at: string | null): OpenTurn => {
+    if (!turns.length) turns.push({ turn: { userText: null, status: 'in_progress', assistantFinal: null, startedAt: at, endedAt: null }, lastAt: null })
     return turns.at(-1)!
   }
   for (const line of lines) {
@@ -183,11 +183,14 @@ function parseSteps(lines: RecordLine[]): {
       if (!turns.length) promptedFirst = true
       const previous = turns.at(-1)
       if (previous?.turn.status === 'in_progress') Object.assign(previous.turn, { status: 'interrupted', endedAt: previous.lastAt })
-      turns.push({ turn: { userText: typeof step.content === 'string' ? userRequestParts(step.content).text : null, status: 'in_progress', assistantFinal: null, endedAt: null }, lastAt: at })
+      turns.push({
+        turn: { userText: typeof step.content === 'string' ? userRequestParts(step.content).text : null, status: 'in_progress', assistantFinal: null, startedAt: at, endedAt: null },
+        lastAt: at,
+      })
       latest = null
       continue
     }
-    const open = current()
+    const open = current(at)
     if (at) open.lastAt = at
     if (step.type === 'PLANNER_RESPONSE') {
       if (typeof step.model === 'string' && step.model) model = step.model.replace(THOUGHT_LEVEL_SUFFIX, '')

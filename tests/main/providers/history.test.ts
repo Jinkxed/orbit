@@ -111,6 +111,48 @@ describe('Claude history', () => {
       ['Review the diff', 'completed'],
       [null, 'in_progress'],
     ])
+    // Its start is the line that began it, read in the window: the same on every read.
+    expect(history?.turns[1]).toMatchObject({ startedAt: '2026-11-30T15:21:25.000Z', lastAt: '2026-11-30T15:21:25.000Z' })
+  })
+
+  it('claude history gives each turn the uuid of the line that began it, which a fork copies; none to a turn whose start the window cut', async () => {
+    const at = (s: number) => `2026-11-30T15:22:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const lines = [
+      entry({ type: 'user', uuid: 'u-prompt', timestamp: at(0), message: { role: 'user', content: 'Review the diff' } }),
+      entry({ type: 'assistant', uuid: 'u-a1', timestamp: at(10), message: { id: 'a1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }),
+      // Claude working again with no typed prompt: the line that began that turn names it.
+      entry({ type: 'assistant', uuid: 'u-again', timestamp: at(20), message: { id: 'a2', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }),
+    ]
+    const adapter = projects({ 'aaaaaaaa-0000-4000-8000-000000000203': { dir: '-x', content: lines.join('\n') + '\n' } })
+    const history = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000203')
+    expect(history?.turns.map((t) => t.turnId)).toEqual(['u-prompt', 'u-again'])
+
+    // A tail window that starts mid-turn: the turn's first line read is not the one that began it.
+    const cut = [...filler(1.2), lines[1]!, lines[2]!]
+    const tail = projects({ 'aaaaaaaa-0000-4000-8000-000000000204': { dir: '-x', content: cut.join('\n') + '\n' } })
+    const cutHistory = await tail.readHistory('aaaaaaaa-0000-4000-8000-000000000204')
+    expect(cutHistory?.turns.map((t) => t.turnId)).toEqual([null, 'u-again'])
+  })
+
+  it("claude history gives each turn its last line's time, so a turn that died mid-turn is not counted to the next prompt", async () => {
+    const entry = (o: object) => JSON.stringify(o)
+    const lines = [
+      entry({ type: 'user', timestamp: '2026-11-30T21:00:00.000Z', message: { role: 'user', content: 'Refactor the store' } }),
+      entry({ type: 'assistant', timestamp: '2026-11-30T21:00:10.000Z', message: { id: 'a1', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }),
+      entry({ type: 'user', timestamp: '2026-11-30T21:00:40.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }),
+      // The terminal closed there; `claude --continue` the next morning.
+      entry({ type: 'user', timestamp: '2026-12-01T09:00:00.000Z', message: { role: 'user', content: 'Where were we?' } }),
+      entry({ type: 'assistant', timestamp: '2026-12-01T09:00:05.000Z', message: { id: 'a2', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'The store.' }] } }),
+    ]
+    const adapter = projects({ 'aaaaaaaa-0000-4000-8000-000000000202': { dir: '-x', content: lines.join('\n') + '\n' } })
+
+    const history = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000202')
+
+    expect(history?.turns.map((t) => [t.status, t.startedAt, t.endedAt, t.lastAt])).toEqual([
+      ['in_progress', '2026-11-30T21:00:00.000Z', null, '2026-11-30T21:00:40.000Z'],
+      ['completed', '2026-12-01T09:00:00.000Z', '2026-12-01T09:00:05.000Z', '2026-12-01T09:00:05.000Z'],
+    ])
   })
 
   it("claude history gives a running last turn's latest step as the thread shows it, and none once the turn ended", async () => {
@@ -159,12 +201,13 @@ describe('Claude history', () => {
     })
 
     // Three completed turns; tool results between the prompt and the answer do not start turns, and the final
-    // answer is the text of the end_turn message, not the thinking block or a tool-use preamble.
+    // answer is the text of the end_turn message, not the thinking block or a tool-use preamble. Each turn starts at
+    // its prompt line's timestamp.
     expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
       turns: [
-        { userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', endedAt: '2026-11-25T21:59:04.902Z' },
-        { userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', endedAt: '2026-11-25T21:59:07.973Z' },
-        { userText: 'User message 3', status: 'completed', assistantFinal: 'Assistant reply 3', endedAt: '2026-11-25T21:59:09.794Z' },
+        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2026-11-25T21:59:00.299Z', endedAt: '2026-11-25T21:59:04.902Z', lastAt: '2026-11-25T21:59:05.998Z' },
+        { turnId: '00000000-0000-4000-8000-000000000010', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2026-11-25T21:59:06.005Z', endedAt: '2026-11-25T21:59:07.973Z', lastAt: '2026-11-25T21:59:08.262Z' },
+        { turnId: '00000000-0000-4000-8000-000000000018', userText: 'User message 3', status: 'completed', assistantFinal: 'Assistant reply 3', startedAt: '2026-11-25T21:59:08.267Z', endedAt: '2026-11-25T21:59:09.794Z', lastAt: '2026-11-25T21:59:10.703Z' },
       ],
       // The newest entry of any kind: here the stop-hook summary after the last answer.
       lastActivityAt: '2026-11-25T21:59:10.703Z',
@@ -177,8 +220,8 @@ describe('Claude history', () => {
     // An interrupted turn keeps its partial text out of assistantFinal; the next prompt is its own turn.
     expect(await adapter.readHistory(SESSIONS.interrupt)).toEqual({
       turns: [
-        { userText: 'User message 1', status: 'interrupted', assistantFinal: null, endedAt: '2026-11-25T17:39:02.638Z' },
-        { userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', endedAt: '2026-11-25T17:39:04.030Z' },
+        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-25T17:38:48.437Z', endedAt: '2026-11-25T17:39:02.638Z', lastAt: '2026-11-25T17:39:02.644Z' },
+        { turnId: '00000000-0000-4000-8000-000000000007', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2026-11-25T17:39:02.656Z', endedAt: '2026-11-25T17:39:04.030Z', lastAt: '2026-11-25T17:39:05.208Z' },
       ],
       lastActivityAt: '2026-11-25T17:39:05.208Z',
       precision: 'ms',
@@ -188,7 +231,7 @@ describe('Claude history', () => {
 
     // The app died mid-turn: the last record is a tool_use, so the turn is still in progress, that call its step.
     expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
-      turns: [{ userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-25T21:28:31.816Z', endedAt: null, lastAt: '2026-11-25T21:28:36.366Z' }],
       lastActivityAt: '2026-11-25T21:28:36.366Z',
       precision: 'ms',
       startedAt: '2026-11-25T21:28:31.683Z',
@@ -198,7 +241,7 @@ describe('Claude history', () => {
 
     // An API error (here an expired login) ends the turn as failed, never as an answer.
     expect(await adapter.readHistory(SESSIONS.authError)).toEqual({
-      turns: [{ userText: 'User message 1', status: 'failed', assistantFinal: null, endedAt: '2026-11-26T17:21:55.157Z' }],
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2026-11-26T17:21:54.781Z', endedAt: '2026-11-26T17:21:55.157Z', lastAt: '2026-11-26T17:21:55.157Z' }],
       lastActivityAt: '2026-11-26T17:21:55.157Z',
       precision: 'ms',
       startedAt: '2026-11-26T17:21:54.673Z',
@@ -234,8 +277,9 @@ describe('Claude history', () => {
     const content = [prompt('Old prompt', '2026-11-20T00:00:00.000Z'), ...filler(1.5), orphanAnswer('Old answer', '2026-11-20T00:00:01.000Z')].join('\n') + '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
 
+    // With its prompt cut off, the turn's start is unknown: its first line read would move as the window does.
     expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
-      turns: [{ userText: null, status: 'completed', assistantFinal: 'Old answer', endedAt: '2026-11-20T00:00:01.000Z' }],
+      turns: [{ turnId: null, userText: null, status: 'completed', assistantFinal: 'Old answer', startedAt: null, endedAt: '2026-11-20T00:00:01.000Z', lastAt: '2026-11-20T00:00:01.000Z' }],
       lastActivityAt: '2026-11-20T00:00:01.000Z',
       precision: 'ms',
       // The session start shows only when the read window holds the whole transcript.
@@ -256,7 +300,7 @@ describe('Claude history', () => {
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
 
     expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
-      turns: [{ userText: 'Long running prompt', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      turns: [{ turnId: null, userText: 'Long running prompt', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null, lastAt: '2026-11-20T00:05:00.000Z' }],
       lastActivityAt: '2026-11-20T00:05:00.000Z',
       precision: 'ms',
       // The session start shows only when the read window holds the whole transcript.
@@ -278,7 +322,9 @@ describe('Claude history', () => {
     const content =
       [prompt('Sum the totals', '2026-11-20T00:00:00.000Z'), ...filler(1.5), lastPrompt(text), orphanToolUse('2026-11-20T00:05:00.000Z')].join('\n') + '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
-    expect((await adapter.readHistory(SESSIONS.tools))?.turns).toEqual([{ userText, status: 'in_progress', assistantFinal: null, endedAt: null }])
+    expect((await adapter.readHistory(SESSIONS.tools))?.turns).toEqual([
+      { turnId: null, userText, status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null, lastAt: '2026-11-20T00:05:00.000Z' },
+    ])
   })
 
   it('claude history reads further back for last-prompt, up to 16 MB in all', async () => {
@@ -292,10 +338,10 @@ describe('Claude history', () => {
     })
 
     expect((await adapter.readHistory(SESSIONS.tools))?.turns).toEqual([
-      { userText: 'Prompt 5 MB back', status: 'completed', assistantFinal: 'Answer', endedAt: '2026-11-20T00:09:00.000Z' },
+      { turnId: null, userText: 'Prompt 5 MB back', status: 'completed', assistantFinal: 'Answer', startedAt: null, endedAt: '2026-11-20T00:09:00.000Z', lastAt: '2026-11-20T00:09:00.000Z' },
     ])
     expect((await adapter.readHistory(SESSIONS.interrupt))?.turns).toEqual([
-      { userText: null, status: 'completed', assistantFinal: 'Answer', endedAt: '2026-11-20T00:09:00.000Z' },
+      { turnId: null, userText: null, status: 'completed', assistantFinal: 'Answer', startedAt: null, endedAt: '2026-11-20T00:09:00.000Z', lastAt: '2026-11-20T00:09:00.000Z' },
     ])
   })
 
@@ -337,7 +383,7 @@ describe('Claude history', () => {
     const content = claudeFixture('history-in-progress') + '{"type":"assistant","message":{"id":"msg_torn","content":[{"type":"te'
     const adapter = projects({ [SESSIONS.inProgress]: { dir: '-tmp-orbit-fixture', content } })
     expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
-      turns: [{ userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null }],
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-25T21:28:31.816Z', endedAt: null, lastAt: '2026-11-25T21:28:36.366Z' }],
       lastActivityAt: '2026-11-25T21:28:36.366Z',
       precision: 'ms',
       startedAt: '2026-11-25T21:28:31.683Z',
@@ -524,14 +570,17 @@ describe('Codex history', () => {
     const history = await adapter.readHistory(String(thread['id']))
 
     expect(server().sent('thread/read').map((m) => m['params'])).toEqual([{ threadId: thread['id'], includeTurns: true }])
+    // Each turn starts at the protocol turn's startedAt (epoch seconds), also for a turn whose items are not loaded.
     expect(history).toEqual({
       turns: [
-        { userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', endedAt: '2026-11-26T18:01:37.000Z' },
-        { userText: 'User message 2', status: 'interrupted', assistantFinal: null, endedAt: '2026-11-26T18:01:39.000Z' },
-        { userText: 'User message 3', status: 'interrupted', assistantFinal: null, endedAt: null },
-        { userText: 'User message 1', status: 'in_progress', assistantFinal: null, endedAt: null },
-        { userText: 'User message 1', status: 'failed', assistantFinal: null, endedAt: '2026-11-26T18:03:20.000Z' },
-        { userText: null, status: 'completed', assistantFinal: null, endedAt: null },
+        // lastAt: the latest time any of the turn's items carries (completedAtMs, else startedAtMs); null with none.
+        { turnId: '01a21905-16a1-7cb0-a214-be543cf44781', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2026-11-26T18:01:33.000Z', endedAt: '2026-11-26T18:01:37.000Z', lastAt: '2026-11-26T18:01:36.983Z' },
+        { turnId: '01a21905-2409-71b2-86d1-b514c42f3cfe', userText: 'User message 2', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-26T18:01:37.000Z', endedAt: '2026-11-26T18:01:39.000Z', lastAt: '2026-11-26T18:01:38.419Z' },
+        { turnId: '01a21905-2de3-7380-b429-e4ff6296c4d5', userText: 'User message 3', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-26T18:01:39.000Z', endedAt: null, lastAt: '2026-11-26T18:01:39.716Z' },
+        // The added commentary item carries no times: the user message's.
+        { turnId: 'turn-live', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-26T18:01:33.000Z', endedAt: null, lastAt: '2026-11-26T18:01:35.529Z' },
+        { turnId: 'turn-failed', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2026-11-26T18:01:33.000Z', endedAt: '2026-11-26T18:03:20.000Z', lastAt: '2026-11-26T18:01:35.529Z' },
+        { turnId: 'turn-summary', userText: null, status: 'completed', assistantFinal: null, startedAt: '2026-11-26T18:01:40.000Z', endedAt: null, lastAt: null },
       ],
       // The newest of the turns' start and end times and the thread's updatedAt: the failed turn's end.
       lastActivityAt: '2026-11-26T18:03:20.000Z',
@@ -672,7 +721,7 @@ describe('FakeAdapter history', () => {
   it('returns the configured history and records the call', async () => {
     const fake = new FakeAdapter('codex')
     const history = {
-      turns: [{ userText: 'hi', status: 'completed' as const, assistantFinal: 'hello', endedAt: null }],
+      turns: [{ userText: 'hi', status: 'completed' as const, assistantFinal: 'hello', startedAt: null, endedAt: null }],
       lastActivityAt: null,
       precision: 'ms' as const,
     }

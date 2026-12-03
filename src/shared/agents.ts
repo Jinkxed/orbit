@@ -16,6 +16,45 @@ export interface AgentDetection {
   preferred: string | null
 }
 
+/** The setting that holds the providers Chad hid (Settings > Providers): a JSON array of Provider. */
+export const HIDDEN_KEY = 'providers.hidden'
+
+/** The hidden providers as stored, in stored order: unset, unreadable or non-array JSON hides nothing; unknown values drop. */
+export function parseHidden(raw: string | null): Provider[] {
+  let value: unknown
+  try {
+    value = JSON.parse(raw ?? '[]')
+  } catch {
+    return []
+  }
+  return Array.isArray(value) ? [...new Set(value.filter(isProvider))] : []
+}
+
+/**
+ * The providers hidden in effect: the stored hidden set, or none when hiding it would leave no installed provider
+ * (Orbit always has an agent to run, so hiding every installed one hides none). Before detection answers, the stored
+ * set. Every surface that shows or leaves out a provider (pickers, Settings, the host filter) reads this one set.
+ */
+export function effectiveHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): Provider[] {
+  if (!detected || hidden.length === 0) return [...hidden]
+  return installedAgents(detected).some((p) => !hidden.includes(p)) ? [...hidden] : []
+}
+
+/**
+ * The detection with every hidden provider in effect (effectiveHidden) read as missing, so setup, the preferred agent,
+ * pickers and auto-pick treat it as not installed. Everything that decides from detection reads it through here. With
+ * nothing hidden in effect it answers `detected` itself.
+ */
+export function withHidden(detected: DetectedAgents, hidden: readonly Provider[]): DetectedAgents
+export function withHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): DetectedAgents | null
+export function withHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): DetectedAgents | null {
+  const hiding = effectiveHidden(detected, hidden)
+  if (!detected || hiding.length === 0) return detected
+  const shown = { ...detected }
+  for (const p of hiding) shown[p] = 'missing'
+  return shown
+}
+
 /** The installed agents, in PROVIDERS order. */
 export const installedAgents = (d: DetectedAgents): Provider[] => PROVIDERS.filter((p) => d[p] === 'installed')
 

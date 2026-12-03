@@ -1,6 +1,6 @@
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ApprovalHookState, HookProvider } from '../../shared/approvalHook'
+import { claudeConfigDir } from '../providers/claude/configDir'
 import { entriesOf, hasTag, readHooksFile, setTagged, writeHooksFile } from './jsonHooks'
 
 /** The comment that marks Orbit's own hook entries (the forwarder, for both events), so Orbit touches only those. */
@@ -17,9 +17,9 @@ const NOTIFY_TIMEOUT_S = 10
 /** The hook events Orbit puts an entry in. */
 const EVENTS = ['Notification', 'PermissionRequest'] as const
 
-/** The user's Claude settings file: $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json. */
+/** The user's Claude settings file: settings.json in claudeConfigDir ($CLAUDE_CONFIG_DIR, else ~/.claude). */
 export function claudeSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env['CLAUDE_CONFIG_DIR'] || join(homedir(), '.claude'), 'settings.json')
+  return join(claudeConfigDir(env), 'settings.json')
 }
 
 const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`

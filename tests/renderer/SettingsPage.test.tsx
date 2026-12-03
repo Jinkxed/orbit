@@ -77,6 +77,8 @@ describe('Settings page', () => {
     // What marks each section's panel; every other section's mark must be absent while it shows.
     const marks: Record<(typeof SECTIONS)[number], (panel: HTMLElement) => HTMLElement | null> = {
       General: (p) => within(p).queryByRole('button', { name: /^Housekeeping:/ }),
+      Providers: (p) => within(p).queryByRole('group', { name: 'Providers' }),
+      Schedule: (p) => within(p).queryByRole('group', { name: 'Schedule' }),
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
       'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),

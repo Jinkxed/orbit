@@ -20,9 +20,11 @@ import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/statu
 import { todayLocal } from '../../shared/dates'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY } from '../../shared/housekeeping'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, setupState } from '../../shared/agents'
+import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, installedAgents, parseHidden, setupState, withHidden } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
+import type { UsageSnapshot } from '../../shared/usage'
+import type { WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
 import { CLOSED_LIST_MS, checkDate, checkText, foldText, stateForClose, undoKind } from '../../shared/todos'
 import type {
@@ -78,6 +80,8 @@ export type FixtureBridge = OrbitBridge & {
   setNewestRelease(version: string | null): void
   /** The download under way fails, as main's updater would say why. */
   failDownload(message: string): void
+  /** Main's usage service finishes a read with this snapshot, as a refresh or a Codex push would. */
+  setUsage(snapshot: UsageSnapshot): void
 }
 
 /** The running Orbit's version in the fixture. */
@@ -129,6 +133,10 @@ export interface FixtureSeed {
   update?: string
   /** The newest published release a check finds; absent: none newer than the running version. */
   newestRelease?: string
+  /** Each provider's usage as main's usage service last read it; absent: none read yet. */
+  usage?: UsageSnapshot
+  /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
+  hours?: WeekHours
   /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
   blockedFolders?: Record<string, string[]>
   /**
@@ -175,6 +183,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let forYouPaused = seed.forYouPaused ?? null
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
+  let usage: UsageSnapshot = seed.usage ?? {}
+  /** As main's snapshot holds them: only the installed providers not hidden. */
+  const visibleUsage = (): UsageSnapshot => {
+    const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
+    return clone(Object.fromEntries(visible.flatMap((p) => (usage[p] ? [[p, usage[p]]] : []))))
+  }
+  const hours: WeekHours = seed.hours ?? { weekStart: Date.now(), agentMs: 0, humanMs: 0, ratio: null }
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
   const threads = new Map(Object.entries(clone(seed.threads ?? {})))
   const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
@@ -1041,13 +1056,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       set: async (key, value) => {
         settings.set(key, value)
         emit({ kind: 'settings', key })
+        // As main does: hiding or showing a provider reads usage again.
+        if (key === HIDDEN_KEY) emit({ kind: 'usage' })
       },
     },
     agents: {
       // As main does: with exactly one agent installed and no usable preferred one, it is stored before the answer.
-      detect: async () => {
+      detect: async (fresh) => {
         const state = setupState(agents, settings.get(AGENT_PREFERRED_KEY) ?? null)
         if (state.kind === 'auto') settings.set(AGENT_PREFERRED_KEY, state.agent)
+        // As main does: a fresh detection (Check again) reads usage again.
+        if (fresh) emit({ kind: 'usage' })
         return { detected: clone(agents), preferred: settings.get(AGENT_PREFERRED_KEY) ?? null }
       },
     },
@@ -1191,6 +1210,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     // Older than Fable 5.2's fast mode needs, so the fixture shows the greyed Fast row.
     claudeVersion: async () => '2.1.319',
+    usage: {
+      get: async () => visibleUsage(),
+    },
+    setUsage: (snapshot) => {
+      usage = snapshot
+      emit({ kind: 'usage' })
+    },
+    hours: {
+      get: async () => clone(hours),
+    },
     board: {
       layout: async () => clone({ groups: boardGroups, groupOf: Object.fromEntries(groupOf), pinned }),
       // Like main: at least two distinct session cards.
@@ -1396,11 +1425,13 @@ const linearTicket = (id: string, title: string, statusType: TicketStateType, st
 
 /**
  * The agent states the fixture preview can open on (`?agents=<name>`): setup asking between Claude and Codex, setup
- * with nothing installed, and a machine whose ChatGPT app was removed after housekeeping and Tasks were set to it.
+ * with nothing installed, only Claude installed (its Show locked on in Settings > Providers), and a machine whose
+ * ChatGPT app was removed after housekeeping and Tasks were set to it.
  */
 const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<string, string> }> = {
   choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing' }, settings: {} },
   none: { agents: everyAgent('missing'), settings: {} },
+  one: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: {} },
   stale: {
     agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
     settings: { [AGENT_PREFERRED_KEY]: 'claude', [HOUSEKEEPING_KEY]: 'codex', [FOR_YOU_PROVIDER_KEY]: 'codex' },
@@ -1621,6 +1652,34 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     agents: everyAgent('installed'),
     // A downloaded update, so the preview shows the update badge beside the plus.
     update: '0.2.0',
+    // One provider per usage shape: Claude on monthly credits only, Codex near its weekly limit, Gemini comfortable.
+    usage: {
+      claude: {
+        provider: 'claude',
+        state: 'ok',
+        headline: { label: 'Monthly credits', kind: 'monthly', percentUsed: 25, resetsAt: null },
+        windows: [{ label: 'Monthly credits', kind: 'monthly', percentUsed: 25, resetsAt: null }],
+        checkedAt: ago(2),
+      },
+      codex: {
+        provider: 'codex',
+        state: 'ok',
+        headline: { label: 'Weekly', kind: 'weekly', percentUsed: 78, resetsAt: new Date(now + 4 * 86_400_000).toISOString() },
+        windows: [
+          { label: 'Session', kind: 'session', percentUsed: 18, resetsAt: new Date(now + 3 * 3_600_000).toISOString() },
+          { label: 'Weekly', kind: 'weekly', percentUsed: 78, resetsAt: new Date(now + 4 * 86_400_000).toISOString() },
+        ],
+        checkedAt: ago(1),
+      },
+      gemini: {
+        provider: 'gemini',
+        state: 'ok',
+        headline: { label: 'Gemini Models weekly', kind: 'weekly', percentUsed: 40, resetsAt: new Date(now + 6 * 86_400_000).toISOString() },
+        windows: [{ label: 'Gemini Models weekly', kind: 'weekly', percentUsed: 40, resetsAt: new Date(now + 6 * 86_400_000).toISOString() }],
+        checkedAt: ago(3),
+      },
+    },
+    hours: { weekStart: now - 2.5 * 86_400_000, agentMs: 61 * 3_600_000, humanMs: 24 * 3_600_000, ratio: 61 / 24 },
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },
     todos: [
