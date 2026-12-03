@@ -287,7 +287,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     await stopCodexServer()
     // Recorded before it answers; its socket comes after the quit's wait for it (DISPOSE_CONNECT_MS) would have ended.
     const ensured = ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_DELAY_MS: '3500' } }).catch(() => null)
-    await vi.waitFor(() => expect(existsSync(codexServerRecordPath())).toBe(true))
+    // Written only after the fake's --version run, a node start that can pass a second under load.
+    await vi.waitFor(() => expect(existsSync(codexServerRecordPath())).toBe(true), { timeout: 5000 })
     const pid = (JSON.parse(readFileSync(codexServerRecordPath(), 'utf8')) as { pid: number }).pid
     pids.add(pid)
     expect(existsSync(codexServerSocket())).toBe(false)

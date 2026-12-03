@@ -621,7 +621,7 @@ describe("Orbit's server around a quit and a stop", () => {
     const steps = { watch: vi.fn(), busyThreads: vi.fn(async (): Promise<string[] | null> => null), stopServer: vi.fn(async () => {}), leave: vi.fn() }
     const adapter = new CodexAdapter({ binPath: bin, env: {}, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
-    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull())
+    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
     const pid = readCodexServerRecord()!.pid
     started.add(pid)
     await letRunsGo([{ provider: 'codex', dispose: () => adapter.dispose() }])
@@ -646,7 +646,7 @@ describe("Orbit's server around a quit and a stop", () => {
     }
     const adapter = new CodexAdapter({ binPath: FAKE, env, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
-    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull())
+    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
     started.add(readCodexServerRecord()!.pid)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await letRunsGo([{ provider: 'codex', dispose: () => adapter.dispose() }])

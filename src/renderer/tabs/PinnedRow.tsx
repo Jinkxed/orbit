@@ -27,7 +27,7 @@ export interface PinnedRowProps {
   onUnpin(key: string): void
   /** In a thread of a card with sessions to tab between: that card, whose sessions follow the pinned tabs. */
   card?: FamilyTabsProps
-  /** At the row's far right, outside the tabs' scroller: the search field. */
+  /** At the row's far right, outside the tabs' scroller: what sits beside search, then search last. */
   end?: ReactNode
 }
 

@@ -129,8 +129,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // and a live voice conversation are all still there on Back. Any change of view (a new goal, a search hit, closing
   // the tab under it) leaves Settings for it, and so does picking a tab, a pin or a hit for the view already under it.
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // The board is on screen (ready, the board view, Settings closed). Its host filter shows beside search only then, and
-  // holds its place otherwise so search stays put.
+  // The board is on screen (ready, the board view, Settings closed). Its host filter shows left of search only then, and
+  // holds its place otherwise.
   const boardShown = orbit.ready && view.kind === 'board' && !settingsOpen
   useEffect(() => setSettingsOpen(false), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
@@ -239,6 +239,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 onUnpin={(key) => void orbit.unpin(key)}
                 end={
                   <>
+                    <HostFilter host={host} onChange={setHost} shown={boardShown} />
                     <SearchBar
                       ref={searchRef}
                       search={bridge.search}
@@ -253,7 +254,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         void orbit.viewSession({ type: row.kind, id: row.id })
                       }}
                     />
-                    <HostFilter host={host} onChange={setHost} shown={boardShown} />
                   </>
                 }
                 card={

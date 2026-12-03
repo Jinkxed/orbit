@@ -16,7 +16,7 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
-  it('the board host filter sits right of search, not above the columns; off the board it hides but keeps its place', async () => {
+  it('the board host filter sits just before search, not above the columns; off the board it hides but keeps its place', async () => {
     // A default agent is stored, as after first-run setup, so the board shows.
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })} />)
     await screen.findByRole('region', { name: 'Needs you' })
@@ -26,8 +26,9 @@ describe('App', () => {
     const filter = () => main.previousElementSibling!.querySelector<HTMLElement>('[aria-label="Filter by host"]')!
     const openai = () => within(filter()).getByRole('button', { name: 'OpenAI only' })
     expect(filter()).toBeVisible()
-    // Right after search, and the board keeps no copy above the columns.
-    expect(filter().previousElementSibling).toContainElement(search)
+    // Just before search, which ends the row; no copy above the columns.
+    expect(filter().nextElementSibling).toContainElement(search)
+    expect(filter().nextElementSibling!.nextElementSibling).toBeNull()
     expect(main.querySelector('[aria-label="Filter by host"]')).toBeNull()
     // It filters the board: an Anthropic card goes when OpenAI is picked.
     expect(within(main).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
