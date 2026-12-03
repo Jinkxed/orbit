@@ -243,7 +243,7 @@ function FastRow({
     />
   )
   return hint ? (
-    <HoverTooltip content={hint} focusable={false}>
+    <HoverTooltip content={hint} focusable={false} fill>
       {option}
     </HoverTooltip>
   ) : (

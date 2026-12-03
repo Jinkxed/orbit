@@ -92,7 +92,7 @@ export function MenuList({
           )
           // Hover-only: the list owns focus, so the row's tooltip never takes it; aria-description carries it to the keyboard.
           return item.tooltip ? (
-            <HoverTooltip key={item.label} content={item.tooltip} focusable={false}>
+            <HoverTooltip key={item.label} content={item.tooltip} focusable={false} fill>
               {option}
             </HoverTooltip>
           ) : (

@@ -1,13 +1,21 @@
-/* The trigger is as wide as its parent gives it, so a row or a bar inside it keeps its width. */
+/* The trigger is as big as what it wraps, wherever it sits: an icon button keeps its own size in a row. */
 .trigger {
   display: flex;
-  width: 100%;
+  flex: none;
+  width: fit-content;
   border-radius: var(--border-radius-rounded);
 }
 
-/* An inline trigger is as wide as its words and sits in the line's text. */
+/* A filling trigger is as wide as its parent gives it, so a row or a bar inside it keeps its width. */
+.fill {
+  flex: initial;
+  width: 100%;
+}
+
+/* An inline trigger sits in the line's text, and gives way in a crowded row like the words around it. */
 .inline {
   display: inline-flex;
+  flex: initial;
   width: auto;
 }
 

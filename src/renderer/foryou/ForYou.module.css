@@ -250,12 +250,8 @@
   outline-offset: var(--border-width-thick);
 }
 
-.addDue.addDue,
-.dueTip.dueTip {
-  width: auto;
-}
-
 .addDue.addDue {
+  width: auto;
   color: var(--fg-tertiary);
 }
 

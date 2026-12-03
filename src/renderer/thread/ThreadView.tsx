@@ -291,7 +291,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               Home
             </Button>
             {parent && (
-              <HoverTooltip content="New child session" focusable={false} className={styles.tip}>
+              <HoverTooltip content="New child session" focusable={false}>
                 <Button
                   hierarchy="ghost"
                   size="xs"
@@ -452,7 +452,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
     <header className={styles.header}>
       <div className={styles.titleRow}>
         <span className={styles.host}>
-          {data.worktree && <WorktreeBadge worktree={data.worktree} size={16} className={styles.tip} />}
+          {data.worktree && <WorktreeBadge worktree={data.worktree} size={16} />}
           <HostBadge provider={data.provider} size={16} />
         </span>
         <TicketChip tickets={data.tickets} />
@@ -476,7 +476,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
           </Text>
         )}
         {data.opensIn && (
-          <HoverTooltip content={`Open in ${PROVIDER_LABEL[data.opensIn]}`} focusable={false} className={styles.tip}>
+          <HoverTooltip content={`Open in ${PROVIDER_LABEL[data.opensIn]}`} focusable={false}>
             <Button
               hierarchy="ghost"
               size="sm"

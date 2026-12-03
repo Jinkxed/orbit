@@ -234,9 +234,7 @@
 }
 
 /* The out-arrow: opens the session in its own app. Quiet until the card is hovered, like the other icon actions. */
-.outWrap.outWrap {
-  flex: none;
-  width: auto;
+.outWrap {
   margin: calc(-1 * var(--padding-xs)) 0;
   opacity: 0.55;
 }
@@ -290,21 +288,7 @@
 }
 
 /* Where a session is hosted: the Anthropic or OpenAI mark at the right of its title bar (after a branch mark when it
-   started in a git worktree), quiet until hovered. Its tooltip trigger (and the folder button's) takes its child's
-   size, not the design system's full width. */
-.host.host > *,
-.hostFilter.hostFilter > *,
-.headAction.headAction > *,
-.iconActions.iconActions > * {
-  width: auto;
-}
-
-/* A done check's tooltip wrapper takes the check's size wherever it sits (a card's actions, a Tasks row). */
-.checkWrap.checkWrap {
-  flex: none;
-  width: auto;
-}
-
+   started in a git worktree), quiet until hovered. */
 .host {
   display: inline-flex;
   align-items: center;
@@ -349,10 +333,6 @@
 /* On a goal card it leads the actions row, at the left like a session card's foot. */
 .goalReason {
   margin-right: auto;
-}
-
-.goalActions.goalActions > * {
-  width: auto;
 }
 
 /* A board drawn without the shell's host filter (used on its own): the filter at its top right. */

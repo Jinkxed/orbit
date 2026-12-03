@@ -11,6 +11,7 @@ import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
 import { OpenStartedPicker } from './OpenStartedPicker'
 import { SupportedFeatures } from './SupportedFeatures'
+import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
 import type { Layout, NavLabels } from './views'
 import styles from './Settings.module.css'
@@ -40,7 +41,7 @@ type Section = (typeof SECTIONS)[number]['value']
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
  * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
- * whether new sessions open, and the housekeeping backend; Approvals the Claude and Codex approval hooks; then Tasks,
+ * whether new sessions open, the housekeeping backend, and the version with Check for updates; Approvals the Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
  * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
  * takes, returns to where Settings was opened from.
@@ -56,6 +57,8 @@ export function SettingsPage({
   approvalHook,
   voice,
   storage,
+  updates,
+  onInstallUpdate,
   onBack,
 }: {
   layout: Layout
@@ -70,6 +73,10 @@ export function SettingsPage({
   approvalHook: OrbitBridge['approvalHook']
   voice: OrbitBridge['voice']
   storage: OrbitBridge['storage']
+  /** The update's state and its changes, for the Updates row. */
+  updates: Pick<OrbitBridge, 'updates' | 'onChange'>
+  /** Restarts into the downloaded update; a failure shows on the shell's error line. */
+  onInstallUpdate(): Promise<void>
   onBack(): void
 }) {
   const [section, setSection] = useState<Section>('general')
@@ -120,6 +127,7 @@ export function SettingsPage({
             {navLabelsError && <SettingsError error={navLabelsError} />}
             <OpenStartedPicker settings={settings} />
             <HousekeepingPicker settings={settings} />
+            <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />
           </div>
         )
       case 'approvals':

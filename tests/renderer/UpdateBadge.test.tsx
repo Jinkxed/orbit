@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { UpdateBadge } from '../../src/renderer/UpdateBadge'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import type { UpdateState } from '../../src/shared/types'
 
 const restart = (version: string) => screen.queryByRole('button', { name: `Restart to update to ${version}` })
 const noInstall = () => Promise.resolve()
@@ -29,12 +30,12 @@ describe('UpdateBadge', () => {
 
   it('ignores a first read that answers after a newer change: an update dropped meanwhile stays hidden', async () => {
     const bridge = createFixtureBridge({ update: '0.2.0' })
-    let answer: (v: string | null) => void = () => {}
-    vi.spyOn(bridge.updates, 'ready').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    let answer: (s: UpdateState) => void = () => {}
+    vi.spyOn(bridge.updates, 'state').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { container } = render(<UpdateBadge bridge={bridge} onInstall={noInstall} />)
     // The read began while 0.2.0 was ready; then main dropped it (its restart abandoned), and only then did the read answer.
     act(() => bridge.setUpdate(null))
-    await act(async () => answer('0.2.0'))
+    await act(async () => answer({ ready: '0.2.0', downloading: null, failed: null }))
     expect(container).toBeEmptyDOMElement()
   })
 

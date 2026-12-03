@@ -86,8 +86,18 @@ export type ChangeEvent =
   | { kind: 'themes' }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
   | { kind: 'board' }
-  /** The packaged app downloaded an update: `version` installs on the next restart; null when it was dropped (failed). */
-  | { kind: 'update'; version: string | null }
+  /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */
+  | ({ kind: 'update' } & UpdateState)
+
+/** Where the packaged app's update stands. */
+export interface UpdateState {
+  /** The downloaded version, which the next restart installs; null until one is. */
+  ready: string | null
+  /** The newer version being downloaded now, until it is ready or fails; null when none is. */
+  downloading: string | null
+  /** Why the last download failed ("Orbit 0.1.20 did not download: ..."); null once another starts, or when none did. */
+  failed: string | null
+}
 
 /** Who made a follow-up change: Chad, or the Tasks session. */
 export type TodoActor = 'chad' | 'for_you'
@@ -521,8 +531,16 @@ export interface OrbitBridge {
   /** Opens System Settings at Privacy & Security > Files and Folders; main opens that page and no other. */
   openPrivacySettings(): Promise<void>
   updates: {
-    /** The downloaded update's version; null until one is, and always in a launch that is not the packaged app. */
-    ready(): Promise<string | null>
+    /** The running Orbit's version ("0.1.18"). */
+    version(): Promise<string>
+    /** The update's state; nothing downloaded or downloading in a launch that is not the packaged app. */
+    state(): Promise<UpdateState>
+    /**
+     * Looks for the newest release now and starts downloading it when it is newer than both the running Orbit and any
+     * update already downloaded. Resolves with the state after the check; rejects with why it failed (always, outside the
+     * packaged app).
+     */
+    check(): Promise<UpdateState>
     /** Quits Orbit and installs the downloaded update; rejects until one is downloaded. */
     install(): Promise<void>
   }

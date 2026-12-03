@@ -174,7 +174,7 @@ function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; o
   }
   return (
     <span className={styles.dueSlot}>
-      <HoverTooltip content={todo.dueOn ? 'Change the due date' : 'Add a due date'} focusable={false} className={styles.dueTip}>
+      <HoverTooltip content={todo.dueOn ? 'Change the due date' : 'Add a due date'} focusable={false}>
         {todo.dueOn ? (
           <button
             type="button"

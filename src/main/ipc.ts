@@ -6,6 +6,7 @@ import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
+import { NO_UPDATE } from '../shared/updates'
 import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, WorktreeCleanup } from '../shared/types'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
@@ -556,15 +557,19 @@ export function registerIpc(
 }
 
 /**
- * The packaged app's update: the downloaded version, and the restart that installs it. Without an updater (a launch that
- * is not the packaged app, or before its updater loads) none is ready and install refuses. A download reaches the
- * renderer as an 'update' event.
+ * The packaged app's update: the running version, the update's state, a check Chad asks for, and the restart that
+ * installs a downloaded update. `updater` resolves once the packaged app's updater has loaded. Without one (a launch
+ * that is not the packaged app, or one whose updater failed to load) nothing is downloaded, and check and install
+ * refuse. A change reaches the renderer as an 'update' event.
  */
-export function registerUpdateIpc(updater: () => Pick<Updater, 'ready' | 'install'> | null): void {
-  ipcMain.handle('orbit:update:ready', () => updater()?.ready() ?? null)
-  ipcMain.handle('orbit:update:install', () => {
-    const u = updater()
-    if (!u) throw new Error('Updates come only with the packaged app')
-    u.install()
-  })
+export function registerUpdateIpc(version: string, updater: () => Promise<Pick<Updater, 'state' | 'checkNow' | 'install'> | null>): void {
+  const loaded = async () => {
+    const u = await updater()
+    if (!u) throw new Error('Updates are off in this copy of Orbit')
+    return u
+  }
+  ipcMain.handle('orbit:update:version', () => version)
+  ipcMain.handle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
+  ipcMain.handle('orbit:update:check', async () => (await loaded()).checkNow())
+  ipcMain.handle('orbit:update:install', async () => (await loaded()).install())
 }

@@ -95,7 +95,7 @@ export function DoneCheck({
   className?: string
 }) {
   return (
-    <HoverTooltip content={tooltip} focusable={false} className={styles.checkWrap}>
+    <HoverTooltip content={tooltip} focusable={false}>
       <Button
         hierarchy="ghost"
         size="xs"
@@ -117,7 +117,7 @@ export function DoneCheck({
  */
 export function PinButton({ title, pinned, disabled, onToggle }: { title: string; pinned: boolean; disabled?: boolean; onToggle(): void }) {
   return (
-    <HoverTooltip content={pinned ? 'Unpin' : 'Pin to top'} focusable={false} className={styles.checkWrap}>
+    <HoverTooltip content={pinned ? 'Unpin' : 'Pin to top'} focusable={false}>
       <Button
         hierarchy="ghost"
         size="xs"

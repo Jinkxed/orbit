@@ -32,10 +32,15 @@ export interface HoverTooltipProps extends Omit<HTMLAttributes<HTMLElement>, 'co
   /** How long the pointer rests before it opens. Focus opens it at once. */
   hoverDelayMs?: number
   /**
-   * The trigger flows inside a line of text: a `span` as wide as its words, rather than a `div` as wide as its parent.
-   * For a trigger that sits among words, such as a chip in a sentence.
+   * The trigger flows inside a line of text: a `span` that sits among words, such as a chip in a sentence, rather than a
+   * `div` of its own.
    */
   inline?: boolean
+  /**
+   * The trigger is as wide as its parent gives it, rather than as wide as its content. For a trigger around something
+   * that spans its parent: a menu row, a bar, a label cut short to fit.
+   */
+  fill?: boolean
 }
 
 /** Room between the trigger and the tooltip, and between the tooltip and the window's edge. */
@@ -263,7 +268,7 @@ export const TooltipButton = forwardRef<HTMLButtonElement, TooltipButtonProps>(f
  * sideways. Escape, scrolling and resizing close it; it never takes focus.
  */
 export const HoverTooltip = forwardRef<HTMLElement, HoverTooltipProps>(function HoverTooltip(
-  { content, children, focusable = true, hoverDelayMs = 0, inline = false, role, className, 'aria-label': label, 'aria-labelledby': labelledBy, ...props },
+  { content, children, focusable = true, hoverDelayMs = 0, inline = false, fill = false, role, className, 'aria-label': label, 'aria-labelledby': labelledBy, ...props },
   ref,
 ) {
   // Armed while empty: a clipped label measures itself on entry, and its words then show on this same hover.
@@ -273,10 +278,12 @@ export const HoverTooltip = forwardRef<HTMLElement, HoverTooltipProps>(function 
 
   // A name needs a role to be valid ARIA.
   const named = (r: string | undefined) => (r ? { 'aria-label': label, 'aria-labelledby': labelledBy } : {})
+  // The same size with words to show or none, so a trigger whose words come and go never resizes on hover.
+  const classes = cx(styles.trigger, inline && styles.inline, fill && styles.fill, className)
 
   if (!shown) {
     return (
-      <Trigger {...props} {...named(role)} ref={refs} role={role} className={className} onMouseEnter={trigger.onMouseEnter} onMouseLeave={trigger.onMouseLeave}>
+      <Trigger {...props} {...named(role)} ref={refs} role={role} className={classes} onMouseEnter={trigger.onMouseEnter} onMouseLeave={trigger.onMouseLeave}>
         {children}
       </Trigger>
     )
@@ -290,7 +297,7 @@ export const HoverTooltip = forwardRef<HTMLElement, HoverTooltipProps>(function 
       {...trigger}
       ref={refs}
       role={triggerRole}
-      className={cx(styles.trigger, inline && styles.inline, className)}
+      className={classes}
       tabIndex={focusable ? 0 : undefined}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return

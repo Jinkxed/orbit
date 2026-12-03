@@ -10,6 +10,7 @@ import type { ForYouOp } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent } from '../../src/shared/agents'
+import type { Updater } from '../../src/main/updater'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = new Map<string, Handler>()
@@ -1042,17 +1043,34 @@ describe('orbit:openPrivacySettings', () => {
 })
 
 describe('registerUpdateIpc', () => {
-  it('gives the updater’s downloaded version and installs through it', async () => {
+  it('gives the running version and the updater’s state, checks and installs through it', async () => {
     const install = vi.fn()
-    registerUpdateIpc(() => ({ ready: () => '0.2.0', install }))
-    expect(await handlers.get('orbit:update:ready')!({})).toBe('0.2.0')
+    const checkNow = vi.fn(async () => ({ ready: null, downloading: '0.3.0', failed: null }))
+    registerUpdateIpc('0.1.18', async () => ({ state: () => ({ ready: '0.2.0', downloading: null, failed: null }), checkNow, install }))
+    expect(await handlers.get('orbit:update:version')!({})).toBe('0.1.18')
+    expect(await handlers.get('orbit:update:state')!({})).toEqual({ ready: '0.2.0', downloading: null, failed: null })
+    expect(await handlers.get('orbit:update:check')!({})).toEqual({ ready: null, downloading: '0.3.0', failed: null })
+    expect(checkNow).toHaveBeenCalledTimes(1)
     await handlers.get('orbit:update:install')!({})
     expect(install).toHaveBeenCalledTimes(1)
   })
 
-  it('has none ready and refuses to install without an updater (not the packaged app)', async () => {
-    registerUpdateIpc(() => null)
-    expect(await handlers.get('orbit:update:ready')!({})).toBeNull()
-    expect(() => handlers.get('orbit:update:install')!({})).toThrow('Updates come only with the packaged app')
+  it('has nothing downloaded and refuses to check or install without an updater (not the packaged app)', async () => {
+    registerUpdateIpc('0.1.18', async () => null)
+    expect(await handlers.get('orbit:update:version')!({})).toBe('0.1.18')
+    expect(await handlers.get('orbit:update:state')!({})).toEqual({ ready: null, downloading: null, failed: null })
+    await expect(handlers.get('orbit:update:check')!({})).rejects.toThrow('Updates are off in this copy of Orbit')
+    await expect(handlers.get('orbit:update:install')!({})).rejects.toThrow('Updates are off in this copy of Orbit')
+  })
+
+  it('a check asked for while the updater still loads waits for it, rather than refusing', async () => {
+    let load: (u: Pick<Updater, 'state' | 'checkNow' | 'install'>) => void = () => {}
+    const loading = new Promise<Pick<Updater, 'state' | 'checkNow' | 'install'>>((resolve) => (load = resolve))
+    registerUpdateIpc('0.1.18', () => loading)
+    const answer = handlers.get('orbit:update:check')!({})
+    const checkNow = vi.fn(async () => ({ ready: null, downloading: null, failed: null }))
+    load({ state: () => ({ ready: null, downloading: null, failed: null }), checkNow, install: vi.fn() })
+    expect(await answer).toEqual({ ready: null, downloading: null, failed: null })
+    expect(checkNow).toHaveBeenCalledTimes(1)
   })
 })

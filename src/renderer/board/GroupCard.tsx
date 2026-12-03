@@ -117,7 +117,7 @@ export function GroupCard({
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={label} pinned={pinned} disabled={busy} onToggle={() => void run(() => board.pin(card.key, !pinned))} />
-          <HoverTooltip content="Ungroup" focusable={false} className={styles.checkWrap}>
+          <HoverTooltip content="Ungroup" focusable={false}>
             <Button
               hierarchy="ghost"
               size="xs"
@@ -209,7 +209,7 @@ function MemberRow({
       actions={
         <>
           <DoneCheck title={line} done={ownDone} disabled={busy} onToggle={() => onSetDone(row, !ownDone)} />
-          <HoverTooltip content="Remove from group" focusable={false} className={styles.checkWrap}>
+          <HoverTooltip content="Remove from group" focusable={false}>
             <Button
               hierarchy="ghost"
               size="xs"

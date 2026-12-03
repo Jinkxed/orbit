@@ -20,8 +20,8 @@
   outline: none;
 }
 
-/* A popup's anchor: the menu positions against it, and its trigger (a tooltip wrapper or a select) keeps its own
-   width instead of the design system's full width. */
+/* A popup's anchor: the menu positions against it, and its trigger (a select) keeps its own width instead of the
+   design system's full width. */
 .menuRoot {
   position: relative;
   display: inline-flex;

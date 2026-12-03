@@ -48,8 +48,10 @@ import type {
   TodoActor,
   TodoEventKind,
   TodoSuggestion,
+  UpdateState,
   WorktreeCleanup,
 } from '../../shared/types'
+import { NO_UPDATE, shouldDownload } from '../../shared/updates'
 
 /** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
 const FIXTURE_JOBS: BackgroundJob[] = [
@@ -71,7 +73,14 @@ export type FixtureBridge = OrbitBridge & {
   setForYouPaused(reason: string | null): void
   /** The packaged app downloads an update, or drops one that failed (null), as main's updater would tell it. */
   setUpdate(version: string | null): void
+  /** The newest published release a check finds from now on; null: none newer than the running version. */
+  setNewestRelease(version: string | null): void
+  /** The download under way fails, as main's updater would say why. */
+  failDownload(message: string): void
 }
+
+/** The running Orbit's version in the fixture. */
+export const FIXTURE_VERSION = '0.1.0'
 
 export interface FixtureSeed {
   goals?: Goal[]
@@ -117,6 +126,8 @@ export interface FixtureSeed {
   missingStorage?: StorageKind[]
   /** The downloaded update's version; absent: none. */
   update?: string
+  /** The newest published release a check finds; absent: none newer than the running version. */
+  newestRelease?: string
   /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
   blockedFolders?: Record<string, string[]>
   /**
@@ -161,7 +172,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   )
   const removedTodos = new Set<string>()
   let forYouPaused = seed.forYouPaused ?? null
-  let update = seed.update ?? null
+  let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
+  let newest = seed.newestRelease ?? null
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
   const threads = new Map(Object.entries(clone(seed.threads ?? {})))
   const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
@@ -1145,15 +1157,32 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // A browser has no System Settings to open.
     openPrivacySettings: async () => {},
     updates: {
-      ready: async () => update,
+      version: async () => FIXTURE_VERSION,
+      state: async () => ({ ...update }),
+      // Like main: the newest release starts downloading when it is newer than the running and downloaded versions, and
+      // no download is under way.
+      check: async () => {
+        if (newest !== null && update.downloading === null && shouldDownload(newest, newest !== FIXTURE_VERSION, update)) {
+          update = { ...update, downloading: newest, failed: null }
+          emit({ kind: 'update', ...update })
+        }
+        return { ...update }
+      },
       // Like main: only a downloaded update installs; the fixture has no app to restart.
       install: async () => {
-        if (update === null) throw new Error('No update is downloaded yet')
+        if (update.ready === null) throw new Error('No update is downloaded yet')
       },
     },
     setUpdate: (version) => {
-      update = version
-      emit({ kind: 'update', version })
+      update = { ...update, ready: version, downloading: update.downloading === version ? null : update.downloading }
+      emit({ kind: 'update', ...update })
+    },
+    setNewestRelease: (version) => {
+      newest = version
+    },
+    failDownload: (message) => {
+      update = { ...update, downloading: null, failed: message }
+      emit({ kind: 'update', ...update })
     },
     // Older than Fable 5.2's fast mode needs, so the fixture shows the greyed Fast row.
     claudeVersion: async () => '2.1.319',

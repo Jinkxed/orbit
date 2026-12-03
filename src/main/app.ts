@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, protocol, shell } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, protocol, shell } from 'electron'
 import { savedGround, watchThemes } from './themes'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/approvalHook'
@@ -121,6 +121,8 @@ let shellRuns: ShellRuns | undefined
 let renames: RenamePush | undefined
 /** The packaged app's updates; none in any other launch. */
 let updater: Updater | undefined
+/** The updater once electron-updater has loaded; undefined in any other launch, or when it failed to load. */
+let updaterLoad: Promise<Updater | undefined> = Promise.resolve(undefined)
 /**
  * The launch's stop of the Codex watcher a quit left; unset until the launch gets there. A quit lets Codex runs go only
  * once it settled, and a launch that fails after it starts the watcher again.
@@ -435,7 +437,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   liveVoice = new CodexLiveVoice({ db, codex, runs: supervisor, send: sendVoice })
   speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
   registerVoiceIpc(liveVoice, speech, ready)
-  registerUpdateIpc(() => updater ?? null)
+  // A check asked for while electron-updater still loads waits for it, rather than finding no updater.
+  registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
   createWindow()
@@ -571,11 +574,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
     // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
     if (app.isPackaged && !SMOKE) {
-      void import('electron-updater')
+      updaterLoad = import('electron-updater')
         .then(({ default: { autoUpdater } }) => {
-          if (quitGuard.quitting) return
-          updater = new Updater(autoUpdater, {
-            onReady: (version) => broadcast({ kind: 'update', version }),
+          if (quitGuard.quitting) return undefined
+          // Squirrel.Mac (Electron's own autoUpdater) says when each download is staged, so a restart installs it.
+          updater = new Updater(autoUpdater, nativeUpdater, {
+            onChange: (state) => broadcast({ kind: 'update', ...state }),
             // Restart to update quits as Cmd+Q does: through the quit guard, whose preparation lets Claude and Codex
             // runs go before the install (installOnQuit, in before-quit) restarts Orbit.
             quit: () => app.quit(),
@@ -590,8 +594,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             log: (message) => console.error(message),
           })
           updater.start()
+          // Orbit's window coming to the front looks again, at most every ten minutes (Updater.checkIfStale).
+          app.on('browser-window-focus', () => !quitGuard.quitting && updater?.checkIfStale())
+          return updater
         })
-        .catch((err: unknown) => console.error(`[orbit] updates are off: ${errorMessage(err)}`))
+        .catch((err: unknown) => {
+          console.error(`[orbit] updates are off: ${errorMessage(err)}`)
+          return undefined
+        })
     }
   }
 }

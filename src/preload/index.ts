@@ -149,7 +149,9 @@ const orbit: OrbitBridge = {
   openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
   openPrivacySettings: () => ipcRenderer.invoke('orbit:openPrivacySettings'),
   updates: {
-    ready: () => ipcRenderer.invoke('orbit:update:ready'),
+    version: () => ipcRenderer.invoke('orbit:update:version'),
+    state: () => ipcRenderer.invoke('orbit:update:state'),
+    check: () => ipcRenderer.invoke('orbit:update:check'),
     install: () => ipcRenderer.invoke('orbit:update:install'),
   },
   claudeVersion: () => ipcRenderer.invoke('orbit:claude:version'),

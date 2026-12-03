@@ -6,6 +6,7 @@ import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
 import type { TodoSuggestion } from '../../src/shared/types'
 import { goal, todo } from './helpers'
+import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
 
 const originalTz = process.env.TZ
 
@@ -389,13 +390,14 @@ describe('ForYou', () => {
     expect(input).toHaveValue('')
   })
 
-  it('the Suggested text is not the check wrapper: only the check row marks its first child', () => {
+  it('the Suggested text is not a tooltip wrapper: only the check sits in one, sized to the check', () => {
     const byForYou = todo({ id: 'f', text: 'From Tasks' })
     render(<ForYou {...props({ todos: [byForYou], suggestions: [pending] })} />)
     const suggestionText = section('Suggested').getByText(/Close "/)
-    expect(suggestionText.className).not.toMatch(/checkWrap/)
-    const check = screen.getByRole('button', { name: 'Close From Tasks' })
-    expect(check.closest('[class*="checkWrap"]')).not.toBeNull()
+    expect(suggestionText).not.toHaveClass(tooltipStyles.trigger)
+    const wrapper = screen.getByRole('button', { name: 'Close From Tasks' }).parentElement
+    expect(wrapper).toHaveClass(tooltipStyles.trigger)
+    expect(wrapper).not.toHaveClass(tooltipStyles.fill)
   })
 
   it('an action that fails shows its error on the row', async () => {

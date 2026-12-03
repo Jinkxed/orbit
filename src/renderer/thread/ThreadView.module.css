@@ -101,11 +101,6 @@
   color: var(--fg-secondary);
 }
 
-.tip.tip {
-  flex: none;
-  width: auto;
-}
-
 .meta {
   margin: 0;
 }

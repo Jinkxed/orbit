@@ -3,9 +3,3 @@
 .badge:not(:hover, :disabled) {
   --fg-primary: var(--fg-system-success);
 }
-
-/* The tooltip's wrapper takes the button's width, not its row's, so the badge sits beside the plus. */
-.tip.tip {
-  flex: none;
-  width: auto;
-}

@@ -433,6 +433,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     approvalHook={bridge.approvalHook}
                     voice={bridge.voice}
                     storage={bridge.storage}
+                    updates={bridge}
+                    onInstallUpdate={orbit.installUpdate}
                     onBack={closeSettings}
                   />
                 </div>

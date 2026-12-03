@@ -399,7 +399,7 @@ export function SessionRow({
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   const step = liveStep(placement, [{ row, placement: ownPlacement }])
   const out = app && (
-    <HoverTooltip content={`Open in ${app}`} focusable={false} className={actions ? styles.checkWrap : styles.outWrap}>
+    <HoverTooltip content={`Open in ${app}`} focusable={false} className={actions ? undefined : styles.outWrap}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${line} in ${app}`} disabled={busy} onClick={() => onOpen(row.id)} />
     </HoverTooltip>
   )
