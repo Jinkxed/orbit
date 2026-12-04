@@ -241,7 +241,7 @@ export function SessionCard({
           </HoverTooltip>
         )}
       </div>
-      {waitingOn && <WaitingLine row={waitingOn} />}
+      {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
       <div className={styles.foot}>
         <ReasonTag reason={reason} />
         {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
@@ -282,18 +282,17 @@ export function SessionCard({
   )
 }
 
-/** "Waiting on you in X": the session that needs Chad, under a card's title. With onOpen it is a button that opens it. */
-export function WaitingLine({ row, onOpen }: { row: OutsideRow; onOpen?(row: OutsideRow): void }) {
+/**
+ * "Waiting on you in X" under a card's title: X is the session that needs Chad, a link that opens its thread. Its
+ * accessible name is its text, so it never repeats the title's "Open X" (a session card's title opens X too).
+ */
+export function WaitingLine({ row, onOpen }: { row: OutsideRow; onOpen(row: OutsideRow): void }) {
   const title = rowTitle(row)
-  const line = (
-    <Text variant="body-sm" tone="secondary" as="span" className={styles.titleLine} title={title}>
-      {`Waiting on you in ${title}`}
-    </Text>
-  )
-  if (!onOpen) return line
   return (
-    <button type="button" className={styles.open} aria-label={`Open ${title}`} onClick={() => onOpen(row)}>
-      {line}
+    <button type="button" className={styles.open} onClick={() => onOpen(row)}>
+      <Text variant="body-sm" tone="secondary" as="span" className={styles.titleLine} title={title}>
+        Waiting on you in <span className={styles.waitingLink}>{title}</span>
+      </Text>
     </button>
   )
 }

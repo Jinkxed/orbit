@@ -223,13 +223,19 @@
   gap: var(--gap-md);
 }
 
-.bandOpen:hover .titleLine {
+.bandOpen:hover .titleLine,
+.open:hover .waitingLink {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .bandOpen > svg {
   flex-shrink: 0;
+}
+
+/* "Waiting on you in X": X is a link to the session the card waits on. */
+.waitingLink {
+  color: var(--text-link);
 }
 
 /* The out-arrow: opens the session in its own app. Quiet until the card is hovered, like the other icon actions. */

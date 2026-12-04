@@ -1401,12 +1401,14 @@ describe('Board card tools: pin and group', () => {
       />,
     )
     const card = screen.getByRole('listitem', { name: 'Build the feature' })
+    // The card's title and its waiting line both open the side session that needs Chad, under names of their own.
     fireEvent.click(within(card).getByRole('button', { name: 'Open Approve the schema' }))
+    fireEvent.click(within(card).getByRole('button', { name: 'Waiting on you in Approve the schema' }))
     fireEvent.click(within(screen.getByRole('listitem', { name: 'Solo ask' })).getByRole('button', { name: 'Open Solo ask' }))
     const group = within(col('Needs you')).getByRole('listitem', { name: 'Ops' })
     // The waiting line is the group's way in to the session that needs Chad.
-    fireEvent.click(within(group).getByText('Waiting on you in Beta').closest('button')!)
-    expect(a.onViewSession.mock.calls.map(([row]) => row.id)).toEqual(['w', 'solo', 'b'])
+    fireEvent.click(within(group).getByRole('button', { name: 'Waiting on you in Beta' }))
+    expect(a.onViewSession.mock.calls.map(([row]) => row.id)).toEqual(['w', 'w', 'solo', 'b'])
   })
 })
 
