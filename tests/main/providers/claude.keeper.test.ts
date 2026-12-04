@@ -12,7 +12,7 @@ import { buildClaudeArgs, isKeptClaudeChild, keptChildOf, keptChildRefusal, type
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperExit, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, SKILLS_STALE, SKILLS_WAIT, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
-import { ProcessAwayError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
+import { ProcessAwayError, StoppedBeforeSendError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
 import { fakeJobs } from '../../fakeJobs'
 import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
@@ -914,14 +914,31 @@ describe('claude adapter through a keeper', () => {
   })
 })
 
+/**
+ * Starts `run` without waiting for its keeper to answer, as a start does: resolves with its session id once the adapter
+ * said run.started, and with the start itself, which settles once the keeper answers.
+ */
+function startQueued(a: ClaudeAdapter, run: RunConfig): Promise<{ nativeRef: string; started: Promise<{ nativeRef: string }> }> {
+  const said = new Promise<string>((resolve) => {
+    const off = a.onEvent((runId, e) => {
+      if (runId !== run.runId || e.type !== 'run.started') return
+      off()
+      resolve(e.nativeRef)
+    })
+  })
+  const started = a.start(run, msg('hold'))
+  return Promise.race([said, started.then((r) => r.nativeRef)]).then((nativeRef) => ({ nativeRef, started }))
+}
+
 describe('claude adapter: letting go and taking back at the edges', () => {
   it('a quit right after the start waits for the first message to reach the keeper', async () => {
     const r = rig({ connectDelayMs: 300 })
     const run = newRun()
     const a = r.make()
-    const { nativeRef } = await a.start(run, msg('hold'))
+    const { nativeRef, started } = await startQueued(a, run)
     // The keeper is not up yet: dispose waits for it to take the initialize request and the message.
     await a.dispose()
+    await started
     const probe = await attachKept(run.runId, gensOf(run.runId).at(-1)!)
     expect(probe.hello?.busy).toBe(true)
     await probe.detach()
@@ -940,9 +957,10 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     const r = rig({ connectDelayMs: 2600 })
     const run = newRun()
     const a = r.make()
-    await a.start(run, msg('hold'))
+    const { started } = await startQueued(a, run)
     const at = Date.now()
     await a.dispose()
+    await started
     expect(Date.now() - at).toBeGreaterThanOrEqual(2400)
     const gen = gensOf(run.runId).at(-1)!
     expect(releasedAs(run.runId, gen)).toBeNull()
@@ -967,7 +985,8 @@ describe('claude adapter: letting go and taking back at the edges', () => {
         return new KeptChild(run.runId, gen, () => new Promise<Socket>(() => {}))
       },
     })
-    const { nativeRef } = await a.start(run, msg('hold'))
+    // The start waits on the keeper as long as it runs, so it never settles here.
+    const { nativeRef } = await startQueued(a, run)
     const at = Date.now()
     await a.dispose(Date.now() + 800)
     // Bounded by the deadline it was given, less its margin, and never silent.
@@ -982,7 +1001,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     const r = rig({ connectDelayMs: 3000, makeFolder: true })
     const run = newRun()
     const a = r.make()
-    const { nativeRef } = await a.start(run, msg('hold'))
+    const { nativeRef } = await startQueued(a, run)
     await a.dispose(Date.now() + 1500)
     expect(releasedAs(run.runId, gensOf(run.runId).at(-1)!)).toBe('undelivered')
     // The keeper comes up late; the connection Orbit gave up on is closed unused, so its child never gets the message.
@@ -1000,8 +1019,9 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     const r = rig({ connectDelayMs: 500 })
     const run = newRun()
     const a = r.make()
-    await a.start(run, msg('hold'))
+    const { started } = await startQueued(a, run)
     expect(r.store.read(run.runId)).toMatchObject({ busy: false })
+    await started
     await waitUntil(() => expect(r.store.read(run.runId)).toMatchObject({ busy: true }))
     await waitUntil(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
   })
@@ -1023,7 +1043,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
         return new KeptChild(run.runId, gen, () => new Promise<Socket>(() => {}))
       },
     })
-    const { nativeRef } = await crashed.start(run, msg('hold'))
+    const { nativeRef } = await startQueued(crashed, run)
     // The keeper acted as detached with a child that never had a message, ended it, and exited, leaving no lines.
     const dir = keeperDir(run.runId, gen)
     writeFileSync(join(dir, KEEPER_FILES.meta), JSON.stringify({ keeperPid: 999_999_999, childPid: 999_999_998, runId: run.runId, sessionId: nativeRef, startedAt: new Date().toISOString(), protocol: 2 }))
@@ -1579,6 +1599,122 @@ describe('claude adapter default spawn', () => {
     expect(existsSync(join(home, 'keepers'))).toBe(false)
     await adapter.dispose()
     await waitUntil(() => expect(alive(again!)).toBe(false))
+  })
+})
+
+describe('claude adapter: a start whose keeper is held', () => {
+  /** The keeper from source, held until its ORBIT_HOME has keeper.hold (tests/fixtures/keeperHold.mjs). */
+  const HELD_LAUNCH = { command: LAUNCH.command, args: ['--import', join(__dirname, '../../fixtures/keeperHold.mjs'), ...LAUNCH.args] }
+  const holdFile = () => join(home, 'keeper.hold')
+  const release = () => writeFileSync(holdFile(), '')
+  /** The pid of the held keeper started last, once it runs; `unless` settling first fails the wait. */
+  const heldKeeper = async (unless: Promise<unknown>): Promise<number> => {
+    await waitUntil(() => expect(existsSync(`${holdFile()}.pid`)).toBe(true), unless)
+    const pid = Number(readFileSync(`${holdFile()}.pid`, 'utf8'))
+    pids.push(pid)
+    rmSync(`${holdFile()}.pid`)
+    return pid
+  }
+  const make = () => {
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: HELD_LAUNCH, pendingJobs: async () => [] })
+    const events: { runId: string; e: NormalizedEvent }[] = []
+    adapter.onEvent((runId, e) => events.push({ runId, e }))
+    return { adapter, events }
+  }
+  /** Notes the run's newest keeper and its child for cleanup, then stops the run. */
+  const stopRun = async (adapter: ClaudeAdapter, runId: string) => {
+    const meta = readMeta(runId)
+    pids.push(meta.keeperPid, meta.childPid!)
+    await adapter.stop(runId)
+    await waitUntil(() => expect(alive(meta.keeperPid)).toBe(false))
+  }
+  const DONE = ['run.started', 'turn.started', 'message', 'turn.completed']
+
+  it('waits for its keeper however long the exec is held, past any answer time, and the turn runs once it answers', async () => {
+    const { adapter, events } = make()
+    const run = newRun()
+    let settled = false
+    // Only Date is faked, the clock a keeper's answer once had a deadline on; the keeper and every wait run on the real one.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const started = adapter.start(run, msg('hi'))
+      void started.then(
+        () => (settled = true),
+        () => (settled = true),
+      )
+      await heldKeeper(started)
+      // An hour on, the start still waits on the keeper, which still runs.
+      vi.setSystemTime(Date.now() + 3_600_000)
+      expect(settled).toBe(false)
+      release()
+      await started
+      expect(kinds(events)).not.toContain('run.failed')
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitUntil(() => expect(kinds(events)).toEqual(DONE))
+    await stopRun(adapter, run.runId)
+  })
+
+  it('a Stop while its keeper is held ends the start: the keeper is stopped, the start is refused as never sent, and the next begins afresh', async () => {
+    const { adapter, events } = make()
+    const run = newRun()
+    const stop = new AbortController()
+    const refused = adapter.start(run, msg('hi'), stop.signal).then(
+      () => null,
+      (err: unknown) => err,
+    )
+    const keeperPid = await heldKeeper(refused)
+    // The Stop aborts the start's signal first (the supervisor's outbox), then interrupts: no turn reached Claude.
+    stop.abort()
+    expect(await adapter.interrupt(run.runId)).toBeUndefined()
+    expect(await refused).toBeInstanceOf(StoppedBeforeSendError)
+    await waitUntil(() => expect(alive(keeperPid)).toBe(false))
+    // Its folder goes with it, and the run has no session left to resume.
+    await waitUntil(() => expect(existsSync(join(home, 'keepers', run.runId))).toBe(false))
+    expect(kinds(events)).toEqual(['run.started'])
+    expect(adapter.hold(run.runId).live).toBe(false)
+
+    // A new start of the run is not refused as a second session: it begins afresh, under a keeper of its own.
+    release()
+    await adapter.start(run, msg('again'))
+    await waitUntil(() => expect(kinds(events)).toEqual(['run.started', ...DONE]))
+    await stopRun(adapter, run.runId)
+  })
+
+  it('a Stop while a send waits on a new keeper for the session stops that child alone: the send is refused, and the next send resumes the session', async () => {
+    release()
+    const { adapter, events } = make()
+    const run = newRun()
+    const { nativeRef } = await adapter.start(run, msg('hi'))
+    await waitUntil(() => expect(kinds(events)).toEqual(DONE))
+    await stopRun(adapter, run.runId)
+
+    // The session resumes in a child whose keeper is held, and a message waits on it. The first keeper's pid goes too, so
+    // the pid read is the held one's.
+    for (const f of [holdFile(), `${holdFile()}.pid`]) rmSync(f)
+    await adapter.resume({ ...run, nativeRef })
+    const written = recordWrites(keptOf(adapter, run.runId))
+    const stop = new AbortController()
+    const refused = adapter.send(run.runId, msg('held'), stop.signal).then(
+      () => null,
+      (err: unknown) => err,
+    )
+    const keeperPid = await heldKeeper(refused)
+    // The Stop comes once the message is written (one still being prepared is refused before it is): it aborts the send's
+    // signal, then interrupts.
+    await waitUntil(() => expect(written.join('')).toContain('held'), refused)
+    stop.abort()
+    expect(await adapter.interrupt(run.runId)).toEqual({ unfinished: false })
+    expect(await refused).toBeInstanceOf(StoppedBeforeSendError)
+    await waitUntil(() => expect(alive(keeperPid)).toBe(false))
+    expect(kinds(events)).toEqual(DONE)
+
+    // The session stays the run's: the next send resumes it in a new child, and its turn runs.
+    release()
+    await adapter.send(run.runId, msg('again'))
+    await waitUntil(() => expect(kinds(events)).toEqual([...DONE, 'turn.started', 'message', 'turn.completed']))
+    await stopRun(adapter, run.runId)
   })
 })
 

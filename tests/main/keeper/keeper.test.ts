@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { connect, createServer, type Socket } from 'node:net'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, discardKeeper, keeperAlive, KeptChild as KeptChildClass, listKeepers, readDeadKeeper, sourceKeeperLaunch, spawnConfirmed, spawnKept, type KeptChild } from '../../../src/main/keeper/client'
 import { keptClaudeArgs, parseClientMessage, startClaudeKeeper, type KeeperDeps } from '../../../src/main/keeper/keeper'
 import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
@@ -885,11 +885,64 @@ describe('spawnConfirmed', () => {
     expect(Date.now() - at).toBeLessThan(2000)
   })
 
+  it('waits for as long as the keeper runs, however far the clock moves: no answer time ends it', async () => {
+    let answer: string | null = null
+    let probes = 0
+    // Only Date is faked, the clock the wait once had a deadline on; its sleeps and the keeper run on the real one.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const { keeper, confirmed } = confirm('setTimeout(() => {}, 60_000)', async () => (probes++, answer), 10)
+      pids.push(keeper.pid!)
+      const exited = new Promise((r) => keeper.once('exit', r))
+      // An hour on: far past any time a keeper's start was given, as an exec held in an endpoint-security agent's queue.
+      vi.setSystemTime(Date.now() + 3_600_000)
+      const seen = probes
+      await waitUntil(() => expect(probes).toBeGreaterThan(seen + 2), Promise.race([exited, confirmed]))
+      answer = 'answered'
+      await expect(confirmed).resolves.toBe('answered')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('resolves with the first answer a probe gives; null is not yet', async () => {
     let probes = 0
     const { keeper, confirmed } = confirm('setTimeout(() => {}, 5000)', async () => (++probes < 3 ? null : 'answered'), 10)
     pids.push(keeper.pid!)
     await expect(confirmed).resolves.toBe('answered')
     expect(probes).toBe(3)
+  })
+})
+
+describe('spawnKept: a kill before the keeper was reached', () => {
+  it('stops the keeper process itself, sends it nothing, rejects ready, and closes once the keeper is gone', async () => {
+    // A keeper whose start is held (as an endpoint-security agent holds its exec): it runs, says where, and never listens.
+    // The keeper's own arguments follow `--`, unread.
+    const pidFile = join(home, 'held.pid')
+    const script = `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`
+    const runId = randomUUID()
+    const child = spawnKept({ runId, sessionId: SESSION, title: TITLE, bin: FAKE_BIN, child: CHILD, cwd: home, jobsCheckMs: 60_000, launch: { command: process.execPath, args: ['-e', script, '--'] } })
+    const errors: Error[] = []
+    child.on('error', (err: Error) => errors.push(err))
+    const closed = new Promise<unknown[]>((r) => child.once('close', (...args: unknown[]) => r(args)))
+    const ready = child.ready.then(
+      () => 'answered',
+      (err: Error) => err.message,
+    )
+    child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'never sent' } })}\n`)
+    await waitUntil(() => expect(existsSync(pidFile)).toBe(true), ready)
+    const keeperPid = Number(readFileSync(pidFile, 'utf8'))
+    pids.push(keeperPid)
+    expect(child.reached).toBe(false)
+
+    expect(child.kill()).toBe(true)
+    expect(await ready).toBe(`Orbit stopped the keeper of run ${runId} before it answered`)
+    // 'close' comes only once the keeper process is gone: what a relaunch of the run waits for.
+    expect(await closed).toEqual([null, 'SIGTERM'])
+    expect(alive(keeperPid)).toBe(false)
+    expect(child.kill()).toBe(false)
+    expect(child.delivered).toBe(false)
+    // Orbit's own Stop, never surfaced as the keeper failing.
+    expect(errors).toEqual([])
   })
 })

@@ -1,7 +1,7 @@
 import { ATTACHMENTS_ONLY_PROMPTS } from './providers/claude/history'
 import { HISTORY_READ_TIMEOUT_MS } from './providers/types'
 import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn } from './providers/types'
-import { withDeadline } from './timeout'
+import { waitAtMost, withDeadline } from './timeout'
 
 export type Reconciled =
   | { kind: 'recovered'; assistantFinal: string }
@@ -64,10 +64,24 @@ export function reconcileRun(stored: StoredTurn, history: ProviderHistory | null
 }
 
 /**
- * The provider's record, bounded as a whole by HISTORY_READ_TIMEOUT_MS (an adapter's own deadline may not cover
- * connecting). A throw or a timeout rejects; the caller leaves the run interrupted.
+ * The provider's record, the read bounded by HISTORY_READ_TIMEOUT_MS once the provider is connected (an adapter's own
+ * deadline may not cover connecting). The provider's start has no time limit: this waits on it at most as long again,
+ * then rejects saying it is still starting. A throw or a timeout rejects; the caller leaves the run interrupted.
  */
-export function readHistoryCapped(adapter: ProviderAdapter, nativeRef: string): Promise<ProviderHistory | null> {
+export async function readHistoryCapped(adapter: ProviderAdapter, nativeRef: string): Promise<ProviderHistory | null> {
+  if (!(await connectedWithin(adapter, HISTORY_READ_TIMEOUT_MS))) throw new Error(`the provider was still starting after ${HISTORY_READ_TIMEOUT_MS} ms`)
   const read = Promise.resolve().then(() => adapter.readHistory(nativeRef))
   return withDeadline(read, HISTORY_READ_TIMEOUT_MS, `History read timed out after ${HISTORY_READ_TIMEOUT_MS} ms`)
+}
+
+/**
+ * Whether the adapter's provider is connected within `ms` (an adapter with no connection always is): false while it is
+ * still starting, its start going on with no time limit of its own; a start that failed rejects with its failure.
+ */
+export async function connectedWithin(adapter: ProviderAdapter, ms: number): Promise<boolean> {
+  const up = adapter.connected?.()
+  if (!up) return true
+  if (!(await waitAtMost(up, ms))) return false
+  await up
+  return true
 }

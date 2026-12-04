@@ -5,6 +5,7 @@ import { attachmentsTitle, withCommand, withImages, type UserMessage } from '../
 import type { HeldReply } from '../shared/thread'
 import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
+import { SOURCE_LABEL } from '../shared/commands'
 import { assertEffort, choiceForModel, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
@@ -13,10 +14,10 @@ import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shar
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
 import { packetForSend, sourceRun } from './context/packet'
 import { discardKeeper, listKeepers } from './keeper/client'
-import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
-import { readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
+import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
 import { clearDrivenJobs, markDriven, unmarkDriven } from './store/external'
 import { getSetting, setSetting } from './store/settings'
 import {
@@ -216,6 +217,18 @@ export function withUnsent(unsent: UserEvent[], message: UserMessage): UserMessa
 /** An entry its run has not recorded yet (one on its way loses its row as the run records it): shown and counted as waiting. */
 const unrecorded = (e: OutboxEntry): boolean => e.state !== 'sending' || e.row !== null
 
+/**
+ * Why a run is held, out of this Orbit's reach: the error it shows, and whether that is its provider still starting
+ * (taken back once it answers) rather than another Orbit's process holding it.
+ */
+interface Hold {
+  message: string
+  starting: boolean
+}
+
+/** What a send, interrupt or answer on a held run says: the starting message, or that another Orbit holds it. */
+const refusal = (hold: Hold | undefined): string => (hold?.starting ? hold.message : processAwayMessage())
+
 /** How often a run whose process another Orbit holds is checked again, while there is any. */
 export const AWAY_RECHECK_MS = 15_000
 
@@ -279,7 +292,9 @@ export class RunSupervisor {
    * show, and the check of it in flight, so the timer and a send never take one back twice at once. Nothing is sent to
    * one (takeBack); each is checked again every awayRecheckMs until taken back or settled.
    */
-  private away = new Map<string, { message: string; check: Promise<boolean> | null }>()
+  private away = new Map<string, Hold & { check: Promise<boolean> | null }>()
+  /** Providers still starting after launch waited on them: their runs are held, then taken back once they answer. */
+  private starting = new Set<Provider>()
   private awayTimer: ReturnType<typeof setInterval> | null = null
   /**
    * What waits for each run, in the order typed (Outbox): a command sent while a turn runs is never steered into it,
@@ -366,7 +381,7 @@ export class RunSupervisor {
     const checkOf = new Map(left.map((run, i) => [run.id, checks[i]!]))
     // The away runs' errors are written with the settlements, in one transaction; the goals are told once, below.
     const ends = transaction(this.db, () => {
-      for (const [id, message] of away) setRunError(this.db, id, message)
+      for (const [id, hold] of away) setRunError(this.db, id, hold.message)
       return runs.map((run) => {
         if (away.has(run.id)) return null
         const check = checkOf.get(run.id)
@@ -378,7 +393,7 @@ export class RunSupervisor {
       })
     })
     // Only once their errors are committed are they held in memory and checked again.
-    for (const [id, message] of away) this.holdAway(id, message)
+    for (const [id, hold] of away) this.holdAway(id, hold)
     for (const goalId of new Set([...runs, ...tried].map((r) => r.goalId))) this.broadcast(goalId)
     for (const end of ends) this.announce(end)
     this.resumeHeld()
@@ -447,7 +462,12 @@ export class RunSupervisor {
     const shown = this.away.get(runId)?.message
     if (!run || shown === undefined) return false
     const { back, away } = await this.checkBack(run)
-    if (away) return true
+    if (away) {
+      // Still held, maybe now for another reason (its provider up, another Orbit's process holding it): it says so.
+      if (away.message !== shown) this.markAway(runId, away)
+      else this.holdAway(runId, away)
+      return true
+    }
     const now = this.requireRun(runId)
     let end: TurnEnd | null = null
     if (!back && isActive(now.status)) {
@@ -476,14 +496,14 @@ export class RunSupervisor {
    */
   private async takeBack(run: Run, leftover = false): Promise<void> {
     if (this.away.has(run.id)) {
-      if (await this.retake(run.id)) throw new ProcessAwayError(processAwayMessage())
+      if (await this.retake(run.id)) throw new ProcessAwayError(refusal(this.away.get(run.id)))
       return
     }
     if (!leftover || !this.adapters[run.provider].unreachable) return
     const { away } = await this.checkBack(run)
     if (!away) return
     this.markAway(run.id, away)
-    throw new ProcessAwayError(processAwayMessage())
+    throw new ProcessAwayError(refusal(away))
   }
 
   /**
@@ -491,31 +511,36 @@ export class RunSupervisor {
    * is sent to it, and it is checked again every awayRecheckMs until taken back (retakeOnce clears that error) or
    * settled.
    */
-  private markAway(runId: string, message: string): void {
+  private markAway(runId: string, hold: Hold): void {
     const run = getRun(this.db, runId)
     if (!run) return
     // Only the error: the run's status, end time and open requests stand, since its process runs on elsewhere.
-    setRunError(this.db, runId, message)
-    this.holdAway(runId, message)
+    setRunError(this.db, runId, hold.message)
+    this.holdAway(runId, hold)
     this.broadcast(run.goalId)
   }
 
   /** Holds a run whose away error is written: refused until taken back, and checked again every awayRecheckMs. */
-  private holdAway(runId: string, message: string): void {
+  private holdAway(runId: string, hold: Hold): void {
     // A check of it already in flight stays the one: the run is never taken back twice at once.
     const held = this.away.get(runId)
-    if (held) held.message = message
-    else this.away.set(runId, { message, check: null })
+    if (held) Object.assign(held, hold)
+    else this.away.set(runId, { ...hold, check: null })
     if (!this.quitting) this.armAwayRecheck()
+    // Its provider answered before the hold was made (providerUp found it still starting): taken back now.
+    const provider = getRun(this.db, runId)?.provider
+    if (hold.starting && provider && !this.starting.has(provider) && !held?.check) void this.retake(runId)
   }
 
   /**
    * Takes the run back from a process of it that outlived the last Orbit (reattach), and when that took nothing back,
    * why it still runs out of this Orbit's reach (stillRunning): `away` is null once nothing of it does.
    */
-  private async checkBack(run: Run): Promise<{ back: boolean; away: string | null }> {
-    const { back, why } = await this.reattach(run)
-    return { back, away: back ? null : await this.stillRunning(run, why) }
+  private async checkBack(run: Run): Promise<{ back: boolean; away: Hold | null }> {
+    const { back, why, starting } = await this.reattach(run)
+    if (starting) return { back, away: { message: providerStartingMessage(SOURCE_LABEL[run.provider]), starting: true } }
+    const message = back ? null : await this.stillRunning(run, why)
+    return { back, away: message === null ? null : { message, starting: false } }
   }
 
   /**
@@ -525,14 +550,17 @@ export class RunSupervisor {
    * than take the run back after it was reconciled. A replay that leaves the run active with no process holding it
    * (its turn never ended where the replay could see it) is not back either: the run is settled from its record.
    */
-  private async reattach(run: Run): Promise<{ back: boolean; why?: string }> {
+  private async reattach(run: Run): Promise<{ back: boolean; why?: string; starting?: true }> {
     const adapter = this.adapters[run.provider]
     if (!adapter.reattach || !run.nativeRef || isObserved(run)) return { back: false }
     const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
     const message = `Reattach timed out after ${HISTORY_READ_TIMEOUT_MS} ms`
     const abort = new AbortController()
-    const deadline = Date.now() + HISTORY_READ_TIMEOUT_MS
     try {
+      // A run whose provider is still starting is held, never settled from its record (providerUp); the deadline below
+      // times only the reattach itself.
+      if (!(await this.providerUp(run.provider))) return { back: false, starting: true }
+      const deadline = Date.now() + HISTORY_READ_TIMEOUT_MS
       const result = await withDeadline(
         Promise.resolve().then(() => adapter.reattach!(cfg, abort.signal, deadline)),
         HISTORY_READ_TIMEOUT_MS,
@@ -547,6 +575,33 @@ export class RunSupervisor {
       console.warn(`[orbit] could not reattach run ${run.id}: ${errorMessage(err)}`)
       return { back: false, why: errorMessage(err) }
     }
+  }
+
+  /**
+   * Whether the provider is connected within HISTORY_READ_TIMEOUT_MS (one with no connection always is); a start that
+   * failed rejects. Its start has no time limit (it can wait many seconds behind an endpoint-security agent), but launch
+   * holds every IPC call until runs are settled, so it waits only that long: a provider still starting then is noted, at
+   * once false for every later check, and its held runs are taken back as soon as it answers.
+   */
+  private async providerUp(provider: Provider): Promise<boolean> {
+    if (this.starting.has(provider)) return false
+    const adapter = this.adapters[provider]
+    if (await connectedWithin(adapter, HISTORY_READ_TIMEOUT_MS)) return true
+    if (!this.starting.has(provider)) {
+      this.starting.add(provider)
+      const answered = () => {
+        this.starting.delete(provider)
+        for (const [id, held] of this.away) {
+          if (!held.starting || getRun(this.db, id)?.provider !== provider) continue
+          // After a check already under way, which may have found it still starting.
+          const again = () => void this.retake(id)
+          if (held.check) held.check.then(again, again)
+          else again()
+        }
+      }
+      adapter.connected!().then(answered, answered)
+    }
+    return false
   }
 
   /** Why a run not taken back still runs out of this Orbit's reach (the adapter's unreachable), or null. Bounded. */
@@ -580,6 +635,8 @@ export class RunSupervisor {
     let history: ProviderHistory | null = null
     if (run.nativeRef) {
       try {
+        // A provider still starting (providerUp, shared with the reattach) leaves it unreadable now, read next launch.
+        if (!(await this.providerUp(run.provider))) throw new Error(providerStartingMessage(SOURCE_LABEL[run.provider]))
         history = await readHistoryCapped(this.adapters[run.provider], run.nativeRef)
       } catch (err) {
         console.warn(`[orbit] history read failed for run ${run.id}: ${errorMessage(err)}`)
@@ -1126,7 +1183,7 @@ export class RunSupervisor {
       assertNotStopped(handle.signal)
     } catch (err) {
       // Another Orbit holds the run's process: nothing was sent, and the run is checked again until taken back.
-      if (err instanceof ProcessAwayError) this.markAway(runId, err.message)
+      if (err instanceof ProcessAwayError) this.markAway(runId, { message: err.message, starting: false })
       throw err
     } finally {
       handle.done()

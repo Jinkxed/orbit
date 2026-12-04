@@ -28,7 +28,7 @@ import {
 import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './watcher'
 import type { WsLines } from './wsLines'
 import { serialByKey } from '../../serial'
-import { waitAtMost, withDeadline } from '../../timeout'
+import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { delegationInput, unwrapDelegation } from './delegation'
@@ -501,11 +501,8 @@ export class CodexAdapter implements ProviderAdapter {
   private abandoned = new Set<string>()
   /** Each run's thread/resume still out, so a second resume (live voice holding the thread) waits on it. */
   private resuming = new Map<string, Promise<void>>()
-  /**
-   * For each run whose start or resume has no session yet (it may be waiting on the server's start), what ends that wait
-   * at once for a Stop (beforeSession).
-   */
-  private beforeSessionStops = new Map<string, Set<() => void>>()
+  /** How many starts and resumes wait before their run has a session (beforeSession), on a connection still being made, say. */
+  private waitingBeforeSession = 0
   private requests = new Map<string, OpenRequest>()
   /** Paths of started file-change items, so a file change approval can show what it would touch. */
   private fileChangePaths = new Map<string, string[]>()
@@ -649,10 +646,15 @@ export class CodexAdapter implements ProviderAdapter {
     return () => this.rateLimitListeners.delete(cb)
   }
 
+  /** Resolves once Orbit's app-server is started and connected to (started when it is not); no time limit of its own. */
+  async connected(): Promise<void> {
+    await this.connect()
+  }
+
   /**
    * Read-only: the thread's turns on Orbit's own app-server, read a page at a time (threadTurns). Null for an unknown
    * thread. Each call has its own deadline (so its pending entry is dropped); the recovery cap (readHistoryCapped)
-   * bounds the whole read, connecting included.
+   * bounds the whole read once connected (connected).
    */
   async readHistory(nativeRef: string): Promise<ProviderHistory | null> {
     const params: ThreadReadParams = { threadId: nativeRef, includeTurns: false }
@@ -723,7 +725,7 @@ export class CodexAdapter implements ProviderAdapter {
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     const res = await this.beforeSession(
-      cfg.runId,
+      signal,
       async () => {
         const settings = { ...(await this.startSettings(cfg)), ...this.toolsConfig(cfg) }
         return cfg.forkFrom
@@ -1053,25 +1055,32 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * `fn`, the part of a start or resume before its run has a session, ended at once with StoppedBeforeSendError by a
-   * Stop meanwhile (interrupt). Orbit puts no time limit on the server's start, so a Stop is what ends a wait on one that
-   * never answers. What `fn` still does goes on unawaited: the server is every run's. Should it still give a thread,
-   * no session takes it: `late` lets it go.
+   * `fn`, the part of a start or resume before its run has a session, ended at once with StoppedBeforeSendError when
+   * `signal` (the send's, which a Stop aborts) aborts first. Orbit puts no time limit on the server's start, so a Stop
+   * is what ends a wait on one that never answers. What `fn` still does goes on unawaited: the server is every run's.
+   * Should it still give a thread, no session takes it: `late` lets it go. And once no start or resume waits on a
+   * connection still being made, that ends too, so the next start begins afresh rather than wait on it; a read waiting
+   * on it with no run (a usage or model list read) fails then, having waited on the same codex, and reads again on its
+   * own next pass.
    */
-  private async beforeSession<T>(runId: string, fn: () => Promise<T>, late: (result: T) => void): Promise<T> {
-    let stop!: () => void
-    const stopped = new Promise<never>((_, reject) => (stop = () => reject(new StoppedBeforeSendError())))
-    const stops = this.beforeSessionStops.get(runId) ?? new Set()
-    this.beforeSessionStops.set(runId, stops.add(stop))
+  private async beforeSession<T>(signal: AbortSignal | undefined, fn: () => Promise<T>, late: (result: T) => void): Promise<T> {
     const work = fn()
+    this.waitingBeforeSession++
+    let waiting = true
+    const leave = () => {
+      if (waiting) this.waitingBeforeSession--
+      waiting = false
+    }
     try {
-      return await Promise.race([work, stopped])
+      return await unlessAborted(work, signal, () => {
+        leave()
+        work.then(late, () => {})
+        if (this.conn?.making && this.waitingBeforeSession === 0) this.drop(this.conn)
+      })
     } catch (err) {
-      if (err instanceof StoppedBeforeSendError) work.then(late, () => {})
-      throw err
+      throw signal?.aborted && err === signal.reason ? new StoppedBeforeSendError() : err
     } finally {
-      stops.delete(stop)
-      if (!stops.size && this.beforeSessionStops.get(runId) === stops) this.beforeSessionStops.delete(runId)
+      leave()
     }
   }
 
@@ -1083,20 +1092,20 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
-  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
     if (this.sessions.has(cfg.runId)) return
     const pending = this.resuming.get(cfg.runId)
     if (pending) return pending
-    const resumed = this.resumeThread(cfg).finally(() => this.resuming.delete(cfg.runId))
+    const resumed = this.resumeThread(cfg, signal).finally(() => this.resuming.delete(cfg.runId))
     this.resuming.set(cfg.runId, resumed)
     return resumed
   }
 
-  private async resumeThread(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  private async resumeThread(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
     // A thread a reattach let go of is taken again: what it sends right behind the answer is this run's.
     this.abandoned.delete(cfg.nativeRef)
     const res = await this.beforeSession(
-      cfg.runId,
+      signal,
       async () => {
         const resumed = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
         await this.alignEffort(cfg, resumed.reasoningEffort)
@@ -1361,13 +1370,7 @@ export class CodexAdapter implements ProviderAdapter {
   async interrupt(runId: string, retry?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
     const session = this.sessions.get(runId)
     if (!session) {
-      // A start or resume still waiting (on the server's start, say) ends now: nothing reached a thread. When no other run
-      // waits on a connection still being made, that ends too, so the next start begins afresh rather than wait on it.
-      // A read waiting on it with no run (a usage or model list read) fails then: it waited on the same codex that has
-      // not answered, and is read again on its own next pass.
-      for (const stop of this.beforeSessionStops.get(runId) ?? []) stop()
-      this.beforeSessionStops.delete(runId)
-      if (this.conn?.making && this.beforeSessionStops.size === 0) this.drop(this.conn)
+      // A start or resume still waiting has already ended: the Stop aborted its send (beforeSession).
       return retry ? this.settleGoalAway(retry.nativeRef) : undefined
     }
     const turnId = session.activeTurnId

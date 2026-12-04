@@ -10,7 +10,7 @@ import { dbPath } from '../../src/main/paths'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import { ProcessAwayError, processAwayMessage, type ProviderAdapter, type RunConfig } from '../../src/main/providers/types'
+import { ProcessAwayError, processAwayMessage, providerStartingMessage, type ProviderAdapter, type RunConfig } from '../../src/main/providers/types'
 import type { Provider } from '../../src/shared/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
@@ -21,6 +21,8 @@ import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
 import { FakeAppServer, HOLD, loadFixture, noSkills } from './providers/fakeAppServer'
 import { FakeClaude, loadClaudeFixture } from './providers/fakeClaude'
 import { msg } from './helpers'
+import { deferred } from '../deferred'
+import { waitUntil } from '../processes'
 
 let root: string
 let db: DatabaseSync
@@ -717,6 +719,107 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
     expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Fix the login bug', resend: 'fresh' })
+  })
+
+  describe('a provider still starting at launch (its start has no time limit)', () => {
+    /** A Claude adapter whose connection settles when the test says; `calls` counts what asked for it. */
+    function slowStart() {
+      const { promise: connecting, resolve: up, reject: fail } = deferred()
+      connecting.catch(() => {})
+      const calls = { connected: 0 }
+      const connected = () => (calls.connected++, connecting)
+      return { up, fail, connecting, calls, configure: (c: FakeAdapter) => Object.assign(c, { connected }) }
+    }
+
+    it('holds a run whose provider still starts after the launch wait, never settling it, and takes it back once it answers', async () => {
+      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const start = slowStart()
+      vi.useFakeTimers()
+      let claude!: FakeAdapter
+      let sup!: RunSupervisor
+      let asked!: unknown[]
+      try {
+        ;({ claude, sup, asked } = relaunch(async () => 'attached', start.configure))
+        const done = sup.reconcileAfterRestart()
+        await untilListed(() => start.calls.connected === 1)
+        await vi.advanceTimersByTimeAsync(10_000)
+        await done
+        expect(asked).toEqual([])
+        expect(claude.callsOf('readHistory')).toEqual([])
+        expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: providerStartingMessage('Claude') })
+        expect(eventsOf(run.id).some((e) => e.type === 'recovery.record' || e.type === 'delivery.uncertain')).toBe(false)
+        // A send meanwhile checks again, waiting as long as launch did, and is refused with that, nothing sent.
+        const refused = expect(sup.continueRun(run.id, msg('and the logout one'))).rejects.toThrow(providerStartingMessage('Claude'))
+        await vi.advanceTimersByTimeAsync(10_000)
+        await refused
+        expect(claude.calls.map((c) => c.method).filter((m) => m === 'send' || m === 'resume')).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
+      // Taken back as soon as the provider answers, with no recheck: its first reattach, since neither the launch nor
+      // the send's check got that far while it started.
+      start.up()
+      await waitUntil(() => expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null }))
+      expect(asked).toHaveLength(1)
+    })
+
+    it('a held run whose provider comes up but another Orbit holds it is then held for that, and says so', async () => {
+      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const start = slowStart()
+      const KEPT = 'This session is still running in the background (keeper pid 42), and Orbit could not take it back: another client is attached.'
+      vi.useFakeTimers()
+      let sup!: RunSupervisor
+      try {
+        ;({ sup } = relaunch(async () => 'none', (c) => {
+          start.configure(c)
+          Object.assign(c, { unreachable: async () => KEPT })
+        }))
+        const done = sup.reconcileAfterRestart()
+        await untilListed(() => start.calls.connected === 1)
+        await vi.advanceTimersByTimeAsync(10_000)
+        await done
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(getRun(db, run.id)!.error).toBe(providerStartingMessage('Claude'))
+      start.up()
+      await waitUntil(() => expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: KEPT }))
+      // A send is refused as held by another Orbit now, not as still starting.
+      await expect(sup.continueRun(run.id, msg('and the logout one'))).rejects.toThrow(processAwayMessage())
+    })
+
+    it("times a reattach's 10 s from the connection, not from the provider's start", async () => {
+      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const start = slowStart()
+      vi.useFakeTimers()
+      let sup!: RunSupervisor
+      try {
+        // A reattach that connects first, as Codex's does, then takes 9 s to answer.
+        ;({ sup } = relaunch(async () => (await start.connecting, await new Promise((r) => setTimeout(r, 9_000)), 'attached'), start.configure))
+        const done = sup.reconcileAfterRestart()
+        await untilListed(() => start.calls.connected === 1)
+        await vi.advanceTimersByTimeAsync(9_000)
+        start.up()
+        await vi.advanceTimersByTimeAsync(9_500)
+        await done
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    })
+
+    it('settles a run whose provider failed to start from its record, saying why', async () => {
+      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const start = slowStart()
+      start.fail(new Error('codex app-server exited (code 1) before it answered'))
+      const { claude, sup, asked } = relaunch(async () => 'attached', start.configure)
+      await sup.reconcileAfterRestart()
+      expect(asked).toEqual([])
+      // Its record could not be read either (the provider is not up): left interrupted, read again next launch.
+      expect(claude.callsOf('readHistory')).toEqual([])
+      expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+      expect(eventsOf(run.id)).toContainEqual({ type: 'recovery.record', record: 'unreadable' })
+    })
   })
 
   it('a run whose process still runs out of reach keeps its status, says so, is held, and is not reconciled', async () => {

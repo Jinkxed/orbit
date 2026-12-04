@@ -23,7 +23,7 @@ import { isKeptClaudeChild, type KeptClaudeChild } from '../providers/claude/arg
 import { claudeConfigRefusal, type ClaudeKeeperConfig } from './keeper'
 import { keeperArgs, type KeeperLaunch } from './mode'
 import { clipTitle } from './notify'
-import { KEEPER_ANSWER_MS, keeperInput } from './trust'
+import { keeperInput } from './trust'
 import {
   isKeeperGen,
   isRunId,
@@ -92,8 +92,9 @@ export interface SpawnKeptOptions extends Omit<ClaudeKeeperConfig, 'gen'> {
  * spawnDetached `input`), so nothing about the run (its title, cut to clipTitle's length) is on a command line or in a
  * file, and no other process can change it before the keeper reads it. The config is checked first by the keeper's own
  * rules (keeper.ts claudeConfigRefusal, and its size, trust.ts keeperInput), so a run the keeper would refuse throws
- * here, before anything starts. A keeper that cannot start or answer within KEEPER_ANSWER_MS surfaces as the child's
- * 'error', and is stopped if it still runs.
+ * here, before anything starts. A keeper that fails to start, or exits before it answers, surfaces as the child's
+ * 'error'; one that runs is waited for however long its start takes (spawnConfirmed). A kill before Orbit reached it
+ * stops the keeper itself (KeptChild.kill).
  */
 export function spawnKept(opts: SpawnKeptOptions): KeptChild {
   const { env = process.env, launch = defaultKeeperLaunch(), ...rest } = opts
@@ -122,10 +123,20 @@ export function spawnKept(opts: SpawnKeptOptions): KeptChild {
       }),
     everyMs: CONNECT_RETRY_MS,
   })
-  const child = new KeptChild(cfg.runId, cfg.gen, () => confirmed)
+  // Registered as it spawns, so no exit is missed; a keeper that never started has only its 'error'.
+  const gone = new Promise<void>((resolve) => {
+    keeper.once('exit', () => resolve())
+    keeper.once('error', () => keeper.pid === undefined && resolve())
+  })
+  const stopKeeper = (signal: NodeJS.Signals = 'SIGTERM'): Promise<void> => {
+    if (keeper.exitCode === null && keeper.signalCode === null) keeper.kill(signal)
+    return gone
+  }
+  const child = new KeptChild(cfg.runId, cfg.gen, () => confirmed, stopKeeper)
   child.ready.catch((err: unknown) => {
-    if (keeper.exitCode === null && keeper.signalCode === null) keeper.kill()
-    child.surfaceError(err instanceof Error ? err : new Error(String(err)))
+    void stopKeeper()
+    // A kill before it was reached (a Stop) is Orbit's own doing, not the keeper's failure.
+    if (!child.endedByKill) child.surfaceError(err instanceof Error ? err : new Error(String(err)))
   })
   return child
 }
@@ -147,14 +158,24 @@ export interface SpawnConfirmedOptions<T> {
    * a failure to look, never a not yet: the wait rejects with it.
    */
   probe: (keeper: ChildProcess) => Promise<T | null>
+  /** How soon its probe looks again at first; each wait after doubles, up to PROBE_BACKOFF_MS. */
   everyMs: number
 }
 
 /**
+ * The longest spawnConfirmed waits between looks. A keeper's start has no time limit and can wait many seconds behind an
+ * endpoint-security agent, so the looks slow down rather than run at their first pace for as long as it is held; its
+ * exit or failure to start still ends the wait at once.
+ */
+const PROBE_BACKOFF_MS = 100
+
+/**
  * Starts a keeper, detached and from /, with its config on its stdin, and returns its process with `confirmed`: its
- * probe's first answer, looked for every `everyMs` and once more as soon as the keeper exits or fails to start (then
- * rejecting with why, its log named, when that look finds none), until KEEPER_ANSWER_MS passed. A probe that throws
- * rejects it with that error at once.
+ * probe's first answer, looked for every `everyMs` at first and then less often (PROBE_BACKOFF_MS), and once more as
+ * soon as the keeper exits or fails to start (then rejecting with why, its log named, when that look finds none). A
+ * probe that throws rejects it with that error at once.
+ * No clock ends the wait: an endpoint-security agent can hold the keeper's exec for many seconds (17.6 s measured on
+ * Chad's Mac), so a keeper is waited for while it runs, and a caller that must end sooner (a quit, a Stop) ends it.
  */
 export function spawnConfirmed<T>(opts: SpawnConfirmedOptions<T>): { keeper: ChildProcess; confirmed: Promise<T> } {
   const { launch, args, logPath, env, input, name, before, probe, everyMs } = opts
@@ -170,16 +191,16 @@ export function spawnConfirmed<T>(opts: SpawnConfirmedOptions<T>): { keeper: Chi
     gone ??= `${name} exited (${signal ? `signal ${signal}` : `code ${code}`}) before ${before}; see ${logPath}`
     ended()
   })
-  const until = Date.now() + KEEPER_ANSWER_MS
   const confirmed = (async (): Promise<T> => {
+    let wait = everyMs
     for (;;) {
       // Read before the look, so a keeper that exits during it is looked for once more after.
       const why = gone
       const answer = await probe(keeper)
       if (answer !== null) return answer
       if (why !== null) throw new Error(why)
-      if (Date.now() >= until) throw new Error(`${name} did not answer within ${KEEPER_ANSWER_MS} ms; see ${logPath}`)
-      await Promise.race([sleep(everyMs), exited])
+      await Promise.race([sleep(wait), exited])
+      wait = Math.min(wait * 2, Math.max(everyMs, PROBE_BACKOFF_MS))
     }
   })()
   return { keeper, confirmed }
@@ -363,7 +384,8 @@ export function releasedAs(runId: string, gen: string): KeeperRelease | null {
  * ('out', n, line, buffered, at), buffered when the keeper had it before this connection (deliver), `at` when the keeper
  * received it (epoch ms; undefined from a keeper that sends none), and written to `stdout` only while nothing listens for
  * 'out'; `ack(n)` lets the keeper drop every line up to n. `detach()` lets go without stopping the child: nothing the keeper sends after it is delivered, so a
- * line or an exit in flight stays the keeper's, for the next client.
+ * line or an exit in flight stays the keeper's, for the next client. A kill before the keeper was reached ends the start
+ * instead: nothing written ever goes to it, and the keeper this Orbit started (`stopKeeper`) is stopped.
  */
 export class KeptChild extends EventEmitter implements ChildLike {
   readonly stdin: Writable
@@ -386,6 +408,10 @@ export class KeptChild extends EventEmitter implements ChildLike {
   private lost = false
   /** detach gave up waiting for the connection: one made later is closed unused. */
   private abandoned = false
+  /** Rejects `ready` (a later call does nothing): a kill before the keeper was reached. */
+  private rejectReady!: (err: Error) => void
+  /** The keeper's stop, once a kill before it was reached began it; 'close' follows it once. */
+  private ending: Promise<void> | null = null
   private detached: Promise<boolean> | null = null
   /**
    * Envelopes that came after hello, held until the next macrotask: a caller that awaited `ready` attaches its
@@ -407,6 +433,11 @@ export class KeptChild extends EventEmitter implements ChildLike {
     /** The keeper's generation (protocol.ts keeperDir). */
     readonly gen: string,
     connectSocket: () => Promise<Socket>,
+    /**
+     * Stops the keeper process this Orbit started for the child (spawnKept), resolving once it is gone; absent for one
+     * it attached to, which it does not own.
+     */
+    private readonly stopKeeper?: (signal?: NodeJS.Signals) => Promise<void>,
   ) {
     super()
     const split = lineSplitter((line) => this.send({ t: 'in', line }))
@@ -422,8 +453,19 @@ export class KeptChild extends EventEmitter implements ChildLike {
       },
     })
     this.ready = new Promise<KeeperHello>((resolve, reject) => {
+      this.rejectReady = reject
       connectSocket().then((socket) => this.connected(socket, resolve, reject), reject)
     })
+  }
+
+  /** Whether a kill before the keeper was reached ended its start (endStart). */
+  get endedByKill(): boolean {
+    return this.ending !== null
+  }
+
+  /** Whether the keeper was reached: connected, so what was written before went to it. */
+  get reached(): boolean {
+    return this.queued === null
   }
 
   /**
@@ -431,13 +473,28 @@ export class KeptChild extends EventEmitter implements ChildLike {
    * emitted each time this becomes true after a write.
    */
   get delivered(): boolean {
-    return this.queued === null && this.outstanding === 0 && !this.lost
+    return this.reached && this.outstanding === 0 && !this.lost
   }
 
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.exited) return false
-    this.send({ t: 'kill', signal })
+    if (!this.reached) this.endStart(signal)
+    else this.send({ t: 'kill', signal })
     return true
+  }
+
+  /**
+   * A kill before the keeper was reached: a queued kill would go only once it answers, behind what was written, so the
+   * start ends here. Nothing queued goes, a connection made later is closed unused, `ready` rejects, and the keeper
+   * this Orbit started is stopped; 'close' comes once it is gone (at once for one it does not own).
+   */
+  private endStart(signal: NodeJS.Signals): void {
+    if (this.queued?.length) this.lost = true
+    this.queued = []
+    this.abandoned = true
+    this.rejectReady(new Error(`Orbit stopped the keeper of run ${this.runId} before it answered`))
+    const stopped = this.stopKeeper?.(signal) ?? Promise.resolve()
+    this.ending ??= stopped.then(() => this.onExit(null, signal))
   }
 
   /** Every stdout line up to n is handled; the keeper need not replay it. Sent once per event-loop turn. */
@@ -477,7 +534,7 @@ export class KeptChild extends EventEmitter implements ChildLike {
       }
       if (this.socket) return whenClosed(this.socket)
       // Connected once and closed since.
-      if (this.queued === null) return settle()
+      if (this.reached) return settle()
       this.ready.then(
         () => (this.socket ? whenClosed(this.socket) : settle()),
         () => {

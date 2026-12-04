@@ -459,6 +459,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     return this.hub.onEvent(cb)
   }
 
+  /** Resolves once the run's keeper answered (untilAnswered); a Stop before that refuses it (StoppedBeforeSendError). */
   async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
@@ -476,10 +477,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
+    await this.untilAnswered(session, session.proc!, true, signal)
     return { nativeRef }
   }
 
-  /** Written immediately, even mid-turn: the CLI folds it into the running turn or queues it. */
+  /**
+   * Written immediately, even mid-turn: the CLI folds it into the running turn or queues it. Resolves once a keeper
+   * still starting answers (untilAnswered).
+   */
   async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
@@ -503,6 +508,38 @@ export class ClaudeAdapter implements ProviderAdapter {
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
     if (wait) this.emit(runId, { type: 'notice', message: SKILLS_WAIT[wait] })
+    await this.untilAnswered(session, proc, false, signal)
+  }
+
+  /**
+   * Once a message was written to the session's child, waits for its keeper to answer, for as long as that keeper runs:
+   * an endpoint-security agent can hold its exec for many seconds, so no clock ends the wait, and a keeper that exits or
+   * fails first is the child's error (onProcGone), as before. A Stop meanwhile (`signal`, the send's, which the Stop
+   * aborts before it interrupts) ends one that reached nothing yet: the child is stopped with its keeper
+   * (KeptChild.kill), and the message is refused (StoppedBeforeSendError), so the supervisor records it as never sent. A
+   * `start`'s session goes too: Claude never created its conversation, so the next start begins afresh. Once the keeper
+   * was reached, what was written is its own, and the Stop interrupts the turn as usual.
+   */
+  private async untilAnswered(session: Session, proc: Proc, start: boolean, signal: AbortSignal | undefined): Promise<void> {
+    const child = proc.child
+    if (!(child instanceof KeptChild) || child.hello) return
+    const runId = session.cfg.runId
+    let stopped = false
+    // At once, before the Stop goes on, so it finds no turn of this child's to interrupt.
+    const stop = () => {
+      if (child.reached) return
+      stopped = true
+      if (start && this.sessions.get(runId) === session) this.close(runId)
+      else if (session.proc === proc) this.stopProc(session)
+    }
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
+    try {
+      await child.ready.catch(() => {})
+    } finally {
+      signal?.removeEventListener('abort', stop)
+    }
+    if (stopped) throw new StoppedBeforeSendError()
   }
 
   /**
@@ -946,7 +983,8 @@ export class ClaudeAdapter implements ProviderAdapter {
    * again); only a Stop that read the record says, and one whose record shows no loop settles it. A send or resume on
    * its way when it began is refused by its signal (the supervisor aborts it as the Stop begins), and no other child of
    * the run starts while the restricted one runs (assertNoStopSince). With no live child the record is read through the
-   * config Orbit knows for the run (its session's, or a resume's on its way), so a loop there is still cancelled.
+   * config Orbit knows for the run (its session's, or a resume's on its way), so a loop there is still cancelled. A start
+   * or send waiting on a keeper Orbit has not reached ends by its signal too, refused as never sent (untilAnswered).
    */
   async interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
     const shortfall = await this.stopRun(runId, loopCfg)

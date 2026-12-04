@@ -76,16 +76,16 @@ export const CONFIG_MAX_BYTES = 64 * 1024
 export const CONFIG_TIMEOUT_MS = 5000
 
 /**
- * What a keeper's process takes to start before its own code runs (Electron's boot; Node compiling it from source),
- * including the hold an endpoint-security agent may put on the exec: on Chad's Mac a bare `node -e ''` took 23 s at a
- * busy moment (measured 2026-12-04), and a keeper that missed a 15 s answer left a run that never started (TOOL-50).
- * With this the answer time is 30 s.
+ * What a quit allows a keeper's process to start before its own code runs (Electron's boot; Node compiling it from
+ * source), including the hold an endpoint-security agent may put on the exec: on Chad's Mac a bare `node -e ''` took
+ * 23 s at a busy moment (measured 2026-12-04). With this a quit's answer time is 30 s.
  */
 const KEEPER_BOOT_MS = 17_000
 /**
- * The longest a new keeper may take to answer Orbit: its boot, its launcher check (two lsof reads at most) and its
- * config read, each at its bound. Orbit waits this long for a claude keeper's hello (client.ts spawnKept) and for the
- * Codex watcher's record (watcher.ts startCodexWatcher), and a quit's wait for its keepers holds it (QUIT_LET_GO_MS).
+ * What a quit gives a keeper started just before it to answer, so it passes its launcher check while Orbit still runs:
+ * its boot, its launcher check (two lsof reads at most) and its config read, each at its bound. Only a quit's own
+ * deadline holds it (QUIT_MS, QUIT_LET_GO_MS): any other start waits on the keeper while it runs, however long its exec
+ * is held (client.ts spawnConfirmed), and a Stop ends a Claude start still waiting.
  */
 export const KEEPER_ANSWER_MS = KEEPER_BOOT_MS + 2 * LSOF_TIMEOUT_MS + CONFIG_TIMEOUT_MS
 

@@ -85,7 +85,12 @@ export interface ProviderHistoryTurn {
 }
 
 /** A provider's own record of a session, oldest turn first. */
-/** The longest a provider history read may take at launch before the run is left interrupted (retried next launch). */
+/**
+ * The longest a provider history read or a reattach may take at launch, timed once the provider is connected
+ * (ProviderAdapter.connected): a read past it leaves the run interrupted (retried next launch). The provider's own
+ * start has no time limit (it waits on the process); launch waits this long for it too, then holds a run whose
+ * provider is still starting rather than settle it.
+ */
 export const HISTORY_READ_TIMEOUT_MS = 10_000
 
 /** How long before a quit's deadline Claude's waits for its keepers end, so what never arrived is still marked. */
@@ -253,6 +258,12 @@ export interface ProviderAdapter {
    */
   reattach?(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, deadline?: number): Promise<ReattachResult>
   /**
+   * Resolves once the adapter's provider is started and connected to (starting it when it is not), rejecting when that
+   * fails. No time limit of its own: a start waits on the process for as long as it runs. Launch waits on it before a
+   * reattach or history read is timed. Absent: the adapter has no connection to wait on.
+   */
+  connected?(): Promise<void>
+  /**
    * After a reattach took nothing back (or failed, or timed out, then `why`): whether the run's process still runs out
    * of this Orbit's reach, and if so why, naming it (the error the run shows). The adapter then counts the run as held
    * (hold, ownPids), so nothing reads its session as continued elsewhere, and a resume tries to take it back instead of
@@ -311,6 +322,10 @@ export const WRITER_HELD_RE = /already has an active writer/
 export class ProcessAwayError extends Error {
   override readonly name = 'ProcessAwayError'
 }
+
+/** What a run shows, and a send to it says, while its provider is still starting at launch (it is held, not settled). */
+export const providerStartingMessage = (name: string): string =>
+  `${name} is still starting; Orbit takes this session back as soon as it answers.`
 
 /** What a send, interrupt or answer on a run held by another Orbit says (ProcessAwayError), naming its keeper when known. */
 export const processAwayMessage = (keeperPid?: number | null): string =>

@@ -74,9 +74,9 @@ const CONFIRM_POLL_MS = 200
  * Starts the watcher, detached and from /, with its config (`titles`, the run titles known now) on its stdin, and
  * resolves with its pid once it recorded itself (codexWatch.ts recordCodexWatcher), which it does only after its
  * launcher check passed: from then on it runs whether Orbit quits or not (one that finished already, exiting 0, did
- * too). Rejects when it fails to start, exits otherwise first (it refused), its record cannot be read, or it has not
- * recorded itself within KEEPER_ANSWER_MS, and at once, starting nothing, when its config is over the size a keeper
- * reads. Titles recorded later reach it in their own file (writeCodexWatchTitles), read when a notification is due.
+ * too). Rejects when it fails to start, exits otherwise first (it refused), or its record cannot be read, and at once,
+ * starting nothing, when its config is over the size a keeper reads. No clock of its own ends the wait while it runs (a
+ * quit bounds it: dispose). Titles recorded later reach it in their own file (writeCodexWatchTitles), read when a notification is due.
  */
 export async function startCodexWatcher(opts: CodexWatcherOptions = {}, titles: Record<string, string> = {}): Promise<number> {
   const { launch = defaultKeeperLaunch(), env = process.env } = opts

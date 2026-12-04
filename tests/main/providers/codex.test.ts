@@ -784,6 +784,23 @@ describe('CodexAdapter final review', () => {
     expect(timeoutMessage('initialize', 30_000)).toBe('codex app-server did not respond to initialize within 30s')
   })
 
+  it('connected() starts the app-server and resolves once its handshake is done, sending nothing to any thread', async () => {
+    let answer!: () => void
+    const { adapter, server } = setup('simple', {}, (s) =>
+      s.handlers.set('initialize', (_p, id) => {
+        answer = () => s.emitLine({ id, result: { userAgent: 'codex-cli 1.0.0' } })
+        return HOLD
+      }),
+    )
+    let up = false
+    const connecting = adapter.connected().then(() => (up = true))
+    await vi.waitFor(() => expect(server().sent('initialize')).toHaveLength(1))
+    expect(up).toBe(false)
+    answer()
+    await connecting
+    expect(server().sent('thread/start')).toHaveLength(0)
+  })
+
   it('a held initialize response fails start with a timeout message', async () => {
     const { adapter } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD), {
       callTimeoutMs: 40,
@@ -793,8 +810,11 @@ describe('CodexAdapter final review', () => {
 
   it('a Stop while the start still waits on the connection ends it at once: nothing reaches a thread', async () => {
     const { adapter, server, types } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
-    const starting = adapter.start(cfg(), msg('hi'))
+    const stop = new AbortController()
+    const starting = adapter.start(cfg(), msg('hi'), stop.signal)
     await vi.waitFor(() => expect(server().sent('initialize')).toHaveLength(1))
+    // The Stop aborts the send's signal first (the supervisor's outbox), then interrupts, which finds no session.
+    stop.abort()
     await expect(adapter.interrupt('run-1')).resolves.toBeUndefined()
     await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(server().sent('thread/start')).toHaveLength(0)
@@ -809,9 +829,10 @@ describe('CodexAdapter final review', () => {
         return HOLD
       }),
     )
-    const starting = adapter.start(cfg(), msg('hi'))
+    const stop = new AbortController()
+    const starting = adapter.start(cfg(), msg('hi'), stop.signal)
     await vi.waitFor(() => expect(server().sent('thread/start')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stop.abort()
     await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
     answer()
     await vi.waitFor(() => expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: 'thr-late' }]))
@@ -828,9 +849,10 @@ describe('CodexAdapter final review', () => {
         return HOLD
       }),
     )
-    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' })
+    const stop = new AbortController()
+    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' }, stop.signal)
     await vi.waitFor(() => expect(server().sent('thread/resume')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stop.abort()
     await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
     answer()
@@ -840,19 +862,22 @@ describe('CodexAdapter final review', () => {
 
   it("a Stop while a resume sets the thread to the run's effort ends the resume: no session is added after it", async () => {
     const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('thread/settings/update', () => HOLD))
-    const resuming = adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: 'thr-old' })
+    const stop = new AbortController()
+    const resuming = adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: 'thr-old' }, stop.signal)
     await vi.waitFor(() => expect(server().sent('thread/settings/update')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stop.abort()
     await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
   })
 
   it('a Stop ends both a start and a resume of the run that wait together', async () => {
     const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
-    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' })
-    const starting = adapter.start(cfg(), msg('hi'))
+    // One Stop aborts every send on its way to the run.
+    const stop = new AbortController()
+    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' }, stop.signal)
+    const starting = adapter.start(cfg(), msg('hi'), stop.signal)
     await vi.waitFor(() => expect(server().sent('initialize')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stop.abort()
     await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
   })
@@ -861,9 +886,10 @@ describe('CodexAdapter final review', () => {
     const { adapter, servers, types } = setup('simple', {}, (s, i) => {
       if (i === 0) s.handlers.set('initialize', () => HOLD)
     })
-    const starting = adapter.start(cfg(), msg('hi'))
+    const stop = new AbortController()
+    const starting = adapter.start(cfg(), msg('hi'), stop.signal)
     await vi.waitFor(() => expect(servers[0]!.sent('initialize')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stop.abort()
     await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(servers[0]!.killed).toBe(true)
     await adapter.start(cfg({ runId: 'run-2' }), msg('hi'))
@@ -873,15 +899,17 @@ describe('CodexAdapter final review', () => {
 
   it('a Stop keeps a connection still being made while another run waits on it', async () => {
     const { adapter, servers } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
-    const first = adapter.start(cfg(), msg('hi'))
-    const second = adapter.start(cfg({ runId: 'run-2' }), msg('hi'))
+    const stopFirst = new AbortController()
+    const stopSecond = new AbortController()
+    const first = adapter.start(cfg(), msg('hi'), stopFirst.signal)
+    const second = adapter.start(cfg({ runId: 'run-2' }), msg('hi'), stopSecond.signal)
     second.catch(() => {})
     await vi.waitFor(() => expect(servers[0]!.sent('initialize')).toHaveLength(1))
-    await adapter.interrupt('run-1')
+    stopFirst.abort()
     await expect(first).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(servers[0]!.killed).toBe(false)
     expect(servers).toHaveLength(1)
-    await adapter.interrupt('run-2')
+    stopSecond.abort()
     await expect(second).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(servers[0]!.killed).toBe(true)
   })
