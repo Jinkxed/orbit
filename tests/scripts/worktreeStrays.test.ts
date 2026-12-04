@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { git, tempRepo } from '../main/git/repo'
 import { alive, killAll } from '../processes'
@@ -46,6 +46,13 @@ function orphan(cwd: string, command: string, ...args: string[]): number {
   return pid
 }
 
+/** A symlink at `path` to the runtime running the tests, so a process started through it carries that path as its command. */
+function runtimeAt(path: string): string {
+  mkdirSync(dirname(path), { recursive: true })
+  symlinkSync(process.execPath, path)
+  return path
+}
+
 const STAYS = 'setInterval(() => {}, 1000)'
 /** A script that says it is up by writing the file named as its argument, then only stays alive. */
 const LEFT = `import { writeFileSync } from 'node:fs'\nwriteFileSync(process.argv[2], '')\n${STAYS}\n`
@@ -62,17 +69,15 @@ describe('worktree clean', () => {
     const gone = join(repo, '.claude', 'worktrees', 'gone')
     const kept = join(repo, '.claude', 'worktrees', 'kept')
     // An app that lives outside the repository and was opened on the folder (an editor), and one the worktree built.
-    const editor = join(root, 'Editor.app', 'Contents', 'MacOS', 'editor')
-    const devBuild = join(gone, 'node_modules', 'Dev.app', 'Contents', 'MacOS', 'dev')
-    for (const bin of [editor, devBuild]) {
-      mkdirSync(join(bin, '..'), { recursive: true })
-      symlinkSync(process.execPath, bin)
-    }
+    const editor = runtimeAt(join(root, 'Editor.app', 'Contents', 'MacOS', 'editor'))
+    const devBuild = runtimeAt(join(gone, 'node_modules', 'Dev.app', 'Contents', 'MacOS', 'dev'))
     mkdirSync(kept)
     for (const dir of [gone, kept]) writeFileSync(join(dir, 'left.mjs'), LEFT)
     writeFileSync(join(gone, 'parent.mjs'), PARENT)
     const up = (name: string) => join(root, `${name}.up`)
-    const node = process.execPath
+    // What a test run's leftover is started by: plain `node`. The suite's own runtime is the Electron binary, whose
+    // path is an app bundle outside this repository, and the sweep spares those.
+    const node = runtimeAt(join(root, 'node'))
 
     // The removed worktree's own: a script of its, one that started a child, and its dev build of the app.
     const itsScript = orphan('/', node, join(gone, 'left.mjs'), up('script'))
@@ -127,7 +132,7 @@ describe('worktree ship', () => {
     await git(path, 'add', 'left.mjs')
     await git(path, 'commit', '-q', '-m', 'feat')
     // Its folder is /, as a detached test server's is, so the in-use check does not hold the ship back.
-    const left = orphan('/', process.execPath, join(path, 'left.mjs'), join(root, 'left.up'))
+    const left = orphan('/', runtimeAt(join(root, 'node')), join(path, 'left.mjs'), join(root, 'left.up'))
     await written(join(root, 'left.up'))
 
     const r = await script(repo, 'ship', 'feat', 'a feature')

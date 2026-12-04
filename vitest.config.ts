@@ -56,8 +56,9 @@ export default defineConfig({
           sequence: { groupOrder: 1 },
           // Each of these starts real programs, and on a Mac with an endpoint-security agent every start of one that is
           // not Apple's waits in the agent's queue, shared with every other process on the machine. Measured 2026-12-04
-          // during this stage: p50 1 s, p90 12 s, worst 17.6 s, against 5 to 34 ms with the machine quiet. Vitest's 5 s
-          // and 10 s defaults timed the queue, not Orbit.
+          // during this stage, then run on the `node` in PATH: p50 1 s, p90 12 s, worst 17.6 s, against 5 to 34 ms with the
+          // machine quiet. Vitest's 5 s and 10 s defaults timed the queue, not Orbit. The stage now runs on the Electron
+          // binary (package.json `test`), which starts about twice as fast and still waits in that queue.
           testTimeout: 30_000,
           hookTimeout: 30_000,
         },
