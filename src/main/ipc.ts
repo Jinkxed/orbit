@@ -39,6 +39,7 @@ import { searchAll } from './outside/sessionSearch'
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
+import { checkFolder } from './folderMatch'
 import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
@@ -643,6 +644,10 @@ export function registerIpc(
     broadcast({ kind: 'goals', goalId: goal })
   })
   handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
+  handle('orbit:sessions:checkFolder', (_e, folder: unknown, text: unknown) => {
+    if (typeof folder !== 'string' || typeof text !== 'string') throw new Error('Invalid folder check')
+    return checkFolder(db, folder, text)
+  })
   handle('orbit:sessions:chooseFolder', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const props: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] }

@@ -46,6 +46,11 @@ export function comparisonsRoot(): string {
   return join(orbitHome(), 'comparisons')
 }
 
+/** Where Scratch sessions run, a new folder each (newScratchFolder): never a recent folder. */
+export function scratchRoot(): string {
+  return join(orbitHome(), 'scratch')
+}
+
 /** Where the Tasks session runs: one folder for every session, never a goal's folder. */
 export function forYouHome(): string {
   return join(orbitHome(), 'for-you')

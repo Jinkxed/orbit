@@ -1,22 +1,24 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { dbPath } from '../../../src/main/paths'
+import { dbPath, scratchRoot } from '../../../src/main/paths'
 import type { ClaudeAdapterOptions } from '../../../src/main/providers/claude/adapter'
 import type { CodexAdapterOptions } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import type { InjectSkills } from '../../../src/main/providers/types'
-import { CommandCatalog, skillInjector, type ResolvedTarget } from '../../../src/main/skills/catalog'
+import { CommandCatalog, parseCommandTarget, skillInjector, type ResolvedTarget } from '../../../src/main/skills/catalog'
 import { oneDiscoveryPerAction } from '../../../src/main/skills/discover'
 import { refreshInjection } from '../../../src/main/skills/inject'
+import { resolveCommandTarget } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { CODEX_COMMANDS, type CommandListing, type CommandTarget, type SlashCommand } from '../../../src/shared/commands'
+import { SCRATCH } from '../../../src/shared/thread'
 
 // Every refresh of an injection folder (the only path to walking and cloning a skill tree) goes through this spy.
 vi.mock('../../../src/main/skills/inject', async (original) => {
@@ -499,4 +501,31 @@ describe('the Antigravity menu before a session (TOOL-44)', () => {
     // Exactly what the next session start loads.
     expect(await sessionLoads()).toEqual(offered)
   }, 30_000)
+})
+
+describe("a new Scratch session's command target", () => {
+  it('passes parsing as Scratch, with nothing made on disk', () => {
+    expect(parseCommandTarget({ provider: 'claude', folder: SCRATCH })).toEqual({ provider: 'claude', folder: SCRATCH })
+    expect(existsSync(scratchRoot())).toBe(false)
+  })
+
+  it('resolves to the scratch root, made if it is not there yet', async () => {
+    expect(existsSync(scratchRoot())).toBe(false)
+    expect(await resolveCommandTarget(db, { provider: 'claude', folder: SCRATCH })).toEqual({
+      provider: 'claude',
+      folder: join(root, 'scratch'),
+      runId: null,
+      heldElsewhere: false,
+    })
+    expect(existsSync(join(root, 'scratch'))).toBe(true)
+    // Again, with the root there.
+    expect((await resolveCommandTarget(db, { provider: 'codex', folder: SCRATCH })).folder).toBe(join(root, 'scratch'))
+  })
+
+  it('keeps an absolute folder as it is, and refuses an unknown provider or a relative folder', () => {
+    expect(parseCommandTarget({ provider: 'gemini', folder })).toEqual({ provider: 'gemini', folder })
+    expect(() => parseCommandTarget({ provider: 'gemma', folder: SCRATCH })).toThrow('Invalid command target')
+    expect(() => parseCommandTarget({ provider: 'claude', folder: 'scratch-2026-12-04-a1b2c3' })).toThrow('Invalid command target')
+    expect(existsSync(scratchRoot())).toBe(false)
+  })
 })

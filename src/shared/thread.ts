@@ -299,9 +299,21 @@ export interface SessionThread {
   blockedFolders?: string[]
 }
 
+/**
+ * A new session's folder when Chad picks Scratch: main makes the session a fresh folder of its own (newScratchFolder),
+ * since no provider runs without one. Remembered as the board's folder like any pick.
+ */
+export const SCRATCH = 'scratch'
+
+/**
+ * A scratch folder's name, as Orbit names its own and Claude desktop names its: scratch-<date>-<six hex digits>. Such a
+ * folder shows as Scratch and is never a recent folder.
+ */
+export const isScratchName = (name: string): boolean => /^scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/.test(name)
+
 /** A new session from the board's composer. */
 export interface NewSession extends AgentChoice {
-  /** An absolute folder that exists. */
+  /** An absolute folder that exists, or SCRATCH. */
   folder: string
   permissionProfile: PermissionProfile
   /** The first message; may be empty when images carry it. */

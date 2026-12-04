@@ -9,11 +9,12 @@ import { ORBIT_COMMANDS } from '../../shared/commands'
 import type { CommandTarget } from '../../shared/commands'
 import type { Attachment } from '../../shared/attachments'
 import { EMPTY_COMMAND, shellCommand } from '../../shared/shell'
-import { FORK_CONTEXT_AS_OF } from '../../shared/thread'
+import { FORK_CONTEXT_AS_OF, SCRATCH } from '../../shared/thread'
 import type { ChildDefaults, NewSession, SessionRef } from '../../shared/thread'
 import { isPermissionProfile } from '../../shared/types'
 import type { AgentChoice, OrbitBridge, PermissionProfile, Provider } from '../../shared/types'
 import { folderName } from '../board/folders'
+import { errorMessage } from '../../shared/errors'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import { SettingsError } from '../HousekeepingPicker'
@@ -31,6 +32,7 @@ import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { RunSettings, type RunAgent } from './RunSettings'
 import { newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
+import shared from '../goal/shared.module.css'
 import styles from './SessionComposer.module.css'
 import { SlashMenu } from './SlashMenu'
 import { useAttachments } from './useAttachments'
@@ -41,6 +43,11 @@ export const FOLDER_KEY = 'composer.folder'
 const SHELL_NOTE = "Runs as a shell command in this session's folder; your next message carries its output"
 
 export const PERMISSION_KEY = 'composer.permission'
+
+/** What a send resolves to when it was held back without going (the folder check): the box keeps the message. */
+const HELD = Symbol('held')
+/** How a composer's send went: it went, a start was held back (HELD), or it failed and its error shows. */
+type Submitted = 'sent' | 'held' | 'failed'
 
 /**
  * Starting a session (the board): model, folder and permission pickers. Replying (a thread view): the session's model
@@ -58,6 +65,11 @@ export type ComposerMode =
       folders(): Promise<string[]>
       /** The native folder dialog; null when cancelled. */
       chooseFolder(): Promise<string | null>
+      /**
+       * The recent folder a first message confidently belongs in when it is not the one picked, else null: such a
+       * start is held until Chad switches or keeps. No check without it.
+       */
+      checkFolder?(folder: string, text: string): Promise<string | null>
       /** Where the last folder and permission picked are remembered. */
       settings: OrbitBridge['settings']
       /**
@@ -164,6 +176,7 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
   })
   // A fork across providers starts with the parent's context around Chad's words, never a command: no menu there.
   const forkAcross = forking && child !== null && child.defaults.provider !== picks.choice.provider
+  const folderCheck = useFolderCheck(mode, picks)
   return (
     <ComposerShell
       {...shell}
@@ -173,23 +186,42 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
       canSend={picks.folder !== null}
       settingsError={picks.error}
       lead={
-        child && (
-          <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
-            <Text variant="body-sm" tone="secondary" as="span">
-              New child session in this card
-            </Text>
-            <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
-              Cancel
-            </Button>
-          </HStack>
-        )
+        <>
+          {child && (
+            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
+              <Text variant="body-sm" tone="secondary" as="span">
+                New child session in this card
+              </Text>
+              <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
+                Cancel
+              </Button>
+            </HStack>
+          )}
+          {folderCheck.suggested && picks.folder && (
+            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead} role="status">
+              <Text variant="body-sm" tone="secondary" as="span">
+                This reads like work in {folderName(folderCheck.suggested)}
+              </Text>
+              {/* Folder names read exactly as on disk. */}
+              <HStack gap="gap-xs" align="center">
+                <Button hierarchy="secondary" size="xs" className={shared.verbatimControl} onClick={folderCheck.switchFolder} disabled={sending}>
+                  Start in {folderName(folderCheck.suggested)}
+                </Button>
+                <Button hierarchy="ghost" size="xs" className={shared.verbatimControl} onClick={folderCheck.keep} disabled={sending}>
+                  Keep {folderName(picks.folder)}
+                </Button>
+              </HStack>
+            </HStack>
+          )}
+        </>
       }
       commands={{
         target: picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
       }}
-      onSend={(text, images, command) => mode.onStart(newSession(text, images, command))}
-      onVoiceStart={(text, images) => mode.onStart(newSession(text, images), { said: text })}
+      onSend={(text, images, command) => folderCheck.start(newSession(text, images, command))}
+      onVoiceStart={(text, images) => folderCheck.start(newSession(text, images), { said: text })}
+      resend={folderCheck.resend}
       pickers={
         <>
           <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} />
@@ -253,8 +285,9 @@ interface ComposerShellProps extends ShellProps {
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
   /**
-   * Sends the trimmed text and the attached files (empty when none); a rejection keeps both. `command` names the
-   * command a `/` menu row completed, when the text still calls it.
+   * Sends the trimmed text and the attached files (empty when none); a rejection keeps both, and so does resolving
+   * HELD (it did not go, with nothing wrong to show). `command` names the command a `/` menu row completed, when the
+   * text still calls it.
    */
   onSend(text: string, images: Attachment[], command?: string): Promise<unknown>
   /** Runs a `!` message's command instead of sending it (replying); the attached files stay for the next send. */
@@ -271,6 +304,8 @@ interface ComposerShellProps extends ShellProps {
   onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
   /** What Up and Down step through, oldest first; absent: the prompts sent from any composer. */
   prompts?: (() => readonly string[]) | undefined
+  /** Bumped to send what the box holds now, as Send would. */
+  resend?: number
 }
 
 function ComposerShell({
@@ -294,6 +329,7 @@ function ComposerShell({
   answer = null,
   onVoiceStart,
   prompts = sentPrompts,
+  resend = 0,
 }: ComposerShellProps) {
   const [text, setText] = useState('')
   const attachments = useAttachments()
@@ -310,17 +346,22 @@ function ComposerShell({
   /**
    * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
    * and voice awaits the answer (a no-op in a new-session box, whose start hands the words to its thread instead).
-   * Resolves false when it did not go, keeping both.
+   * Resolves how it went: 'sent', or 'held' (`go` held it back) or 'failed', both keeping the text and the files.
    */
-  const submit = (message: string, go: (text: string, images: Attachment[]) => Promise<unknown>, withFiles = true) => {
+  const submit = async (message: string, go: (text: string, images: Attachment[]) => Promise<unknown>, withFiles = true): Promise<Submitted> => {
     const showing = voice.showing()
     const { images, done } = withFiles ? attachments.take() : { images: [], done: () => {} }
-    return run(async () => {
-      await go(message, images)
+    let held = false
+    const ok = await run(async () => {
+      if ((await go(message, images)) === HELD) {
+        held = true
+        return
+      }
       if (withFiles) setText('')
       voice.expectAnswer(message, showing)
       done()
     })
+    return !ok ? 'failed' : held ? 'held' : 'sent'
   }
 
   // Spoken words: replying sends them as typed text would go (files stay attached for a typed send); a new-session box
@@ -331,22 +372,23 @@ function ComposerShell({
   const onSpoken = async (words: string) => {
     const ready = !sending && !blocked && modeReady
     if (ready && session) {
-      if (!(await submit(words, onSend, false))) addToBox(words)
+      if ((await submit(words, onSend, false)) !== 'sent') addToBox(words)
       return
     }
     const message = joinWords(text, words).trim()
     if (!ready || !onVoiceStart || !attachments.canSend(message)) return addToBox(words)
     voice.end()
     setVoiceStarting(true)
-    let started = false
+    let outcome: Submitted = 'failed'
     try {
-      started = await submit(message, onVoiceStart)
+      outcome = await submit(message, onVoiceStart)
     } finally {
       setVoiceStarting(false)
     }
-    if (started) return
+    if (outcome === 'sent') return
     addToBox(words)
-    void voice.start()
+    // A held start waits on Chad's pick of a folder, which starts it with its voice; listening again would race it.
+    if (outcome === 'failed') void voice.start()
   }
   const voice = useVoiceFor({ bridge: voiceBridge ?? null, session, answer, onFinal: onSpoken })
 
@@ -372,11 +414,17 @@ function ComposerShell({
       const picked = slash.pickedFor(text)
       // Typed prompts only: Up recalls what was typed, never dictation.
       void submit(message, async (m, images) => {
-        await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
-        recordSent(m)
+        const result = await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
+        if (result !== HELD) recordSent(m)
+        return result
       })
     })
   }
+
+  // A send asked for from outside the box (a held start let go), on the render that carries the new picks.
+  useEffect(() => {
+    if (resend) send()
+  }, [resend]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
@@ -500,6 +548,55 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
   )
 }
 
+/**
+ * The wrong-folder check on a new session's start (mode.checkFolder): a message main finds confidently belongs in
+ * another recent folder is held, and `suggested` names that folder until Chad picks: `switchFolder` starts it there,
+ * `keep` where it was going. A message let go, or one whose check failed (the failure shows), goes unchecked when sent
+ * again, until it starts.
+ */
+function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof useStartPicks>, 'folder' | 'setFolder'>) {
+  // The message checked last and the voice that started it, if any: held while `suggested` names a folder, let go
+  // (sent again unchecked, still by voice) once it is null.
+  const [pending, setPending] = useState<{ text: string; voice: VoiceStart | undefined; suggested: string | null } | null>(null)
+  const [resend, setResend] = useState(0)
+  // Another folder picked by hand answers the question.
+  useEffect(() => setPending((p) => (p?.suggested ? null : p)), [picks.folder])
+  const release = (folder?: string) => {
+    if (folder) picks.setFolder(folder)
+    setPending((p) => p && { ...p, suggested: null })
+    setResend((n) => n + 1)
+  }
+  return {
+    suggested: pending?.suggested ?? null,
+    resend,
+    switchFolder: () => pending?.suggested && release(pending.suggested),
+    keep: () => release(),
+    start: async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
+      const same = pending?.text === input.text
+      const letGo = same && pending.suggested === null
+      // The same message sent again, from the box or a button, is still the spoken start it was.
+      const voice = said ?? (same ? pending.voice : undefined)
+      if (mode.checkFolder && !letGo) {
+        let suggested: string | null
+        try {
+          suggested = await mode.checkFolder(input.folder, input.text)
+        } catch (err) {
+          setPending({ text: input.text, voice, suggested: null })
+          throw new Error(`Orbit could not check the folder (${errorMessage(err)}). Send again to start anyway.`)
+        }
+        if (suggested) {
+          setPending({ text: input.text, voice, suggested })
+          return HELD
+        }
+        setPending(null)
+      }
+      const started = await (voice ? mode.onStart(input, voice) : mode.onStart(input))
+      setPending(null)
+      return started
+    },
+  }
+}
+
 const readFolder = (settings: Settings) => settings.get(FOLDER_KEY)
 const noFolder = async () => null
 const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
@@ -548,14 +645,19 @@ function useStartPicks(mode: StartComposerMode) {
   return {
     choice,
     setPicked,
-    // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick).
-    folder: child ? (childFolder ?? recent[0] ?? null) : ((folder.value !== null && recent.includes(folder.value) ? folder.value : null) ?? recent[0] ?? null),
+    // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
+    // Scratch, which always does.
+    folder: child
+      ? (childFolder ?? recent[0] ?? null)
+      : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
+        ? folder.value
+        : (recent[0] ?? null),
     recent,
     permission: permission.value,
     ready: recentLoaded && folder.ready,
     error: folder.error ?? permission.error,
     setFolder: (next: string) => {
-      setRecent((list) => (list.includes(next) ? list : [next, ...list]))
+      if (next !== SCRATCH) setRecent((list) => (list.includes(next) ? list : [next, ...list]))
       if (child) setChildFolder(next)
       else folder.write(next, [[FOLDER_KEY, next]])
     },

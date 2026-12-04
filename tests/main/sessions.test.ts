@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acceptMessage, savedIds } from '../../src/main/attachments'
@@ -13,7 +13,7 @@ import { fileOutsideSession, looseRunRows } from '../../src/main/outside/file'
 import { writeGitProgress } from '../../src/main/store/gitProgress'
 import { recordTickets } from '../../src/main/store/tickets'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
-import { dbPath } from '../../src/main/paths'
+import { dbPath, scratchRoot } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { QueueUnavailableError } from '../../src/main/providers/codex/adapter'
 import { WriterHeldError } from '../../src/main/providers/types'
@@ -24,6 +24,7 @@ import {
   LiveDeliveries,
   LIVENESS_UNKNOWN,
   liveNote,
+  newScratchFolder,
   openThere,
   SENT_UNSEEN,
   SENT_WAITING,
@@ -51,7 +52,7 @@ import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
 import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
-import { sessionKey, type SessionRef, type Thread, type ThreadItem, type WaitingMessage } from '../../src/shared/thread'
+import { isScratchName, SCRATCH, sessionKey, type SessionRef, type Thread, type ThreadItem, type WaitingMessage } from '../../src/shared/thread'
 import type { BackgroundJob, ChangeEvent, Provider } from '../../src/shared/types'
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
@@ -1901,6 +1902,90 @@ describe('recentFolders', () => {
     // Were it checked, the missing folder would be dropped like the one outside it.
     expect(recentFolders(db, 'background')).toEqual([unchecked])
     expect(asked).toEqual([unchecked, join(root, 'deleted')])
+  })
+})
+
+describe('Scratch', () => {
+  it('names a scratch folder as Claude desktop does, and nothing else', () => {
+    expect(isScratchName('scratch-2026-12-04-a1b2c3')).toBe(true)
+    for (const name of ['scratch', 'scratch-2026-12-04', 'scratch-2026-12-04-A1B2C3', 'scratch-2026-12-4-a1b2c3', 'scratch-2026-12-04-a1b2c3d', 'my-scratch-2026-12-04-a1b2c3', 'work'])
+      expect(isScratchName(name), name).toBe(false)
+  })
+
+  it('makes a new folder under the root, named for the local date of now, each call its own', () => {
+    const under = join(root, 'not-yet', 'scratch')
+    // Late on the 5th local time: the name takes the local date, whatever the UTC date is.
+    const now = new Date(2026, 0, 5, 23, 59)
+    const a = newScratchFolder(under, now)
+    const b = newScratchFolder(under, now)
+    expect(dirname(a)).toBe(under)
+    expect(basename(a)).toMatch(/^scratch-2026-01-05-[0-9a-f]{6}$/)
+    expect(isScratchName(basename(a))).toBe(true)
+    expect(existsSync(a)).toBe(true)
+    expect(existsSync(b)).toBe(true)
+    expect(b).not.toBe(a)
+    expect(readdirSync(under).sort()).toEqual([basename(a), basename(b)].sort())
+  })
+
+  it('makes its folder under scratchRoot() by default', () => {
+    const made = newScratchFolder()
+    expect(scratchRoot()).toBe(join(root, 'scratch'))
+    expect(dirname(made)).toBe(scratchRoot())
+    expect(existsSync(made)).toBe(true)
+  })
+
+  it('starts a Scratch session in a new folder of its own under scratchRoot()', async () => {
+    const targets: string[] = []
+    const run = await startSession(deps, { ...valid(), folder: SCRATCH }, async (target, message) => {
+      if ('folder' in target) targets.push(target.folder)
+      return message
+    })
+    expect(dirname(run.folder!)).toBe(scratchRoot())
+    expect(isScratchName(basename(run.folder!))).toBe(true)
+    expect(existsSync(run.folder!)).toBe(true)
+    // The CLI starts there; the message's command is read as any Scratch folder's, before the folder is made.
+    expect(claude.callsOf('start')[0]!.cfg).toMatchObject({ folder: run.folder })
+    expect(targets).toEqual([SCRATCH])
+    const second = await startSession(deps, { ...valid(), folder: SCRATCH })
+    expect(second.folder).not.toBe(run.folder)
+    expect(readdirSync(scratchRoot())).toHaveLength(2)
+  })
+
+  it('makes no scratch folder for a start its command check refuses', async () => {
+    await expect(
+      startSession(deps, { ...valid(), folder: SCRATCH }, async () => {
+        throw new Error('/gone is no longer available here')
+      }),
+    ).rejects.toThrow('/gone is no longer available here')
+    expect(existsSync(scratchRoot()) ? readdirSync(scratchRoot()) : []).toEqual([])
+  })
+
+  it('removes the scratch folder of a start refused before its run was written', async () => {
+    const startRun = vi.spyOn(deps.supervisor, 'startRun').mockRejectedValueOnce(new Error('Claude is not installed'))
+    await expect(startSession(deps, { ...valid(), folder: SCRATCH })).rejects.toThrow('Claude is not installed')
+    expect(startRun).toHaveBeenCalledTimes(1)
+    expect(readdirSync(scratchRoot())).toEqual([])
+    startRun.mockRestore()
+  })
+
+  it('leaves scratch folders out of the recent folders, but not a folder merely called scratch', () => {
+    const ours = newScratchFolder()
+    const desktops = join(root, 'claude-desktop', 'scratch-2026-11-30-0f0f0f')
+    mkdirSync(desktops, { recursive: true })
+    const called = join(root, 'notes', 'scratch')
+    mkdirSync(called, { recursive: true })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'ours', folder: ours, title: null, firstMessage: 'x', lastActivityAt: 4000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'desktop', folder: desktops, title: null, firstMessage: 'x', lastActivityAt: 3000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'called', folder: called, title: null, firstMessage: 'x', lastActivityAt: 2000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'work', folder, title: null, firstMessage: 'x', lastActivityAt: 1000 })
+    expect(recentFolders(db, 'background')).toEqual([called, folder])
+  })
+
+  it('leaves out the folder a Scratch run started in', async () => {
+    const run = await startSession(deps, { ...valid(), folder: SCRATCH })
+    await startSession(deps, valid())
+    expect(run.folder).not.toBe(folder)
+    expect(recentFolders(db, 'background')).toEqual([folder])
   })
 })
 

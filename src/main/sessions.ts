@@ -1,6 +1,9 @@
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { basename, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, withCommand, type StoredAttachment, type UserMessage } from '../shared/attachments'
+import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/handoffText'
@@ -10,7 +13,7 @@ import { runDisplayTitle, runState, STOPPING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isStale, isTerminal, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../shared/status'
-import { sessionKey } from '../shared/thread'
+import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
 import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, WaitingMessage } from '../shared/thread'
@@ -21,6 +24,7 @@ import { acceptMessage, discardAttachments, savedBytes, savedIds, sendOrDiscard 
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
+import { scratchRoot } from './paths'
 import { withDeadline } from './timeout'
 import { fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields } from './outside/worktree'
@@ -245,7 +249,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   const fast = s['fast']
   if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
   const folder = s['folder']
-  if (typeof folder !== 'string') throw new Error('The folder must be an absolute path')
+  if (typeof folder !== 'string' || (folder !== SCRATCH && !isAbsolute(folder))) throw new Error('The folder must be an absolute path')
   const permissionProfile = s['permissionProfile']
   if (!isPermissionProfile(permissionProfile)) throw new Error('Invalid permission profile')
   const out: ReturnType<typeof parseNewSession> = { provider, model: model.id, effort, fast, folder, permissionProfile, text: s['text'], images: s['images'] }
@@ -280,20 +284,43 @@ export async function startSession(
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
   const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider) : null
   const message = await acceptMessage(s.text, s.images)
-  return sendOrDiscard(message, async () =>
-    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command.
-    deps.supervisor.startRun(null, s.provider, fork?.kind === 'context' ? message : await typed({ provider: s.provider, folder: s.folder }, message, s.command), {
-      model: s.model,
-      effort: s.effort,
-      fast: s.fast,
-      folder: s.folder,
-      permissionProfile: s.permissionProfile,
-      ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
-      ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
-      ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
-      ...(onCreated ? { onCreated } : {}),
-    }),
-  )
+  return sendOrDiscard(message, async () => {
+    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command. A Scratch session's
+    // commands are any scratch folder's, so they are checked before its folder is made.
+    const first = fork?.kind === 'context' ? message : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    const scratch = s.folder === SCRATCH ? newScratchFolder() : null
+    let created = false
+    try {
+      return await deps.supervisor.startRun(null, s.provider, first, {
+        model: s.model,
+        effort: s.effort,
+        fast: s.fast,
+        folder: scratch ?? s.folder,
+        permissionProfile: s.permissionProfile,
+        ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
+        ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
+        ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+        onCreated: (run) => {
+          created = true
+          onCreated?.(run)
+        },
+      })
+    } catch (err) {
+      // A Scratch start refused before its run was written leaves no folder behind.
+      if (scratch && !created) rmSync(scratch, { recursive: true, force: true })
+      throw err
+    }
+  })
+}
+
+/**
+ * Makes a Scratch session's own folder under `root`: scratch-<local date>-<six hex digits>, as Claude desktop names its
+ * scratch folders, so both show as Scratch (isScratchName).
+ */
+export function newScratchFolder(root = scratchRoot(), now = new Date()): string {
+  const folder = join(root, `scratch-${todayLocal(now.getTime())}-${randomBytes(3).toString('hex')}`)
+  mkdirSync(folder, { recursive: true })
+  return folder
 }
 
 /**
@@ -910,7 +937,12 @@ export async function resolveCommandTarget(
   target: CommandTarget,
   appHolds: (nativeRef: string) => boolean = () => false,
 ): Promise<ResolvedTarget> {
-  if ('provider' in target && 'folder' in target) return { provider: target.provider, folder: target.folder, runId: null, heldElsewhere: false }
+  if ('provider' in target && 'folder' in target) {
+    // A new Scratch session lists what it would in any scratch folder: their root's, which holds no project commands.
+    let folder = target.folder
+    if (folder === SCRATCH) mkdirSync((folder = scratchRoot()), { recursive: true })
+    return { provider: target.provider, folder, runId: null, heldElsewhere: false }
+  }
   if ('goalId' in target) {
     const goal = getGoalMeta(db, target.goalId)
     if (!goal) throw new Error(`Unknown goal ${target.goalId}`)
@@ -1255,7 +1287,8 @@ export class HeldReplies {
 
 /**
  * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
- * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once. A folder
+ * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once, scratch
+ * folders (Orbit's and Claude desktop's, isScratchName) aside. A folder
  * `access` may not touch (for `background`: mayTouchInBackground) is listed unchecked; the composer asks as it mounts,
  * and picking one starts a session there, which is Chad's own access.
  */
@@ -1272,6 +1305,7 @@ export function recentFolders(db: DatabaseSync, access: Access, limit = RECENT_F
   const out: string[] = []
   for (const { folder } of rows) {
     if (out.length >= limit) break
+    if (isScratchName(basename(folder))) continue
     if (!mayTouch(access, folder) || existsSync(folder)) out.push(folder)
   }
   return out

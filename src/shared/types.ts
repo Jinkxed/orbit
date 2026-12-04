@@ -546,6 +546,11 @@ export interface OrbitBridge {
     file(runId: string, goalId: string): Promise<void>
     /** Recent working folders (absolute), newest first, at most 12. */
     folders(): Promise<string[]>
+    /**
+     * The recent folder a new session's first message confidently belongs in, when it is not `folder` (an absolute
+     * folder or SCRATCH); null otherwise, and always for a folder just chosen in the dialog.
+     */
+    checkFolder(folder: string, text: string): Promise<string | null>
     /** The native folder dialog; null when cancelled. */
     chooseFolder(): Promise<string | null>
   }

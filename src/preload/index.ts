@@ -115,6 +115,7 @@ const orbit: OrbitBridge = {
     setDone: (runId, done) => ipcRenderer.invoke('orbit:sessions:setDone', runId, done),
     file: (runId, goalId) => ipcRenderer.invoke('orbit:sessions:file', runId, goalId),
     folders: () => ipcRenderer.invoke('orbit:sessions:folders'),
+    checkFolder: (folder: string, text: string) => ipcRenderer.invoke('orbit:sessions:checkFolder', folder, text),
     chooseFolder: () => ipcRenderer.invoke('orbit:sessions:chooseFolder'),
   },
   todos: {

@@ -1431,6 +1431,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       folders: async () =>
         [...new Set([...runs].sort((a, b) => (b.lastEventAt ?? b.startedAt).localeCompare(a.lastEventAt ?? a.startedAt)).map((r) => absolute(r.folder)))].slice(0, 12),
       chooseFolder: async () => `${HOME}/work/new-project`,
+      // The wrong-folder check finds nothing in the fixture unless a message names another fixture folder.
+      checkFolder: async (folder, text) => {
+        const said = new Set(text.toLowerCase().split(/[^a-z0-9-]+/))
+        return [...new Set(runs.map((r) => absolute(r.folder)))].find((f) => f !== folder && said.has(f.split('/').pop()!.toLowerCase())) ?? null
+      },
     },
     // A plain browser has no orbit-attachment: protocol, so the fixture hands back the saved data URL itself.
     attachments: {

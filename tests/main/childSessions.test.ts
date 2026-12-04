@@ -16,7 +16,7 @@ import { createGoal } from '../../src/main/store/goals'
 import { createStepAndRun, fileLooseRun, getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
-import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, PARENT_NOT_STARTED } from '../../src/shared/thread'
+import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
 import type { ThreadItem } from '../../src/shared/thread'
 import type { Provider } from '../../src/shared/types'
 import type { UserMessage } from '../../src/shared/attachments'
@@ -93,6 +93,13 @@ describe('parseNewSession with a parent', () => {
     expect(parseNewSession(input()).parent).toBeUndefined()
     expect(parseNewSession(input({ parent: { ref: { type: 'run', id: 'r1' }, fork: true } })).parent).toEqual({ ref: { type: 'run', id: 'r1' }, fork: true })
     expect(parseNewSession(input({ parent: { ref: { type: 'outside', id: 'o1' }, fork: false } })).parent).toEqual({ ref: { type: 'outside', id: 'o1' }, fork: false })
+  })
+
+  it('takes an absolute folder or Scratch, and refuses a relative one', () => {
+    expect(parseNewSession(input({ folder: SCRATCH })).folder).toBe(SCRATCH)
+    expect(() => parseNewSession(input({ folder: 'work/repo' }))).toThrow('The folder must be an absolute path')
+    expect(() => parseNewSession(input({ folder: 'scratch-2026-12-04-a1b2c3' }))).toThrow('The folder must be an absolute path')
+    expect(() => parseNewSession(input({ folder: 3 }))).toThrow('The folder must be an absolute path')
   })
 
   it('refuses an effort the model does not take, and keeps one it does or none', () => {

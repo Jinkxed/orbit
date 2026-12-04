@@ -432,6 +432,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               onStart: orbit.startSession,
                               folders: bridge.sessions.folders,
                               chooseFolder: bridge.sessions.chooseFolder,
+                              checkFolder: bridge.sessions.checkFolder,
                               settings: bridge.settings,
                             }}
                             placeholder="Ask Claude, Codex or Gemini to do anything"

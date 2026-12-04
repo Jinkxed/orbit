@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { CODEX_COMMANDS, commandCall, EVERY_FOLDER_SCOPES, type CommandListing, type CommandTarget, type ReportedCommand, type SlashCall, type SlashCommand } from '../../shared/commands'
 import { errorMessage } from '../../shared/errors'
+import { SCRATCH } from '../../shared/thread'
 import { isProvider, type Provider } from '../../shared/types'
 import type { InjectSkills, ProviderAdapter } from '../providers/types'
 import { parseSessionRef } from '../sessions'
@@ -257,6 +258,6 @@ export function parseCommandTarget(v: unknown): CommandTarget {
   if ('session' in t) return { session: parseSessionRef(t['session']) }
   if (text(t['runId'])) return { runId: t['runId'] }
   if (text(t['goalId']) && isProvider(t['provider'])) return { goalId: t['goalId'], provider: t['provider'] }
-  if (isProvider(t['provider']) && text(t['folder']) && isAbsolute(t['folder'])) return { provider: t['provider'], folder: t['folder'] }
+  if (isProvider(t['provider']) && text(t['folder']) && (isAbsolute(t['folder']) || t['folder'] === SCRATCH)) return { provider: t['provider'], folder: t['folder'] }
   throw new Error('Invalid command target')
 }

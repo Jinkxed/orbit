@@ -1,6 +1,7 @@
 import { Dropdown, useDropdown } from '@orbit/design-system'
 import { FolderOpen } from 'lucide-react'
-import { folderName } from '../board/folders'
+import { SCRATCH } from '../../shared/thread'
+import { folderName, SCRATCH_LABEL } from '../board/folders'
 import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
@@ -23,7 +24,7 @@ export function folderLabels(folders: string[]): string[] {
   })
 }
 
-/** Where a new session runs: a recent folder, or one picked in the native dialog. */
+/** Where a new session runs: Scratch (a new folder of its own), a recent folder, or one picked in the native dialog. */
 export function FolderPicker({
   value,
   recent,
@@ -31,6 +32,7 @@ export function FolderPicker({
   onChange,
   onChoose,
 }: {
+  /** An absolute folder, or SCRATCH. */
   value: string | null
   recent: string[]
   disabled?: boolean
@@ -41,7 +43,9 @@ export function FolderPicker({
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   const labels = folderLabels(recent)
   const items: MenuItem[] = [
-    ...recent.map((f, i) => ({ label: labels[i]!, onSelect: () => onChange(f) })),
+    { label: SCRATCH_LABEL, onSelect: () => onChange(SCRATCH) },
+    // A folder of Chad's that is itself called Scratch reads as its path, so the two rows never look (or key) alike.
+    ...recent.map((f, i) => ({ label: labels[i] === SCRATCH_LABEL ? f : labels[i]!, onSelect: () => onChange(f) })),
     { label: CHOOSE_FOLDER, onSelect: onChoose },
   ]
   const shown = value ? folderName(value) : 'Choose folder'
