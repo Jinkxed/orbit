@@ -93,7 +93,7 @@ export interface CodexAdapterOptions {
   spawn?: (bin: string, args: string[]) => ChildLike
   /** How long the handshake, thread and turn-start calls may go unanswered. */
   callTimeoutMs?: number
-  /** How long the roots lock waits for a turn whose start or steer passed its deadline to land; default LANDING_MS. */
+  /** How long a turn whose start or steer passed its deadline is waited on to land (landing); default LANDING_MS. */
   landingTimeoutMs?: number
   /** How long a send waits for the turn Codex runs for a command it answered to start; default OWN_TURN_MS. */
   ownTurnTimeoutMs?: number
@@ -223,18 +223,34 @@ const DISPOSE_STOP_MS = 2000
 const DISPOSE_CONNECT_MS = 3000
 export const NOT_SIGNED_IN = 'codex is not signed in. Open the ChatGPT app and sign in.'
 /**
- * How long the roots lock is held for a turn/start or turn/steer that passed its deadline, waiting for the thread to say
- * the turn landed (turn/started or turn/completed): it may still start, under the roots set for it.
+ * How long a turn/start or turn/steer that passed its deadline is waited on for the thread to say the turn landed
+ * (turn/started or turn/completed): it may still start, under the roots set for it, so until then no other roots are set.
  */
 export const LANDING_MS = 120_000
 /** How long a send waits, after Codex answered a command it runs a turn for, for that turn to start (then it steers). */
 export const OWN_TURN_MS = 10_000
 
 /** A call past its deadline: it may still have reached the app-server and act there. */
-export class CallTimeoutError extends Error {}
+export class CallTimeoutError extends Error {
+  /** For a turn/start or turn/steer: its turn may still land, and this settles once it did (landing). */
+  afloat?: Promise<void>
+}
+
+/** How a `/` menu list fails while another folder's turn may still land under the roots it was sent with (the catalog lists from disk). */
+const ROOTS_LANDING = "Codex's skill roots are held for another folder's turn still landing"
 
 /** How a turn fails on a Codex too old to take skill roots (it has no skills/extraRoots/set). */
 export const NO_SKILL_ROOTS = 'This Codex cannot load skills for Orbit (it has no skills/extraRoots/set). Update the ChatGPT app for a newer Codex.'
+
+/** A call that starts or steers a turn (landing), from when it is sent until it is answered or its turn lands. */
+interface Landing {
+  /** The roots it was sent under (as JSON, like Connection.roots). */
+  roots: string
+  /** The thread said the turn landed (turn/started, turn/completed), or the connection went. */
+  land: () => void
+  /** Set once the call passed its deadline: settles when the turn lands, the connection goes, or LANDING_MS passes. */
+  afloat?: Promise<void>
+}
 
 interface Session {
   runId: string
@@ -485,8 +501,8 @@ export class CodexAdapter implements ProviderAdapter {
   private env: NodeJS.ProcessEnv
   /** The adapter-wide roots lock (withRoots): one hold at a time. */
   private rootsLock = serialByKey<'roots'>()
-  /** By thread, the call under the roots lock waiting to hear its turn landed (landing): told by turn/started or turn/completed. */
-  private landings = new Map<string, () => void>()
+  /** By thread, the call that starts or steers its turn (landing): told it landed by turn/started or turn/completed. */
+  private landings = new Map<string, Landing>()
 
   constructor(private opts: CodexAdapterOptions) {
     this.env = opts.env ?? process.env
@@ -755,16 +771,16 @@ export class CodexAdapter implements ProviderAdapter {
     const stops = session.stops
     // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
     if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
-    return this.withRoots(skillsFolder(session), async () => {
+    return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
       const input = userInput(message)
       if (message.command) input.unshift(await this.skillInput(session.folder, message.command.name))
       // A Stop while the skills were prepared or the lock waited: the message never reaches the thread.
       if (session.stops !== stops) throw new StoppedBeforeSendError()
       const turnId = session.activeTurnId
-      if (!turnId) return this.landing(session, () => this.startTurn(session, input))
+      if (!turnId) return this.landing(session, roots, () => this.startTurn(session, input))
       const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
       try {
-        await this.landing(session, () => this.call('turn/steer', params))
+        await this.landing(session, roots, () => this.call('turn/steer', params))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -772,7 +788,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
           // A Stop that came while the steer was answered: the message starts no turn after it.
           if (session.stops !== stops) throw new StoppedBeforeSendError()
-          return this.landing(session, () => this.startTurn(session, input))
+          return this.landing(session, roots, () => this.startTurn(session, input))
         }
         throw err
       }
@@ -780,32 +796,41 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * Makes `send`, a call under the roots lock that starts or steers a turn. One that passes its deadline may still
-   * land: the roots it was sent under stay until the thread says the turn landed (turn/started, turn/completed), at
-   * most LANDING_MS, so no other folder's roots are set meanwhile, and they are set again next time (the lock holder
-   * cannot know what the server has).
+   * Makes `send`, a call under the roots lock (with `roots`) that starts or steers a turn. One that passes its deadline
+   * may still land: it stays afloat until the thread says the turn landed (turn/started, turn/completed), at most
+   * LANDING_MS, and meanwhile withRoots sets no other roots and sends nothing more on its thread. Then its roots are
+   * set again next time (the lock holder cannot know what the server has).
    */
-  private async landing<T>(session: Session, send: () => Promise<T>): Promise<T> {
-    let landed!: () => void
-    const told = new Promise<void>((r) => (landed = r))
-    this.landings.set(session.threadId, landed)
+  private async landing<T>(session: Session, roots: string, send: () => Promise<T>): Promise<T> {
+    const { threadId } = session
+    let land!: () => void
+    const told = new Promise<void>((r) => (land = r))
+    const landing: Landing = { roots, land }
+    const forget = () => {
+      if (this.landings.get(threadId) === landing) this.landings.delete(threadId)
+    }
+    this.landings.set(threadId, landing)
     try {
       return await send()
     } catch (err) {
       const conn = this.conn
       if (err instanceof CallTimeoutError && conn && !conn.gone) {
-        conn.roots = undefined
-        await waitAtMost(told, this.opts.landingTimeoutMs ?? LANDING_MS)
+        landing.afloat = waitAtMost(told, this.opts.landingTimeoutMs ?? LANDING_MS).then(() => {
+          forget()
+          // Every turn afloat shares these roots (no others are set meanwhile): once the last lands, they are set again.
+          if (![...this.landings.values()].some((l) => l.afloat)) conn.roots = undefined
+        })
+        err.afloat = landing.afloat
       }
       throw err
     } finally {
-      if (this.landings.get(session.threadId) === landed) this.landings.delete(session.threadId)
+      if (!landing.afloat) forget()
     }
   }
 
-  /** The thread says a turn landed (started or ended): a call waiting under the roots lock to hear it goes on. */
+  /** The thread says a turn landed (started or ended): a call waiting to hear it goes on. */
   private landed(threadId: string): void {
-    this.landings.get(threadId)?.()
+    this.landings.get(threadId)?.land()
   }
 
   /**
@@ -816,8 +841,13 @@ export class CodexAdapter implements ProviderAdapter {
    * released once that call is answered, fails or passes its deadline. A running turn keeps the skills it started with
    * when the roots change. With no folder (a tool-less run) the roots are set to none, so its turn loads no other
    * folder's skills.
+   *
+   * A turn still afloat (landing) holds its roots without the lock: a call that needs the same roots goes on at once;
+   * one that needs others, or is on that turn's `thread` (whose next message must follow it), waits outside the lock
+   * for it to land, and a `/` menu list (no thread) that needs others fails at once (ROOTS_LANDING), so the catalog
+   * lists from disk. A call whose own turn passed its deadline fails once that turn landed, as before (landing).
    */
-  private async withRoots<T>(folder: string | null, fn: () => Promise<T>): Promise<T> {
+  private async withRoots<T>(folder: string | null, thread: string | null, fn: (roots: string) => Promise<T>): Promise<T> {
     const injected = folder === null ? null : await this.injected(folder)
     const extraRoots = injected ? [injected.dir] : []
     const roots = JSON.stringify(extraRoots)
@@ -826,24 +856,39 @@ export class CodexAdapter implements ProviderAdapter {
     const noRoots = () => {
       if (injected?.skills.length) throw new Error(NO_SKILL_ROOTS)
     }
-    return this.rootsLock('roots', async () => {
-      await this.connect()
-      const conn = this.conn!
-      if (conn.noRoots) noRoots()
-      else if (conn.roots !== roots) {
-        // Unknown until answered: a set that fails or times out may still have been applied, so the next call sets again.
-        conn.roots = undefined
-        try {
-          await this.call('skills/extraRoots/set', { extraRoots } satisfies SkillsExtraRootsSetParams)
-          conn.roots = roots
-        } catch (err) {
-          if (!(err instanceof JsonRpcError && isMissingMethod(err))) throw err
-          conn.noRoots = true
-          noRoots()
+    for (;;) {
+      const held = await this.rootsLock('roots', async (): Promise<{ value: T } | { wait: Promise<unknown> }> => {
+        await this.connect()
+        const conn = this.conn!
+        const waits = [...this.landings]
+          .filter(([t, l]) => l.afloat && (t === thread || (!conn.noRoots && l.roots !== roots)))
+          .map(([, l]) => l.afloat)
+        if (waits.length) {
+          if (thread === null) throw new Error(ROOTS_LANDING)
+          return { wait: Promise.race(waits) }
         }
-      }
-      return fn()
-    })
+        if (conn.noRoots) noRoots()
+        else if (conn.roots !== roots) {
+          // Unknown until answered: a set that fails or times out may still have been applied, so the next call sets again.
+          conn.roots = undefined
+          try {
+            await this.call('skills/extraRoots/set', { extraRoots } satisfies SkillsExtraRootsSetParams)
+            conn.roots = roots
+          } catch (err) {
+            if (!(err instanceof JsonRpcError && isMissingMethod(err))) throw err
+            conn.noRoots = true
+            noRoots()
+          }
+        }
+        return { value: await fn(roots) }
+      }).catch(async (err: unknown) => {
+        // Its own turn may still land: the call fails once it did, as the lock holder did before.
+        if (err instanceof CallTimeoutError && err.afloat) await err.afloat
+        throw err
+      })
+      if ('value' in held) return held.value
+      await held.wait
+    }
   }
 
   /** The folder's injection, brought up to date within the call deadline: its folder and the skills in it. */
@@ -881,7 +926,7 @@ export class CodexAdapter implements ProviderAdapter {
       if (session.stops !== stops) throw new StoppedBeforeSendError()
       return this.call(method, params)
     }
-    const res = await (roots ? this.withRoots(skillsFolder(session), () => this.landing(session, send)) : send())
+    const res = await (roots ? this.withRoots(skillsFolder(session), session.threadId, (r) => this.landing(session, r, send)) : send())
     if (method === 'thread/goal/clear') this.goalSettled(session)
     const turn = after?.(res) ?? null
     // Codex runs a turn of its own for it, answered first: until it starts, a message sent waits to steer into it.
@@ -912,7 +957,7 @@ export class CodexAdapter implements ProviderAdapter {
    * to the skills on disk (its list would otherwise drop them all).
    */
   private async listCommands(folder: string, roots: string | null): Promise<ReportedCommand[]> {
-    const listed = folder ? await this.withRoots(roots, () => this.listSkills(folder)) : []
+    const listed = folder ? await this.withRoots(roots, null, () => this.listSkills(folder)) : []
     const own = new Set(CODEX_COMMANDS.map((c) => c.name))
     return [...listed.filter((s) => !own.has(s.name)).map(({ name, description }) => ({ name, description })), ...CODEX_COMMANDS]
   }
@@ -1368,9 +1413,9 @@ export class CodexAdapter implements ProviderAdapter {
     this.clearSessions()
   }
 
-  /** The connection went: no turn lands on it now, so every call waiting under the roots lock to hear one goes on. */
+  /** The connection went: no turn lands on it now, so every call waiting to hear one goes on. */
   private releaseLandings(): void {
-    for (const landed of this.landings.values()) landed()
+    for (const landing of this.landings.values()) landing.land()
     this.landings.clear()
   }
 

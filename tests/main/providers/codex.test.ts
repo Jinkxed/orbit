@@ -1419,6 +1419,111 @@ describe('CodexAdapter skills and commands', () => {
     expect(order().slice(-2)).toEqual(['set /inject/w/a', 'turn/start thr-2'])
   })
 
+  /** A run in /w/a whose turn/start (thr-1) passes its deadline and waits to land; every other turn/start answers. */
+  async function landingSetup() {
+    const t = skillSetup([PROBE], { callTimeoutMs: 100, landingTimeoutMs: 60_000 })
+    await t.adapter.folderCommands('/w/a') // connects, under /w/a's roots
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let turns = 0
+    t.server().handlers.set('turn/start', (p) =>
+      p['threadId'] === 'thr-1' && turns++ === 0 ? HOLD : { turn: { id: `turn-${String(p['threadId'])}-${turns}`, status: 'inProgress', items: [], error: null } },
+    )
+    let settled = false
+    const first = t.adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('hi')).finally(() => (settled = true))
+    const failed = expect(first).rejects.toThrow(/did not respond to turn\/start/)
+    await vi.waitFor(() => expect(t.server().sent('turn/start')).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(150)
+    /** Back on real timers, the late turn lands, and the first send fails. */
+    const land = async () => {
+      vi.useRealTimers()
+      t.server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-late', status: 'inProgress', items: [], error: null } } })
+      await failed
+    }
+    return { ...t, land, settled: () => settled }
+  }
+
+  it('during a landing, a send that needs the same roots goes on at once, without setting them again (TOOL-43)', async () => {
+    const { adapter, order, land, settled } = await landingSetup()
+    const before = order().length
+    await adapter.start(cfg({ runId: 'b', folder: '/w/a' }), msg('same folder'))
+    expect(order().slice(before)).toEqual(['turn/start thr-2'])
+    // The late turn still waits to land, and its send has not failed yet.
+    expect(settled()).toBe(false)
+    await land()
+    // Once landed, the roots are set again before the next call, as after any landing.
+    await adapter.send('b', msg('more'))
+    expect(order().slice(-2)).toEqual(['set /inject/w/a', 'turn/steer thr-2'])
+  })
+
+  it('during a landing, a send that needs other roots, or on the landing thread, waits for the turn to land (TOOL-43)', async () => {
+    const { adapter, server, order, flush, land } = await landingSetup()
+    const before = order().length
+    let otherDone = false
+    let ownDone = false
+    const other = adapter.start(cfg({ runId: 'c', folder: '/w/b' }), msg('other folder')).finally(() => (otherDone = true))
+    const own = adapter.send('a', msg('same thread')).finally(() => (ownDone = true))
+    await flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(order().slice(before)).toEqual([])
+    expect([otherDone, ownDone]).toEqual([false, false])
+    await land()
+    await Promise.all([other, own])
+    // The landed turn is the thread's now: the waiting message steers into it.
+    expect(server().sent('turn/steer').map((m) => (m['params'] as Json)['expectedTurnId'])).toEqual(['turn-late'])
+    // Each went right after setting its own roots (the landing forgot /w/a's), in whichever order they took the lock.
+    const after = order().slice(before)
+    expect(after).toHaveLength(4)
+    expect(after[after.indexOf('turn/start thr-2') - 1]).toBe('set /inject/w/b')
+    expect(after[after.indexOf('turn/steer thr-1') - 1]).toBe('set /inject/w/a')
+  })
+
+  it('with two turns of the same roots afloat, the roots stay known until the last lands (TOOL-43)', async () => {
+    const { adapter, server, order, flush, land } = await landingSetup()
+    // A second /w/a turn passes its deadline too, while the first is still afloat.
+    server().handlers.set('turn/start', (p) => (p['threadId'] === 'thr-2' ? HOLD : { turn: { id: `turn-${String(p['threadId'])}`, status: 'inProgress', items: [], error: null } }))
+    const second = adapter.start(cfg({ runId: 'b', folder: '/w/a' }), msg('also late'))
+    const secondFailed = expect(second).rejects.toThrow(/did not respond to turn\/start/)
+    await vi.waitFor(() => expect(server().sent('turn/start')).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(150)
+    await land()
+    // The first landed, the second is still afloat under the same roots: a /w/a call goes on without setting them.
+    const before = order().length
+    await adapter.start(cfg({ runId: 'c', folder: '/w/a' }), msg('third'))
+    expect(order().slice(before)).toEqual(['turn/start thr-3'])
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-2', turn: { id: 'turn-late-2', status: 'inProgress', items: [], error: null } } })
+    await secondFailed
+    await flush()
+    // The last landed: the roots are set again before the next call.
+    await adapter.folderCommands('/w/a')
+    expect(order().slice(-2)).toEqual(['set /inject/w/a', 'list /w/a'])
+  })
+
+  it('a Stop while a send waits for its thread to land keeps it from the thread (TOOL-43, C1)', async () => {
+    const { adapter, server, flush, land } = await landingSetup()
+    const own = adapter.send('a', msg('same thread'))
+    const stopped = expect(own).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await flush()
+    await adapter.interrupt('a')
+    await land()
+    await stopped
+    expect(server().sent('turn/steer')).toHaveLength(0)
+    expect(server().sent('turn/start')).toHaveLength(1)
+  })
+
+  it("during a landing, the / menu for the landing roots' folder lists at once without setting roots; another folder's fails at once (TOOL-43)", async () => {
+    const { adapter, order, land, settled } = await landingSetup()
+    const before = order().length
+    expect(await adapter.commands('a')).toEqual([{ name: 'probe-beta', description: 'Answers with BETA' }, ...CODEX_COMMANDS])
+    expect(await adapter.folderCommands('/w/a')).toEqual([{ name: 'probe-beta', description: 'Answers with BETA' }, ...CODEX_COMMANDS])
+    // Another folder's list would need its roots set over the landing turn's: it fails rather than wait, and the catalog
+    // lists that folder's skills from disk.
+    await expect(adapter.folderCommands('/w/b')).rejects.toThrow(/still landing/)
+    expect(order().slice(before)).toEqual(['list /w/a', 'list /w/a'])
+    expect(settled()).toBe(false)
+    await land()
+  })
+
   it('a Stop while a send waits on its skills or the roots lock keeps it from starting a turn (C1)', async () => {
     let gate: Promise<void> | null = null
     const { adapter, server, flush } = skillSetup([PROBE], {

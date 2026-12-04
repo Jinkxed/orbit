@@ -36,6 +36,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:chil
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { PassThrough, Writable } from 'node:stream'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { forgetConversation } from '../../src/main/housekeeping/gemini'
@@ -44,6 +45,7 @@ import type { OutsideSession } from '../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../src/main/outside/watcher'
 import { dbPath } from '../../src/main/paths'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
+import type { ChildLike } from '../../src/main/providers/common'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
 import { readCodexServerRecord, stopCodexServer } from '../../src/main/providers/codex/server'
 import { stopCodexWatcher } from '../../src/main/providers/codex/watcher'
@@ -53,6 +55,7 @@ import { skillInjector } from '../../src/main/skills/catalog'
 import { openDb } from '../../src/main/store/db'
 import { getRun, listEventsForRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
+import { sleep } from '../../src/main/timeout'
 import type { UserMessage } from '../../src/shared/attachments'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { isObserved } from '../../src/shared/outside'
@@ -608,6 +611,150 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
       expect(await descriptions('live-skills-codex-a')).toEqual([expect.stringContaining("Folder A's")])
       expect(await descriptions('live-skills-codex-b')).toEqual([expect.stringContaining("Folder B's")])
       expect(seen.unexpected).toEqual([])
+    })
+
+    // TOOL-43: a turn/start past its deadline may still land under the roots it was sent with. Meanwhile a session in
+    // the same folder sends and lists at once, without setting the roots again; another folder's list fails at once (the
+    // catalog lists from disk), and its turn waits for the landing. The late turn is made by holding the app-server's
+    // answer to the first turn/start, and every line about its thread, until those checks are done.
+    it('during a landing, the same folder sends and lists at once; another folder waits (TOOL-43)', { timeout: 420_000 }, async () => {
+      freshHome()
+      const a = temp('orbit-live-landing-a-')
+      const b = temp('orbit-live-landing-b-')
+      for (const [folder, who, token] of [[a, "Folder A's", ALPHA], [b, "Folder B's", BETA]] as const) {
+        const dir = join(folder, '.claude', 'skills', 'probe-repo')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(
+          join(dir, 'SKILL.md'),
+          `---\nname: probe-repo\ndescription: ${who} Orbit live probe skill. Use it only when it is explicitly invoked.\n---\n\nWhen this skill is invoked, reply with exactly one line: ${token} followed by a space and the arguments you were given, and nothing else.\n`,
+        )
+      }
+
+      /**
+       * The roots of each skills/extraRoots/set Orbit sent, the thread of each turn/start, and the lines about the first
+       * turn held back until `release`.
+       */
+      const sets: string[][] = []
+      const starts: string[] = []
+      const gate = { threadId: '', id: undefined as unknown, open: false, held: [] as string[] }
+      const out = new PassThrough()
+      const release = () => {
+        gate.open = true
+        if (!out.writableEnded) for (const line of gate.held.splice(0)) out.write(`${line}\n`)
+      }
+      type Line = { id?: unknown; method?: string; params?: { threadId?: string; extraRoots?: string[] } }
+      const parse = (line: string): Line => {
+        try {
+          return JSON.parse(line) as Line
+        } catch {
+          return {} // not a line of JSON
+        }
+      }
+      const callTimeoutMs = 30_000
+      /** The injection folder Orbit set as roots, by working folder. */
+      const injected = new Map<string, string>()
+      const codexHere = new CodexAdapter({
+        injectSkills: async (folder) => {
+          const injection = await injectFor('codex')(folder)
+          injected.set(folder, injection.dir)
+          return injection
+        },
+        callTimeoutMs,
+        spawn: (bin, args) => {
+          const { child } = start(bin, args, { cwd: a })
+          child.stdout.on(
+            'data',
+            lineSplitter((line) => {
+              const m = parse(line)
+              const about = gate.threadId !== '' && (m.params?.threadId === gate.threadId || (m.method === undefined && m.id === gate.id))
+              if (about && !gate.open) gate.held.push(line)
+              else out.write(`${line}\n`)
+            }),
+          )
+          child.stdout.on('end', () => out.end())
+          const sent = lineSplitter((line) => {
+            const m = parse(line)
+            if (m.method === 'turn/start') starts.push(m.params?.threadId ?? '')
+            if (m.method === 'skills/extraRoots/set') sets.push(m.params?.extraRoots ?? [])
+            if (m.method === 'turn/start' && gate.threadId === '') Object.assign(gate, { threadId: m.params?.threadId, id: m.id })
+          })
+          const stdin = new Writable({
+            write(chunk: Buffer, _enc, done) {
+              sent(chunk)
+              child.stdin.write(chunk, done)
+            },
+            final(done) {
+              child.stdin.end(done)
+            },
+          })
+          const like = {
+            stdin,
+            stdout: out,
+            stderr: child.stderr,
+            pid: child.pid,
+            on(event: string, cb: (...args: any[]) => void) {
+              child.on(event, cb)
+              return like
+            },
+            kill: (signal?: NodeJS.Signals) => child.kill(signal),
+          }
+          return like as unknown as ChildLike
+        },
+      })
+      const seenHere = record(codexHere)
+      try {
+        let firstSettled = false
+        const first = codexHere.start({ runId: 'live-landing-a1', folder: a, model, permissionProfile: 'auto' }, call('probe-repo', 'first')).finally(() => (firstSettled = true))
+        const firstFailed = expect(first).rejects.toThrow(/did not respond to turn\/start/)
+        await waitFor(() => gate.threadId !== '', 60_000)
+        await sleep(callTimeoutMs + 2000)
+        // Past its deadline, the first turn's send waits for it to land.
+        expect(firstSettled).toBe(false)
+        expect(sets).toEqual([[injected.get(a)]])
+
+        let t0 = Date.now()
+        const second = await codexHere.start({ runId: 'live-landing-a2', folder: a, model, permissionProfile: 'auto' }, call('probe-repo', 'second'))
+        console.log(`live landing: same-folder start answered in ${Date.now() - t0} ms`)
+        expect(Date.now() - t0).toBeLessThan(callTimeoutMs)
+        t0 = Date.now()
+        const listed = await codexHere.folderCommands(a)
+        console.log(`live landing: same-folder list in ${Date.now() - t0} ms`)
+        expect(listed.filter((c) => c.name === 'probe-repo').map((c) => c.description)).toEqual([expect.stringContaining("Folder A's")])
+        t0 = Date.now()
+        await expect(codexHere.folderCommands(b)).rejects.toThrow(/still landing/)
+        expect(Date.now() - t0).toBeLessThan(5000)
+        expect(sets).toHaveLength(1)
+        await waitFor(() => seenHere.ended('live-landing-a2', 1), 180_000)
+        expect(seenHere.answer('live-landing-a2')).toContain(`${ALPHA} second`)
+
+        // Another folder's turn waits for the landing.
+        let otherStarted = false
+        const other = codexHere.start({ runId: 'live-landing-b', folder: b, model, permissionProfile: 'auto' }, call('probe-repo', 'other')).finally(() => (otherStarted = true))
+        await sleep(5000)
+        expect(otherStarted).toBe(false)
+        // Only A's two turns were started: B's waits.
+        expect(starts).toEqual([gate.threadId, second.nativeRef])
+        expect(sets).toHaveLength(1)
+
+        release()
+        await firstFailed
+        await other
+        await waitFor(() => seenHere.ended('live-landing-a1', 1) && seenHere.ended('live-landing-b', 1), 180_000)
+        console.log('live landing a1:', seenHere.types('live-landing-a1').join(', '), '->', seenHere.answer('live-landing-a1'))
+        console.log('live landing b:', seenHere.types('live-landing-b').join(', '), '->', seenHere.answer('live-landing-b'))
+        expect(seenHere.answer('live-landing-a1')).toContain(`${ALPHA} first`)
+        expect(seenHere.answer('live-landing-b')).toContain(`${BETA} other`)
+        expect(seenHere.answer('live-landing-b')).not.toContain(ALPHA)
+        // B's roots were set only once A's turn landed.
+        expect(sets).toHaveLength(2)
+        expect(seenHere.unexpected).toEqual([])
+      } finally {
+        release()
+        // Every thread these runs started, whether or not its start succeeded.
+        const here = ['live-landing-a1', 'live-landing-a2', 'live-landing-b'].flatMap((runId) => seenHere.of(runId).flatMap((e) => (e.type === 'run.started' ? [e.nativeRef] : [])))
+        for (const threadId of here) await codexHere.call('thread/archive', { threadId }).catch((err) => console.log(`live landing: archive ${threadId} failed: ${err}`))
+        await codexHere.dispose()
+      }
     })
   })
 
