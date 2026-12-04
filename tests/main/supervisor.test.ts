@@ -2062,4 +2062,216 @@ describe('slash commands', () => {
     ])
     expect(claude.callsOf('send')).toEqual([])
   })
+  it('a Stop that fails leaves what waits behind a command that went: it goes after that turn as ever', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    let delivered!: () => void
+    const send = vi.spyOn(claude, 'send').mockImplementationOnce(() => new Promise<void>((r) => (delivered = r)))
+    // The command is with the session (its send not answered yet) when Stop comes, and fails.
+    const sending = cmd.continueRun(run.id, t('/compact'))
+    await vi.waitFor(() => expect(delivered).toBeTypeOf('function'))
+    await cmd.continueRun(run.id, t('and then this'))
+    claude.onInterrupt = () => {
+      throw new Error('the CLI did not answer')
+    }
+    await expect(cmd.interrupt(run.id)).rejects.toThrow('the CLI did not answer')
+    delivered()
+    await sending
+    expect(cmd.heldCount()).toBe(1)
+    expect(listEventsForRun(db, run.id).map((e) => e.type)).not.toContain('delivery.uncertain')
+    send.mockRestore()
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude.callsOf('send').map((c) => c.text).at(-1)).toBe('and then this'))
+  })
+})
+
+describe('held messages across a restart', () => {
+  const LISTED: SlashCommand[] = [
+    { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+    { name: 'review', description: 'Review changes', source: 'builtin' },
+  ]
+  const t = (text: string) => typed(text, LISTED)
+  let first: RunSupervisor
+
+  beforeEach(() => {
+    claude = new FakeAdapter('claude')
+    codex = new FakeAdapter('codex')
+    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+  })
+
+  /** Orbit gone mid-turn and back: new adapters and a new supervisor on the same data, its launch check run. */
+  const relaunch = async (opts: { providerShown?: (p: 'claude' | 'codex' | 'gemini') => boolean; setup?: (a: { claude: FakeAdapter; codex: FakeAdapter }) => void } = {}) => {
+    const next = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex') }
+    opts.setup?.(next)
+    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, opts.providerShown ? { providerShown: opts.providerShown } : {})
+    await sup2.reconcileAfterRestart()
+    return { sup2, ...next }
+  }
+  /** The run's turn finished while Orbit was closed: its record says so, and the launch check recovers it to idle. */
+  const finishedInRecord = (adapter: FakeAdapter, runId: string) =>
+    adapter.history.set(`fake-${runId}`, {
+      turns: [{ userText: 'Work on it', status: 'completed', assistantFinal: 'Done.', startedAt: new Date(Date.now() - 1000).toISOString(), endedAt: new Date().toISOString() }],
+      lastActivityAt: new Date().toISOString(),
+    })
+  const userAndUncertain = (runId: string) =>
+    listEventsForRun(db, runId).flatMap((e) => (e.type === 'message' && e.role === 'user' ? [`user ${e.text}`] : e.type === 'delivery.uncertain' ? [`not sent ${e.text}`] : []))
+  const outboxRows = () => (db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n
+
+  it('what waited behind a command when Orbit went goes once it is back, in order and by the same rules', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    await first.continueRun(run.id, t('then summarize'))
+    expect(outboxRows()).toBe(2)
+    const { sup2, claude: claude2 } = await relaunch({ setup: (a) => finishedInRecord(a.claude, run.id) })
+    // The run is idle again: the command goes first, as a command, and the text waits behind it.
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(claude2.callsOf('send')[0]).toMatchObject({ command: { name: 'compact', args: '' } })
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['then summarize'])
+    // Recorded as it went, so a second restart would not send it again.
+    expect(outboxRows()).toBe(1)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(claude2.callsOf('send')).toHaveLength(1)
+    claude2.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact', 'then summarize']))
+    expect(outboxRows()).toBe(0)
+    expect(userAndUncertain(run.id).slice(-2)).toEqual(['user /compact', 'user then summarize'])
+  })
+
+  it('a run whose turn still runs once Orbit is back (taken back from its process) sends what waited only when that turn completes', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/review'))
+    const { claude: claude2 } = await relaunch({
+      setup: (a) => {
+        a.claude.reattach = async (cfg) => {
+          a.claude.live.add(cfg.runId)
+          return 'attached'
+        }
+      },
+    })
+    expect(getRun(db, run.id)!.status).toBe('running')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(claude2.callsOf('send')).toEqual([])
+    claude2.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/review']))
+  })
+
+  it('an entry that cannot go once Orbit is back is recorded not sent, for Send again: a file it carries is gone, its provider hidden, its run gone', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    await first.continueRun(run.id, { text: 'look at this', images: [{ path: join(root, 'gone.png'), mediaType: 'image/png' }] })
+    await first.continueRun(run.id, t('and this'))
+    const { claude: claude2 } = await relaunch({ setup: (a) => finishedInRecord(a.claude, run.id) })
+    // The one whose file is gone is recorded not sent as it reaches the front, in order; the others go as ever.
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(userAndUncertain(run.id)).not.toContain('not sent look at this')
+    claude2.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact', 'and this']))
+    expect(userAndUncertain(run.id).slice(-4)).toEqual(['user /compact', 'user look at this', 'not sent look at this', 'user and this'])
+
+    // A provider hidden (or missing) by then takes nothing: every entry is recorded not sent, in order.
+    const other = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    await first.continueRun(other.id, t('/review'))
+    await first.continueRun(other.id, t('then this'))
+    const { codex: codex3 } = await relaunch({ providerShown: (p) => p !== 'codex', setup: (a) => finishedInRecord(a.codex, other.id) })
+    // The launch check's own turn end releases nothing ahead of that decision, even once every send settled.
+    await new Promise((r) => setTimeout(r, 20))
+    expect(codex3.callsOf('send')).toEqual([])
+    expect(userAndUncertain(other.id).slice(-4)).toEqual(['user /review', 'not sent /review', 'user then this', 'not sent then this'])
+    // Send again sends the last.
+    expect(await new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}).resolveDelivery(other.id, 'resend')).toEqual({ ok: true })
+    expect(codex.callsOf('send').at(-1)).toMatchObject({ text: 'then this' })
+
+    // A run that is gone: what waited for it is forgotten.
+    db.prepare("INSERT INTO outbox (kind, key, message, created_at) VALUES ('run', 'no-such-run', ?, 0)").run(JSON.stringify(msg('lost')))
+    const gone = await relaunch()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(outboxRows()).toBe(0)
+    expect([...gone.claude.calls, ...gone.codex.calls].filter((c) => c.method === 'send' || c.method === 'start')).toEqual([])
+  })
+
+  it('what waited for a turn that ended any other way than completing (cut short with Orbit, or failed) is recorded not sent', async () => {
+    const cut = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(cut.id, t('/compact'))
+    const failed = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(failed.id, t('/review'))
+    // Orbit went after the failure committed but before what waited was dropped.
+    db.prepare("UPDATE runs SET status = 'failed', error = 'boom' WHERE id = ?").run(failed.id)
+    const { claude: claude2 } = await relaunch({
+      setup: (a) =>
+        // The record shows the cut turn still in progress: the launch check interrupts it as closed while active.
+        a.claude.history.set(`fake-${cut.id}`, {
+          turns: [{ userText: 'Work on it', status: 'in_progress', assistantFinal: null, startedAt: new Date(Date.now() - 1000).toISOString(), endedAt: null }],
+          lastActivityAt: new Date().toISOString(),
+        }),
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    // Its record cannot tell a turn the quit cut short from one that failed: read as a turn that ended so live.
+    expect(claude2.callsOf('send')).toEqual([])
+    expect(getRun(db, cut.id)!.status).toBe('interrupted')
+    expect(userAndUncertain(cut.id).slice(-2)).toEqual(['user /compact', 'not sent /compact'])
+    expect(userAndUncertain(failed.id).slice(-2)).toEqual(['user /review', 'not sent /review'])
+    expect(outboxRows()).toBe(0)
+  })
+
+  it('a quit keeps what waits: a turn that completes while Orbit quits sends nothing and drops nothing', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    await first.continueRun(run.id, t('and then this'))
+    first.closeForQuit()
+    claude.emit(run.id, { type: 'turn.completed' })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(claude.callsOf('send')).toEqual([])
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it'])
+    expect(outboxRows()).toBe(2)
+  })
+
+  it('a send refused once Orbit is back is recorded not sent, with what waited behind it, for Send again', async () => {
+    const run = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    await first.continueRun(run.id, t('and then this'))
+    const { codex: codex2 } = await relaunch({
+      setup: (a) => {
+        finishedInRecord(a.codex, run.id)
+        a.codex.sendError = new WriterHeldError('thread already has an active writer')
+      },
+    })
+    await vi.waitFor(() => expect(userAndUncertain(run.id).slice(-4)).toEqual(['user /compact', 'not sent /compact', 'user and then this', 'not sent and then this']))
+    expect(codex2.callsOf('send').map((c) => c.text)).toEqual(['/compact'])
+    expect(outboxRows()).toBe(0)
+  })
+})
+
+describe('the send signal', () => {
+  it('a Stop aborts the signal of the send on its way, and the voice hold is refused while a Stop is under way', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    expect(claude.signals.get(run.id)?.aborted).toBe(false)
+    let resumed!: () => void
+    claude.beforeResume = () => new Promise<void>((r) => (resumed = r))
+    claude.emit(run.id, { type: 'turn.completed' })
+    await claude.stop(run.id)
+    const sending = sup.continueRun(run.id, msg('More'))
+    await vi.waitFor(() => expect(resumed).toBeTypeOf('function'))
+    const signal = claude.signals.get(run.id)!
+    expect(signal.aborted).toBe(false)
+    let stopped!: () => void
+    claude.beforeInterruptResolves = () => new Promise<void>((r) => (stopped = r))
+    const stop = sup.interrupt(run.id)
+    // Aborted as the Stop begins, before the adapter is told anything.
+    expect(signal.aborted).toBe(true)
+    expect(claude.callsOf('interrupt')).toEqual([])
+    await expect(sup.holdForVoice(run.id, `fake-${run.id}`)).rejects.toThrow(STOP_UNDER_WAY)
+    resumed()
+    await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(listEventsForRun(db, run.id).slice(-2)).toMatchObject([
+      { type: 'message', role: 'user', text: 'More' },
+      { type: 'delivery.uncertain', text: 'More' },
+    ])
+    await vi.waitFor(() => expect(stopped).toBeTypeOf('function'))
+    stopped()
+    await stop
+    // Once it settled, the voice hold resumes the session again.
+    claude.beforeResume = undefined
+    await sup.holdForVoice(run.id, `fake-${run.id}`)
+    expect(claude.signals.get(run.id)?.aborted).toBe(false)
+  })
 })

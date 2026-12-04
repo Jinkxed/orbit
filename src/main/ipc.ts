@@ -119,6 +119,8 @@ export interface IpcOptions {
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
   held?: HeldReplies
+  /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
+  providerShown?: (provider: Provider) => boolean
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
   pushRename?: PushRename
   shells?: ShellRuns
@@ -157,6 +159,7 @@ export function registerIpc(
     watches,
     hookPaths = () => null,
     held,
+    providerShown,
     approvals = null,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
@@ -529,12 +532,13 @@ export function registerIpc(
     grantFolder,
     threadChanged: (key) => broadcast({ kind: 'thread', key }),
     ...(held ? { held } : {}),
+    ...(providerShown ? { providerShown } : {}),
     ...(approvals ? { approvals } : {}),
     ...(shells ? { shells } : {}),
     waitingFor: (runId) => supervisor.heldFor(runId),
     ...outside.replies,
   }
-  held?.bind(sessions)
+  held?.bind(sessions, ready)
   early('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).

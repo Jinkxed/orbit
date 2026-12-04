@@ -14,7 +14,7 @@ import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
-import { createAgents, readPreferredAgent } from './agents'
+import { createAgents, providerShown, readPreferredAgent } from './agents'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
 import { parseCodexRateLimits } from './usage/parse'
@@ -432,8 +432,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       // not granted yet is Orbit's only once its root's check opens it.
       onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
     }),
-    // Messages waiting behind a slash command end with Orbit: a quit waiting for idle looks again as they go.
-    { heldChanged: () => quitGuard.turnEnded() },
+    // A quit waiting for idle looks again as messages waiting behind a slash command go; what waits at a quit goes once
+    // Orbit is back, unless its provider is hidden or missing by then.
+    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents) },
   )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
@@ -503,6 +504,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     watches: threadWatches,
     hookPaths: () => hookPaths,
     held: heldReplies,
+    providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,

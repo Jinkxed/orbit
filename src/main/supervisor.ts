@@ -12,7 +12,7 @@ import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shar
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
 import { packetForSend, sourceRun } from './context/packet'
 import { discardKeeper, listKeepers } from './keeper/client'
-import { HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
@@ -55,6 +55,7 @@ import { afterCommit, transaction } from './store/db'
 import { waitAtMost, withDeadline } from './timeout'
 import { getGoalMeta } from './store/goals'
 import { saveHandoff } from './store/handoffs'
+import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry } from './outbox'
 
 export interface StartOptions {
   action?: string | null
@@ -141,18 +142,6 @@ export function combineHooks(...hooks: RunHooks[]): RunHooks {
   }
 }
 
-/** A held command Stop came before: never recorded or sent. */
-class HeldStopped extends Error {}
-
-/** A message on its way as its own turn (sendInTurn): until `recorded`, the thread view shows it as waiting. */
-interface Release {
-  message: UserMessage
-  /** Stop came first: a stoppable one is then refused before it is recorded (HeldStopped). */
-  stopped: boolean
-  stoppable: boolean
-  recorded: boolean
-}
-
 /** A turn a status move ended, to announce once its writes commit. */
 interface TurnEnd {
   runId: string
@@ -191,16 +180,6 @@ export const QUITTING = 'Orbit is quitting'
 export { STOP_UNDER_WAY }
 
 /**
- * A message refused because the run's Stop is under way (STOP_UNDER_WAY), before the run recorded it. Once recorded, a
- * Stop's refusal is StoppedBeforeSendError.
- */
-export class StopUnderWayError extends Error {
-  constructor() {
-    super(STOP_UNDER_WAY)
-  }
-}
-
-/**
  * The run's error once a Stop ends (`left`: what it left), or once what it left settles; undefined leaves it. A Stop's
  * shortfall is the error of a run it `moves` to interrupted. A retry of an unfinished Stop (`prior`: the error it set)
  * replaces or clears that error and no other, whatever became of the run; one that could not tell leaves it.
@@ -214,6 +193,9 @@ function stopError(prior: string | null, current: string | null, left: StopOutco
 /** An adapter's interrupt result as a StopOutcome: a bare string is only a shortfall. */
 const stopOutcome = (r: StopOutcome | string | void): StopOutcome => (typeof r === 'string' ? { shortfall: r } : (r ?? {}))
 
+/** An entry its run has not recorded yet (one on its way loses its row as the run records it): shown and counted as waiting. */
+const unrecorded = (e: OutboxEntry): boolean => e.state !== 'sending' || e.row !== null
+
 /** How often a run whose process another Orbit holds is checked again, while there is any. */
 export const AWAY_RECHECK_MS = 15_000
 
@@ -225,6 +207,11 @@ export interface SupervisorOptions {
   awayRecheckMs?: number
   /** Fewer messages wait behind a command (heldCount went down), so a quit waiting for them can look again. */
   heldChanged?: () => void
+  /**
+   * Whether the provider can take what the last Orbit held for its runs, at launch: not hidden, and not missing. Absent:
+   * every provider can.
+   */
+  providerShown?: (provider: Provider) => boolean
 }
 
 /**
@@ -266,25 +253,24 @@ export class RunSupervisor {
    */
   private readonly lastQuitAt: number
   /**
-   * Runs whose process runs on out of this Orbit's reach (another Orbit holds its keeper), by run id, with the error
-   * they show. Nothing is sent to one (takeBack); each is checked again every awayRecheckMs until taken back or settled.
+   * Runs whose process runs on out of this Orbit's reach (another Orbit holds its keeper), by run id: the error they
+   * show, and the check of it in flight, so the timer and a send never take one back twice at once. Nothing is sent to
+   * one (takeBack); each is checked again every awayRecheckMs until taken back or settled.
    */
-  private away = new Map<string, string>()
+  private away = new Map<string, { message: string; check: Promise<boolean> | null }>()
   private awayTimer: ReturnType<typeof setInterval> | null = null
-  /** Each away run's check in flight, so the timer and a send never take one back twice at once. */
-  private retaking = new Map<string, Promise<boolean>>()
   /**
-   * Messages waiting behind a command, by run, in the order typed: a command sent while a turn runs is never steered
-   * into it, and once one waits, everything sent after it waits too. Each goes as its own turn once the turn before it
-   * completes. Held in memory; a turn that ends any other way drops them (dropHeld).
+   * What waits for each run, in the order typed (Outbox): a command sent while a turn runs is never steered into it,
+   * and once anything waits, everything sent after it waits too. Each goes as its own turn once the turn before it
+   * completes; a turn that ends any other way, or a Stop, drops them as not sent. Stored, so after a crash or quit they
+   * go once Orbit is back (resumeHeld). Each run's Stop gate, sends in flight and effort changes are kept there too.
    */
-  private readonly heldCommands = new Map<string, UserMessage[]>()
+  private readonly outbox: Outbox
   /**
-   * The command (or message released from behind one) on its way to each run, until the session has it: what is sent
-   * meanwhile waits behind it, even while the run reads idle. Stop marks it `stopped`: a released one is then never
-   * recorded or sent.
+   * Runs with what the last Orbit held for them, until the launch check settled them (resumeHeld): nothing of theirs is
+   * released or dropped before, whatever turn end the check announces.
    */
-  private readonly releasing = new Map<string, Release>()
+  private readonly restored: Set<string>
   /**
    * Codex threads whose last send was refused because another app (the Codex app) held them, by when; cleared by a
    * send that lands, and stale after APP_HELD_MS (the app may have let go; a send it refuses again holds it again).
@@ -299,6 +285,8 @@ export class RunSupervisor {
     private readonly opts: SupervisorOptions = {},
   ) {
     clearRunsStopping(this.db)
+    this.outbox = new Outbox(db, 'run')
+    this.restored = new Set(this.outbox.keys())
     const quit = Number(getSetting(this.db, LAST_QUIT_KEY))
     this.lastQuitAt = Number.isFinite(quit) && quit > 0 ? quit : 0
     for (const adapter of Object.values(adapters)) {
@@ -317,7 +305,8 @@ export class RunSupervisor {
    * is interrupted. A run whose process still runs but cannot be taken back (another Orbit holds its keeper, it speaks
    * another protocol, or it did not answer in time) is neither: it keeps its status, its error says it runs on in the
    * background, and its adapter counts it as held. A keeper folder nothing took back goes once its keeper is gone. No
-   * message, answer or resend is ever sent to an agent here.
+   * answer or resend is ever sent to an agent here; once the runs are settled, what the last Orbit held for them goes
+   * on by its own rules (resumeHeld), so a run idle now sends the first message that waited for it.
    */
   async reconcileAfterRestart(): Promise<void> {
     const runs = runsToReconcile(this.db, CLOSED_WHILE_ACTIVE, Date.now() - RECOVERY_WINDOW_MS)
@@ -370,6 +359,32 @@ export class RunSupervisor {
     for (const [id, message] of away) this.holdAway(id, message)
     for (const goalId of new Set([...runs, ...tried].map((r) => r.goalId))) this.broadcast(goalId)
     for (const end of ends) this.announce(end)
+    this.resumeHeld()
+  }
+
+  /**
+   * At launch, once the runs are settled: what the last Orbit held for each run goes on waiting, in the order typed and
+   * by the same rules, so a run idle now (its turn completed, while Orbit was closed or before) sends the first at once,
+   * one whose turn runs on (taken back, or another Orbit's) once that turn completes. An entry that cannot go as it
+   * reaches the front (its provider hidden or missing, a file it carries gone) is recorded as not sent instead, for Send
+   * again. All of a run's are when the run is continued elsewhere, or its turn ended any other way than completing
+   * (failed, stopped, or cut short with Orbit: its record cannot always tell which, so it is read as a turn that ended
+   * so live, which drops what waits), or it still has a message whose delivery is uncertain (what follows it would go
+   * before it is settled). A run that is gone takes nothing.
+   */
+  private resumeHeld(): void {
+    const restored = [...this.restored]
+    this.restored.clear()
+    for (const runId of restored) {
+      const run = getRun(this.db, runId)
+      if (!run) {
+        this.outbox.forget(runId)
+        continue
+      }
+      const ended = run.status === 'failed' || run.status === 'interrupted'
+      if (isObserved(run) || ended || openDelivery(this.db, runId) !== null) this.dropWaiting(runId)
+      else if (!this.away.has(runId)) this.releaseIfIdle(runId)
+    }
   }
 
   private armAwayRecheck(): void {
@@ -394,22 +409,20 @@ export class RunSupervisor {
    * than start a turn the settlement would end. Never rejects: a failure is logged, and the run is checked again later.
    */
   private retake(runId: string): Promise<boolean> {
-    let check = this.retaking.get(runId)
-    if (!check) {
-      check = this.retakeOnce(runId)
-        .catch((err: unknown) => {
-          console.warn(`[orbit] checking run ${runId} held by another Orbit failed: ${errorMessage(err)}`)
-          return this.away.has(runId)
-        })
-        .finally(() => this.retaking.delete(runId))
-      this.retaking.set(runId, check)
-    }
-    return check
+    const held = this.away.get(runId)
+    if (!held) return Promise.resolve(false)
+    held.check ??= this.retakeOnce(runId)
+      .catch((err: unknown) => {
+        console.warn(`[orbit] checking run ${runId} held by another Orbit failed: ${errorMessage(err)}`)
+        return this.away.has(runId)
+      })
+      .finally(() => (held.check = null))
+    return held.check
   }
 
   private async retakeOnce(runId: string): Promise<boolean> {
     const run = getRun(this.db, runId)
-    const shown = this.away.get(runId)
+    const shown = this.away.get(runId)?.message
     if (!run || shown === undefined) return false
     const { back, away } = await this.checkBack(run)
     if (away) return true
@@ -425,6 +438,8 @@ export class RunSupervisor {
     this.away.delete(runId)
     this.broadcast(run.goalId)
     this.announce(end)
+    // What waited for it while another Orbit held it goes now if it is idle.
+    if (!end) this.releaseIfIdle(runId)
     return false
   }
 
@@ -465,7 +480,10 @@ export class RunSupervisor {
 
   /** Holds a run whose away error is written: refused until taken back, and checked again every awayRecheckMs. */
   private holdAway(runId: string, message: string): void {
-    this.away.set(runId, message)
+    // A check of it already in flight stays the one: the run is never taken back twice at once.
+    const held = this.away.get(runId)
+    if (held) held.message = message
+    else this.away.set(runId, { message, check: null })
     if (!this.quitting) this.armAwayRecheck()
   }
 
@@ -665,26 +683,41 @@ export class RunSupervisor {
     })
     this.broadcast(goalId)
     this.notify('onRunStarted', run)
+    // The adapter emits run.started while start() is pending, so native_ref is stored before start resolves; the
+    // explicit write in launch covers adapters that do not.
+    const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
+    await this.launch(run, cfg, { ...message, text: firstMessage })
+    return getRun(this.db, run.id)!
+  }
+
+  /**
+   * Starts the run's session with its first message (recorded already), as startRun and startFresh do. A first message
+   * that calls a command is on its way like a direct one (sendEntry): what is sent while the run starts waits behind
+   * it, and goes once the run is idle (a failed start, or one a Stop came to, drops it).
+   */
+  private async launch(run: Run, cfg: RunConfig, message: UserMessage): Promise<void> {
+    const entry = message.command ? this.outbox.push(run.id, message, { stored: false }) : undefined
+    const handle = this.outbox.sendSignal(run.id, entry)
     let ended: TurnEnd | null = null
-    // A command as the first message is on its way like a direct one (sendInTurn): what is sent while it starts waits.
-    const release = this.startingCommand(run.id, message)
     try {
       this.enterFolder(run)
-      // The adapter emits run.started while start() is pending, so native_ref is
-      // stored before start resolves; the explicit write below covers adapters that do not.
-      const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
-      const { nativeRef } = await this.adapters[provider].start(cfg, { ...message, text: firstMessage })
+      const { nativeRef } = await this.adapters[run.provider].start(cfg, message, handle.signal)
       await this.syncLaunch(run.id, cfg)
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
     } catch (err) {
-      ended = this.startFailed(run.id, firstMessage, err)
+      ended = this.startFailed(run.id, message.text, err)
+    } finally {
+      handle.done()
     }
-    this.broadcast(goalId)
+    this.broadcast(run.goalId)
     this.announce(ended)
-    this.startedCommand(run.id, release)
-    return getRun(this.db, run.id)!
+    if (!entry) return
+    this.outbox.remove(run.id, entry)
+    this.opts.heldChanged?.()
+    if (handle.stopped) this.dropWaiting(run.id)
+    else this.releaseIfIdle(run.id)
   }
 
   /**
@@ -696,25 +729,7 @@ export class RunSupervisor {
     if (!(err instanceof StoppedBeforeSendError)) return this.fail(this.requireRun(runId), err)
     this.recordUncertain(runId, text, 'fresh')
     const now = this.requireRun(runId)
-    return !this.stops.has(runId) && isActive(now.status) ? this.transition(now, 'interrupted') : null
-  }
-
-  /** Marks a first message that calls a command on its way (releasing) while its run starts; null for any other. */
-  private startingCommand(runId: string, message: UserMessage): Release | null {
-    if (!message.command) return null
-    const release: Release = { message, stopped: false, stoppable: false, recorded: true }
-    this.releasing.set(runId, release)
-    return release
-  }
-
-  /** The start a command went with is done: what waits behind it goes once the run is idle (failed: it drops). */
-  private startedCommand(runId: string, release: Release | null): void {
-    if (!release || this.releasing.get(runId) !== release) return
-    this.releasing.delete(runId)
-    this.opts.heldChanged?.()
-    const run = getRun(this.db, runId)
-    if (release.stopped || run?.status === 'failed') return this.dropHeld(runId)
-    if (run && !isActive(run.status)) this.releaseHeld(runId)
+    return !this.outbox.stopping(runId) && isActive(now.status) ? this.transition(now, 'interrupted') : null
   }
 
   /** Throws when `provider` cannot run the command `message` calls as given (ProviderAdapter.checkMessage). */
@@ -733,30 +748,30 @@ export class RunSupervisor {
     this.assertOpen()
     // Nothing goes into a run while its Stop is under way: it would reach the child Stop is about to end, or wait behind
     // a command only to be dropped once the Stop resolves.
-    if (this.stops.has(runId)) throw new StopUnderWayError()
+    this.outbox.assertOpen(runId)
     const { command } = message
     const run = this.requireRun(runId)
     this.checkMessage(run.provider, message)
     // An observed run's turns are not Orbit's to wait on (its takeover refuses mid-turn as for any message), and what
     // waited for it cannot go there now.
     if (isObserved(run)) {
-      this.dropHeld(runId)
+      this.dropWaiting(runId)
       return this.send(runId, message)
     }
-    // A command never steers into a running turn: it waits for the turn to end. Once one waits (or is on its way),
+    // A command never steers into a running turn: it waits for the turn to end. Once anything waits (or is on its way),
     // everything sent after it, text too, waits behind it in the order typed.
-    if (this.heldCommands.has(runId) || this.releasing.has(runId) || (command && isActive(run.status))) {
-      this.heldCommands.set(runId, [...(this.heldCommands.get(runId) ?? []), message])
+    if (this.outbox.list(runId).length > 0 || (command && isActive(run.status))) {
+      this.outbox.push(runId, message)
       this.notify('onThreadChanged', run)
       return
     }
     if (!command) return this.send(runId, message)
     // On its way like a released one, so a message sent before the run reads running waits behind it. Refused, those
-    // behind it are dropped with it (after a Stop, once that resolves).
+    // behind it are dropped (after a Stop, once that resolves).
     try {
-      await this.sendInTurn(runId, message, false)
+      await this.sendEntry(runId, this.outbox.push(runId, message), false)
     } catch (err) {
-      this.dropHeld(runId)
+      this.dropWaiting(runId)
       throw err
     }
   }
@@ -778,16 +793,15 @@ export class RunSupervisor {
    * then those waiting behind a command, each its own entry.
    */
   heldFor(runId: string): HeldReply[] {
-    const release = this.releasing.get(runId)
-    const waiting = [...(release && !release.recorded ? [release.message] : []), ...(this.heldCommands.get(runId) ?? [])]
-    return waiting.map((m) => ({ text: m.text, images: m.images, shells: [], error: null }))
+    return this.outbox.list(runId).filter(unrecorded).map(shownReply)
   }
 
   /**
-   * How many messages wait behind a command, or are on their way (the quit guard counts them: a quit loses them). Only
-   * a count: it writes nothing and tells no one, so the quit guard, which asks for it when told (heldChanged), is never
-   * called back from inside it. What waits for a run that is gone or continued elsewhere (observed) is not counted: it
-   * can no longer go through Orbit, and the event that made it so drops it (continuedElsewhere, pruneHeld).
+   * How many messages wait behind a command, or are on their way (the quit guard counts them: kept across a quit, they
+   * would go only once Orbit is back). Only a count: it writes nothing and tells no one, so the quit guard, which asks
+   * for it when told (heldChanged), is never called back from inside it. What waits for a run that is gone or continued
+   * elsewhere (observed) is not counted: it can no longer go through Orbit, and the event that made it so drops it
+   * (continuedElsewhere).
    */
   heldCount(): number {
     const waiting = (runId: string): Run | null => {
@@ -798,11 +812,10 @@ export class RunSupervisor {
     // guard counts already for a provider whose runs end with Orbit; one whose runs outlive Orbit (reattach) has none of
     // its turns counted, so its message still preparing (its skills, the roots lock) counts here.
     let n = 0
-    for (const [runId, r] of this.releasing) {
+    for (const runId of this.outbox.keys()) {
       const run = waiting(runId)
-      if (run && (!r.recorded || this.adapters[run.provider].reattach)) n++
+      if (run) n += this.outbox.list(runId).filter((e) => unrecorded(e) || this.adapters[run.provider].reattach).length
     }
-    for (const [runId, queue] of this.heldCommands) if (waiting(runId)) n += queue.length
     return n
   }
 
@@ -811,49 +824,56 @@ export class RunSupervisor {
    * behind a command for it can no longer go through Orbit, so it is dropped as not sent.
    */
   continuedElsewhere(runId: string): void {
-    this.pruneHeld(runId)
-  }
-
-  /** Forgets what waits for a run that is gone, and drops what waits for one now continued elsewhere (observed). */
-  private pruneHeld(runId: string): void {
-    const run = getRun(this.db, runId)
-    if (!run) {
-      const queued = this.heldCommands.delete(runId)
-      const releasing = this.releasing.delete(runId)
-      if (queued || releasing) this.opts.heldChanged?.()
-    } else if (isObserved(run)) this.dropHeld(runId)
+    this.dropWaiting(runId)
   }
 
   /**
-   * Sends a message as its own turn, marked on its way (releasing) until the session has it, so anything sent
-   * meanwhile waits behind it. Once sent, a run already idle again (its turn ended meanwhile) sends the next waiting.
-   * `stoppable`: a Stop before it is recorded refuses it (HeldStopped).
+   * Sends an outbox entry as its own turn: on its way (`sending`) until it settles, so what is sent meanwhile waits
+   * behind it, and shown waiting until the run records it. `released`: it went from waiting, and nobody awaits it, so
+   * refused before the run recorded it (a Stop, or any failure) it stays first, and drops in order with the rest; once
+   * recorded, the run says itself it was not sent. A direct one (continueRun) rejects, and its caller drops the rest.
+   * Once it settled, an idle run sends the next, unless a Stop came to it: then what waits drops (dropWaiting).
    */
-  private async sendInTurn(runId: string, message: UserMessage, stoppable: boolean): Promise<void> {
-    const release: Release = { message, stopped: false, stoppable, recorded: false }
-    this.releasing.set(runId, release)
+  private async sendEntry(runId: string, entry: OutboxEntry, released: boolean): Promise<void> {
+    const handle = this.outbox.sendSignal(runId, entry)
+    let failed: { err: unknown } | null = null
     try {
-      await this.send(runId, message, release)
-    } finally {
-      if (this.releasing.get(runId) === release) this.releasing.delete(runId)
-      this.opts.heldChanged?.()
+      await this.send(runId, entry.message, handle, entry)
+    } catch (err) {
+      failed = { err }
     }
-    // Stopped, though it went (a direct command recorded before Stop): what waits behind it drops (dropHeld waits for the Stop).
-    if (release.stopped) return this.dropHeld(runId)
-    const run = getRun(this.db, runId)
-    if (run && !isActive(run.status)) this.releaseHeld(runId)
+    if (released && failed && unrecorded(entry)) this.outbox.update(entry, { error: null })
+    else this.outbox.remove(runId, entry)
+    this.opts.heldChanged?.()
+    if (failed && !released) throw failed.err
+    // Kept by a quit, not refused: it waits, stored, for the next launch.
+    if (failed && this.quitting && unrecorded(entry)) return
+    // Refused by a Stop that then failed, before the run recorded it: it waits again, first, and goes as ever.
+    if (failed?.err instanceof StopUnderWayError && !handle.stopped) return this.releaseIfIdle(runId)
+    if (failed && !(failed.err instanceof StopUnderWayError || failed.err instanceof StoppedBeforeSendError)) {
+      console.warn(`[orbit] a message waiting behind a command for run ${runId} was not sent: ${errorMessage(failed.err)}`)
+    }
+    if (failed || handle.stopped) return this.dropWaiting(runId)
+    this.releaseIfIdle(runId)
   }
 
   /**
-   * continueRun's send, once it is not held: records the message and resumes the session to deliver it. A released
-   * command passes `release`, and is refused with HeldStopped when Stop came before it was recorded.
+   * continueRun's send, once it is not held: records the message and resumes the session to deliver it. `handle`, the
+   * send's (sendEntry's for an outbox entry, else its own), aborts when a Stop begins: before the message is recorded
+   * that refuses it (StopUnderWayError), after it StoppedBeforeSendError. `entry`'s row goes as the run records it.
    */
-  private async send(runId: string, message: UserMessage, release?: Release): Promise<void> {
+  private async send(runId: string, message: UserMessage, handle = this.outbox.sendSignal(runId), entry?: OutboxEntry): Promise<void> {
     // A Stop begun after this send began, even one already done, keeps it from the session.
-    const stopsBefore = this.stopsBegun.get(runId) ?? 0
-    const stoppedSince = () => this.stops.has(runId) || (this.stopsBegun.get(runId) ?? 0) !== stopsBefore
+    try {
+      await this.deliver(runId, message, handle.signal, entry)
+    } finally {
+      handle.done()
+    }
+  }
+
+  private async deliver(runId: string, message: UserMessage, signal: AbortSignal, entry?: OutboxEntry): Promise<void> {
     // Effort picks made before this send reach the session first (settled either way: a refused pick fails no send).
-    await this.effortChanges.get(runId)
+    await this.outbox.settled(runId)
     let run = this.requireRun(runId)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
     if (takenOver) run = takenOver.run
@@ -870,9 +890,9 @@ export class RunSupervisor {
       this.assertResumable(run)
       await this.takeBack(run, true)
       // A quit that began while the check ran refuses the send, as one before it would have; so does a Stop. One released
-      // from behind a command is the Stop's to drop with the rest (HeldStopped), in order, once it resolves.
+      // from behind a command is the Stop's to drop with the rest, in order, once it resolves (sendEntry).
       this.assertOpen()
-      if (stoppedSince()) throw release?.stoppable ? new HeldStopped() : new StopUnderWayError()
+      if (signal.aborted) throw new StopUnderWayError()
     } catch (err) {
       undoTakeover()
       this.broadcast(run.goalId)
@@ -880,18 +900,21 @@ export class RunSupervisor {
     }
     // A check that took the run back may have moved it (a replayed turn end): what follows starts from now.
     run = this.requireRun(runId)
-    if (release?.stoppable && release.stopped) throw new HeldStopped()
+    const steer = isActive(run.status)
     // Sent while a turn runs, it is steered or queued into that turn rather than starting one (the card's step stays).
-    appendEvent(this.db, runId, {
-      type: 'message',
-      role: 'user',
-      text: message.text,
-      final: true,
-      ...withImages(message.images),
-      ...(isActive(run.status) ? { steer: true as const } : {}),
-      ...withCommand(message),
+    // An entry's row goes in the same commit: a crash never leaves it both recorded and waiting to go again.
+    transaction(this.db, () => {
+      appendEvent(this.db, runId, {
+        type: 'message',
+        role: 'user',
+        text: message.text,
+        final: true,
+        ...withImages(message.images),
+        ...(steer ? { steer: true as const } : {}),
+        ...withCommand(message),
+      })
+      if (entry) this.outbox.recorded(entry)
     })
-    if (release) release.recorded = true
     // Continuing reopens a failed or interrupted run.
     this.transition(run, 'running', { error: null, allowTerminal: true })
     this.broadcast(run.goalId)
@@ -906,12 +929,12 @@ export class RunSupervisor {
       // dead child an idle run has no live session in the adapter even though the database says idle.
       if (run.nativeRef) {
         const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
-        await adapter.resume(cfg)
+        await adapter.resume(cfg, signal)
         await this.syncLaunch(run.id, cfg)
       }
       // A Stop begun while the session was resumed (under way or done by now): the message must not reach the session.
-      if (stoppedSince()) throw new StoppedBeforeSendError()
-      await adapter.send(runId, message)
+      assertNotStopped(signal)
+      await adapter.send(runId, message, signal)
       if (run.nativeRef) this.appHeld.delete(run.nativeRef)
     } catch (err) {
       // Refused for a Stop (here, or by the adapter while it prepared the session): nothing reached the session, and the
@@ -928,7 +951,7 @@ export class RunSupervisor {
         if (run.provider === 'codex' && run.nativeRef) this.appHeld.set(run.nativeRef, Date.now())
         // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
         // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it.
-        if (release || message.command) this.recordUncertain(runId, message.text)
+        if (entry || message.command) this.recordUncertain(runId, message.text)
         undoTakeover()
         restoreRun(this.db, runId, run)
         this.broadcast(run.goalId)
@@ -992,7 +1015,10 @@ export class RunSupervisor {
    * nothing open and is a no-op ({ ok: false }).
    */
   async resolveDelivery(runId: string, action: 'resend' | 'dismiss'): Promise<{ ok: boolean }> {
-    if (action === 'resend') this.assertOpen()
+    if (action === 'resend') {
+      this.assertOpen()
+      this.outbox.assertOpen(runId)
+    }
     const run = this.requireRun(runId)
     // Claim synchronously: the read, the checks and the append share one transaction and no await sits between them.
     // A send that cannot start throws before the append, leaving the delivery open so it can still be dismissed.
@@ -1038,23 +1064,8 @@ export class RunSupervisor {
     })
     this.transition(run, 'starting', { error: null, allowTerminal: true })
     this.broadcast(run.goalId)
-    let ended: TurnEnd | null = null
-    const release = this.startingCommand(run.id, message)
-    try {
-      this.enterFolder(run)
-      const { nativeRef: _old, ...base } = this.configFor(run)
-      const cfg = forkedFrom ? { ...base, forkFrom: forkedFrom } : base
-      const { nativeRef } = await this.adapters[run.provider].start(cfg, message)
-      await this.syncLaunch(run.id, cfg)
-      if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
-      const now = this.requireRun(run.id)
-      if (now.status === 'starting') this.transition(now, 'running')
-    } catch (err) {
-      ended = this.startFailed(run.id, message.text, err)
-    }
-    this.broadcast(run.goalId)
-    this.announce(ended)
-    this.startedCommand(run.id, release)
+    const { nativeRef: _old, ...base } = this.configFor(run)
+    await this.launch(run, forkedFrom ? { ...base, forkFrom: forkedFrom } : base, message)
   }
 
   /**
@@ -1064,14 +1075,21 @@ export class RunSupervisor {
    */
   async holdForVoice(runId: string, nativeRef: string): Promise<void> {
     this.assertOpen()
+    // Not while the run's Stop is under way, nor across one that begins while the session resumes.
+    this.outbox.assertOpen(runId)
     const run = this.requireRun(runId)
     const cfg = { ...this.configFor(run), nativeRef }
+    const handle = this.outbox.sendSignal(runId)
     try {
-      await this.adapters[run.provider].resume(cfg)
+      await this.adapters[run.provider].resume(cfg, handle.signal)
+      // A Stop that began meanwhile: refused, whether or not the adapter's resume read the signal.
+      assertNotStopped(handle.signal)
     } catch (err) {
       // Another Orbit holds the run's process: nothing was sent, and the run is checked again until taken back.
       if (err instanceof ProcessAwayError) this.markAway(runId, err.message)
       throw err
+    } finally {
+      handle.done()
     }
     await this.syncLaunch(run.id, cfg)
   }
@@ -1117,18 +1135,26 @@ export class RunSupervisor {
    * waits for the turn that cancels it), and no message is sent to the run meanwhile (continueRun refuses).
    */
   interrupt(runId: string): Promise<void> {
-    const under = this.stops.get(runId)
+    const under = this.outbox.stopOf(runId)
     if (under) return under
-    this.stopsBegun.set(runId, (this.stopsBegun.get(runId) ?? 0) + 1)
-    // stopRun ends the Stop itself once its interrupt settles; this covers a Stop that ends before it gets that far.
-    const stop: Promise<void> = this.stopRun(runId).finally(() => {
-      if (this.stops.get(runId) === stop) this.stops.delete(runId)
-    })
-    this.stops.set(runId, stop)
+    // The gate closes before anything else runs, aborting every send on its way to the run (Outbox.closeGate). stopRun
+    // opens it once its interrupt settles; this covers a Stop that ends before it gets that far.
+    const stop: Promise<void> = Promise.resolve()
+      .then(() => this.stopRun(runId, stop))
+      .then(
+        () => this.outbox.openGate(runId, stop),
+        (err: unknown) => {
+          // A Stop that failed before it reached the adapter (an outside session's, say) stands for nothing it caught.
+          this.outbox.openGate(runId, stop, true)
+          this.releaseIfIdle(runId)
+          throw err
+        },
+      )
+    this.outbox.closeGate(runId, stop)
     return stop
   }
 
-  private async stopRun(runId: string): Promise<void> {
+  private async stopRun(runId: string, stop: Promise<void>): Promise<void> {
     const run = this.requireRun(runId)
     // A loop its record shows scheduled is Stop's to cancel whatever became of the run (it fires on in its process, and a
     // resumed session restores it), and so is what an earlier Stop could not confirm stopped (Run.stopUnfinished: a loop
@@ -1140,16 +1166,11 @@ export class RunSupervisor {
     if ((run.status === 'failed' || run.status === 'completed') && !owed) return
     // Orbit holds no process for an outside session; only the app or terminal running it can stop it.
     if (isObserved(run)) throw new Error(`This session runs outside Orbit. Stop it in ${OUTSIDE_PLACE[run.outside.startedIn]}`)
-    // Stop stops what waits behind a command too: one on its way is stopped before it is recorded, and they are all
+    // Stop stops what waits behind a command too: one on its way was refused as the gate closed, and they are all
     // dropped (as uncertain deliveries, in order) once the interrupt resolves. A Stop that fails lets them go on.
-    const release = this.releasing.get(runId)
-    if (release) release.stopped = true
-    // Once the interrupt settles the Stop is no longer under way: what waits can then be dropped, or, when it failed,
-    // the message it stopped on its way goes on, or what waits is released.
     const failed = (err: unknown): unknown => {
-      this.stops.delete(runId)
-      if (release && this.releasing.get(runId) === release) release.stopped = false
-      else this.releaseIfIdle(runId)
+      this.outbox.openGate(runId, stop, true)
+      this.releaseIfIdle(runId)
       return err
     }
     try {
@@ -1168,7 +1189,7 @@ export class RunSupervisor {
     let turnEnd: TurnEnd | null = null
     try {
       outcome = stopOutcome(await this.adapters[run.provider].interrupt(runId, loopCfg))
-      this.stops.delete(runId)
+      this.outbox.openGate(runId, stop)
     } catch (err) {
       throw failed(err)
     } finally {
@@ -1179,7 +1200,7 @@ export class RunSupervisor {
       this.notify('onThreadChanged', run)
     }
     this.announce(turnEnd)
-    this.dropHeld(runId)
+    this.dropWaiting(runId)
   }
 
   /**
@@ -1231,35 +1252,12 @@ export class RunSupervisor {
    * run (its effort is its own app's), and an effort the model does not take.
    */
   setEffort(runId: string, effort: string): Promise<void> {
-    return this.inEffortOrder(runId, () => this.changeEffort(runId, effort))
+    // One effort change at a time per run (a pick, or the post-start sync), in the order asked (Outbox.inOrder), so a
+    // refused one goes back to the effort in force when it began, never to another still on its way. At once when none
+    // is under way, so a pick is stored before anything else runs (a start or resume reads it). A send waits for those
+    // asked before it, so it runs at the last pick.
+    return this.outbox.inOrder(runId, () => this.changeEffort(runId, effort))
   }
-
-  /**
-   * One effort change at a time per run (a pick, or the post-start sync), in the order asked, so a refused one goes
-   * back to the effort in force when it began, never to another still on its way. A send waits for those asked before
-   * it (continueRun), so it runs at the last pick.
-   */
-  private inEffortOrder(runId: string, change: () => Promise<void>): Promise<void> {
-    // At once when none is under way, so a pick is stored before anything else runs (a start or resume reads it).
-    const before = this.effortChanges.get(runId)
-    const done = before ? before.then(change) : change()
-    const settled = done.catch(() => {})
-    this.effortChanges.set(runId, settled)
-    void settled.then(() => {
-      if (this.effortChanges.get(runId) === settled) this.effortChanges.delete(runId)
-    })
-    return done
-  }
-
-  /** Each run's effort changes under way (inEffortOrder), settled either way. */
-  private readonly effortChanges = new Map<string, Promise<void>>()
-  /**
-   * Each run's Stop under way (interrupt), until its interrupt settles: nothing is sent to the run meanwhile
-   * (continueRun refuses), nothing waiting behind a command is released, and what waits is dropped only once it ends.
-   */
-  private readonly stops = new Map<string, Promise<void>>()
-  /** How many Stops each run has begun, so a send can tell one came (and maybe went) since it began. */
-  private readonly stopsBegun = new Map<string, number>()
 
   private async changeEffort(runId: string, effort: string): Promise<void> {
     const run = this.requireRun(runId)
@@ -1295,7 +1293,7 @@ export class RunSupervisor {
     const adapter = this.adapters[run.provider]
     if (run.fast !== cfg.fast) adapter.setFast?.(runId, run.fast)
     // In order with picks: read in its turn, since one may have landed since.
-    await this.inEffortOrder(runId, async () => {
+    await this.outbox.inOrder(runId, async () => {
       const wanted = getRun(this.db, runId)?.effort
       if (!wanted || wanted === cfg.effort) return
       try {
@@ -1357,69 +1355,71 @@ export class RunSupervisor {
     if (!end || !run) return
     // The turn held messages waited on: completed, the next goes; stopped or failed, none does. Before the hooks, so a
     // quit waiting for idle counts them as they are now.
-    if (end.completed) this.releaseHeld(run.id)
-    else this.dropHeld(run.id)
+    if (end.completed) this.releaseNext(run.id)
+    else this.dropWaiting(run.id)
     this.notify('onTurnEnded', run, end.uptoSeq)
     if (end.completed) this.notify('onTurnCompleted', run, end.uptoSeq)
   }
 
+  /**
+   * What waits for the run goes on as its turn stands now: the next goes when it is idle (or done), it waits while a turn
+   * runs, and it drops when the run failed or was interrupted (as when that turn ended).
+   */
   private releaseIfIdle(runId: string): void {
     const run = getRun(this.db, runId)
-    if (run && !isActive(run.status)) this.releaseHeld(runId)
+    if (!run || isActive(run.status)) return
+    if (run.status === 'failed' || run.status === 'interrupted') this.dropWaiting(runId)
+    else this.releaseNext(runId, run)
   }
 
   /**
-   * Sends the next message waiting behind a command as its own turn, unless one is on its way already (sendInTurn
-   * sends the one after once it settles with the run idle again). A send refused before reaching the session drops it
-   * and the rest.
+   * Sends the first message waiting for the run as its own turn (sendEntry), unless one is on its way already (it sends
+   * the next once it settles with the run idle again) or the run's Stop is under way (which drops what waits once it
+   * resolves). What waits for a run that is gone is forgotten, and for one continued elsewhere dropped.
    */
-  private releaseHeld(runId: string): void {
-    // A Stop under way drops what waits once it resolves: a turn end meanwhile releases nothing.
-    if (this.stops.has(runId) || this.releasing.has(runId) || !this.heldCommands.has(runId)) return
-    this.pruneHeld(runId)
-    const queue = this.heldCommands.get(runId)
-    if (!queue) return
-    const next = queue.shift()!
-    if (queue.length === 0) this.heldCommands.delete(runId)
-    void this.sendInTurn(runId, next, true).catch((err: unknown) => {
-      // Stopped before it was recorded: back at the front, dropped in order with the rest once the Stop resolves.
-      if (err instanceof HeldStopped) {
-        this.heldCommands.set(runId, [next, ...(this.heldCommands.get(runId) ?? [])])
-        return this.dropHeld(runId)
-      }
-      if (!(err instanceof StoppedBeforeSendError)) {
-        console.warn(`[orbit] a message waiting behind a command for run ${runId} was not sent: ${errorMessage(err)}`)
-      }
-      // A writer-held refusal, or a Stop's once the message was recorded (before it, a released one is HeldStopped),
-      // comes after the run recorded it and said it was not sent; every other before.
-      const recorded = err instanceof WriterHeldError || err instanceof StoppedBeforeSendError
-      this.dropHeld(runId, recorded ? undefined : next)
-    })
+  private releaseNext(runId: string, run = getRun(this.db, runId)): void {
+    if (this.outbox.stopping(runId) || this.restored.has(runId) || this.quitting) return
+    if (!run || isObserved(run)) return this.dropWaiting(runId)
+    const shown = this.opts.providerShown?.(run.provider) ?? true
+    // One that cannot go (a file it carries is gone, its provider hidden or missing) is recorded not sent as it reaches the front.
+    let next = this.outbox.list(runId)[0]
+    while (next?.state === 'waiting' && cannotGo(next.message, shown) !== null) {
+      this.dropEntries(run, [next])
+      next = this.outbox.list(runId)[0]
+    }
+    if (next?.state !== 'waiting') return
+    void this.sendEntry(runId, next, true).catch((err: unknown) => console.warn(`[orbit] releasing a held message for run ${runId} failed: ${errorMessage(err)}`))
   }
 
   /**
-   * Drops what waits behind a command for the run (and `failed`, a released one refused): each is recorded as Chad's
-   * message with an uncertain delivery after it, so the run's log shows it was not sent and Send again sends the last.
+   * Drops what waits for the run: each is recorded as Chad's message with an uncertain delivery after it, so the run's
+   * log shows it was not sent and Send again sends the last. Not while the run's Stop is under way (it drops them once
+   * its interrupt resolves), nor while the entry on its way is one a Stop caught (it settles first, then drops the rest,
+   * so they drop in order). What waits for a run that is gone is only forgotten.
    */
-  private dropHeld(runId: string, failed?: UserMessage): void {
-    // A Stop under way drops them once its interrupt resolves (interrupt), and once the one it stopped on its way has
-    // settled (it goes back to the front), so they drop in order.
-    if (this.stops.has(runId) || this.releasing.get(runId)?.stopped) {
-      if (failed) this.heldCommands.set(runId, [failed, ...(this.heldCommands.get(runId) ?? [])])
+  private dropWaiting(runId: string): void {
+    if (this.outbox.stopping(runId) || this.restored.has(runId) || this.quitting || this.outbox.list(runId)[0]?.send?.stopped) return
+    const run = getRun(this.db, runId)
+    if (!run) {
+      if (this.outbox.forget(runId)) this.opts.heldChanged?.()
       return
     }
-    const dropped = [...(failed ? [failed] : []), ...(this.heldCommands.get(runId) ?? [])]
-    this.heldCommands.delete(runId)
-    const run = getRun(this.db, runId)
-    if (dropped.length) this.opts.heldChanged?.()
-    if (!run || dropped.length === 0) return
-    this.notify('onThreadChanged', run)
+    this.dropEntries(run, this.outbox.list(runId).filter((e) => e.state !== 'sending'))
+  }
+
+  /** Records each entry as Chad's message the run never sent (dropWaiting), in order, and takes it out of the outbox. */
+  private dropEntries(run: Run, entries: readonly OutboxEntry[]): void {
+    if (entries.length === 0) return
     transaction(this.db, () => {
-      for (const message of dropped) {
-        appendEvent(this.db, runId, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images), ...withCommand(message) })
-        this.recordUncertain(runId, message.text)
+      for (const entry of [...entries]) {
+        const { message } = entry
+        appendEvent(this.db, run.id, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images), ...withCommand(message) })
+        this.recordUncertain(run.id, message.text)
+        this.outbox.remove(run.id, entry)
       }
     })
+    this.opts.heldChanged?.()
+    this.notify('onThreadChanged', run)
     this.broadcast(run.goalId)
   }
 
@@ -1429,7 +1429,7 @@ export class RunSupervisor {
    */
   private stopSettled(runId: string): void {
     const run = getRun(this.db, runId)
-    if (!run?.stopUnfinished || this.stops.has(runId)) return
+    if (!run?.stopUnfinished || this.outbox.stopping(runId)) return
     endStop(this.db, runId, { unfinished: false, error: stopError(stopShortfall(this.db, runId), run.error, { unfinished: false }, false) })
     this.broadcast(run.goalId)
     this.notify('onThreadChanged', run)

@@ -56,6 +56,7 @@ import type { BackgroundJob, ChangeEvent, Provider } from '../../src/shared/type
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
 import { jobsText } from '../../src/main/store/external'
+import { HELD_PROVIDER_HIDDEN, SEND_CUT_SHORT } from '../../src/main/outbox'
 import { msg, typed } from './helpers'
 import type { SlashCommand } from '../../src/shared/commands'
 
@@ -1120,6 +1121,84 @@ describe('replyToSession', () => {
     await h.held.sendDue()
     expect(h.held.get(id)).toEqual({ text: 'After the review', images: [], shells: [], error: null })
     expect(codex.calls).toEqual([])
+    h.held.dispose()
+  })
+
+  it('replies held when Orbit went are sent once it is back and the session is quiet; one that cannot go fails with why, never sent', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000c1'
+    finished(ref)
+    const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
+    const before = holding()
+    await replyToSession(before.deps, { type: 'outside', id }, msg('First'))
+    await replyToSession(before.deps, { type: 'outside', id }, { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    before.held.dispose()
+    // Orbit is back: a new owner on the same data starts with them, in order, and sends nothing while the session works.
+    const h = holding()
+    expect(h.held.list(id).map((r) => r.text)).toEqual(['First', '/compact'])
+    await h.held.sendDue()
+    expect(claude.calls).toEqual([])
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's9' })
+    await h.held.sendDue()
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['First'])
+    expect(h.held.list(id).map((r) => r.text)).toEqual(['/compact'])
+    h.held.dispose()
+
+    // A file it carries is gone: failed with why, kept for Send again, and what waits behind it waits.
+    const other = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c2', { jobs: fakeJobs(2) })
+    const h2 = holding()
+    await replyToSession(h2.deps, { type: 'outside', id: other }, { text: 'see this', images: [{ path: join(root, 'gone.pdf'), mediaType: 'application/pdf', name: 'gone.pdf' }] })
+    h2.held.dispose()
+    const h3 = holding({ ...deps, providerShown: () => true })
+    setTrackedRecord(db, other, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's10' })
+    db.prepare('UPDATE external_sessions SET background_job_list = NULL WHERE id = ?').run(other)
+    await h3.held.sendDue()
+    expect(h3.held.list(other)).toEqual([{ text: 'see this', images: [expect.objectContaining({ name: 'gone.pdf' })], shells: [], error: 'A file it carries is gone: gone.pdf' }])
+    expect(codex.callsOf('send')).toEqual([])
+    h3.held.dispose()
+
+    // Its provider hidden by then: failed so, never sent.
+    const third = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c3', { jobs: fakeJobs(2) })
+    const h4 = holding()
+    await replyToSession(h4.deps, { type: 'outside', id: third }, msg('Later'))
+    h4.held.dispose()
+    db.prepare('UPDATE external_sessions SET background_job_list = NULL WHERE id = ?').run(third)
+    setTrackedRecord(db, third, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's11' })
+    const h5 = holding({ ...deps, providerShown: (p) => p !== 'codex' })
+    await h5.held.sendDue()
+    expect(h5.held.get(third)).toMatchObject({ text: 'Later', error: HELD_PROVIDER_HIDDEN })
+    expect(codex.callsOf('send')).toEqual([])
+    h5.held.dispose()
+  })
+
+  it('a reply whose send was under way when Orbit went is not sent again by itself; files a run recorded stay; a gone session drops its own', async () => {
+    const outboxRow = (key: string, message: object, extra: { error?: string; sending?: number } = {}) =>
+      db.prepare("INSERT INTO outbox (kind, key, message, error, sending, created_at) VALUES ('outside', ?, ?, ?, ?, 0)").run(key, JSON.stringify(message), extra.error ?? null, extra.sending ?? 0)
+    // Cut short mid-send: it may have reached the session, so it waits for Send again, and nothing behind it goes.
+    const id = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c4')
+    outboxRow(id, { text: 'maybe sent', images: [], shells: [] }, { sending: 1 })
+    outboxRow(id, { text: 'behind it', images: [], shells: [] })
+    // Refused after a run recorded it: its file is the run log's, kept whatever becomes of the reply.
+    const kept = join(root, 'kept.png')
+    writeFileSync(kept, 'png')
+    const recordedId = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c5', { jobs: fakeJobs(2) })
+    outboxRow(recordedId, { text: 'recorded', images: [{ path: kept, mediaType: 'image/png' }], shells: [], recorded: true }, { error: 'Spawn failed' })
+    // A session that is gone: its reply and the file only it held go.
+    const orphan = join(root, 'orphan.png')
+    writeFileSync(orphan, 'png')
+    outboxRow('no-such-session', { text: 'lost', images: [{ path: orphan, mediaType: 'image/png' }], shells: [] })
+    // One cut short for a session that is gone goes too, though it waits for Send again.
+    outboxRow('gone-too', { text: 'cut short', images: [], shells: [] }, { sending: 1 })
+
+    const h = holding()
+    expect(h.held.list(id).map((r) => [r.text, r.error])).toEqual([['maybe sent', SEND_CUT_SHORT], ['behind it', null]])
+    await h.held.sendDue()
+    expect(codex.calls).toEqual([])
+    // Replacing the failed one keeps the file the run's log shows.
+    await replyToSession(h.deps, { type: 'outside', id: recordedId }, msg('Instead'))
+    expect(h.held.list(recordedId).map((r) => r.text)).toEqual(['Instead'])
+    await vi.waitFor(() => expect(existsSync(orphan)).toBe(false))
+    expect(existsSync(kept)).toBe(true)
+    expect(db.prepare("SELECT count(*) AS n FROM outbox WHERE key IN ('no-such-session', 'gone-too')").get()).toEqual({ n: 0 })
     h.held.dispose()
   })
 

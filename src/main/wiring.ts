@@ -11,7 +11,10 @@ export interface EndsWithOrbit {
   turns: number
   forYou?: { activeCount(): number } | null
   shells?: { activeCount(): number } | null
-  /** Messages waiting behind a slash command, or on their way (RunSupervisor.heldCount): a quit loses them. */
+  /**
+   * Messages waiting behind a slash command, or on their way (RunSupervisor.heldCount): kept across a quit, they would
+   * go only once Orbit is back, so a quit waits for them.
+   */
   supervisor?: Pick<RunSupervisor, 'heldCount'> | null
 }
 

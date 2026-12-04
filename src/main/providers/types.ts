@@ -181,10 +181,17 @@ export interface StopOutcome {
 
 export interface ProviderAdapter {
   readonly provider: Provider
-  /** Starts a session with its first message (its images as saved under Orbit's attachments folder). */
-  start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }>
-  /** Sends a message (its images as saved under Orbit's attachments folder); steers or queues if mid-turn. */
-  send(runId: string, message: UserMessage): Promise<void>
+  /**
+   * Starts a session with its first message (its images as saved under Orbit's attachments folder). `signal` is the
+   * send's (the supervisor aborts it when a Stop begins): aborted before the message reaches the session, the start
+   * rejects with StoppedBeforeSendError and the message is never sent.
+   */
+  start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }>
+  /**
+   * Sends a message (its images as saved under Orbit's attachments folder); steers or queues if mid-turn. Aborted
+   * (`signal`, as for start) before the message reaches the session, it rejects with StoppedBeforeSendError.
+   */
+  send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void>
   /**
    * Throws when the message calls a command this provider cannot run as given (a /goal with no objective, a Codex
    * command with attached files), so it is refused before anything is recorded. Absent: every message can be sent.
@@ -192,9 +199,10 @@ export interface ProviderAdapter {
   checkMessage?(message: UserMessage): void
   /**
    * Idempotent: an adapter MUST no-op when it already holds a live session for cfg.runId
-   * (for example after interrupt(), when the CLI process is still alive).
+   * (for example after interrupt(), when the CLI process is still alive). `signal` is the send's it resumes for (as
+   * for send): an adapter that starts a process for the session refuses (StoppedBeforeSendError) once it aborted.
    */
-  resume(cfg: RunConfig & { nativeRef: string }): Promise<void>
+  resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void>
   /**
    * Stops the run's turn (Stop). Resolves to what the Stop left (StopOutcome); a bare string is only its shortfall, and
    * nothing is nothing to say. `loopCfg` is given when the run's record shows a loop scheduled (Claude's /loop), or its
@@ -298,11 +306,16 @@ export class WriterHeldError extends Error {
 export const STOP_UNDER_WAY = 'Stopping: send again once Stop has finished.'
 
 /**
- * A message a Stop refused after it was handed over (while its session was being prepared, or once the run recorded
- * it): the supervisor records it as not delivered, and its files stay with that record.
+ * A message a Stop refused after it was handed over (its send's signal aborted while its session was being prepared, or
+ * once the run recorded it): the supervisor records it as not delivered, and its files stay with that record.
  */
 export class StoppedBeforeSendError extends Error {
   constructor() {
     super(STOP_UNDER_WAY)
   }
+}
+
+/** Refuses a message whose send a Stop came to (its signal aborted) before it reached the session. */
+export function assertNotStopped(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new StoppedBeforeSendError()
 }

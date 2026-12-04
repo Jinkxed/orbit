@@ -954,8 +954,11 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       const stopped = adapter.interrupt('run-1')
       await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
       const stopper = spawned[1]!.child
-      const sent = adapter.send('run-1', msg('next'))
-      const voice = adapter.resume({ ...cfg(), nativeRef: SESSION })
+      // Sent while the restricted child runs: the supervisor's gate is closed, so their signals come aborted.
+      const stop = new AbortController()
+      stop.abort()
+      const sent = adapter.send('run-1', msg('next'), stop.signal)
+      const voice = adapter.resume({ ...cfg(), nativeRef: SESSION }, stop.signal)
       cancelled = true
       cancelTurnEnds(stopper)
       expect((await stopped)?.shortfall).toBeUndefined()
@@ -982,9 +985,11 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
         },
       }, 'two-turns')
       const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
-      // A send's resume prepares the session (its skills) when Stop comes.
-      const resumed = adapter.resume(run)
+      // A send's resume prepares the session (its skills) when Stop comes; the supervisor aborts the send's signal.
+      const stop = new AbortController()
+      const resumed = adapter.resume(run, stop.signal)
       await waitFor(() => injects === 1)
+      stop.abort()
       const stopped = adapter.interrupt('run-1', run)
       await waitFor(() => spawned.length === 1 && spawned[0]!.child.userMessages.length === 1)
       gate.resolve()
@@ -1012,9 +1017,11 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
         },
       }, 'two-turns')
       const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
-      const resumed = adapter.resume(run)
+      const stop = new AbortController()
+      const resumed = adapter.resume(run, stop.signal)
       await waitFor(() => injects === 1)
       // The run reads running (its send recorded), so the supervisor has no loop on record to pass.
+      stop.abort()
       const stopped = adapter.interrupt('run-1')
       await waitFor(() => spawned.length === 1 && spawned[0]!.child.userMessages.length === 1)
       expect(spawned[0]!.args).toEqual(STOP_ARGS)
@@ -1135,6 +1142,8 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       // Still running: it is Orbit's, and the run's next child waits for it.
       expect(adapter.hold('run-1').live).toBe(true)
       await expect(adapter.send('run-1', msg('next'))).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      // A resume with no signal (a caller that has none) is refused by the restricted child alone too.
+      await expect(adapter.resume({ ...cfg(), nativeRef: SESSION })).rejects.toBeInstanceOf(StoppedBeforeSendError)
       expect(spawned).toHaveLength(2)
       stopper.die(0)
       await waitFor(() => !adapter.hold('run-1').live)

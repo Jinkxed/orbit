@@ -571,6 +571,21 @@ CREATE TRIGGER IF NOT EXISTS search_run_del AFTER DELETE ON runs BEGIN
   DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
 END;
 
+-- Messages Orbit holds for a run (kind 'run', key the run id) or an outside session not yet filed (kind 'outside', key its
+-- id) until they may go: behind a slash command, or until the session is quiet where it runs. A row goes once the run
+-- records its message, or once it is sent or dropped; what is left at a launch goes out then (outbox.ts).
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  message TEXT NOT NULL,
+  error TEXT,
+  -- 1 while its send is under way: one found so at a launch may have reached the session already.
+  sending INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_by_key ON outbox(kind, key, id);
+
 -- Search over tracked sessions: outside sessions awaiting filing and goal-less runs, by title, first message and folder.
 -- Its own index pair, apart from search_index: one shared text index would rank goal hits by statistics that include
 -- every session's first message. Same pattern: session_search_index is the keyed content table the triggers keep in

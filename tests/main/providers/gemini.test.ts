@@ -6,7 +6,7 @@ import { AGY_ACP_ARGS, GeminiAdapter, NOT_SIGNED_IN, type GeminiAdapterOptions }
 import { agentPath, TOOLLESS_AGENT, TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
 import { GEMINI_PERMISSION_METHOD } from '../../../src/shared/pendingPrompt'
 import { resolveGeminiBin } from '../../../src/main/providers/gemini/binary'
-import { RequestGoneError } from '../../../src/main/providers/types'
+import { RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
 import { deferred } from '../../deferred'
@@ -632,11 +632,15 @@ describe('GeminiAdapter', () => {
   it('a Stop while the run starts sends no prompt: agy never works under an interrupted run', async () => {
     let newId: unknown
     const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/new', (_p, id) => ((newId = id), HOLD)))
-    const started = adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    // The start's signal, which the supervisor aborts as a Stop begins.
+    const stop = new AbortController()
+    const started = adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'), stop.signal)
     await waitFor(() => newId !== undefined)
+    stop.abort()
     await adapter.interrupt('run-1')
     agent().emitLine({ jsonrpc: '2.0', id: newId, result: { sessionId: SESSION, configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
-    await expect(started).resolves.toEqual({ nativeRef: SESSION })
+    // Refused, so the run records its first message as not sent.
+    await expect(started).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await new Promise((r) => setTimeout(r, 30))
     expect(agent().sent('session/prompt')).toEqual([])
     expect(types()).toEqual(['run.started'])
@@ -651,13 +655,16 @@ describe('GeminiAdapter', () => {
     let resumeId: unknown
     const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/resume', (_p, id) => ((resumeId = id), HOLD)))
     const rc = { ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION }
-    // Two continues share one resume (a steer sent while the first is still resuming).
+    // Two continues share one resume (a steer sent while the first is still resuming), each with its send's signal.
+    const sends = [new AbortController(), new AbortController()]
     const resumed = Promise.all([adapter.resume(rc), adapter.resume(rc)])
     await waitFor(() => resumeId !== undefined)
+    for (const s of sends) s.abort()
     await adapter.interrupt('run-1')
     agent().emitLine({ jsonrpc: '2.0', id: resumeId, result: { configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
     await resumed
-    await Promise.all([adapter.send('run-1', msg('stopped 1')), adapter.send('run-1', msg('stopped 2'))])
+    const stopped = [adapter.send('run-1', msg('stopped 1'), sends[0]!.signal), adapter.send('run-1', msg('stopped 2'), sends[1]!.signal)]
+    for (const sent of stopped) await expect(sent).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(agent().sent('session/prompt')).toEqual([])
     expect(types()).toEqual([])
     await new Promise((r) => setImmediate(r))
@@ -713,10 +720,12 @@ describe('GeminiAdapter', () => {
     await adapter.interrupt('run-1')
     await expect(adapter.send('run-1', msg('again'))).rejects.toThrow('agy has not ended the stopped Gemini turn yet; send again in a moment')
     expect(agents[0]!.sent('session/prompt')).toHaveLength(1)
-    // A send stopped while it waits is dropped, not reported as a timeout.
-    const waiting = adapter.send('run-1', msg('stopped while waiting'))
+    // A send stopped while it waits is refused as stopped, not reported as a timeout.
+    const stop = new AbortController()
+    const waiting = adapter.send('run-1', msg('stopped while waiting'), stop.signal)
+    stop.abort()
     await adapter.interrupt('run-1')
-    await expect(waiting).resolves.toBeUndefined()
+    await expect(waiting).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(agents[0]!.sent('session/prompt')).toHaveLength(1)
     // Once agy ends it, the next send goes out.
     agents[0]!.releaseCancel()

@@ -6,7 +6,7 @@ import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '.
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
-import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
+import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
@@ -260,8 +260,6 @@ interface Session {
   tools?: 'none'
   /** The thread's goal is active (thread/goal/updated): Stop pauses it, or Codex starts its next turn toward it. */
   goalActive: boolean
-  /** How many Stops (interrupt) the session has had: a send that began before one never reaches the thread. */
-  stops: number
   /**
    * The turn Codex is about to run for a command it answered (/compact, a goal set active on an idle thread), until it
    * starts (or OWN_TURN_MS passes): a message sent meanwhile waits for it and steers into it, rather than starting a
@@ -667,7 +665,7 @@ export class CodexAdapter implements ProviderAdapter {
    * disk and never writes the original), then sends the first message as its first turn, or runs the Codex command it
    * calls.
    */
-  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     const res = await this.beforeSession(
@@ -685,7 +683,7 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
-    await (command ? this.runCommand(session, command) : this.deliver(session, firstMessage))
+    await (command ? this.runCommand(session, command, signal) : this.deliver(session, firstMessage, signal))
     return { nativeRef: session.threadId }
   }
 
@@ -768,27 +766,28 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Runs a Codex command (CODEX_COMMANDS) the message calls; any other message, a skill's included, goes as a turn. */
-  async send(runId: string, message: UserMessage): Promise<void> {
+  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     const command = message.command ? codexCommand(message.command) : null
-    return command ? this.runCommand(session, command) : this.deliver(session, message)
+    return command ? this.runCommand(session, command, signal) : this.deliver(session, message, signal)
   }
 
   /**
    * A message as a turn under the session's roots (withRoots): steers the running turn, else starts one. A message that
    * calls a skill leads with the skill's input, its path as skills/list reports it once the roots are set (the canonical
-   * one, the only one Codex loads), so the skill is the one its folder has now.
+   * one, the only one Codex loads), so the skill is the one its folder has now. A Stop since the send began (`signal`
+   * aborted) keeps it from the thread (StoppedBeforeSendError).
    */
-  private async deliver(session: Session, message: UserMessage): Promise<void> {
-    const stops = session.stops
+  private async deliver(session: Session, message: UserMessage, signal?: AbortSignal): Promise<void> {
     // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
     if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
     return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
       const input = userInput(message)
       if (message.command) input.unshift(await this.skillInput(session.folder, message.command.name))
-      // A Stop while the skills were prepared or the lock waited: the message never reaches the thread.
-      if (session.stops !== stops) throw new StoppedBeforeSendError()
+      // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the message never
+      // reaches the thread.
+      this.assertStillSending(session, signal)
       const turnId = session.activeTurnId
       if (!turnId) return this.landing(session, roots, () => this.startTurn(session, input))
       const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
@@ -800,7 +799,7 @@ export class CodexAdapter implements ProviderAdapter {
         const refused = err instanceof JsonRpcError
         if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
           // A Stop that came while the steer was answered: the message starts no turn after it.
-          if (session.stops !== stops) throw new StoppedBeforeSendError()
+          this.assertStillSending(session, signal)
           return this.landing(session, roots, () => this.startTurn(session, input))
         }
         throw err
@@ -917,6 +916,16 @@ export class CodexAdapter implements ProviderAdapter {
     return res.data.flatMap((entry) => entry.skills).filter((skill) => skill.enabled)
   }
 
+  /**
+   * Refuses a message whose send a Stop came to (its signal aborted: StoppedBeforeSendError), or whose session was let
+   * go meanwhile (stop, as Tasks does on a timeout or quit, gives no signal; or its app-server went): it never reaches
+   * the thread, and the send fails.
+   */
+  private assertStillSending(session: Session, signal?: AbortSignal): void {
+    assertNotStopped(signal)
+    if (this.sessions.get(session.runId) !== session) throw new Error(`The Codex session for run ${session.runId} ended before the message was sent`)
+  }
+
   /** The skill's input for a turn; rejects when the folder no longer has it (removed or renamed since the menu listed it). */
   private async skillInput(folder: string, name: string): Promise<UserInput> {
     const skill = (await this.listSkills(folder)).find((s) => s.name === name)
@@ -931,12 +940,12 @@ export class CodexAdapter implements ProviderAdapter {
    * (answered first, then turn/started and turn/completed, seen live on codex 0.173), and none for /goal clear or a
    * goal set that is not active. A turn already running ends the send itself.
    */
-  private async runCommand(session: Session, command: (threadId: string) => CommandCall): Promise<void> {
+  private async runCommand(session: Session, command: (threadId: string) => CommandCall, signal?: AbortSignal): Promise<void> {
     const { method, params, roots, after } = command(session.threadId)
-    const stops = session.stops
     const send = () => {
-      // A Stop while the skills were prepared or the lock waited: the command never reaches the thread.
-      if (session.stops !== stops) throw new StoppedBeforeSendError()
+      // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the command never
+      // reaches the thread.
+      this.assertStillSending(session, signal)
       return this.call(method, params)
     }
     const res = await (roots ? this.withRoots(skillsFolder(session), session.threadId, (r) => this.landing(session, r, send)) : send())
@@ -1275,8 +1284,6 @@ export class CodexAdapter implements ProviderAdapter {
       if (this.conn?.making && this.beforeSessionStops.size === 0) this.drop(this.conn)
       return retry ? this.settleGoalAway(retry.nativeRef) : undefined
     }
-    // A send still preparing (its skills, the roots lock) never reaches the thread now.
-    session.stops++
     const turnId = session.activeTurnId
     if (turnId) {
       session.interruptedTurns.add(turnId)
@@ -1486,7 +1493,6 @@ export class CodexAdapter implements ProviderAdapter {
       folder: cfg.folder,
       ...(cfg.tools ? { tools: cfg.tools } : {}),
       goalActive: false,
-      stops: 0,
       ownTurn: null,
       title: cfg.title ?? UNTITLED,
       endsWithOrbit: cfg.endsWithOrbit === true,

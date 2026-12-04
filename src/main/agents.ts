@@ -118,6 +118,17 @@ export function createAgents(db: DatabaseSync, detector: AgentDetector = createA
 /** The providers Chad hid, read from the store on every call so a change applies at once. */
 export const readHidden = (db: DatabaseSync): Provider[] => parseHidden(getSetting(db, HIDDEN_KEY))
 
+/**
+ * Whether a provider can take what Orbit held for it (outbox.ts): not missing in the last detection, hidden ones read
+ * as missing; before a detection finishes, not hidden.
+ */
+export const providerShown =
+  (db: DatabaseSync, agents: Pick<Agents, 'current'>) =>
+  (provider: Provider): boolean => {
+    const detected = agents.current()
+    return detected ? detected[provider] !== 'missing' : !readHidden(db).includes(provider)
+  }
+
 /** `detected` with the providers hidden now read as missing (withHidden). */
 export const shownAgents = (db: DatabaseSync, detected: DetectedAgents | null): DetectedAgents | null => withHidden(detected, readHidden(db))
 

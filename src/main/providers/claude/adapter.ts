@@ -34,7 +34,7 @@ import {
 import type { KeeperLaunch } from '../../keeper/mode'
 import type { KeeperExit, KeptLine } from '../../keeper/protocol'
 import { waitAtMost } from '../../timeout'
-import { CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
+import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
 import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from '../types'
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { pendingClaudeJobs, readClaudeHistory } from './history'
@@ -401,12 +401,6 @@ export class ClaudeAdapter implements ProviderAdapter {
   private unconfirmed = new Set<KeptChild>()
   /** The child Stop started to cancel each run's loops (cancelLoopsInChild), until it exited: Orbit's, holding the session. */
   private stopChildren = new Map<string, ChildLike>()
-  /**
-   * Per run, where its Stops stand (interrupt, one at a time per run): odd while one is under way, and one more each
-   * time one begins or ends. No child of the run starts across one (stopMark), so the restricted child never runs
-   * beside another process on the session.
-   */
-  private stopGen = new Map<string, number>()
   /** Each run's resume on its way (resume), by the config it resumes. */
   private resuming = new Map<string, RunConfig & { nativeRef: string }>()
   /** Orbit is quitting (dispose): no restricted child starts any more. */
@@ -457,12 +451,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return this.hub.onEvent(cb)
   }
 
-  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     // Read before anything spawns: an image that cannot be read refuses the start.
     const { line, byPath } = await this.wireMessage(firstMessage)
     const skills = await this.inject(cfg)
+    // A Stop while it was prepared: no child starts, and the message is not sent.
+    assertNotStopped(signal)
     // One child per run: a second start would orphan the first child, so it is refused.
     if (this.sessions.has(cfg.runId)) throw new Error(`Claude run ${cfg.runId} already has a session; use send or resume`)
     const nativeRef = (this.opts.newSessionId ?? randomUUID)()
@@ -476,10 +472,9 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /** Written immediately, even mid-turn: the CLI folds it into the running turn or queues it. */
-  async send(runId: string, message: UserMessage): Promise<void> {
+  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
-    const mark = this.stopMark(runId)
     // Read before writing: an image that cannot be read refuses the send.
     const { line, byPath } = await this.wireMessage(message)
     // Brought up to date first, so this turn has the skills made or removed since the child loaded its set: a new child
@@ -488,10 +483,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
     if (session.proc) this.markBlind(session, session.proc, skills)
     await this.dropStaleIdle(session)
-    if (!session.proc) await this.respawn(session, skills, mark)
+    if (!session.proc) await this.respawn(session, skills, signal)
     else if (!session.proc.blind) await this.reloadSkills(session, session.proc, skills)
     const proc = session.proc
     if (this.sessions.get(runId) !== session || !proc) throw new Error(`No live Claude session for run ${runId}`)
+    // A Stop while the message was prepared (its files, the skills): it never reaches the child.
+    assertNotStopped(signal)
     // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
     const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0
     const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
@@ -531,31 +528,30 @@ export class ClaudeAdapter implements ProviderAdapter {
    * keeper runs and another client holds it, rejects with ProcessAwayError, changing nothing. A run that ends with
    * Orbit never has a keeper.
    */
-  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
     if (this.sessions.get(cfg.runId)?.proc) return // idempotent: the live process stands
     // A Stop meanwhile reads the session's record through it (interrupt).
     this.resuming.set(cfg.runId, cfg)
     try {
-      await this.resumeSession(cfg)
+      await this.resumeSession(cfg, signal)
     } finally {
       if (this.resuming.get(cfg.runId) === cfg) this.resuming.delete(cfg.runId)
     }
   }
 
-  private async resumeSession(cfg: RunConfig & { nativeRef: string }): Promise<void> {
-    const mark = this.stopMark(cfg.runId)
+  private async resumeSession(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
     await this.takeBackKept(cfg)
     if (this.sessions.get(cfg.runId)?.proc) return
     const existing = this.sessions.get(cfg.runId)
-    if (existing) return this.respawn(existing, undefined, mark)
+    if (existing) return this.respawn(existing, undefined, signal)
     await this.exiting.get(cfg.runId)
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     const skills = await this.inject(cfg)
     // Synchronous from here: a concurrent resume that got here first stands.
     const raced = this.sessions.get(cfg.runId)
-    if (raced) return raced.proc ? undefined : this.respawn(raced, skills, mark)
-    this.assertNoStopSince(cfg.runId, mark)
+    if (raced) return raced.proc ? undefined : this.respawn(raced, skills, signal)
+    this.assertNoStopSince(cfg.runId, signal)
     const session = this.newSession(this.fastSlowed(cfg, fastGap))
     this.spawnProc(session, true, bin, skills)
     this.sessions.set(cfg.runId, session)
@@ -841,10 +837,10 @@ export class ClaudeAdapter implements ProviderAdapter {
    * A new child for a session whose child is gone (stopped for idle or for a speed or effort change, or exited): it
    * waits for the old child to exit (so two never write the transcript at once), gates its speed like a launch
    * (fastNeeds), and resumes the session with its folder's skills (`skills`, when the caller brought them up to date
-   * already). Concurrent callers share the one spawn: whoever finds a child after the awaits uses it. A Stop that may
-   * cancel a loop since `mark` (the caller's stopMark when it began) refuses it (assertNoStopSince).
+   * already). Concurrent callers share the one spawn: whoever finds a child after the awaits uses it. A Stop since the
+   * caller's send began (`signal` aborted), or the restricted child of one still running, refuses it (assertNoStopSince).
    */
-  private async respawn(session: Session, skills?: Injected | null, mark = this.stopMark(session.cfg.runId)): Promise<void> {
+  private async respawn(session: Session, skills?: Injected | null, signal?: AbortSignal): Promise<void> {
     await this.exiting.get(session.cfg.runId)
     const bin = await this.bin.get()
     let asked = session.cfg
@@ -853,23 +849,19 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (session.cfg.fast !== asked.fast) fastGap = await this.fastNeeds((asked = session.cfg))
     if (skills === undefined) skills = await this.inject(session.cfg)
     if (session.proc || this.sessions.get(session.cfg.runId) !== session) return
-    this.assertNoStopSince(session.cfg.runId, mark)
+    this.assertNoStopSince(session.cfg.runId, signal)
     session.cfg = this.fastSlowed(session.cfg, session.cfg.fast === asked.fast ? fastGap : null)
     this.spawnProc(session, true, bin, skills)
   }
 
-  /** Where the run's Stops stand, for assertNoStopSince (stopGen: odd while one is under way). */
-  private stopMark(runId: string): number {
-    return this.stopGen.get(runId) ?? 0
-  }
-
   /**
-   * Refuses a new child of the run (StoppedBeforeSendError: the message it was for is not delivered) when a Stop that may
-   * cancel a loop was under way at `mark`, is now, or began since, or while the restricted child it started still runs:
-   * that child resumes the session itself, and two processes never hold it at once.
+   * Refuses a new child of the run (StoppedBeforeSendError: the message it was for is not delivered) when a Stop began
+   * since the send it is for began (the supervisor aborted `signal`), or while the restricted child a Stop started
+   * still runs: that child resumes the session itself, and two processes never hold it at once.
    */
-  private assertNoStopSince(runId: string, mark: number): void {
-    if (mark % 2 === 1 || this.stopMark(runId) !== mark || this.stopChildren.has(runId)) throw new StoppedBeforeSendError()
+  private assertNoStopSince(runId: string, signal?: AbortSignal): void {
+    assertNotStopped(signal)
+    if (this.stopChildren.has(runId)) throw new StoppedBeforeSendError()
   }
 
   /**
@@ -943,20 +935,15 @@ export class ClaudeAdapter implements ProviderAdapter {
    * way (a failed run, one stopped while idle, one from an earlier launch). Resolves to why Stop fell short, for the
    * run's error, and whether the record may still show a loop it could not confirm cancelled (its turn fell short, its
    * process did not exit, its record could not be read: Stop stays offered and a retry runs the restricted child
-   * again); only a Stop that read the record says, and one whose record shows no loop settles it. While it runs, and
-   * across it, no other child of the run starts (assertNoStopSince): a resume already on its way is refused, and with
-   * no live child the record is read through the config Orbit knows for the run (its session's, or that resume's), so a
-   * loop there is still cancelled.
+   * again); only a Stop that read the record says, and one whose record shows no loop settles it. A send or resume on
+   * its way when it began is refused by its signal (the supervisor aborts it as the Stop begins), and no other child of
+   * the run starts while the restricted one runs (assertNoStopSince). With no live child the record is read through the
+   * config Orbit knows for the run (its session's, or a resume's on its way), so a loop there is still cancelled.
    */
   async interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
-    this.stopGen.set(runId, this.stopMark(runId) + 1)
-    try {
-      const shortfall = await this.stopRun(runId, loopCfg)
-      if (shortfall === false) return undefined
-      return shortfall === undefined ? { unfinished: false } : { shortfall, unfinished: true }
-    } finally {
-      this.stopGen.set(runId, this.stopMark(runId) + 1)
-    }
+    const shortfall = await this.stopRun(runId, loopCfg)
+    if (shortfall === false) return undefined
+    return shortfall === undefined ? { unfinished: false } : { shortfall, unfinished: true }
   }
 
   /**

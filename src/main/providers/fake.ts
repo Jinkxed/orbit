@@ -51,6 +51,8 @@ export class FakeAdapter implements ProviderAdapter {
   beforeInterruptResolves?: (runId: string) => Promise<void>
   /** What interrupt() resolves to: what the Stop left, or a bare shortfall (the run's error); absent: nothing. */
   interruptOutcome?: StopOutcome | string | undefined
+  /** The signal of each run's last start, send or resume (the supervisor aborts it when a Stop begins). */
+  readonly signals = new Map<string, AbortSignal | undefined>()
   /** Run ids that currently hold a live session. */
   readonly live = new Set<string>()
   /** When each run's last live session ended (hold's goneAt). */
@@ -71,7 +73,8 @@ export class FakeAdapter implements ProviderAdapter {
     this.hub.emit(runId, e)
   }
 
-  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
+    this.signals.set(cfg.runId, signal)
     this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images), ...withCommand(firstMessage) })
     if (this.startError) throw this.startError
     const nativeRef = `fake-${cfg.runId}`
@@ -82,14 +85,16 @@ export class FakeAdapter implements ProviderAdapter {
     return { nativeRef }
   }
 
-  async send(runId: string, message: UserMessage): Promise<void> {
+  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
+    this.signals.set(runId, signal)
     this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images), ...withCommand(message) })
     if (this.sendError) throw this.sendError
     // Like the real adapters: sending needs a live session from start() or resume().
     if (!this.live.has(runId)) throw new Error(`No live fake session for run ${runId}`)
   }
 
-  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
+    this.signals.set(cfg.runId, signal)
     this.calls.push({ method: 'resume', cfg })
     await this.beforeResume?.(cfg)
     if (this.live.has(cfg.runId)) return // idempotent by contract

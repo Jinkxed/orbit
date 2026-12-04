@@ -38,7 +38,8 @@ import { ticketsForSession } from './store/tickets'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { getGoalMeta } from './store/goals'
-import { assertFolder, type RunSupervisor } from './supervisor'
+import { assertFolder, QUITTING, type RunSupervisor } from './supervisor'
+import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
@@ -75,6 +76,8 @@ export interface SessionsDeps {
   threadChanged?: (key: string) => void
   /** What waits for a run Orbit drives behind a slash command (RunSupervisor.heldFor); without it, none shows. */
   waitingFor?: (runId: string) => HeldReply[]
+  /** Whether a provider can take a held reply now (not hidden, not missing); without it, every one can. */
+  providerShown?: (provider: Provider) => boolean
 }
 
 /** What replying needs to know about live Claude sessions, and how a reply reaches one. */
@@ -1015,17 +1018,20 @@ const HELD_CHECK_MS = 15_000
 
 /**
  * Replies Chad sent while a session was mid-turn (or just active) where it runs, by outside session id, sent once the
- * session may be replied to: checked when the outside sessions change and on a timer while any waits. Held in memory,
- * so a quit drops them. A sent reply tells the thread view where it went (the run now driving the session).
- * Each session's replies wait in the order sent, one entry each but for plain replies sent one after another, which
- * join into one; a slash command is always its own entry, never joined with text either side. One entry goes per check.
+ * session may be replied to: checked when the outside sessions change and on a timer while any waits. They wait in the
+ * outbox (Outbox, kind 'outside'), so a crash or quit keeps them, and they go once Orbit is back. A sent reply tells the
+ * thread view where it went (the run now driving the session). Each session's replies wait in the order sent, one entry
+ * each but for plain replies sent one after another, which join into one; a slash command is always its own entry, never
+ * joined with text either side. One entry goes per check; one being sent stays first (`sending`), and one that failed
+ * stays first with why until Send again (retry) or a reply that replaces it. One that cannot go (a file it carries is
+ * gone, its provider hidden or missing) fails so, never sent; one whose session is gone is dropped.
  */
 export class HeldReplies {
-  private readonly held = new Map<string, HeldReply[]>()
-  /** Sessions whose first held reply is being sent now: a reply meanwhile waits behind it. */
-  private readonly inFlight = new Set<string>()
+  private outbox: Outbox | null = null
   private deps: SessionsDeps | null = null
   private sending = false
+  /** Sends go out: once `ready` (bind) settled, so nothing goes before the launch check settled the runs. */
+  private live = false
   private timer: ReturnType<typeof setInterval> | null = null
 
   constructor(
@@ -1033,27 +1039,57 @@ export class HeldReplies {
     private readonly checkMs = HELD_CHECK_MS,
   ) {}
 
-  /** The sessions it sends through; sends nothing before. */
-  bind(deps: SessionsDeps): void {
+  /**
+   * The sessions it sends through, and the outbox it holds replies in (with what the last Orbit left). It sends nothing
+   * before, nor before `ready` (the launch's start, which settles the runs a reply may continue) settled.
+   */
+  bind(deps: SessionsDeps, ready?: Promise<unknown>): void {
     this.deps = deps
+    this.outbox = new Outbox(deps.db, 'outside')
+    const go = () => {
+      this.live = true
+      this.tick()
+      void this.sendDue()
+    }
+    // A launch whose start failed sends nothing: it is about to close, and what waits stays for the next.
+    if (ready) void ready.then(go, () => {})
+    else {
+      this.live = true
+      this.tick()
+    }
+  }
+
+  /** Whether the session's first entry waits to go (none on its way, none failed). */
+  private due(id: string): boolean {
+    return this.outbox?.list(id)[0]?.state === 'waiting'
+  }
+
+  /** Forgets one entry and its saved files (but for those a run's log shows). */
+  private drop(id: string, entry: OutboxEntry): void {
+    this.discard(entry)
+    this.outbox!.remove(id, entry)
+  }
+
+  /** The session's entries not being sent now, in order. */
+  private queue(id: string): OutboxEntry[] {
+    return (this.outbox?.list(id) ?? []).filter((e) => e.state !== 'sending')
   }
 
   /** What waits for the session, each entry its own (a failed one with why), in the order they go. */
   list(id: string): HeldReply[] {
-    return (this.held.get(id) ?? []).map(({ text, images, shells, error }) => ({ text, images, shells, error }))
+    return this.queue(id).map(shownReply)
   }
 
-  /** Whether a reply waits for the session to send it, or is being sent (not counting a first one that failed). */
+  /** Whether a reply waits for the session to send it, or is being sent (not counting one that failed). */
   waiting(id: string): boolean {
-    return this.inFlight.has(id) || (this.held.get(id) ?? []).some((r) => !r.error)
+    return (this.outbox?.list(id) ?? []).some((e) => e.state !== 'failed')
   }
 
   /** All that waits for the session at once: its entries' texts as paragraphs, files and shell output, and why the first failed. */
   get(id: string): HeldReply | null {
-    const queue = this.held.get(id)
-    if (!queue?.length) return null
-    const shown = queue.slice(1).reduce<HeldReply>((all, r) => holdReply(all, r), holdReply(null, queue[0]!))
-    return { ...shown, error: queue[0]!.error }
+    const [first, ...rest] = this.list(id)
+    if (!first) return null
+    return { ...rest.reduce<HeldReply>((all, r) => holdReply(all, r), holdReply(null, first)), error: first.error }
   }
 
   /**
@@ -1063,87 +1099,96 @@ export class HeldReplies {
    * queue and its files stay as they were.
    */
   hold(id: string, message: Reply): void {
-    const queue = [...(this.held.get(id) ?? [])]
-    const replaced = queue.length === 1 && queue[0]!.error ? queue.shift()! : null
+    const outbox = this.outbox
+    if (!outbox) throw new Error('Orbit is not ready to hold replies yet')
+    const queue = this.queue(id)
+    const replaced = queue.length === 1 && queue[0]!.error ? queue[0]! : null
     // Its shell output cannot be typed again: it goes with what is sent next.
-    if (replaced) message = { ...message, shells: [...replaced.shells, ...(message.shells ?? [])] }
-    const last = queue.at(-1)
-    const joins = last !== undefined && !last.error && !last.command && !message.command
+    if (replaced) message = { ...message, shells: [...(replaced.message.shells ?? []), ...(message.shells ?? [])] }
+    const last = replaced ? undefined : queue.at(-1)
+    const joins = last !== undefined && !last.error && !last.message.command && !message.command
     // Joined, the two go as one message: refused when that one would pass a message's limits.
-    if (joins) checkMessageFiles([...last.images, ...message.images].map((i) => savedBytes(i.path)))
-    if (replaced) this.discard(replaced)
-    if (joins) queue[queue.length - 1] = holdReply(last, message)
-    else queue.push({ ...holdReply(null, message), ...withCommand(message) })
-    this.held.set(id, queue)
+    if (joins) checkMessageFiles([...last.message.images, ...message.images].map((i) => savedBytes(i.path)))
+    if (replaced) this.drop(id, replaced)
+    const { error: _none, ...joined } = holdReply(joins ? shownReply(last) : null, message)
+    if (joins) outbox.update(last, { message: joined })
+    else outbox.push(id, { ...joined, ...withCommand(message) })
     this.tick()
   }
 
   /** Send again on the session's failed first reply: it goes at the next check, then those behind it, in order. */
   retry(id: string): void {
-    const queue = this.held.get(id)
-    if (!queue?.[0]?.error) return
-    this.held.set(id, [{ ...queue[0], error: null }, ...queue.slice(1)])
+    const first = this.queue(id)[0]
+    if (!first?.error) return
+    this.outbox!.update(first, { error: null })
     this.broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })
     this.tick()
     void this.sendDue()
   }
 
-  /** Saved files of the held replies a run recorded before refusing them: its log shows them, so they stay. */
-  private readonly recorded = new WeakSet<StoredAttachment>()
-
-  /** Removes the saved files of a held reply that will never be sent, but for those a run's log shows. */
-  private discard(reply: HeldReply): void {
-    const unread = reply.images.filter((i) => !this.recorded.has(i))
-    if (unread.length > 0) void discardAttachments(unread, this.deps?.log)
+  /** Removes the saved files of a held reply that will never be sent, unless a run's log shows them (`recorded`). */
+  private discard(entry: OutboxEntry): void {
+    if (!entry.message.recorded && entry.message.images.length > 0) void discardAttachments(entry.message.images, this.deps?.log)
   }
 
   /** Forgets the shell commands the held replies carried, once another reply took them (keeping their text and why one failed). */
   dropShells(id: string): void {
-    const queue = this.held.get(id)
-    if (queue) this.held.set(id, queue.map((r) => ({ ...r, shells: [] })))
+    for (const entry of this.queue(id)) this.outbox!.update(entry, { message: { ...entry.message, shells: [] } })
   }
 
   /** Forgets the held replies (a reply sent directly replaces them), and their saved files with them. */
   clear(id: string): void {
-    for (const reply of this.held.get(id) ?? []) this.discard(reply)
-    this.held.delete(id)
+    for (const entry of this.queue(id)) this.drop(id, entry)
     this.tick()
   }
 
   /** Sends the first held reply of each session that may now be replied to; a failed send keeps it first, with why. */
   async sendDue(): Promise<void> {
-    const deps = this.deps
-    if (!deps || this.sending) return
+    const { deps, outbox } = this
+    if (!deps || !outbox || !this.live || this.sending) return
     this.sending = true
     try {
-      for (const [id, queue] of this.held) {
-        const reply = queue[0]
-        if (!reply || reply.error) continue
+      for (const id of outbox.keys()) {
         const s = getExternalSession(deps.db, id)
         if (!s) {
-          for (const r of queue) this.discard(r)
-          this.held.delete(id)
+          // Its session is gone, so nothing can show or send what waits for it, failed ones included. Nothing is on its
+          // way while a check runs: every entry is in the queue.
+          this.clear(id)
+          continue
+        }
+        if (!this.due(id)) continue
+        const reply = outbox.list(id)[0]!
+        const key = sessionKey({ type: 'outside', id })
+        // Checked before the quiet: a reply that can never go says so now, rather than wait on a session that may never settle.
+        const refused = cannotGo(reply.message, deps.providerShown?.(s.provider) ?? true)
+        if (refused) {
+          outbox.update(reply, { error: refused })
+          this.broadcast({ kind: 'thread', key })
           continue
         }
         if (outsideReply(s, (deps.now ?? Date.now)()).mode === 'hold') continue
-        // Out of the queue while it sends: a message Chad sends meanwhile waits behind the rest, for the next check.
-        if (queue.length > 1) this.held.set(id, queue.slice(1))
-        else this.held.delete(id)
-        this.inFlight.add(id)
+        // On its way: a message Chad sends meanwhile waits behind the rest, for the next check.
+        const sending = outbox.sendSignal(id, reply)
         try {
-          const to = await replyToSession({ ...deps, held: undefined }, { type: 'outside', id }, reply)
-          this.broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }), movedTo: to, sent: reply.text })
+          const { shells, recorded: _recorded, ...message } = reply.message
+          const to = await replyToSession({ ...deps, held: undefined }, { type: 'outside', id }, { ...message, shells: shells ?? [] })
+          outbox.remove(id, reply)
+          this.broadcast({ kind: 'thread', key, movedTo: to, sent: reply.message.text })
           this.broadcast({ kind: 'sessions' })
         } catch (err) {
+          // A quit under way refused it: it waits, stored, and goes once Orbit is back.
+          if (errorMessage(err) === QUITTING) {
+            outbox.update(reply, { error: null })
+            continue
+          }
           // Recorded before the refusal, its commands reached the session: kept again, they would go out twice. Its
-          // files are in the run's log now, so they stay when the reply is replaced or dropped.
-          if (err instanceof RecordedReplyError) for (const i of reply.images) this.recorded.add(i)
-          const kept = err instanceof RecordedReplyError ? { ...reply, shells: [] } : reply
-          this.held.set(id, [{ ...kept, error: errorMessage(err) }, ...(this.held.get(id) ?? [])])
-          this.broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })
+          // files are in the run's log now, so they stay (`recorded`) when the reply is replaced or dropped.
+          const recorded = err instanceof RecordedReplyError ? { message: { ...reply.message, shells: [], recorded: true as const } } : {}
+          outbox.update(reply, { error: errorMessage(err), ...recorded })
+          this.broadcast({ kind: 'thread', key })
           ;(deps.log ?? console.warn)(`[orbit] held reply to session ${id} failed: ${errorMessage(err)}`)
         } finally {
-          this.inFlight.delete(id)
+          sending.done()
         }
       }
     } finally {
@@ -1154,7 +1199,7 @@ export class HeldReplies {
 
   /** Runs the check timer while a reply waits to be sent, and stops it when none does. */
   private tick(): void {
-    const waiting = [...this.held.values()].some((queue) => queue[0] && !queue[0].error)
+    const waiting = this.live && (this.outbox?.keys() ?? []).some((id) => this.due(id))
     if (waiting && !this.timer) {
       this.timer = setInterval(() => void this.sendDue(), this.checkMs)
       this.timer.unref?.()

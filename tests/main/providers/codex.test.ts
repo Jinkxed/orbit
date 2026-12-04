@@ -1403,13 +1403,16 @@ describe('CodexAdapter skills and commands', () => {
     await adapter.start(cfg(), msg('hi'))
     server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } } })
     await vi.waitFor(() => expect(adapter.activeThreads()).toHaveLength(1))
+    // The send's signal, which the supervisor aborts as a Stop begins.
+    const stop = new AbortController()
     server().handlers.set('turn/steer', () => {
       // The turn ends and Chad presses Stop before Codex answers the steer.
       server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+      stop.abort()
       void adapter.interrupt('run-1')
       return new Reject('no active turn to steer')
     })
-    await expect(adapter.send('run-1', msg('also'))).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await expect(adapter.send('run-1', msg('also'), stop.signal)).rejects.toBeInstanceOf(StoppedBeforeSendError)
     expect(server().sent('turn/start')).toHaveLength(1)
   })
 
@@ -1596,9 +1599,12 @@ describe('CodexAdapter skills and commands', () => {
 
   it('a Stop while a send waits for its thread to land keeps it from the thread (TOOL-43, C1)', async () => {
     const { adapter, server, flush, land } = await landingSetup()
-    const own = adapter.send('a', msg('same thread'))
+    // The send's signal, which the supervisor aborts as a Stop begins.
+    const stop = new AbortController()
+    const own = adapter.send('a', msg('same thread'), stop.signal)
     const stopped = expect(own).rejects.toBeInstanceOf(StoppedBeforeSendError)
     await flush()
+    stop.abort()
     await adapter.interrupt('a')
     await land()
     await stopped
@@ -1632,8 +1638,11 @@ describe('CodexAdapter skills and commands', () => {
     await flush()
     let open!: () => void
     gate = new Promise<void>((r) => (open = r))
-    const sending = adapter.send('run-1', msg('more'))
+    // The send's signal, which the supervisor aborts as a Stop begins.
+    const stop = new AbortController()
+    const sending = adapter.send('run-1', msg('more'), stop.signal)
     await flush()
+    stop.abort()
     await adapter.interrupt('run-1')
     open()
     await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
@@ -1641,6 +1650,14 @@ describe('CodexAdapter skills and commands', () => {
     // The next send goes as ever.
     gate = null
     await adapter.send('run-1', msg('again'))
+    expect(server().sent('turn/start')).toHaveLength(2)
+    // Let go (stop, as Tasks does, with no signal) while a send waits: it fails, never reaching the thread.
+    gate = new Promise<void>((r) => (open = r))
+    const orphaned = adapter.send('run-1', msg('late'))
+    await flush()
+    await adapter.stop('run-1')
+    open()
+    await expect(orphaned).rejects.toThrow('ended before the message was sent')
     expect(server().sent('turn/start')).toHaveLength(2)
   })
 

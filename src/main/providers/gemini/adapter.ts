@@ -10,7 +10,7 @@ import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL,
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
-import { RequestGoneError, skillsFolder } from '../types'
+import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
@@ -220,16 +220,12 @@ export class GeminiAdapter implements ProviderAdapter {
   /** Each run's session/resume still out, so a second resume waits on it rather than sending another. */
   private resuming = new Map<string, Promise<void>>()
   /**
-   * Each run's send generation, bumped by every Stop and every failed prompt: a message being prepared when it moves
-   * is never sent. Kept for the adapter's life (one number per run), so a generation never goes back.
+   * How many times each run's prepared messages were dropped (a refused prompt or tool-less session: they were meant
+   * for the turn that failed; stop(): the session is let go, as Tasks does on a timeout or quit). A message being
+   * prepared when it moves is dropped. Kept for the adapter's life (one number per run). Chad's Stop refuses what is
+   * being prepared through the send's own signal instead, so the run records it as not sent.
    */
-  private generations = new Map<string, number>()
-  /**
-   * Each run's send generation when the resume out for it began. A continue resumes, then sends at once, so the sends
-   * that follow a resume are held to the generation it began with: a Stop during the resume drops every one of them. Kept
-   * until the macrotask after the resume settles, which is after those sends have read it.
-   */
-  private resumeMarks = new Map<string, { mark: number }>()
+  private drops = new Map<string, number>()
   private requests = new Map<string, OpenRequest>()
   /** Keys of requests already answered, so a repeat answer is a no-op, even after the request closed. */
   private answered = new Set<string>()
@@ -254,24 +250,24 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /** Opens an ACP session in the run's folder, configures it, then sends the first message as its first turn. */
-  async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     // A fork has no ACP equivalent: refused, never misrouted.
     if (cfg.forkFrom) throw new Error('The Antigravity CLI cannot fork a session')
-    const mark = this.generationOf(cfg.runId)
+    const mark = this.dropsOf(cfg.runId)
     const conn = await this.connect(kindOf(cfg))
     const res = (await this.call(conn, 'session/new', await this.sessionParams(cfg))) as { sessionId: string; configOptions?: ConfigOption[] }
     await this.prepare(conn, res.sessionId, res.configOptions, cfg)
     const session = this.addSession(conn, cfg, res.sessionId, res.configOptions)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
-    await this.prompt(session, firstMessage, mark)
+    await this.prompt(session, firstMessage, mark, signal)
     return { nativeRef: res.sessionId }
   }
 
   /** Sends a message: a new turn when the session is idle, steering when a turn runs (agy folds it into that turn). */
-  async send(runId: string, message: UserMessage): Promise<void> {
+  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Gemini session for run ${runId}`)
-    await this.prompt(session, message, this.resumeMarks.get(runId)?.mark ?? this.generationOf(runId))
+    await this.prompt(session, message, this.dropsOf(runId), signal)
   }
 
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
@@ -279,14 +275,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (this.sessions.has(cfg.runId)) return
     const pending = this.resuming.get(cfg.runId)
     if (pending) return pending
-    const entry = { mark: this.generationOf(cfg.runId) }
-    this.resumeMarks.set(cfg.runId, entry)
-    const resumed = this.resumeSession(cfg).finally(() => {
-      this.resuming.delete(cfg.runId)
-      setImmediate(() => {
-        if (this.resumeMarks.get(cfg.runId) === entry) this.resumeMarks.delete(cfg.runId)
-      })
-    })
+    const resumed = this.resumeSession(cfg).finally(() => this.resuming.delete(cfg.runId))
     this.resuming.set(cfg.runId, resumed)
     return resumed
   }
@@ -327,10 +316,10 @@ export class GeminiAdapter implements ProviderAdapter {
   /**
    * Ends the running turn: its open requests are answered cancelled (as ACP requires), the text so far is kept as a
    * partial message, and session/cancel goes out. A message still being prepared (the run starting, images loading) is
-   * never sent. Never throws; the late cancelled resolution is dropped.
+   * never sent: the supervisor aborted its send's signal as the Stop began. Never throws; the late cancelled resolution
+   * is dropped.
    */
   async interrupt(runId: string): Promise<void> {
-    this.nextGeneration(runId)
     const session = this.sessions.get(runId)
     const turn = session?.turn
     if (!session || !turn) return
@@ -338,12 +327,12 @@ export class GeminiAdapter implements ProviderAdapter {
     this.cancelTurn(session, turn)
   }
 
-  private generationOf(runId: string): number {
-    return this.generations.get(runId) ?? 0
+  private dropsOf(runId: string): number {
+    return this.drops.get(runId) ?? 0
   }
 
-  private nextGeneration(runId: string): void {
-    this.generations.set(runId, this.generationOf(runId) + 1)
+  private dropPrepared(runId: string): void {
+    this.drops.set(runId, this.dropsOf(runId) + 1)
   }
 
   /** Ends a turn agy may still be running: its requests are answered cancelled, session/cancel goes out, and it drains. */
@@ -380,8 +369,9 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   async stop(runId: string): Promise<void> {
-    // Interrupting first also keeps a start still opening the session from sending its first message, and a resume
-    // still out is waited on, so the session it opens is the one forgotten.
+    // A start still opening the session never sends its first message, and a resume still out is waited on, so the
+    // session it opens is the one forgotten.
+    this.dropPrepared(runId)
     await this.interrupt(runId)
     await this.resuming.get(runId)?.catch(() => {})
     const session = this.sessions.get(runId)
@@ -481,17 +471,19 @@ export class GeminiAdapter implements ProviderAdapter {
   /**
    * Sends one session/prompt, after any message before it, and once a cancelled turn has drained. It resolves only when
    * the turn ends, so it is never timed or awaited here: its result ends the turn (onPromptEnd), or fails the run
-   * (onPromptError). `mark` is the run's send generation when the message was sent: a Stop since then drops it.
+   * (onPromptError). `mark` is the run's drops when the message was sent: a drop since then drops it. A Stop since
+   * the send began (`signal` aborted) refuses it (StoppedBeforeSendError), so the run records it as not sent.
    */
-  private prompt(session: Session, message: UserMessage, mark: number): Promise<void> {
+  private prompt(session: Session, message: UserMessage, mark: number, signal?: AbortSignal): Promise<void> {
     return this.inOrder(session, async () => {
       const prompt = await promptBlocks(message)
       // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
       const folder = skillsFolder(session.cfg)
       if (folder !== null) await this.opts.injectSkills(folder)
       const drained = session.draining ? await settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
-      // Stopped while it waited: dropped, whatever else held it up.
-      if (this.generationOf(session.runId) !== mark) return
+      // Stopped while it waited: refused, whatever else held it up. Dropped meanwhile (a failed turn, stop()): dropped.
+      assertNotStopped(signal)
+      if (this.dropsOf(session.runId) !== mark) return
       // Sending now would mix the stopped turn's late output and requests into this one.
       if (!drained) throw new Error('agy has not ended the stopped Gemini turn yet; send again in a moment')
       // The child may have died while the images loaded.
@@ -550,7 +542,7 @@ export class GeminiAdapter implements ProviderAdapter {
     // A dying child (its output closed, so the prompt was rejected) fails its runs once, in onChildGone.
     if (turn.over || session.conn.rpc.closed) return
     // Messages being prepared were meant for the turn that failed: they are dropped. A continue after it sends anew.
-    this.nextGeneration(session.runId)
+    this.dropPrepared(session.runId)
     this.flush(session, turn, false)
     if (othersOut) this.cancelTurn(session, turn)
     else {
@@ -821,7 +813,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const runId = this.sessionToRun.get(sessionId)
     const session = runId ? this.sessions.get(runId) : undefined
     if (session?.conn !== conn) return
-    this.nextGeneration(session.runId)
+    this.dropPrepared(session.runId)
     const turn = session.turn
     if (turn) {
       turn.text = ''
