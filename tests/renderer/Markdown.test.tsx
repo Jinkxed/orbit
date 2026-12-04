@@ -71,3 +71,13 @@ describe('Markdown collapsible blocks', () => {
     expect(details).toHaveTextContent('<b>bold?</b>')
   })
 })
+
+describe('Markdown file links', () => {
+  it('makes a bare file: URL a link that opens through the shell, as an agent writes one', () => {
+    const url = 'file:///Users/chad/orbit/scratch-icon/concepts.html'
+    const opened: [string, string | null][] = []
+    render(<Markdown text={`Here's the link:\n\n**${url}**`} onOpenLink={(href, folder) => opened.push([href, folder])} />)
+    fireEvent.click(screen.getByRole('link', { name: url }))
+    expect(opened).toEqual([[url, null]])
+  })
+})

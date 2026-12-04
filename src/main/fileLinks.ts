@@ -35,9 +35,8 @@ export function resolveFileHref(href: unknown, folder: unknown, home: string): s
   let path = href.trim()
   if (/^file:/i.test(path)) {
     try {
-      const url = new URL(path)
-      if (url.host && url.host !== 'localhost') return null
-      path = fileURLToPath(url)
+      // linkKind has already refused a file on another host.
+      path = fileURLToPath(new URL(path))
     } catch {
       return null
     }

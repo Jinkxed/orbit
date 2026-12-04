@@ -288,12 +288,18 @@ function cells(row: string): string[] {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
 }
 
-/** A web URL from the sticky position it is matched at. */
-const URL_AT = /https?:\/\/[^\s<>]+/iy
-const AUTOLINK_AT = /<(https?:\/\/[^\s<>]+)>/iy
+/**
+ * A web or `file:` URL from the sticky position it is matched at; main decides what a `file:` one opens (openLink). A
+ * new scheme here also needs its first letters in URL_START and its colon in parseInline's check.
+ */
+const URL_SOURCE = String.raw`(?:https?|file):\/\/[^\s<>]+`
+const URL_AT = new RegExp(URL_SOURCE, 'iy')
+const AUTOLINK_AT = new RegExp(`<(${URL_SOURCE})>`, 'iy')
+/** The letters a bare URL_AT URL starts with. */
+const URL_START = 'hHfF'
 const ESCAPABLE = '\\`*_{}[]()#+-.!|~<>'
 /** The characters where inline syntax can start; everything else is plain text. */
-const SPECIAL = new Set(['\\', '\n', '`', '<', '[', 'h', 'H', '~', '*', '_', ':'])
+const SPECIAL = new Set(['\\', '\n', '`', '<', '[', ...URL_START, '~', '*', '_', ':'])
 /** A Codex file citation: `:codex-file-citation{` then `key="value"` attributes (`\"` is a quote), then `}`. */
 const FILE_CITATION_AT = /:codex-file-citation\{((?:\s*[\w-]+="(?:[^"\\]|\\.)*")*)\s*\}/y
 const ATTRIBUTE_RE = /([\w-]+)="((?:[^"\\]|\\.)*)"/g
@@ -433,7 +439,8 @@ export function parseInline(s: string, inLink = false): Inline[] {
       }
     }
 
-    if ((ch === 'h' || ch === 'H') && !inLink && !/[\w/]/.test(s[i - 1] ?? '')) {
+    // The scheme's colon (`http:`, `file:`, `https:`) first: most words starting with an h or f end the test there.
+    if (URL_START.includes(ch) && (s[i + 4] === ':' || s[i + 5] === ':') && !inLink && !/[\w/]/.test(s[i - 1] ?? '')) {
       const url = matchAt(URL_AT, s, i)
       if (url) {
         const href = trimUrl(url[0])

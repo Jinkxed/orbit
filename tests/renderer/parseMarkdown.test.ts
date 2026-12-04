@@ -106,6 +106,18 @@ describe('parseInline', () => {
     ])
   })
 
+  it('links a bare or bracketed file: URL like a web one, bold around it or not', () => {
+    const url = 'file:///Users/chad/orbit/scratch-icon/concepts.html'
+    const link = { t: 'link', href: url, c: [{ t: 'text', v: url }] }
+    expect(parseInline(`Open ${url}.`)).toEqual([{ t: 'text', v: 'Open ' }, link, { t: 'text', v: '.' }])
+    expect(parseInline(`**${url}**`)).toEqual([{ t: 'strong', c: [link] }])
+    expect(parseInline(`<${url}>`)).toEqual([link])
+    expect(parseInline('FILE://localhost/a.md')).toEqual([{ t: 'link', href: 'FILE://localhost/a.md', c: [{ t: 'text', v: 'FILE://localhost/a.md' }] }])
+    // Inside a word, or a scheme that only ends in "file", it is text.
+    expect(parseInline('xfile:///a.md and profile://x')).toEqual([{ t: 'text', v: 'xfile:///a.md and profile://x' }])
+    expect(parseInline('the file: field')).toEqual([{ t: 'text', v: 'the file: field' }])
+  })
+
   it('reads escapes and hard breaks, and never turns HTML into anything but text', () => {
     expect(parseInline('\\*not em\\* line  \nnext\\\nlast <b>x</b>')).toEqual([
       { t: 'text', v: '*not em* line' },
@@ -158,8 +170,12 @@ describe('parseInline', () => {
 
 describe('isOpenableHref', () => {
   it('opens web and file links, a relative one only with a folder, and leaves other schemes and anchors as text', () => {
-    for (const href of ['https://ex.com', 'http://ex.com/a', 'http://localhost:3000', 'https://h:8443', '/Users/chad/a.md', '~/a.md', 'file:///a.md', 'file:///a.ts:12']) {
+    for (const href of ['https://ex.com', 'http://ex.com/a', 'http://localhost:3000', 'https://h:8443', '/Users/chad/a.md', '~/a.md', 'file:///a.md', 'file:///a.ts:12', 'file:///a.ts#L12', 'file://localhost/a.md']) {
       expect(isOpenableHref(href, false), href).toBe(true)
+    }
+    // A file on another host is one main cannot open, so it shows as text, bare or as a Markdown link.
+    for (const href of ['file://server/share/a.md', 'file://~/notes.md', 'FILE://evil.example/a.md']) {
+      expect(isOpenableHref(href, true), href).toBe(false)
     }
     expect(isOpenableHref('src/a.ts#L3', true)).toBe(true)
     expect(isOpenableHref('src/a.ts#L3', false)).toBe(false)

@@ -25,9 +25,20 @@ export function linkKind(href: string): 'web' | 'file' | 'relative' | null {
   const h = href.trim()
   if (!h || h.startsWith('#')) return null
   if (httpUrl(h)) return 'web'
-  if (/^file:/i.test(h)) return 'file'
+  // A file on another host (`file://server/a.md`, `file://~/a.md`) is not one Orbit can open.
+  if (/^file:/i.test(h)) return localFileUrl(h) ? 'file' : null
   if (SCHEME.test(h) && !BARE_FILE_AT_LINE.test(h)) return null
   return h.startsWith('/') || h === '~' || h.startsWith('~/') ? 'file' : 'relative'
+}
+
+/** True for a `file:` URL that parses and names no host but this Mac (none, or localhost). */
+function localFileUrl(s: string): boolean {
+  try {
+    const { host } = new URL(s)
+    return !host || host === 'localhost'
+  } catch {
+    return false
+  }
 }
 
 /** Hosts of the connector families a lookup reads; a subdomain entry also covers its subdomains. */
