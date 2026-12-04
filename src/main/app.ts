@@ -373,6 +373,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // IPC call waits for that environment). Every detection stores the one installed agent as preferred when there is
   // nothing to choose; until the first finishes, defaults read as before (Claude unless one is stored).
   const agents = createAgents(db)
+  // Settles once the start's detection finished: until then a provider not hidden reads as there (providerShown), so
+  // nothing the last Orbit held for a run or an outside session goes, or is recorded not sent, before it.
+  let providersDetected!: () => void
+  const providersKnown = new Promise<void>((resolve) => (providersDetected = resolve))
   // Each provider's usage, read from its own CLI: only installed providers Chad has not hidden (nothing before the first
   // detection), refreshed every five minutes and after a provider's turn ends; Codex also pushes its rate limits live.
   // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
@@ -461,13 +465,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
     }),
     // A quit waiting for idle looks again as messages waiting behind a slash command go; what waits at a quit goes once
-    // Orbit is back, unless its provider is hidden or missing by then. Runs get the session tools while their socket
-    // listens.
-    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents), sessionTools: () => tools.listening },
+    // Orbit is back and detection finished, unless its provider is hidden or missing by then. Runs get the session tools
+    // while their socket listens.
+    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents), providersKnown, sessionTools: () => tools.listening },
   )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
-  const heldReplies = new HeldReplies(broadcast)
+  const heldReplies = new HeldReplies(broadcast, { providersKnown })
   // Shell commands Chad runs from a thread view (`!cmd`): each change goes to that view as the commands themselves. A
   // change follows every command's end, so a pending quit-when-idle hears of it there.
   shellRuns = new ShellRuns((key, shells) => {
@@ -583,6 +587,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       .detect()
       .catch((err: unknown) => console.warn(`[orbit] agent detection failed: ${errorMessage(err)}`))
       .finally(() => {
+        providersDetected()
         if (!quitGuard.quitting && usage && readsUsage(process.env, SMOKE)) usage.start()
       })
     // Orbit's approval hooks (Chad's call: on by default, each off in Settings): the scripts are written under

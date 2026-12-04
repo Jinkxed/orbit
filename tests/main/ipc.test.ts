@@ -1564,7 +1564,7 @@ describe('held reply channel', () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const { HeldReplies } = await import('../../src/main/sessions')
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-    const held = new HeldReplies(() => {}, 60_000)
+    const held = new HeldReplies(() => {}, { checkMs: 60_000 })
     const retry = vi.spyOn(held, 'retry').mockImplementation(() => {})
     registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, held })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))

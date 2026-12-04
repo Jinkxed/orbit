@@ -1077,7 +1077,7 @@ describe('replyToSession', () => {
   /** Deps with a held-replies owner that records what it broadcasts. */
   const holding = (base: SessionsDeps = deps) => {
     const events: ChangeEvent[] = []
-    const held = new HeldReplies((e) => events.push(e), 60_000)
+    const held = new HeldReplies((e) => events.push(e), { checkMs: 60_000 })
     const withHeld = { ...base, held }
     held.bind(withHeld)
     return { deps: withHeld, held, events }
@@ -1191,6 +1191,32 @@ describe('replyToSession', () => {
     expect(h5.held.get(third)).toMatchObject({ text: 'Later', error: HELD_PROVIDER_HIDDEN })
     expect(codex.callsOf('send')).toEqual([])
     h5.held.dispose()
+  })
+
+  it('replies held when Orbit went wait for provider detection: none goes or fails before it finished', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000c7'
+    finished(ref)
+    const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
+    const before = holding()
+    await replyToSession(before.deps, { type: 'outside', id }, msg('First'))
+    before.held.dispose()
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's12' })
+    // Orbit is back; until detection finishes, Claude reads as shown, though detection will find it missing.
+    let detected = false
+    let finish!: () => void
+    const known = new Promise<void>((resolve) => (finish = resolve))
+    const held = new HeldReplies(() => {}, { checkMs: 60_000, providersKnown: known })
+    const withHeld = { ...deps, held, providerShown: (p: string) => !detected || p !== 'claude' }
+    held.bind(withHeld, Promise.resolve())
+    await new Promise((r) => setTimeout(r, 10))
+    await held.sendDue()
+    expect(claude.calls).toEqual([])
+    expect(held.get(id)).toMatchObject({ text: 'First', error: null })
+    detected = true
+    finish()
+    await vi.waitFor(() => expect(held.get(id)).toMatchObject({ text: 'First', error: HELD_PROVIDER_HIDDEN }))
+    expect(claude.calls).toEqual([])
+    held.dispose()
   })
 
   it('a reply whose send was under way when Orbit went is not sent again by itself; files a run recorded stay; a gone session drops its own', async () => {

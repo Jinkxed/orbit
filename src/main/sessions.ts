@@ -1058,14 +1058,25 @@ export class HeldReplies {
   private live = false
   private timer: ReturnType<typeof setInterval> | null = null
 
+  private readonly checkMs: number
+  /**
+   * Settles once the launch's provider detection finished, so providerShown answers from it (a missing provider is not
+   * read as shown): nothing goes before.
+   */
+  private readonly providersKnown: Promise<unknown> | undefined
+
   constructor(
     private readonly broadcast: (event: ChangeEvent) => void,
-    private readonly checkMs = HELD_CHECK_MS,
-  ) {}
+    opts: { checkMs?: number; providersKnown?: Promise<unknown> } = {},
+  ) {
+    this.checkMs = opts.checkMs ?? HELD_CHECK_MS
+    this.providersKnown = opts.providersKnown
+  }
 
   /**
    * The sessions it sends through, and the outbox it holds replies in (with what the last Orbit left). It sends nothing
-   * before, nor before `ready` (the launch's start, which settles the runs a reply may continue) settled.
+   * before, nor before `ready` (the launch's start, which settles the runs a reply may continue) and provider detection
+   * (providersKnown) settled.
    */
   bind(deps: SessionsDeps, ready?: Promise<unknown>): void {
     this.deps = deps
@@ -1075,8 +1086,10 @@ export class HeldReplies {
       this.tick()
       void this.sendDue()
     }
-    // A launch whose start failed sends nothing: it is about to close, and what waits stays for the next.
-    if (ready) void ready.then(go, () => {})
+    // A launch whose start failed sends nothing: it is about to close, and what waits stays for the next. Detection
+    // failing only lets them go.
+    const gates = [ready, this.providersKnown?.catch(() => {})].filter((p) => p !== undefined)
+    if (gates.length > 0) void Promise.all(gates).then(go, () => {})
     else {
       this.live = true
       this.tick()

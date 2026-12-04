@@ -232,6 +232,12 @@ const refusal = (hold: Hold | undefined): string => (hold?.starting ? hold.messa
 /** How often a run whose process another Orbit holds is checked again, while there is any. */
 export const AWAY_RECHECK_MS = 15_000
 
+/** How often the record of a run whose held messages wait on it (the launch could not read it) is read again. */
+export const RECORD_RETRY_MS = 30_000
+
+/** How many times a launch reads such a record again on its own; after that, the next launch or Chad's send does. */
+export const RECORD_RETRIES = 10
+
 /** How long the Codex app's refusal of a send counts as it holding the thread (appHolds). */
 export const APP_HELD_MS = 60_000
 
@@ -245,6 +251,13 @@ export interface SupervisorOptions {
    * every provider can.
    */
   providerShown?: (provider: Provider) => boolean
+  /**
+   * Settles once the launch's provider detection finished, so providerShown answers from it: until then nothing the
+   * last Orbit held is sent or recorded not sent. Absent: providerShown answers already.
+   */
+  providersKnown?: Promise<unknown>
+  /** Default RECORD_RETRY_MS; tests shorten it. */
+  recordRetryMs?: number
   /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
   sessionTools?: () => boolean
 }
@@ -308,6 +321,18 @@ export class RunSupervisor {
    * released or dropped before, whatever turn end the check announces.
    */
   private readonly restored: Set<string>
+  /** The runs the last Orbit left held messages for (restored as the launch began). */
+  private readonly leftAtLaunch: Set<string>
+  /**
+   * Restored runs whose record the launch check could not read (a read that failed or timed out), each with its read
+   * under way: what waits for them stays restored, shown waiting, until a read succeeds (this launch, every
+   * recordRetryMs, or the next launch), then goes by the restart rule. Recorded not sent before, those messages would
+   * stand as the run's last turn, and the next launch could no longer recover the answer its record holds.
+   */
+  private readonly unread = new Map<string, { check: Promise<void> | null; tries: number }>()
+  private unreadTimer: ReturnType<typeof setInterval> | null = null
+  /** resumeHeld ran: provider detection finished, so what the last Orbit held may go. */
+  private resumed = false
   /**
    * Codex threads whose last send was refused because another app (the Codex app) held them, by when; cleared by a
    * send that lands, and stale after APP_HELD_MS (the app may have let go; a send it refuses again holds it again).
@@ -324,6 +349,7 @@ export class RunSupervisor {
     clearRunsStopping(this.db)
     this.outbox = new Outbox(db, 'run')
     this.restored = new Set(this.outbox.keys())
+    this.leftAtLaunch = new Set(this.restored)
     const quit = Number(getSetting(this.db, LAST_QUIT_KEY))
     this.lastQuitAt = Number.isFinite(quit) && quit > 0 ? quit : 0
     for (const adapter of Object.values(adapters)) {
@@ -379,6 +405,7 @@ export class RunSupervisor {
       ),
     ])
     const checkOf = new Map(left.map((run, i) => [run.id, checks[i]!]))
+    for (const [id, check] of checkOf) if (check.record === 'unreadable' && this.restored.has(id)) this.markUnread(id)
     // The away runs' errors are written with the settlements, in one transaction; the goals are told once, below.
     const ends = transaction(this.db, () => {
       for (const [id, hold] of away) setRunError(this.db, id, hold.message)
@@ -396,32 +423,118 @@ export class RunSupervisor {
     for (const [id, hold] of away) this.holdAway(id, hold)
     for (const goalId of new Set([...runs, ...tried].map((r) => r.goalId))) this.broadcast(goalId)
     for (const end of ends) this.announce(end)
-    this.resumeHeld()
+    // Whether each provider can take what waits is known once detection finished; the launch does not wait for it.
+    const resume = (): void => this.resumeHeld()
+    if (!this.opts.providersKnown) return resume()
+    void this.opts.providersKnown
+      .then(resume, resume)
+      .catch((err: unknown) => console.error(`[orbit] could not resume what the last Orbit held: ${errorMessage(err)}`))
   }
 
   /**
-   * At launch, once the runs are settled: what the last Orbit held for each run goes on waiting, in the order typed and
-   * by the same rules, so a run idle now (its turn completed, while Orbit was closed or before) sends the first at once,
-   * one whose turn runs on (taken back, or another Orbit's) once that turn completes. An entry that cannot go as it
-   * reaches the front (its provider hidden or missing, a file it carries gone) is recorded as not sent instead, for Send
-   * again. All of a run's are when the run is continued elsewhere, or its turn ended any other way than completing
-   * (failed, stopped, or cut short with Orbit: its record cannot always tell which, so it is read as a turn that ended
-   * so live, which drops what waits), or it still has a message whose delivery is uncertain (what follows it would go
-   * before it is settled). A run that is gone takes nothing.
+   * At launch, once the runs are settled and provider detection finished: what the last Orbit held for each run goes on
+   * waiting, in the order typed and by the same rules (resumeOne), but for a run whose record could not be read: its
+   * messages wait for a read that succeeds (unread).
    */
   private resumeHeld(): void {
-    const restored = [...this.restored]
-    this.restored.clear()
-    for (const runId of restored) {
-      const run = getRun(this.db, runId)
-      if (!run) {
-        this.outbox.forget(runId)
-        continue
-      }
-      const ended = run.status === 'failed' || run.status === 'interrupted'
-      if (isObserved(run) || ended || openDelivery(this.db, runId) !== null) this.dropWaiting(runId)
-      else if (!this.away.has(runId)) this.releaseIfIdle(runId)
+    this.resumed = true
+    for (const runId of [...this.restored]) if (!this.unread.has(runId)) this.resumeOne(runId)
+    this.armReread()
+  }
+
+  /** Reads the unread runs' records again every recordRetryMs, once resumeHeld ran, until none is left. */
+  private armReread(): void {
+    if (!this.resumed || this.unread.size === 0 || this.quitting || this.unreadTimer) return
+    this.unreadTimer = setInterval(() => void this.rereadAll(), this.opts.recordRetryMs ?? RECORD_RETRY_MS)
+    this.unreadTimer.unref?.()
+    // The first read again at once: one that timed out under the launch's load may well read now.
+    void this.rereadAll()
+  }
+
+  /**
+   * A run settled from a record that could not be read while what the last Orbit held for it still waits (one another
+   * Orbit held at launch, settled later): it waits on that record as the launch check's would (unread).
+   */
+  private holdUnread(runId: string): void {
+    // One on its way is Chad's own send, which ends the turn the record knows: nothing waits on the record then.
+    // Only what the last Orbit left: what Chad sent this launch waits on the run's turn, not its record.
+    const entries = this.outbox.list(runId)
+    if (!this.leftAtLaunch.has(runId) || entries.length === 0 || entries.some((e) => e.state === 'sending')) return
+    this.restored.add(runId)
+    this.markUnread(runId)
+    this.opts.heldChanged?.()
+    this.armReread()
+  }
+
+  /** The run's held messages wait on its record (unread), read again up to RECORD_RETRIES times. */
+  private markUnread(runId: string): void {
+    this.unread.set(runId, { check: null, tries: 0 })
+  }
+
+  /**
+   * What the last Orbit held for one run goes on waiting, in the order typed and by the same rules, so a run idle now
+   * (its turn completed, while Orbit was closed or before) sends the first at once, one whose turn runs on (taken back,
+   * or another Orbit's) once that turn completes. An entry that cannot go as it reaches the front (its provider hidden
+   * or missing, a file it carries gone) is recorded as not sent instead, for Send again. All of a run's are when the run
+   * is continued elsewhere, or its turn ended any other way than completing (failed, stopped, or cut short with Orbit:
+   * its record cannot always tell which, so it is read as a turn that ended so live, which drops what waits), or it
+   * still has a message whose delivery is uncertain (what follows it would go before it is settled). A run that is gone
+   * takes nothing.
+   */
+  private resumeOne(runId: string): void {
+    if (!this.restored.delete(runId)) return
+    // Counted again by the quit guard (heldCount) once no longer waiting on its record.
+    if (this.unread.delete(runId)) this.opts.heldChanged?.()
+    const run = getRun(this.db, runId)
+    if (!run) {
+      this.outbox.forget(runId)
+      return
     }
+    const ended = run.status === 'failed' || run.status === 'interrupted'
+    if (isObserved(run) || ended || openDelivery(this.db, runId) !== null) this.dropWaiting(runId)
+    else if (!this.away.has(runId)) this.releaseIfIdle(runId)
+  }
+
+  /**
+   * Reads every unread run's record again (reread), each up to RECORD_RETRIES times; the timer stops once none is left
+   * to read.
+   */
+  private async rereadAll(): Promise<void> {
+    const due = [...this.unread].filter(([, u]) => u.tries < RECORD_RETRIES && !u.check)
+    for (const [, u] of due) u.tries++
+    await Promise.all(due.map(([id]) => this.reread(id)))
+    if (![...this.unread.values()].some((u) => u.tries < RECORD_RETRIES) && this.unreadTimer) {
+      clearInterval(this.unreadTimer)
+      this.unreadTimer = null
+    }
+  }
+
+  /**
+   * Reads an unread run's record again; once it reads, the run is settled from it as the launch check would have (a
+   * turn that finished while Orbit was closed is recovered) and what waits for it goes by the restart rule
+   * (resumeOne). One read at a time per run; never rejects.
+   */
+  private reread(runId: string): Promise<void> {
+    const unread = this.unread.get(runId)
+    if (!unread) return Promise.resolve()
+    unread.check ??= this.rereadOnce(runId)
+      .catch((err: unknown) => console.warn(`[orbit] reading the record of run ${runId} again failed: ${errorMessage(err)}`))
+      .finally(() => (unread.check = null))
+    return unread.check
+  }
+
+  private async rereadOnce(runId: string): Promise<void> {
+    const run = getRun(this.db, runId)
+    const check = run && (await this.reconcileOne(run))
+    if (check?.record === 'unreadable' || this.quitting) return
+    // Settled as the next launch would settle it: only while it stands as the launch check left it.
+    const now = getRun(this.db, runId)
+    if (check && now?.status === 'interrupted' && !isObserved(now)) {
+      const end = transaction(this.db, () => this.settleAfterRestart(now, check))
+      this.broadcast(now.goalId)
+      this.announce(end)
+    }
+    this.resumeOne(runId)
   }
 
   private armAwayRecheck(): void {
@@ -473,6 +586,7 @@ export class RunSupervisor {
     if (!back && isActive(now.status)) {
       // Nothing of it runs any more and nothing replayed ended its turn: its record says what became of it.
       const check = await this.reconcileOne(now)
+      if (check.record === 'unreadable') this.holdUnread(runId)
       end = transaction(this.db, () => this.settleAfterRestart(this.requireRun(runId), check))
     } else if (now.error === shown) {
       setRunError(this.db, runId, null)
@@ -621,6 +735,8 @@ export class RunSupervisor {
     this.quitting = true
     if (this.awayTimer) clearInterval(this.awayTimer)
     this.awayTimer = null
+    if (this.unreadTimer) clearInterval(this.unreadTimer)
+    this.unreadTimer = null
   }
 
   private assertOpen(): void {
@@ -828,9 +944,21 @@ export class RunSupervisor {
     // Nothing goes into a run while its Stop is under way: it would reach the child Stop is about to end, or wait behind
     // a command only to be dropped once the Stop resolves.
     this.outbox.assertOpen(runId)
+    // Refused before anything else happens, what waits included.
+    this.checkMessage(this.requireRun(runId).provider, message)
+    // What waited for it on its unread record goes by the restart rule first, read or not: his message ends the turn
+    // the record knows.
+    if (this.unread.has(runId)) {
+      // Not before provider detection finished: what waits must not go to a provider it will find missing.
+      await this.opts.providersKnown?.catch(() => {})
+      await this.reread(runId)
+      this.resumeOne(runId)
+      // A Stop or quit begun meanwhile refuses it, as one begun before.
+      this.assertOpen()
+      this.outbox.assertOpen(runId)
+    }
     const { command } = message
     const run = this.requireRun(runId)
-    this.checkMessage(run.provider, message)
     // An observed run's turns are not Orbit's to wait on (its takeover refuses mid-turn as for any message), and what
     // waited for it cannot go there now.
     if (isObserved(run)) {
@@ -891,8 +1019,10 @@ export class RunSupervisor {
     // guard counts already for a provider whose runs end with Orbit; one whose runs outlive Orbit (reattach) has none of
     // its turns counted, so its message still preparing (its skills, the roots lock) counts here.
     let n = 0
+    // What waits on a record that cannot be read goes only once it reads (unread): a quit keeps it, and no turn ending
+    // here moves it on.
     for (const runId of this.outbox.keys()) {
-      const run = waiting(runId)
+      const run = this.unread.has(runId) ? null : waiting(runId)
       if (run) n += this.outbox.list(runId).filter((e) => unrecorded(e) || this.adapters[run.provider].reattach).length
     }
     return n

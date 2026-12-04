@@ -26,7 +26,7 @@ import { createGoal, listGoals } from '../../src/main/store/goals'
 import {
   appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
-import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RunSupervisor, STOP_UNDER_WAY } from '../../src/main/supervisor'
+import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
 import { msg, typed } from './helpers'
@@ -2356,10 +2356,10 @@ describe('held messages across a restart', () => {
   })
 
   /** Orbit gone mid-turn and back: new adapters and a new supervisor on the same data, its launch check run. */
-  const relaunch = async (opts: { providerShown?: (p: 'claude' | 'codex' | 'gemini') => boolean; setup?: (a: { claude: FakeAdapter; codex: FakeAdapter }) => void } = {}) => {
+  const relaunch = async ({ setup, ...options }: SupervisorOptions & { setup?: (a: { claude: FakeAdapter; codex: FakeAdapter }) => void } = {}) => {
     const next = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex') }
-    opts.setup?.(next)
-    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, opts.providerShown ? { providerShown: opts.providerShown } : {})
+    setup?.(next)
+    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, options)
     await sup2.reconcileAfterRestart()
     return { sup2, ...next }
   }
@@ -2493,6 +2493,240 @@ describe('held messages across a restart', () => {
     })
     await vi.waitFor(() => expect(userAndUncertain(run.id).slice(-4)).toEqual(['user /compact', 'not sent /compact', 'user and then this', 'not sent and then this']))
     expect(codex2.callsOf('send').map((c) => c.text)).toEqual(['/compact'])
+    expect(outboxRows()).toBe(0)
+  })
+})
+
+describe('held messages wait for what a launch must know first', () => {
+  const LISTED: SlashCommand[] = [
+    { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+    { name: 'review', description: 'Review changes', source: 'builtin' },
+  ]
+  const t = (text: string) => typed(text, LISTED)
+  let first: RunSupervisor
+  const adapters: { claude: FakeAdapter; codex: FakeAdapter }[] = []
+  const supervisors: RunSupervisor[] = []
+
+  beforeEach(() => {
+    claude = new FakeAdapter('claude')
+    codex = new FakeAdapter('codex')
+    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    adapters.length = 0
+    supervisors.length = 0
+  })
+  afterEach(() => {
+    for (const s of supervisors) s.closeForQuit()
+  })
+
+  const relaunch = async ({ setup, ...options }: SupervisorOptions & { setup?: (a: { claude: FakeAdapter; codex: FakeAdapter }) => void } = {}) => {
+    const next = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex') }
+    setup?.(next)
+    adapters.push(next)
+    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, options)
+    supervisors.push(sup2)
+    await sup2.reconcileAfterRestart()
+    return { sup2, ...next }
+  }
+  const finishedInRecord = (adapter: FakeAdapter, runId: string, answer = 'Done.') =>
+    adapter.history.set(`fake-${runId}`, {
+      turns: [{ userText: 'Work on it', status: 'completed', assistantFinal: answer, startedAt: new Date(Date.now() - 1000).toISOString(), endedAt: new Date().toISOString() }],
+      lastActivityAt: new Date().toISOString(),
+    })
+  const userAndUncertain = (runId: string) =>
+    listEventsForRun(db, runId).flatMap((e) => (e.type === 'message' && e.role === 'user' ? [`user ${e.text}`] : e.type === 'delivery.uncertain' ? [`not sent ${e.text}`] : []))
+  const answers = (runId: string) => listEventsForRun(db, runId).flatMap((e) => (e.type === 'message' && e.role === 'assistant' ? [e.text] : []))
+  const outboxRows = () => (db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n
+  const sentEverywhere = () => adapters.flatMap((a) => [...a.claude.callsOf('send'), ...a.codex.callsOf('send')].map((c) => c.text))
+  /** The launch's read of a record and its first read again (at once) both failed. */
+  const bothReadsFailed = async (adapter: FakeAdapter) => {
+    await vi.waitFor(() => expect(adapter.callsOf('readHistory')).toHaveLength(2))
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  /** A launch's provider detection, finished by hand. */
+  const detection = () => {
+    let finish!: () => void
+    const known = new Promise<void>((resolve) => (finish = resolve))
+    return { known, finish }
+  }
+
+  it('a provider found missing once detection finishes takes nothing: what waited is recorded not sent, and the run does not fail', async () => {
+    const run = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/review'))
+    await first.continueRun(run.id, t('then this'))
+    const d = detection()
+    // Before detection, a provider not hidden reads as shown; once it finishes, Codex is not installed.
+    let detected = false
+    const { sup2, codex: codex2 } = await relaunch({ providerShown: (p) => !detected || p !== 'codex', providersKnown: d.known, setup: (a) => finishedInRecord(a.codex, run.id) })
+    await new Promise((r) => setTimeout(r, 20))
+    // Nothing goes, and nothing drops, before detection says whether Codex is there; the thread shows them waiting.
+    expect(codex2.callsOf('send')).toEqual([])
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/review', 'then this'])
+    expect(outboxRows()).toBe(2)
+    detected = true
+    d.finish()
+    await vi.waitFor(() => expect(userAndUncertain(run.id).slice(-4)).toEqual(['user /review', 'not sent /review', 'user then this', 'not sent then this']))
+    expect(codex2.callsOf('send')).toEqual([])
+    expect(codex2.callsOf('start')).toEqual([])
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', error: null })
+    expect(outboxRows()).toBe(0)
+  })
+
+  it('a provider detection finds installed gets what waited, only once detection finished', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const d = detection()
+    const { claude: claude2 } = await relaunch({ providerShown: () => true, providersKnown: d.known, setup: (a) => finishedInRecord(a.claude, run.id) })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(claude2.callsOf('send')).toEqual([])
+    d.finish()
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+  })
+
+  it('a record that cannot be read at launch keeps what waited queued and shown waiting; a later read this launch applies the restart rule', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    await first.continueRun(run.id, t('then summarize'))
+    const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 20, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    await new Promise((r) => setTimeout(r, 30))
+    // Not recorded not sent: the record may still hold the answer to the turn they waited on.
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it'])
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact', 'then summarize'])
+    expect(outboxRows()).toBe(2)
+    expect(claude2.callsOf('send')).toEqual([])
+    // The record reads now: the turn finished while Orbit was closed, so its answer is recovered and the command goes.
+    finishedInRecord(claude2, run.id, 'The answer.')
+    claude2.historyError = undefined
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(answers(run.id)).toEqual(['The answer.'])
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['then summarize'])
+  })
+
+  it('a record still unreadable when Orbit quits waits for the next launch, which recovers the answer and sends each message once', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const { sup2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact'])
+    sup2.closeForQuit()
+    const { claude: claude3 } = await relaunch({ setup: (a) => finishedInRecord(a.claude, run.id, 'The answer.') })
+    await vi.waitFor(() => expect(claude3.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(answers(run.id)).toEqual(['The answer.'])
+    expect(outboxRows()).toBe(0)
+    // A third launch sends nothing again.
+    await relaunch({ setup: (a) => finishedInRecord(a.claude, run.id, 'The answer.') })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sentEverywhere()).toEqual(['/compact'])
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it', 'user /compact'])
+  })
+
+  it('a run another Orbit held at launch, settled later from a record that cannot be read, keeps what waited queued too', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const held = { now: true }
+    const { sup2, claude: claude2 } = await relaunch({
+      awayRecheckMs: 60_000,
+      recordRetryMs: 20,
+      setup: (a) => {
+        a.claude.reattach = async () => 'none'
+        Object.assign(a.claude, { unreachable: async () => (held.now ? 'Another Orbit holds it' : null) })
+        a.claude.historyError = new Error('History read timed out after 10000 ms')
+      },
+    })
+    expect(getRun(db, run.id)!.status).toBe('running')
+    // Let go by the other Orbit: its record cannot be read, so it is interrupted and what waited stays queued.
+    held.now = false
+    await sup2.recheckAway()
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it'])
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact'])
+    finishedInRecord(claude2, run.id, 'The answer.')
+    claude2.historyError = undefined
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(answers(run.id)).toEqual(['The answer.'])
+  })
+
+  it('a quit begun while a send waits on an unread record refuses the send', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    let release!: () => void
+    const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    await bothReadsFailed(claude2)
+    // The send's own read is slow; Orbit starts quitting meanwhile.
+    claude2.historyError = undefined
+    const readHistory = claude2.readHistory.bind(claude2)
+    claude2.readHistory = async (ref) => {
+      await new Promise<void>((r) => (release = r))
+      return readHistory(ref)
+    }
+    const sending = sup2.continueRun(run.id, msg('Carry on'))
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    sup2.closeForQuit()
+    release()
+    await expect(sending).rejects.toThrow(QUITTING)
+    expect(claude2.callsOf('send')).toEqual([])
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it'])
+  })
+
+  it('a Stop begun while a send waits on an unread record refuses the send', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    let release!: () => void
+    const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    await bothReadsFailed(claude2)
+    claude2.historyError = undefined
+    const readHistory = claude2.readHistory.bind(claude2)
+    claude2.readHistory = async (ref) => {
+      await new Promise<void>((r) => (release = r))
+      return readHistory(ref)
+    }
+    let stopped!: () => void
+    claude2.interrupt = () => new Promise<void>((r) => (stopped = r))
+    const sending = sup2.continueRun(run.id, msg('Carry on'))
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    const stop = sup2.interrupt(run.id)
+    release()
+    await expect(sending).rejects.toThrow(STOP_UNDER_WAY)
+    expect(claude2.callsOf('send')).toEqual([])
+    stopped?.()
+    await stop.catch(() => {})
+  })
+
+  it('a message Chad sends once the record reads goes behind what waited, which goes first', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    await bothReadsFailed(claude2)
+    finishedInRecord(claude2, run.id, 'The answer.')
+    claude2.historyError = undefined
+    await sup2.continueRun(run.id, msg('Carry on'))
+    expect(answers(run.id)).toEqual(['The answer.'])
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['Carry on'])
+    claude2.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude2.callsOf('send').map((c) => c.text)).toEqual(['/compact', 'Carry on']))
+  })
+
+  it('a record that never reads is read again a bounded number of times, and what waits on it holds no quit', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 5, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    expect(sup2.heldCount()).toBe(0)
+    await vi.waitFor(() => expect(claude2.callsOf('readHistory')).toHaveLength(1 + RECORD_RETRIES))
+    await new Promise((r) => setTimeout(r, 40))
+    expect(claude2.callsOf('readHistory')).toHaveLength(1 + RECORD_RETRIES)
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact'])
+  })
+
+  it('a message Chad sends while the record is still unreadable reads it again first, then applies the restart rule', async () => {
+    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await first.continueRun(run.id, t('/compact'))
+    const { claude: claude2, sup2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
+    await bothReadsFailed(claude2)
+    expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact'])
+    // Still unreadable: his own message ends the wait, so what waited is recorded not sent, and his message goes.
+    await sup2.continueRun(run.id, msg('Carry on'))
+    expect(claude2.callsOf('readHistory').length).toBeGreaterThanOrEqual(2)
+    expect(userAndUncertain(run.id)).toEqual(['user Work on it', 'user /compact', 'not sent /compact', 'user Carry on'])
+    expect(sentEverywhere().at(-1)).toBe('Carry on')
     expect(outboxRows()).toBe(0)
   })
 })
