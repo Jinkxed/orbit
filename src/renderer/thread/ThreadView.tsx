@@ -178,6 +178,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     if (onScreen && !lastSeen()) setLeftOff(seen.current)
   }, [onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
   const markAt = markBefore(leftOff, items)
+  // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
+  const failure = run?.status === 'failed' && run.error ? run.error : null
 
   // Opens at the newest message and stays there while Chad is at the bottom; scrolled up, it leaves him be.
   useLayoutEffect(() => {
@@ -374,7 +376,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               Orbit cannot read this session's record
             </Text>
           )}
-          {data && (data.thread || data.shells.length > 0) && (
+          {data && (data.thread || data.shells.length > 0 || failure) && (
             <ol className={styles.items} aria-label="Thread">
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
@@ -382,6 +384,13 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                   <Item item={item} provider={data.provider} folder={data.folder} onOpenLink={openLink} onRunCommand={runCommand} />
                 </Fragment>
               ))}
+              {failure && (
+                <li>
+                  <Text variant="body-sm" tone="system-destructive" as="p" className={styles.failure}>
+                    {failure}
+                  </Text>
+                </li>
+              )}
               {/* Commands Chad ran here that his next message has not carried yet, after everything recorded. */}
               {data.shells.map((r) => (
                 <li key={r.id}>

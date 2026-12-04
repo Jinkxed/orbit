@@ -565,6 +565,39 @@ describe('ThreadView', () => {
     expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'fork1' })
   })
 
+  it("a failed run says why at the thread's end, after its last item and before later commands, not only as Failed in the header", async () => {
+    const error = 'codex app-server did not answer on run/codex.sock within 15s'
+    const items: ThreadItem[] = [
+      { kind: 'assistant', id: 'a1', text: 'I rewrote the doc.', at: null },
+      { kind: 'user', id: 'u2', text: 'continue', at: null },
+    ]
+    // A command Chad ran after the failure follows it.
+    const later = { id: 's1', command: 'git status', stdout: 'clean', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
+    show(
+      thread({
+        thread: { items },
+        shells: [later],
+        run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'failed', error }),
+      }),
+    )
+    const list = await screen.findByRole('list', { name: 'Thread' })
+    const failure = within(list).getByText(error)
+    const follows = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    expect(follows(within(list).getByText('continue'), failure)).toBe(true)
+    expect(follows(failure, within(list).getByText('! git status'))).toBe(true)
+  })
+
+  it('says why a failed run failed when its record cannot be read, and nothing for a run that is not failed', async () => {
+    const error = 'codex app-server exited (code 1) before it answered. Its output:\nError: control socket is already in use'
+    const failed = show(thread({ thread: null, run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'failed', error }) }))
+    expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Thread' })).getByText((_, el) => el?.tagName === 'P' && el.textContent === error)).toBeInTheDocument()
+    failed.view.unmount()
+    show(thread({ run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'idle', error }) }))
+    expect(await screen.findByText('Done: the script now checks the tag first.')).toBeInTheDocument()
+    expect(screen.queryByText(/control socket is already in use/)).toBeNull()
+  })
+
   it('says when the record cannot be read', async () => {
     show(thread({ title: 'Unreadable', thread: null }))
     expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()

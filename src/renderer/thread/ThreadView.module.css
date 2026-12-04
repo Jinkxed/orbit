@@ -162,6 +162,13 @@
   --text-color: var(--text-user);
 }
 
+/* Why the run failed, at the thread's end: a provider's error keeps its lines (a CLI's output after its message). */
+.failure {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .replyNote {
   margin: 0;
 }
