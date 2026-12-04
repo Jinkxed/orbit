@@ -20,6 +20,7 @@ import { gitProgressByFolder } from '../store/gitProgress'
 import { getGoalMeta } from '../store/goals'
 import { createStepAndRun, getRun, listLooseRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
+import { workFolderIn, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
 import type { OpenWays, SessionLinks } from './sources/types'
@@ -98,7 +99,9 @@ export function outsideRows(
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const git = gitProgressByFolder(db)
+  const work = workFoldersByRef(db)
   return listExternalSessions(db, 'new').map((s) => {
+    const at = workFolderIn(work, s.provider, s.nativeRef, s.folder)
     const { url, resume } = openWays(sources, s)
     return {
       id: s.id,
@@ -107,7 +110,7 @@ export function outsideRows(
       title: s.sessionTitle ?? s.title,
       sync: s.sessionSync,
       firstMessage: firstLine(s.firstMessage),
-      ...folderFields(s.folder, home, 'background'),
+      ...folderFields(s.folder, home, 'background', at),
       lastActivityAt: new Date(s.lastActivityAt).toISOString(),
       suggestion: s.suggestedGoalId && s.suggestionSource ? { goalId: s.suggestedGoalId, source: s.suggestionSource } : null,
       lastTurn: (s.lastTurn as OutsideRow['lastTurn']) ?? null,
@@ -122,7 +125,7 @@ export function outsideRows(
       parentId: (s.parentRef && rowByRef.get(sessionRefKey(s.provider, s.parentRef))) || null,
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
-      ...gitField(s.folder ? git.get(s.folder) : undefined),
+      ...gitField(at ? git.get(at) : undefined),
     }
   })
 }
@@ -144,7 +147,9 @@ export function looseRunRows(
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const git = gitProgressByFolder(db)
+  const work = workFoldersByRef(db)
   return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event }) => {
+    const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const step = run.outside?.step ?? eventStep(event)
     const { url, resume } = runOpenWays(sources, run)
     const { lastActivityAt, recordActivityAt } = runActivity(run)
@@ -155,7 +160,7 @@ export function looseRunRows(
       title: looseRunTitle(run, instruction),
       sync: run.sessionSync,
       firstMessage: firstLine(instruction),
-      ...folderFields(run.folder, home, 'background'),
+      ...folderFields(run.folder, home, 'background', at),
       lastActivityAt,
       suggestion: null,
       lastTurn: LAST_TURN[run.status],
@@ -170,7 +175,7 @@ export function looseRunRows(
       ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
-      ...gitField(run.folder ? git.get(run.folder) : undefined),
+      ...gitField(at ? git.get(at) : undefined),
     }
   })
 }

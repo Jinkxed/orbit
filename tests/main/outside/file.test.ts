@@ -16,6 +16,7 @@ import { textLine } from '../../../src/shared/text'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setSuggestion, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
 import { writeGitProgress } from '../../../src/main/store/gitProgress'
+import { setWorkFolder } from '../../../src/main/store/workFolders'
 import { createGoal } from '../../../src/main/store/goals'
 import { appendEvent, createStepAndRun, listEventsForGoal, listForGoal, setRunStatus } from '../../../src/main/store/runs'
 import { NOW, outsideSession as session } from './builders'
@@ -365,6 +366,29 @@ describe('outsideRows', () => {
     expect(rows.get(tracked)!.git).toEqual(progress)
     expect(rows.get(plain)!).not.toHaveProperty('git')
     expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.git).toEqual(progress)
+  })
+
+  it('a session that moved into a worktree shows that worktree and its git progress, still named by the folder it started in', async () => {
+    const repo = '/Users/placeholder/code/app'
+    const wt = `${repo}/.claude/worktrees/fix-login`
+    writeGitProgress(db, repo, { branch: 'main', headSha: 'abcdef0123456789abcdef0123456789abcdef01', state: 'clean', changed: 0, ahead: 0, base: 'main', commonDir: `${repo}/.git`, toplevel: repo })
+    writeGitProgress(db, wt, { branch: 'fix-login', headSha: 'fedcba9876543210fedcba9876543210fedcba98', state: 'committed', changed: 0, ahead: 1, base: 'main', commonDir: `${repo}/.git`, toplevel: wt })
+    const moved = session({ folder: repo })
+    const movedId = upsertExternalSession(db, moved).id
+    const stayed = upsertExternalSession(db, session({ folder: repo })).id
+    const movedRun = session({ folder: repo })
+    const run = await fileOutsideSession(db, upsertExternalSession(db, movedRun).id, null, { readHistory: async () => null })
+    setWorkFolder(db, moved.nativeRef, repo, wt)
+    setWorkFolder(db, movedRun.nativeRef, repo, wt)
+    const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
+    expect(rows.get(movedId)).toMatchObject({ folder: '~/code/app', worktree: { name: 'fix-login', path: '~/code/app/.claude/worktrees/fix-login' }, git: { branch: 'fix-login' } })
+    expect(rows.get(stayed)).toMatchObject({ folder: '~/code/app', git: { branch: 'main' } })
+    expect(rows.get(stayed)).not.toHaveProperty('worktree')
+    expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)).toMatchObject({
+      folder: '~/code/app',
+      worktree: { name: 'fix-login' },
+      git: { branch: 'fix-login' },
+    })
   })
 
   it("names a child's parent by its row id while the parent is tracked; a dismissed parent is none", () => {

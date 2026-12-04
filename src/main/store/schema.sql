@@ -337,6 +337,17 @@ CREATE TABLE IF NOT EXISTS ticket_scans (
   PRIMARY KEY (provider, native_ref, path)
 );
 
+-- The folder a session works in now, when it is not the one it started in: a session started in a main checkout
+-- that moved into a worktree (Claude's EnterWorktree, or a cd that lasts), as its record's newest line names it. The
+-- git chip, the worktree badge and the worktree cleanup on done follow it; the folder the session started in stays
+-- its name, where it resumes and what its goal suggestion reads. No row: it works where it started.
+CREATE TABLE IF NOT EXISTS session_work_folders (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  PRIMARY KEY (provider, native_ref)
+);
+
 -- Where each session folder's code stands in git, as Orbit last read it from the folder's own repository (never a
 -- fetch), keyed by the absolute folder. head_sha is HEAD's full sha (null before a first commit); state is a GitState;
 -- changed counts the files the working tree changed and ahead the commits the base branch lacks; base is that branch's

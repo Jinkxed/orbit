@@ -33,6 +33,7 @@ import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaude
 import type { ExternalSession } from './store/external'
 import { getRun, latestRunFolder, listOpenPendingForRun, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { gitProgressOf } from './store/gitProgress'
+import { workFolderOf } from './store/workFolders'
 import { ticketsForSession } from './store/tickets'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
@@ -701,6 +702,7 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
 
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean): Promise<SessionThread> {
   const { db, home } = deps
+  const at = workFolderOf(db, run.provider, run.nativeRef, run.folder)
   const ways = runOpenWays(deps.sources, run)
   const record = run.nativeRef ? await recordOf(deps, run.provider, run.nativeRef) : null
   const own = externalSessionOfRun(db, run.id)
@@ -726,7 +728,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     title: runTitle(db, run),
     sync: run.sessionSync,
     renamable: run.nativeRef !== null,
-    ...folderFields(run.folder, home, threadAccess(deps, run.folder, opened)),
+    ...folderFields(run.folder, home, threadAccess(deps, at, opened), at),
     status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
     working: isActive(run.status) && !isObserved(run),
     thread,
@@ -747,7 +749,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     // The jobs its record showed, observed or between Orbit's turns; none while a turn runs in Orbit.
     tasks: sessionTasks(record, openTurn(run, now), isActive(run.status), run.outside, now),
     ...ticketsField(run.nativeRef ? ticketsForSession(db, run.provider, run.nativeRef) : undefined),
-    ...gitField(run.folder ? gitProgressOf(db, run.folder) : null),
+    ...gitField(at ? gitProgressOf(db, at) : null),
     ...(blocked.length > 0 ? { blockedFolders: blocked } : {}),
   }
 }
@@ -765,6 +767,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const shells = deps.shells?.list(shellsKey) ?? []
   if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey, opened)
   const s = resolved.outside
+  const at = workFolderOf(deps.db, s.provider, s.nativeRef, s.folder)
   const ways = openWays(deps.sources, s)
   const record = await recordOf(deps, s.provider, s.nativeRef)
   const approvals = deps.approvals?.forSession(s.provider, s.nativeRef) ?? []
@@ -775,7 +778,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     title: outsideTitle(s),
     sync: s.sessionSync,
     renamable: true,
-    ...folderFields(s.folder, deps.home, threadAccess(deps, s.folder, opened)),
+    ...folderFields(s.folder, deps.home, threadAccess(deps, at, opened), at),
     status: outsideStatus(s, approvals.length > 0),
     working: false,
     thread,
@@ -791,7 +794,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     shellsKey,
     tasks: sessionTasks(record, s.lastTurn, false, { jobs: s.jobs, recordActivityAt: iso(s.recordActivityAt) }, now),
     ...ticketsField(ticketsForSession(deps.db, s.provider, s.nativeRef)),
-    ...gitField(s.folder ? gitProgressOf(deps.db, s.folder) : null),
+    ...gitField(at ? gitProgressOf(deps.db, at) : null),
   }
 }
 

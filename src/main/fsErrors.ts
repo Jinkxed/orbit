@@ -12,13 +12,17 @@ export function isUnreadable(err: unknown): boolean {
   return code === 'EACCES' || code === 'EPERM' || code === 'EISDIR'
 }
 
-/** Whether a path is there (stat: a symlink counts by what it points to). False when it is missing; any other failure throws. */
-export async function exists(path: string): Promise<boolean> {
+/** A path's size in bytes (stat); null when it is missing. Any other failure throws. */
+export async function sizeOf(path: string): Promise<number | null> {
   try {
-    await stat(path)
-    return true
+    return (await stat(path)).size
   } catch (err) {
-    if (isMissing(err)) return false
+    if (isMissing(err)) return null
     throw err
   }
+}
+
+/** Whether a path is there (stat: a symlink counts by what it points to). False when it is missing; any other failure throws. */
+export async function exists(path: string): Promise<boolean> {
+  return (await sizeOf(path)) !== null
 }

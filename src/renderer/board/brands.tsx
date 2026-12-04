@@ -40,7 +40,7 @@ export function HostBadge({ provider, size }: { provider: Provider; size?: numbe
   )
 }
 
-/** A branch mark for a session started in a git worktree; its tooltip names the worktree and its folder. */
+/** A branch mark for a session working in a git worktree (started there or moved in); its tooltip names the worktree and its folder. */
 export function WorktreeBadge({ worktree, size = 13 }: { worktree: Worktree; size?: number }) {
   return (
     <HoverTooltip

@@ -20,6 +20,12 @@ export const GIT_IDLE_GAP_MS = 5 * 60 * 1000
 export const GIT_NOT_REPO_GAP_MS = 10 * 60 * 1000
 
 export interface GitProgressDeps {
+  /**
+   * Brings the folders sessions active since `since` work in up to date before they are listed (WorkFolderFollower);
+   * true when one moved. It stops early once `stopped` (the poller was disposed). Absent: sessions are read where they
+   * started.
+   */
+  follow?: (since: number, stopped: () => boolean) => Promise<boolean>
   /** Folders of sessions and runs active since `since` (epoch ms) with their latest activity, newest first (gitProbeFolders). */
   folders: (since: number) => GitProbeFolder[]
   /** A folder's stored row; null when none (the store's storedGit). */
@@ -115,11 +121,14 @@ export class GitProgressPoller {
   private async refresh(): Promise<boolean> {
     if (this.disposed) return false
     const now = this.now()
+    // A session that moved into another folder (a worktree) is read there from this pass on.
+    const moved = (await this.deps.follow?.(now - GIT_ACTIVE_MS, () => this.disposed)) ?? false
+    if (this.disposed) return false
     const listed = this.deps.folders(now - GIT_ACTIVE_MS)
     const names = listed.map((f) => f.folder)
     this.forgetUnlisted(new Set(names))
     // A folder that left the window loses its row, so its card shows no state rather than one nothing refreshes.
-    let changed = this.deps.prune(names)
+    let changed = this.deps.prune(names) || moved
     const due = listed.filter((f) => now - (this.visitedAt.get(f.folder) ?? -Infinity) >= this.gapOf(f, now)).map((f) => f.folder)
     await inBatches(due, () => this.disposed, async (folder) => {
       this.visitedAt.set(folder, now)

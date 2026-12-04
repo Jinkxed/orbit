@@ -34,6 +34,8 @@ import { TicketRefresher } from './tickets/refresh'
 import { GitProgressPoller } from './git/progress'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from './folderGrant'
 import { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from './store/gitProgress'
+import { WorkFolderFollower } from './git/workFolders'
+import { followedSessions, pruneWorkFolders, setWorkFolder } from './store/workFolders'
 import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
 import { removeEmptyScratchProjects, userMcpAllowRules } from './housekeeping/claude'
 import { PendingConversations, sweepConversations } from './housekeeping/gemini'
@@ -582,7 +584,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     if (!quitGuard.quitting && process.env['ORBIT_OUTSIDE_WATCH'] !== '0') {
       // Where each recent session folder's code stands in git, read after a scan pass off the scan's path, each folder
       // only once it is due (local git only: never a fetch, never a ref written).
+      const workFolders = new WorkFolderFollower({
+        sessions: (since) => followedSessions(db, since),
+        set: (s, folder) => setWorkFolder(db, s.nativeRef, s.folder, folder),
+        prune: (listed) => pruneWorkFolders(db, listed),
+      })
       gitProgress = new GitProgressPoller(broadcastRowData, {
+        follow: (since, stopped) => workFolders.follow(since, stopped),
         folders: (since) => gitProbeFolders(db, since),
         stored: (folder) => storedGit(db, folder),
         write: (folder, reading) => writeGitProgress(db, folder, reading),

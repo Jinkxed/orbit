@@ -111,20 +111,26 @@ export interface GitProbeFolder {
 }
 
 /**
- * The folders to read: each distinct folder of an outside session (not dismissed) or a run active since `since`
- * (epoch ms), with its latest activity, newest first. Each side filters on its plain time columns before the union,
- * so rows long idle are dropped before any grouping.
+ * The sessions whose folders Orbit reads: each outside session (not dismissed) and run with a folder, active since ?1
+ * (epoch ms), as rows of provider, native_ref (null for a run with none yet), folder and activity (its latest, epoch
+ * ms). Each side filters on its plain time columns before the union, so rows long idle are dropped before any grouping.
+ */
+export const ACTIVE_SESSIONS_SQL = `
+  SELECT provider, native_ref, folder, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity FROM external_sessions
+  WHERE state != 'dismissed' AND folder IS NOT NULL AND (last_activity_at >= ?1 OR coalesce(record_activity_at, 0) >= ?1)
+  UNION ALL
+  SELECT provider, native_ref, folder, coalesce(last_event_at, started_at, 0) FROM runs
+  WHERE folder IS NOT NULL AND (last_event_at >= ?1 OR (last_event_at IS NULL AND coalesce(started_at, 0) >= ?1))`
+
+/**
+ * The folders to read: each distinct folder a session active since `since` (epoch ms, ACTIVE_SESSIONS_SQL) works in
+ * (its working folder when one is stored, else its own), with its latest activity, newest first.
  */
 export function gitProbeFolders(db: DatabaseSync, since: number): GitProbeFolder[] {
   return stmt(
     db,
-    `SELECT folder, max(activity) AS activity FROM (
-       SELECT folder, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity
-       FROM external_sessions
-       WHERE state != 'dismissed' AND folder IS NOT NULL AND (last_activity_at >= ?1 OR coalesce(record_activity_at, 0) >= ?1)
-       UNION ALL
-       SELECT folder, coalesce(last_event_at, started_at, 0) FROM runs
-       WHERE folder IS NOT NULL AND (last_event_at >= ?1 OR (last_event_at IS NULL AND coalesce(started_at, 0) >= ?1))
-     ) GROUP BY folder ORDER BY activity DESC`,
+    `SELECT coalesce(w.folder, a.folder) AS folder, max(a.activity) AS activity
+     FROM (${ACTIVE_SESSIONS_SQL}) a LEFT JOIN session_work_folders w ON w.provider = a.provider AND w.native_ref = a.native_ref
+     GROUP BY 1 ORDER BY activity DESC`,
   ).all(since) as unknown as GitProbeFolder[]
 }

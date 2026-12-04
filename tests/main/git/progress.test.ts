@@ -161,6 +161,40 @@ describe('GitProgressPoller', () => {
     expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app', '/home/Documents/app'])
   })
 
+  it('follows where sessions work before listing their folders, so a session that moved is read there in the same pass', async () => {
+    let at = '/repo'
+    const { deps, now } = setup()
+    deps.folders.mockImplementation(() => [{ folder: at, activity: now() }])
+    const follow = vi.fn(async (_since: number, _stopped: () => boolean) => {
+      at = '/repo/.claude/worktrees/feat'
+      return true
+    })
+    const moved = new GitProgressPoller(vi.fn(), { ...deps, follow })
+    await moved.refreshNow()
+    expect(follow).toHaveBeenCalledWith(now() - GIT_ACTIVE_MS, expect.any(Function))
+    expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/repo/.claude/worktrees/feat'])
+    // Its stop check is the poller's dispose.
+    const stopped = follow.mock.calls[0]![1]
+    expect(stopped()).toBe(false)
+    moved.dispose()
+    expect(stopped()).toBe(true)
+  })
+
+  it('a session that moved changes the pass even when no git row did, so its card shows the folder it moved to', async () => {
+    const { deps, advance } = setup()
+    const onChange = vi.fn()
+    const follow = vi.fn(async (_since: number) => true)
+    const poller = new GitProgressPoller(onChange, { ...deps, follow })
+    await poller.refreshNow()
+    advance(GIT_PROBE_GAP_MS)
+    expect(await poller.refreshNow()).toBe(true)
+    expect(onChange).toHaveBeenCalledTimes(2)
+    follow.mockResolvedValue(false)
+    advance(GIT_PROBE_GAP_MS)
+    expect(await poller.refreshNow()).toBe(false)
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
   it('a reading that changes nothing calls no onChange', async () => {
     const { poller, onChange, advance } = setup()
     await poller.refreshNow()

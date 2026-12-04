@@ -741,6 +741,53 @@ async function* headLines(handle: FileHandle, size: number, state: { final: bool
   if (rest) yield rest.line
 }
 
+/** How much of a transcript readClaudeCwd reads at a time, from the end back. */
+const CWD_CHUNK_BYTES = 64 * 1024
+/**
+ * readClaudeCwd passes over a line longer than this (a large tool result) unread: the lines around it name the same
+ * folder, and parsing it whole on every write of an active session would cost far more.
+ */
+const CWD_LINE_MAX = 256 * 1024
+
+/** A main-thread line's `cwd` (a subagent's line names the agent's own); null for any other line or one cut short. */
+function mainCwdOf(line: string): string | null {
+  if (!line.includes('"cwd"')) return null
+  try {
+    const e = JSON.parse(line) as Entry
+    return !e.isSidechain && typeof e.cwd === 'string' && e.cwd ? e.cwd : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Read-only: the folder the session at `path` works in now, the `cwd` its newest main-thread line names (it moves when
+ * the session enters a worktree, or a cd lasts), read back from byte `size` through at most CLAUDE_TAIL_BYTES; null
+ * when no line there names one. A line still being written does not parse, and one over CWD_LINE_MAX is not read
+ * whole: both are passed over.
+ */
+export async function readClaudeCwd(path: string, size: number): Promise<string | null> {
+  const handle = await open(path, 'r')
+  try {
+    const floor = Math.max(0, size - CLAUDE_TAIL_BYTES)
+    let carry: Buffer = Buffer.alloc(0)
+    for (let end = size; end > floor; ) {
+      const start = Math.max(floor, end - CWD_CHUNK_BYTES)
+      const read = await readLines(handle, start, end, carry)
+      // A line this long is dropped as it is gathered; the head of it the next chunk ends with does not parse.
+      carry = read.carry.length > CWD_LINE_MAX ? Buffer.alloc(0) : read.carry
+      for (let i = read.lines.length - 1; i >= 0; i--) {
+        const cwd = mainCwdOf(read.lines[i]!)
+        if (cwd) return cwd
+      }
+      end = start
+    }
+    return null
+  } finally {
+    await handle.close()
+  }
+}
+
 /** What a transcript's head says: see readClaudeHead. */
 export interface ClaudeHead {
   folder: string | null
