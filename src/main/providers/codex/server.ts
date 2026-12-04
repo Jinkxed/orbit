@@ -3,9 +3,9 @@
  * its turns outlive an Orbit quit, recorded in $ORBIT_HOME/codex-server.json. See the detached runs spec. Electron-free.
  */
 import { execFile } from 'node:child_process'
-import { lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { lstatSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { commandLineMatches, spawnDetached, stopPid } from '../../detached'
+import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
 import { pidAlive } from '../../outside/liveness'
 import { ensurePrivateDir, privateDirRefusal, writeFileAtomicSync } from '../../fsAtomic'
 import { isMissing } from '../../fsErrors'
@@ -41,8 +41,10 @@ const CHECK_TIMEOUT_MS = 5000
 const POLL_MS = 50
 /** How long a launch waits for a server being stopped to exit (stopPid: a SIGTERM, then a SIGKILL, 5 s each). */
 const STOPPING_WAIT_MS = 12_000
-/** How many times ensureCodexServer starts over when the server it found is stopped under it. */
+/** How many times ensureCodexServer starts over when the server it found is stopped under it, or taken back. */
 const ENSURE_ATTEMPTS = 3
+/** The version recorded for a server Orbit took back (adoptUnrecorded). */
+const UNKNOWN_VERSION = 'unknown'
 
 /** How the app-server refuses a thread it has no record of ("thread not loaded"), or a bad id. */
 export const NO_THREAD_RE = /^(thread not loaded|invalid thread id)\b/
@@ -106,16 +108,19 @@ export const recordedServerRunning = (record: CodexServerRecord): Promise<boolea
  * The recorded server, started first when there is none. The recorded one is reused when it is alive, answers on its
  * socket, and runs the same codex version with the same args. On a version or args mismatch it is restarted, unless a
  * thread it has loaded has a turn running: then this throws an error naming the mismatch, and the server is left
- * alone. A recorded server that no longer answers is stopped and replaced. One being stopped (the watcher stops an idle
- * server) is never reused, even when its stop starts while this checks it: this waits for it to exit and starts afresh.
- * Never falls back to anything else: a server that cannot start throws with its output.
+ * alone. A recorded server that no longer answers is stopped and replaced, once linking its socket back (only the
+ * link was lost) has not made it answer. One being stopped (the watcher stops an idle server) is never reused, even
+ * when its stop starts while this checks it: this waits for it to exit and starts afresh. A server of Orbit's running
+ * on the socket with no record is taken back rather than started over (adoptUnrecorded), and one answering there that
+ * Orbit cannot place fails the call. Never falls back to anything else: a server that cannot start throws with its
+ * output.
  */
 export async function ensureCodexServer(opts: CodexServerOptions): Promise<CodexServerRecord> {
   for (let attempt = 1; ; attempt++) {
     const server = await ensureOnce(opts)
     if (server) return server
     if (attempt === ENSURE_ATTEMPTS) {
-      throw new Error(`Orbit's codex app-server at ${codexServerSocket()} was stopped each time Orbit connected to it; try again`)
+      throw new Error(`Orbit's codex app-server at ${codexServerSocket()} was stopped or taken back each time Orbit connected to it; try again`)
     }
   }
 }
@@ -129,8 +134,8 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     await untilStopped(record)
     return null
   }
-  // The wanted version, whether the recorded pid is the server, and a connection to it are read at once.
-  const checking = record ? checkConnection(record.sock) : Promise.resolve(null)
+  // The wanted version, whether the recorded pid is the server, and a connection to the socket are read at once.
+  const checking = checkConnection(sock)
   let version: string
   let ours: boolean
   try {
@@ -141,14 +146,20 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
   }
   const want = { sock, version, args: opts.args }
   const check = await checking
+  // A server answering on the socket that no record names is never started over: that would unlink its socket, and
+  // codex refuses a second server on a path one still holds.
+  const unrecordedAnswers = check !== null && !(record && ours)
   if (!record || !ours) check?.close()
   else {
+    if (!check && (await relink(record.pid, sock))) return null
     if (!check) {
       console.warn(`[orbit] codex app-server ${record.pid} does not answer on ${record.sock}; starting a new one`)
     } else {
       try {
         if (record.version === want.version && sameArgs(record.args, want.args)) return stillCurrent(record) ? record : null
         const busy = await activeThreadIds(check.rpc)
+        // One taken back is used while its turns run, so Orbit can follow them and answer what they ask.
+        if (busy.length && record.version === UNKNOWN_VERSION) return stillCurrent(record) ? record : null
         if (busy.length) {
           throw new Error(
             `Orbit's codex app-server (pid ${record.pid}) runs ${record.version} with "${record.args.join(' ')}", but ` +
@@ -162,7 +173,55 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     }
     await stopRecorded(record)
   }
+  if (await adoptUnrecorded(sock, readCodexServerRecord())) return null
+  if (unrecordedAnswers) throw new Error(`a codex app-server answers on ${sock}, but Orbit cannot tell which process it is; try again`)
   return startServer(opts.bin, want, env)
+}
+
+/**
+ * Takes back a server of Orbit's running on `sock` that `seen` (the record as it is now) does not name. Codex holds
+ * one control socket per listen path, exclusively ("app-server control socket is already in use"), so until then every
+ * new server would fail. Recorded at an unknown version, ensureOnce uses it while its turns run and restarts it once
+ * idle. True when ensureCodexServer should start over: it recorded one, found the recorded server itself (which `ps`
+ * could not place a moment ago), or another start recorded a server meanwhile. Throws when lsof cannot say.
+ */
+async function adoptUnrecorded(sock: string, seen: CodexServerRecord | null): Promise<boolean> {
+  // startServer puts the listen args last.
+  const listen = ` ${listenArgs(sock).join(' ')}`
+  const pids = await processesMatching((c) => c.includes(' app-server ') && c.endsWith(listen))
+  // Without a list the start goes ahead: a server still holding the path makes it fail with codex's own reason.
+  if (pids === null) console.warn(`[orbit] ps could not list processes to look for a codex app-server already on ${sock}`)
+  for (const pid of pids ?? []) {
+    if (pid === seen?.pid) return true
+    // A match holding no app-server socket (a launcher wrapping the server) is not the server.
+    if (!(await relink(pid, sock))) continue
+    if (JSON.stringify(readCodexServerRecord()) !== JSON.stringify(seen)) return true
+    console.warn(`[orbit] codex app-server ${pid} runs on ${sock} with no record; taking it back`)
+    writeRecord({ pid, sock, version: UNKNOWN_VERSION, args: [] })
+    return true
+  }
+  return false
+}
+
+/**
+ * Links `sock` back to the socket of the app-server `pid` when that link is gone or wrong: to the first Unix socket the
+ * process has open that answers as an app-server (lsof also lists the peer path of sockets it only connects to). True
+ * when it linked one. Throws when lsof cannot say.
+ */
+async function relink(pid: number, sock: string): Promise<boolean> {
+  const paths = await unixSocketPaths(pid)
+  if (paths === null) throw new Error(`lsof could not say which socket codex app-server ${pid} holds; try again`)
+  for (const path of paths) {
+    if (path === sock) continue
+    const check = await checkConnection(path)
+    if (!check) continue
+    check.close()
+    ensurePrivateDir(dirname(sock))
+    removeFile(sock)
+    symlinkSync(path, sock)
+    return true
+  }
+  return false
 }
 
 /** Whether `record` is still the recorded server, and not being stopped. */
@@ -325,7 +384,10 @@ function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.Process
 const sameArgs = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
 
 /** What the command line of the app-server listening on `sock` holds (commandLineMatches). */
-const serverCommand = (sock: string): string[] => ['app-server', `--listen unix://${sock}`]
+const serverCommand = (sock: string): string[] => ['app-server', listenArgs(sock).join(' ')]
+
+/** The args that make the app-server listen on `sock`, last on its command line. */
+const listenArgs = (sock: string): string[] => ['--listen', `unix://${sock}`]
 
 /** An initialized JSON-RPC connection to the server on `sock`, or null when it does not answer in time. */
 async function checkConnection(sock: string): Promise<{ rpc: JsonRpcClient; close(): void } | null> {
@@ -383,7 +445,7 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
   ensurePrivateDir(dirname(want.sock))
   // A socket left by a server that did not exit cleanly; the new one makes its own.
   removeFile(want.sock)
-  const child = spawnDetached(bin, [...want.args, '--listen', `unix://${want.sock}`], { logPath: codexServerLogPath(), env, truncateLog: true })
+  const child = spawnDetached(bin, [...want.args, ...listenArgs(want.sock)], { logPath: codexServerLogPath(), env, truncateLog: true })
   const exited = new Promise<string>((resolve) => {
     child.once('error', (err) => resolve(`failed to start: ${err.message}`))
     child.once('exit', (code, signal) => resolve(`exited (${signal ? `signal ${signal}` : `code ${code}`})`))
@@ -414,7 +476,7 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
       throw err
     }
     if (ended.how !== null) {
-      removeFile(codexServerRecordPath())
+      forget(record)
       throw new Error(`codex app-server at ${bin} ${ended.how} before it answered on ${want.sock}${output()}`)
     }
     await stopRecorded(record)

@@ -5,9 +5,10 @@
 //   one. FAKE_CODEX_LOADED lists loaded thread ids (comma separated); FAKE_CODEX_ACTIVE the ones with a turn running.
 //   FAKE_CODEX_FAIL makes it print that text to stderr and exit before listening; FAKE_CODEX_NO_ENABLE does the same
 //   only when given --enable, as a build that does not know the flag. FAKE_CODEX_SOCK_DIR makes PATH a symlink to a
-//   socket in that folder, as the real server does. FAKE_CODEX_DRAIN_MS keeps it serving that long after SIGTERM, as a
-//   server draining its turns. FAKE_CODEX_LISTEN_DELAY_MS makes it publish its socket that long after it starts, as a
-//   server slow to come up.
+//   socket in that folder, as the real server does, and takes that folder's lock, so a second server on PATH exits
+//   while the first runs, as the real one does. FAKE_CODEX_DRAIN_MS keeps it serving that long after SIGTERM, as
+//   a server draining its turns. FAKE_CODEX_LISTEN_DELAY_MS makes it publish its socket that long after it starts, as
+//   a server slow to come up.
 // A test starts the server detached, as Orbit starts the real one, so nothing stops it when the run that started it is
 // killed mid-test or tears down without its pid. It ends itself once the test process that owns it
 // (ORBIT_TEST_OWNER_PID, which tests/setup.ts sets in every worker) is gone, or the ORBIT_HOME it serves was removed. It
@@ -22,7 +23,7 @@
 //   `fake/redeliver` { threadId, newIds? } sends the thread's pending requests again (with new ids when asked).
 //   `fake/responses` returns the responses clients sent to server requests; one to a pending request resolves it.
 //   `fake/clients` { threadId } returns how many connections are subscribed to the thread (thread/unsubscribe drops one).
-import { existsSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
 const env = process.env
@@ -45,6 +46,33 @@ const listen = args[args.indexOf('--listen') + 1] ?? ''
 const path = listen.replace(/^unix:\/\//, '')
 /** Where the socket really is: PATH, or a socket in FAKE_CODEX_SOCK_DIR that PATH links to. */
 const target = env.FAKE_CODEX_SOCK_DIR ? `${env.FAKE_CODEX_SOCK_DIR}/fake-${process.pid}.sock` : path
+const stopped = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return err.code === 'ESRCH'
+  }
+}
+/**
+ * The real server holds one control socket per listen path, exclusively: a second server on PATH while the first runs
+ * exits at once (codex-cli 0.173, checked 2026-12-04). With FAKE_CODEX_SOCK_DIR the fake does the same, by a lock file
+ * in that folder naming its pid (each test's folder serves one path).
+ */
+const lock = env.FAKE_CODEX_SOCK_DIR ? `${env.FAKE_CODEX_SOCK_DIR}/lock` : null
+if (lock) {
+  const holder = existsSync(lock) ? Number(readFileSync(lock, 'utf8')) : 0
+  if (holder && holder !== process.pid && !stopped(holder)) {
+    console.error(`Error: app-server control socket is already in use at ${path}`)
+    process.exit(1)
+  }
+  writeFileSync(lock, String(process.pid))
+}
+const releaseLock = () => {
+  try {
+    if (lock && Number(readFileSync(lock, 'utf8')) === process.pid) unlinkSync(lock)
+  } catch {}
+}
 const loaded = list(env.FAKE_CODEX_LOADED)
 const active = new Set(list(env.FAKE_CODEX_ACTIVE))
 const removeSocket = () => {
@@ -178,17 +206,10 @@ wss.on('connection', (ws) => {
 })
 const exit = () => {
   removeSocket()
+  releaseLock()
   process.exit(0)
 }
 const owner = Number(env.ORBIT_TEST_OWNER_PID) || null
-const stopped = (pid) => {
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (err) {
-    return err.code === 'ESRCH'
-  }
-}
 const homeThere = () => Boolean(env.ORBIT_HOME) && existsSync(env.ORBIT_HOME)
 // A home that was never there (one made later, or none) is not one that was removed.
 let homeSeen = homeThere()

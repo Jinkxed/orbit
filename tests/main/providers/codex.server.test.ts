@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
@@ -167,6 +167,81 @@ describe('ensureCodexServer', () => {
     await vi.waitFor(() => expect(alive(record.pid)).toBe(false))
     expect(existsSync(codexServerRecordPath())).toBe(false)
     expect(existsSync(record.sock)).toBe(false)
+  })
+
+  describe('a server of Orbit\'s still running after its record and socket link were lost', () => {
+    /** A private folder for the server's real socket and its lock on the listen path, as /private/tmp/codex-daemon-<uid>. */
+    const daemonDir = (): string => {
+      const dir = join(home, 'daemon')
+      mkdirSync(dir, { mode: 0o700 })
+      return dir
+    }
+    /** Starts a server, then loses its record and the link at Orbit's socket path, leaving it running. */
+    async function lose(env: Record<string, string>): Promise<CodexServerRecord> {
+      const lost = await ensure(env)
+      rmSync(codexServerRecordPath())
+      rmSync(lost.sock)
+      return lost
+    }
+
+    it('is taken back, and restarted once no turn runs on it, where a new server alone fails on the held path', async () => {
+      const env = { FAKE_CODEX_SOCK_DIR: daemonDir() }
+      const lost = await lose(env)
+      const fresh = await ensure(env)
+      expect(fresh.pid).not.toBe(lost.pid)
+      await vi.waitFor(() => expect(alive(lost.pid)).toBe(false))
+      expect(readCodexServerRecord()).toEqual(fresh)
+      const lines = await connectCodexServer(fresh.sock)
+      lines.close()
+    }, RESTART_MS)
+
+    it('with a turn running is recorded again and used as it is, its socket linked back', async () => {
+      const busyEnv = { FAKE_CODEX_SOCK_DIR: daemonDir(), FAKE_CODEX_LOADED: 'thr-busy', FAKE_CODEX_ACTIVE: 'thr-busy' }
+      const lost = await lose(busyEnv)
+      const taken = await ensure(busyEnv)
+      expect(taken).toEqual({ pid: lost.pid, sock: lost.sock, version: 'unknown', args: [] })
+      expect(alive(lost.pid)).toBe(true)
+      // Reachable again at Orbit's path, so runs, the watcher and the next launch can use or stop it.
+      await expect(codexServerBusyThreads()).resolves.toEqual(['thr-busy'])
+    }, RESTART_MS)
+
+    it('still recorded, with only its socket link lost, is linked back and reused, never stopped mid-turn', async () => {
+      const env = { FAKE_CODEX_SOCK_DIR: daemonDir(), FAKE_CODEX_LOADED: 'thr-busy', FAKE_CODEX_ACTIVE: 'thr-busy' }
+      const record = await ensure(env)
+      rmSync(record.sock)
+      await expect(ensure(env)).resolves.toEqual(record)
+      expect(alive(record.pid)).toBe(true)
+      await expect(codexServerBusyThreads()).resolves.toEqual(['thr-busy'])
+    }, RESTART_MS)
+
+    it('answering on the socket, but not a process Orbit can place, is never started over', async () => {
+      mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true })
+      const sock = codexServerSocket()
+      // Its command line does not end with the listen args, so neither the record nor the process scan names it.
+      const other = spawn(FAKE, ['app-server', '--listen', `unix://${sock}`, '--trailing'], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, FAKE_CODEX_VERSION: '1.0.0' },
+      })
+      started.add(other.pid!)
+      await vi.waitFor(async () => (await connectCodexServer(sock)).close(), { timeout: RESTART_MS })
+      const err = await failure(ensure())
+      expect(err.message).toMatch(/answers on .*codex\.sock, but Orbit cannot tell which process it is/)
+      expect(alive(other.pid!)).toBe(true)
+      expect(existsSync(sock)).toBe(true)
+      expect(readCodexServerRecord()).toBeNull()
+    }, RESTART_MS)
+
+    it('leaves a process that only names the path, holding no socket, alone', async () => {
+      mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true })
+      const lookalike = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)', 'app-server', '--listen', `unix://${codexServerSocket()}`], {
+        stdio: 'ignore',
+      })
+      started.add(lookalike.pid!)
+      const fresh = await ensure()
+      expect(fresh.pid).not.toBe(lookalike.pid)
+      expect(alive(lookalike.pid!)).toBe(true)
+    }, RESTART_MS)
   })
 
   it('refuses a socket path too long for macOS', () => {

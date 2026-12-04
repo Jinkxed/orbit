@@ -4,7 +4,8 @@
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { closeSync, fchmodSync, openSync } from 'node:fs'
-import { pidAlive } from './outside/liveness'
+import { currentUid } from './fsAtomic'
+import { pidAlive, ps } from './outside/liveness'
 import { sleep } from './timeout'
 
 /** How long a stopped process may take to exit after each signal. */
@@ -101,14 +102,36 @@ export const LSOF_TIMEOUT_MS = 4000
  * never blocks on a kernel call (-b) and prints no warnings (-w); it still names the executable (checked 2026-12-03).
  * Tests give another `lsof`.
  */
-export function processExecutable(pid: number, opts: { lsof?: string; timeoutMs?: number } = {}): Promise<string | null> {
+export async function processExecutable(pid: number, opts: { lsof?: string; timeoutMs?: number } = {}): Promise<string | null> {
+  return (await lsofNames(pid, ['-d', 'txt'], opts))?.[0] ?? null
+}
+
+/** The Unix socket paths `pid` has open, or null when lsof cannot say in time. None when it does not run. */
+export async function unixSocketPaths(pid: number): Promise<string[] | null> {
+  return (await lsofNames(pid, ['-U']))?.filter((n) => n.startsWith('/')) ?? null
+}
+
+/** The names (lsof's text entries) of `pid`'s open files that `select` picks; null when lsof cannot say in time. */
+function lsofNames(pid: number, select: string[], opts: { lsof?: string; timeoutMs?: number } = {}): Promise<string[] | null> {
   const { lsof = '/usr/sbin/lsof', timeoutMs = LSOF_TIMEOUT_MS } = opts
   return new Promise((resolve) =>
-    execFile(lsof, ['-b', '-w', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, out) => {
-      const name = out.split('\n').find((l) => l.startsWith('n'))
-      resolve(err || !name ? null : name.slice(1))
+    execFile(lsof, ['-b', '-w', '-a', '-p', String(pid), ...select, '-Fn'], { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, out) => {
+      // lsof exits 1 when it lists nothing; killed (the timeout) or unable to run, it cannot say.
+      if (err && err.code !== 1) return resolve(null)
+      resolve(out.split('\n').flatMap((l) => (l.startsWith('n') ? [l.slice(1)] : [])))
     }),
   )
+}
+
+/** The pids of this user's processes, other than this one, whose command line `match` accepts; null when `ps` cannot say. */
+export async function processesMatching(match: (command: string) => boolean): Promise<number[] | null> {
+  const out = await ps(['-ww', '-U', String(currentUid()), '-o', 'pid=,command='])
+  if (out === null) return null
+  return out.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s(.*)$/.exec(line)
+    const pid = Number(m?.[1])
+    return m && pid !== process.pid && match(m[2]!) ? [pid] : []
+  })
 }
 
 /** Whether `info` is the process started at `at` (epoch ms) with exactly the command line `command`, when given. */
