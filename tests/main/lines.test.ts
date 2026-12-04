@@ -1,6 +1,7 @@
 // @vitest-environment node
+import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
-import { lineSplitter } from '../../src/main/lines'
+import { lineSplitter, readLines } from '../../src/main/lines'
 
 describe('lineSplitter', () => {
   it('calls back once per complete line, joining a line split across chunks, and skips blank lines', () => {
@@ -33,5 +34,28 @@ describe('lineSplitter', () => {
     split('  ')
     split.flush()
     expect(lines).toEqual(['done', 'last'])
+  })
+})
+
+describe('readLines', () => {
+  it('splits at newlines only, keeping U+2028 and U+2029 inside a line, flushes the last line, and ends once', async () => {
+    const input = new PassThrough()
+    const lines: string[] = []
+    let ends = 0
+    readLines(input, (l) => lines.push(l), () => ends++)
+    input.write('{"a":"x\u2028y"}\n{"b":')
+    input.end('"z\u2029"}')
+    await new Promise((r) => input.once('close', r))
+    expect(lines).toEqual(['{"a":"x\u2028y"}', '{"b":"z\u2029"}'])
+    expect(ends).toBe(1)
+  })
+
+  it('reads a line that \\r\\n ends without its \\r', async () => {
+    const input = new PassThrough()
+    const lines: string[] = []
+    readLines(input, (l) => lines.push(l))
+    input.end('{"a":1}\r\n{"b":2}\r\n')
+    await new Promise((r) => input.once('close', r))
+    expect(lines).toEqual(['{"a":1}', '{"b":2}'])
   })
 })

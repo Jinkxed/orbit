@@ -2,9 +2,9 @@ import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import type { VoiceEvent } from '../../shared/voice'
 import { type ChildLike, collectStderr, withStderr } from '../providers/common'
+import { readLines } from '../lines'
 import { withDeadline } from '../timeout'
 
 /** How long finish() waits for the helper's final text after the audio ends, counted from when the helper is ready. */
@@ -84,7 +84,7 @@ export class DeviceSpeech {
     const stderr = collectStderr(child.stderr)
     // A write after the helper exited (EPIPE) is not an error worth surfacing; the exit is.
     child.stdin.on('error', () => {})
-    createInterface({ input: child.stdout }).on('line', (raw) => {
+    readLines(child.stdout, (raw) => {
       if (this.utterances.get(id) !== u) return
       const line = parseLine(raw)
       if (!line) return

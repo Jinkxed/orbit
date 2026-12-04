@@ -21,7 +21,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough, type Readable } from 'node:stream'
 import { _electron as electron } from 'playwright'
@@ -31,6 +30,7 @@ import { resolveClaudeBin } from '../src/main/providers/claude/binary.ts'
 import { codexBinPath } from '../src/main/providers/codex/binary.ts'
 import { resolveGeminiBin } from '../src/main/providers/gemini/binary.ts'
 import { JsonRpcClient } from '../src/main/providers/jsonrpc.ts'
+import { readLines } from '../src/main/lines.ts'
 // The Tasks step's main-process modules are imported inside it (forYouModules), so steps 1 to 16 load as before.
 import type { ClaudeAdapter } from '../src/main/providers/claude/adapter.ts'
 import type { CodexAdapter } from '../src/main/providers/codex/adapter.ts'
@@ -2308,7 +2308,7 @@ const FY_DONE = 'Renamed the config loader variables for readability. All tests 
 
 /** Every JSON line a stream carries, appended to `into` as it arrives (non-JSON lines are skipped). */
 function jsonTap(stream: Readable, into: Record<string, unknown>[]): void {
-  createInterface({ input: stream }).on('line', (line) => {
+  readLines(stream, (line) => {
     try {
       into.push(JSON.parse(line) as Record<string, unknown>)
     } catch {

@@ -14,6 +14,7 @@ import { parseJsonObject, readTextSync } from '../../jsonl'
 import { retryWhile, sleep, unlessAborted, withDeadline } from '../../timeout'
 import { readLastLines, STDERR_TAIL } from '../common'
 import { JsonRpcClient } from '../jsonrpc'
+import { allPages } from './pages'
 import type { InitializeParams } from './protocol/InitializeParams'
 import type { ThreadLoadedListParams } from './protocol/v2/ThreadLoadedListParams'
 import type { ThreadLoadedListResponse } from './protocol/v2/ThreadLoadedListResponse'
@@ -441,15 +442,10 @@ export function timedRequest<T>(rpc: JsonRpcClient, method: string, params: unkn
 }
 
 /** Every thread the server has loaded, each call bounded by `timeoutMs`. */
-export async function loadedThreadIds(rpc: JsonRpcClient, timeoutMs: number): Promise<string[]> {
-  const ids: string[] = []
-  let cursor: string | null = null
-  do {
-    const page: ThreadLoadedListResponse = await timedRequest(rpc, 'thread/loaded/list', { cursor } satisfies ThreadLoadedListParams, timeoutMs)
-    ids.push(...page.data)
-    cursor = page.nextCursor
-  } while (cursor)
-  return ids
+export function loadedThreadIds(rpc: JsonRpcClient, timeoutMs: number): Promise<string[]> {
+  return allPages('thread/loaded/list', (cursor) =>
+    timedRequest<ThreadLoadedListResponse>(rpc, 'thread/loaded/list', { cursor } satisfies ThreadLoadedListParams, timeoutMs),
+  )
 }
 
 /** The loaded threads with a turn running. thread/loaded/list gives ids only, so each one's status is read. */

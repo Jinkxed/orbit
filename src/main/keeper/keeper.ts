@@ -21,13 +21,12 @@ import type { Server, Socket } from 'node:net'
 import type { Readable } from 'node:stream'
 import { constants } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
 import { ensurePrivateDir, writeFileAtomicSync } from '../fsAtomic'
 import { parseJsonObject } from '../jsonl'
-import { lineSplitter } from '../lines'
+import { lineSplitter, readLines } from '../lines'
 import { buildClaudeArgs, keptChildRefusal, type KeptClaudeChild } from '../providers/claude/args'
 import { claudeBinRefusal } from '../providers/claude/binary'
 import { pendingClaudeJobs } from '../providers/claude/history'
@@ -189,7 +188,7 @@ class ClaudeKeeper {
     })
     // 'close' fires after stdout ended, so every line is handled before the exit.
     child.on('close', (code, signal) => this.finish(code, signal))
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => this.onLine(line))
+    readLines(child.stdout, (line) => this.onLine(line))
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (text: string) => this.onStderr(text))
     const meta: KeeperMeta = {

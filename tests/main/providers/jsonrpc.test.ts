@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { PassThrough } from 'node:stream'
-import { createInterface } from 'node:readline'
 import { describe, expect, it } from 'vitest'
+import { readLines } from '../../../src/main/lines'
 import { JsonRpcClient, JsonRpcError } from '../../../src/main/providers/jsonrpc'
 
 function pair() {
   const toClient = new PassThrough()
   const fromClient = new PassThrough()
   const written: Record<string, unknown>[] = []
-  createInterface({ input: fromClient }).on('line', (l) => written.push(JSON.parse(l)))
+  readLines(fromClient, (l) => written.push(JSON.parse(l)))
   const rpc = new JsonRpcClient(toClient, fromClient, 'test agent')
   const send = (msg: unknown) => toClient.write(`${JSON.stringify(msg)}\n`)
   const tick = () => new Promise((r) => setImmediate(r))
@@ -77,6 +77,14 @@ describe('JsonRpcClient', () => {
     const call = rpc.request('initialize', {})
     toClient.end()
     await expect(call).rejects.toThrow('agy acp closed its output')
+  })
+
+  it('an answer holding U+2028 or U+2029 inside a string, which JSON leaves unescaped, still resolves its request', async () => {
+    const { rpc, send, tick } = pair()
+    const call = rpc.request('thread/items/list', {})
+    await tick()
+    send({ jsonrpc: '2.0', id: 1, result: { text: 'one\u2028two\u2029three' } })
+    await expect(call).resolves.toEqual({ text: 'one\u2028two\u2029three' })
   })
 
   it('close rejects in-flight and later requests', async () => {

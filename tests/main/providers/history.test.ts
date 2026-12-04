@@ -9,7 +9,7 @@ import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { fileLine } from '../../../src/shared/attachments'
 import { renameRequestText } from '../../../src/main/rename/request'
-import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, serveThreadHistory } from './fakeAppServer'
 
 type Json = Record<string, unknown>
 
@@ -615,7 +615,7 @@ describe('Codex history', () => {
       ...extra,
       spawn: () => {
         const s = new FakeAppServer(loadFixture('simple'))
-        s.handlers.set('thread/read', (p) => threadRead(s, p))
+        serveThreadHistory(s, threadRead)
         servers.push(s)
         return s
       },
@@ -653,7 +653,11 @@ describe('Codex history', () => {
 
     const history = await adapter.readHistory(String(thread['id']))
 
-    expect(server().sent('thread/read').map((m) => m['params'])).toEqual([{ threadId: thread['id'], includeTurns: true }])
+    expect(server().sent('thread/read').map((m) => m['params'])).toEqual([{ threadId: thread['id'], includeTurns: false }])
+    // The turns are listed before and after the items, to check they did not change meanwhile.
+    const listing = { threadId: thread['id'], cursor: null, limit: 500, sortDirection: 'asc', itemsView: 'notLoaded' }
+    expect(server().sent('thread/turns/list').map((m) => m['params'])).toEqual([listing, listing])
+    expect(server().sent('thread/items/list').map((m) => m['params'])).toEqual([{ threadId: thread['id'], cursor: null, limit: 50, sortDirection: 'asc' }])
     // Each turn starts at the protocol turn's startedAt (epoch seconds), also for a turn whose items are not loaded.
     expect(history).toEqual({
       turns: [
@@ -672,6 +676,66 @@ describe('Codex history', () => {
       startedAt: '2026-11-26T18:01:33.000Z',
       model: 'gpt-6.1-terra',
     })
+  })
+
+  it('codex history pages a long thread in bounded reads and puts each item back in its turn', async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json & { turns: (Json & { items: Json[] })[] }
+    const [first] = thread.turns as [Json & { items: Json[] }]
+    const prompt = first.items[0]!
+    const tools = (turn: string, n: number) =>
+      Array.from({ length: n }, (_, i) => ({ type: 'commandExecution', id: `${turn}-cmd-${i}`, command: 'ls', status: 'completed', completedAtMs: 1795716000000 + i }))
+    const answer = (id: string, text: string, at: number) => ({ type: 'agentMessage', id, text, phase: 'final_answer', completedAtMs: at })
+    const turns = [
+      { ...first, id: 't1', items: [prompt, ...tools('t1', 30), answer('a1', 'First answer', 1795716100000)] },
+      // Its 80 tools and answer cross two item pages.
+      { ...first, id: 't2', items: [prompt, ...tools('t2', 80), answer('a2', 'Second answer', 1795716200000)] },
+      { ...first, id: 't3', status: 'inProgress', completedAt: null, items: [prompt, ...tools('t3', 17)] },
+    ]
+    const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
+
+    const history = await adapter.readHistory(String(thread['id']))
+
+    const pages = server().sent('thread/items/list').map((m) => m['params'] as Json)
+    expect(pages.map((p) => p['cursor'])).toEqual([null, '50', '100'])
+    // t2's answer is its 82nd item, on the second page; each turn's last time is its own last item's.
+    expect(history?.turns.map((t) => [t.turnId, t.status, t.assistantFinal, t.lastAt])).toEqual([
+      ['t1', 'completed', 'First answer', new Date(1795716100000).toISOString()],
+      ['t2', 'completed', 'Second answer', new Date(1795716200000).toISOString()],
+      // Its prompt carries a later time than its tools.
+      ['t3', 'in_progress', null, '2026-11-26T18:01:35.529Z'],
+    ])
+  })
+
+  it('codex history reads again when a turn ends while it reads, so a turn never reads running beside its final answer', async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json & { turns: (Json & { items: Json[] })[] }
+    const [first] = thread.turns as [Json & { items: Json[] }]
+    const running = { ...first, id: 'turn-ending', status: 'inProgress', completedAt: null, items: [first.items[0]] }
+    const ended = { ...first, id: 'turn-ending' }
+    const { adapter, server } = setup((s) => {
+      // The turn ends after its listing as running: the items read then already holds its final answer.
+      const over = s.sent('thread/items/list').length > 0
+      return { thread: { ...thread, turns: [over ? ended : running] } }
+    })
+    const history = await adapter.readHistory(String(thread['id']))
+    // Listed running, items, listed ended: read again, and the second read holds together.
+    expect(server().sent('thread/turns/list')).toHaveLength(4)
+    expect(history?.turns.map((t) => [t.turnId, t.status, t.assistantFinal])).toEqual([['turn-ending', 'completed', 'Assistant reply 1']])
+  })
+
+  it('codex history fails, naming the thread, when its turns keep starting or ending through every read', async () => {
+    const recorded = codexFixture('history-read')
+    const thread = recorded['thread'] as Json & { turns: (Json & { items: Json[] })[] }
+    const [first] = thread.turns as [Json & { items: Json[] }]
+    let reads = 0
+    const { adapter } = setup((s) => {
+      reads = s.sent('thread/turns/list').length
+      // A new turn on every listing.
+      return { thread: { ...thread, turns: Array.from({ length: reads }, (_, i) => ({ ...first, id: `turn-${i}` })) } }
+    })
+    await expect(adapter.readHistory(String(thread['id']))).rejects.toThrow(`codex thread ${String(thread['id'])} kept starting or ending turns while it was read`)
+    expect(reads).toBe(6)
   })
 
   it("codex history reads a turn's prompt without the PDF lines Orbit sent ahead of it, so recovery matches what Chad typed", async () => {

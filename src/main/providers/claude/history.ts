@@ -110,7 +110,7 @@ export async function readWindow(
  * The whole lines of bytes [start, end) followed by `carry` (the cut head of the chunk after it). When start is
  * past 0 the first line may be cut, so it is handed back as the next carry instead.
  */
-async function readLines(handle: FileHandle, start: number, end: number, carry: Buffer): Promise<{ lines: string[]; carry: Buffer }> {
+async function readFileLines(handle: FileHandle, start: number, end: number, carry: Buffer): Promise<{ lines: string[]; carry: Buffer }> {
   const window = await readWindow(handle, start, end, carry)
   return { lines: window.body.length ? window.body.toString('utf8').split('\n') : [], carry: window.carry }
 }
@@ -721,7 +721,7 @@ export async function readClaudeHistory(
   try {
     const { size } = await handle.stat()
     let start = Math.max(0, size - CLAUDE_TAIL_BYTES)
-    let { lines, carry } = await readLines(handle, start, size, Buffer.alloc(0))
+    let { lines, carry } = await readFileLines(handle, start, size, Buffer.alloc(0))
     // Background jobs: a first scan reads the tail lines parsed here (all but the last, which no newline ends yet);
     // a later one only what was written since it.
     const jobs = tailScan(path, size)
@@ -744,7 +744,7 @@ export async function readClaudeHistory(
       while (found === null && start > floor) {
         const end = start
         start = Math.max(floor, end - CLAUDE_TAIL_BYTES)
-        ;({ lines, carry } = await readLines(handle, start, end, carry))
+        ;({ lines, carry } = await readFileLines(handle, start, end, carry))
         found = newestLastPrompt(lines)
       }
       last.userText = found === null ? null : lastPromptText(found)
@@ -842,7 +842,7 @@ export async function readClaudeCwd(path: string, size: number): Promise<string 
     let carry: Buffer = Buffer.alloc(0)
     for (let end = size; end > floor; ) {
       const start = Math.max(floor, end - CWD_CHUNK_BYTES)
-      const read = await readLines(handle, start, end, carry)
+      const read = await readFileLines(handle, start, end, carry)
       // A line this long is dropped as it is gathered; the head of it the next chunk ends with does not parse.
       carry = read.carry.length > CWD_LINE_MAX ? Buffer.alloc(0) : read.carry
       for (let i = read.lines.length - 1; i >= 0; i--) {

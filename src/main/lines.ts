@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 
 /** A chunk handler that calls its line callback for each complete line; `flush` hands over a final partial line. */
@@ -43,4 +44,25 @@ export function lineSplitter(onLine: (line: string) => void): LineSplitter {
       take(line)
     },
   })
+}
+
+/**
+ * Calls `onLine` for each non-blank line `input` carries (without its `\r` when `\r\n` ends it), the last one also when
+ * no newline ends it, then `onEnd` once
+ * the stream ends or closes. Lines split at `\n` only: node:readline also splits at U+2028 and U+2029, which JSON
+ * leaves unescaped inside strings, so a JSON message holding one was cut into pieces that do not parse and lost.
+ */
+export function readLines(input: Readable, onLine: (line: string) => void, onEnd?: () => void): void {
+  // A \r\n ends a line as a \n does.
+  const split = lineSplitter((line) => onLine(line.endsWith('\r') ? line.slice(0, -1) : line))
+  let ended = false
+  const end = () => {
+    if (ended) return
+    ended = true
+    split.flush()
+    onEnd?.()
+  }
+  input.on('data', split)
+  input.once('end', end)
+  input.once('close', end)
 }

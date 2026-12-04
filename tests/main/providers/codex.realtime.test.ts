@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter, timeoutMessage, type RealtimeEvent } from '../../../src/main/providers/codex/adapter'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory } from './fakeAppServer'
 
 type Json = Record<string, unknown>
 
@@ -108,7 +108,7 @@ describe('CodexAdapter live voice', () => {
 
   it('reads a delegated turn from the record as the request Chad made', async () => {
     const { adapter } = setup((s) =>
-      s.handlers.set('thread/read', () => ({
+      serveThreadHistory(s, () => ({
         thread: {
           id: THREAD, createdAt: 1_796_000_000, updatedAt: 1_796_000_100, status: { type: 'idle' }, path: null, model: 'gpt-6.1-terra',
           turns: [{

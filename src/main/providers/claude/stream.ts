@@ -3,8 +3,8 @@
  * (`claude -p --input-format stream-json --output-format stream-json`).
  * Shapes recorded from Claude Code 2.1.319; see tests/fixtures/claude.
  */
-import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
+import { readLines } from '../../lines'
 import { isFile, isPdf, PDF_MEDIA_TYPE, type Attachment, type AttachmentKind } from '../../../shared/attachments'
 
 export interface TextBlock {
@@ -115,8 +115,7 @@ export const controlError = (requestId: string, error: string) => ({
 
 /** Calls cb for each JSON line on the stream; non-JSON output is ignored. */
 export function readMessages(input: Readable, cb: (m: StreamMessage) => void): void {
-  createInterface({ input }).on('line', (line) => {
-    if (!line.trim()) return
+  readLines(input, (line) => {
     let msg: StreamMessage
     try {
       msg = JSON.parse(line) as StreamMessage

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { createInterface } from 'node:readline'
+import { readLines } from '../../../src/main/lines'
 import type { ChildLike } from '../../../src/main/providers/common'
 
 type Json = Record<string, unknown>
@@ -61,7 +61,7 @@ export class FakeClaude extends EventEmitter implements ChildLike {
     } = {},
   ) {
     super()
-    createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
+    readLines(this.stdin, (line) => this.onClientLine(JSON.parse(line) as Json))
   }
 
   get userMessages(): Json[] {

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { createInterface } from 'node:readline'
+import { readLines } from '../../../src/main/lines'
 import type { ChildLike } from '../../../src/main/providers/common'
 import { TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
 
@@ -90,7 +90,7 @@ export class FakeCodexServer extends EventEmitter implements ChildLike {
     },
   ) {
     super()
-    createInterface({ input: this.stdin }).on('line', (line) => this.onLine(JSON.parse(line) as Json))
+    readLines(this.stdin, (line) => this.onLine(JSON.parse(line) as Json))
   }
 
   sent(method: string): Json[] {
@@ -204,7 +204,7 @@ export class FakeAgyAcp extends EventEmitter implements ChildLike {
     } = {},
   ) {
     super()
-    createInterface({ input: this.stdin }).on('line', (line) => this.onLine(JSON.parse(line) as Json))
+    readLines(this.stdin, (line) => this.onLine(JSON.parse(line) as Json))
   }
 
   sent(method: string): Json[] {

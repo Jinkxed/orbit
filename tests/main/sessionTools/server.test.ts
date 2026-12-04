@@ -4,7 +4,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { readLines } from '../../../src/main/lines'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SESSION_TOOLS_WAIT_S, sessionToolsRelayPath, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
@@ -44,8 +44,7 @@ const handlers: SessionToolHandlers = {
 async function relay(socket: string, run: string, lines: object[], onLine?: (m: Record<string, unknown>) => void, wait = SESSION_TOOLS_WAIT_S): Promise<Record<string, unknown>[]> {
   const child = spawn('/usr/bin/perl', [RELAY, socket, run, String(wait)], { stdio: ['pipe', 'pipe', 'inherit'] })
   const out: Record<string, unknown>[] = []
-  const rl = createInterface({ input: child.stdout })
-  rl.on('line', (l) => {
+  readLines(child.stdout, (l) => {
     const m = JSON.parse(l) as Record<string, unknown>
     out.push(m)
     onLine?.(m)

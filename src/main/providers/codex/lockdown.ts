@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { allPages } from './pages'
 import type { ListMcpServerStatusResponse } from './protocol/v2/ListMcpServerStatusResponse'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 
@@ -38,14 +39,10 @@ export type RequestFn = (method: string, params: unknown) => Promise<unknown>
 
 /** MCP servers from the user's config.toml (not plugins, not the connector server), all pages. */
 export async function userMcpServers(request: RequestFn): Promise<string[]> {
-  const names: string[] = []
-  let cursor: string | null = null
-  do {
-    const page = (await request('mcpServerStatus/list', { cursor, detail: 'toolsAndAuthOnly' })) as ListMcpServerStatusResponse
-    for (const s of page.data) if (s.pluginId === null && s.name !== 'codex_apps') names.push(s.name)
-    cursor = page.nextCursor
-  } while (cursor)
-  return names
+  const servers = await allPages('mcpServerStatus/list', (cursor) =>
+    request('mcpServerStatus/list', { cursor, detail: 'toolsAndAuthOnly' }) as Promise<ListMcpServerStatusResponse>,
+  )
+  return servers.filter((s) => s.pluginId === null && s.name !== 'codex_apps').map((s) => s.name)
 }
 
 /** Codex's home folder: $CODEX_HOME when set and not empty, else ~/.codex. */

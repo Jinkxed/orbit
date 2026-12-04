@@ -148,6 +148,24 @@ describe('CodexAdapter.reattach', () => {
     expect(second.of('run-1').filter((e) => e.type === 'message')).toEqual([])
   })
 
+  it('a turn that starts and ends while the history is read after the resume shows its start and end once', async () => {
+    const fake = await control()
+    const done = turn('turn-1', 'completed', [user('u-1'), said('msg-1', 'DONE', 'final_answer')])
+    await fake('fake/thread', {
+      thread: { id: 't-race', status: idle, turns: [turn('turn-0', 'completed', [user('u-0'), said('msg-0', 'Earlier', 'final_answer')]), done] },
+      // Sent right behind the resume, so they arrive while the turns are read a page at a time, held until the replay.
+      afterResume: [
+        { method: 'turn/started', params: { threadId: 't-race', turn: { ...done, status: 'inProgress', items: [] } } },
+        { method: 'turn/completed', params: { threadId: 't-race', turn: done } },
+      ],
+    })
+    const stored: NormalizedEvent[] = [{ type: 'message', role: 'assistant', text: 'Earlier', final: true, itemId: 'msg-0' }, { type: 'turn.completed' }]
+    const { adapter, of } = launch({ 'run-race': stored })
+    await expect(adapter.reattach(cfg('run-race', 't-race'))).resolves.toBe('replayed')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(of('run-race').map((e) => e.type)).toEqual(['turn.started', 'message', 'turn.completed'])
+  })
+
   it('a turn still running is taken back and keeps streaming, the items that follow the resume after the replayed ones', async () => {
     const fake = await control()
     const note = (method: string, item: unknown) => ({ method, params: { threadId: 't-run', turnId: 'turn-1', item } })

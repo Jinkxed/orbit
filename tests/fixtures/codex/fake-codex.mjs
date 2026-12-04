@@ -168,6 +168,19 @@ const answer = (method, params, ws) => {
       if (scripted?.readError) return new RpcError(scripted.readError)
       if (scripted) return { thread: { ...scripted.thread, turns: params.includeTurns ? scripted.thread.turns : [] } }
       return { thread: { id: params.threadId, status: active.has(params.threadId) ? { type: 'active', activeFlags: [] } : { type: 'idle' }, turns: [] } }
+    case 'thread/turns/list':
+    case 'thread/items/list': {
+      // A page by `limit` from the offset `cursor` names, as the real server pages a history (adapter threadTurns).
+      if (scripted?.readError) return new RpcError(scripted.readError)
+      const turns = scripted?.thread.turns ?? []
+      const all =
+        method === 'thread/turns/list'
+          ? turns.map((t) => ({ ...t, items: [], itemsView: 'notLoaded' }))
+          : turns.flatMap((t) => t.items.map((item) => ({ turnId: t.id, item, startedAtMs: item.startedAtMs ?? null, completedAtMs: item.completedAtMs ?? null })))
+      const from = params.cursor ? Number(params.cursor) : 0
+      const to = from + (params.limit ?? all.length)
+      return { data: all.slice(from, to), nextCursor: to < all.length ? String(to) : null, backwardsCursor: null }
+    }
     case 'fake/echo':
       return params
     case 'skills/extraRoots/set':

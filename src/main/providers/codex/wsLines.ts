@@ -10,6 +10,15 @@ const CONNECT_TIMEOUT_MS = 10_000
  */
 const CLOSE_GRACE_MS = 1000
 
+/**
+ * The largest message Orbit takes from the app-server. One past it closes the connection every Codex run shares, so it
+ * sits above ws's 100 MiB default: a whole thread came to 215 MiB (measured 2026-12-04), which thread/resume with turns
+ * still sends, and one turn, which turn/completed carries, to 49 MiB. Below V8's string limit (about 512 MiB), which a
+ * message must fit to be read as text.
+ */
+const MAX_MESSAGE_BYTES = 256 * 1024 * 1024
+const NEWLINE = 0x0a
+
 /** How the socket closed: the error that closed it, if one did. */
 export interface WsClosed {
   error: Error | null
@@ -32,7 +41,7 @@ export interface WsLines {
 /** Connects to the app-server listening on the Unix socket `sock`. Rejects when nothing answers there. */
 export function connectWsLines(sock: string, timeoutMs = CONNECT_TIMEOUT_MS): Promise<WsLines> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws+unix://${sock}`, { handshakeTimeout: timeoutMs })
+    const ws = new WebSocket(`ws+unix://${sock}`, { handshakeTimeout: timeoutMs, maxPayload: MAX_MESSAGE_BYTES })
     let opened = false
     let error: Error | null = null
     const stdout = new Readable({ read() {} })
@@ -55,8 +64,10 @@ export function connectWsLines(sock: string, timeoutMs = CONNECT_TIMEOUT_MS): Pr
       if (!opened) reject(new Error(`cannot connect to the codex app-server at ${sock}: ${err.message}`))
     })
     ws.on('message', (data) => {
-      const text = (data as Buffer).toString('utf8')
-      stdout.push(text.endsWith('\n') ? text : `${text}\n`)
+      // As it came, never copied into a string here: a frame may be hundreds of MiB.
+      const frame = data as Buffer
+      stdout.push(frame)
+      if (frame.at(-1) !== NEWLINE) stdout.push('\n')
     })
     ws.on('open', () => {
       opened = true

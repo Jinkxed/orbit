@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { createInterface } from 'node:readline'
+import { readLines } from '../../../src/main/lines'
 import type { ChildLike } from '../../../src/main/providers/common'
 import { HOLD, Reject } from './fakeAppServer'
 
@@ -78,7 +78,7 @@ export class FakeAcpAgent extends EventEmitter implements ChildLike {
     const options = fixtureConfigOptions(fixture)
     this.handlers.set('session/set_config_option', () => ({ configOptions: options }))
     this.handlers.set('session/resume', () => ({ configOptions: options }))
-    createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
+    readLines(this.stdin, (line) => this.onClientLine(JSON.parse(line) as Json))
   }
 
   sent(method: string): Json[] {

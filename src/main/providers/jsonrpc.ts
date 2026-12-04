@@ -1,5 +1,5 @@
-import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
+import { readLines } from '../lines'
 
 /** A JSON-RPC request id. Agents use either kind: the Codex app-server numbers its requests, agy's ACP server uses strings. */
 export type RequestId = string | number
@@ -38,9 +38,7 @@ export class JsonRpcClient {
   /** `name` says whose output closed in the error every pending call then rejects with ("codex app-server"). */
   constructor(input: Readable, output: Writable, name: string) {
     this.output = output
-    const lines = createInterface({ input })
-    lines.on('line', (line) => this.onLine(line))
-    lines.on('close', () => this.close(new Error(`${name} closed its output`)))
+    readLines(input, (line) => this.onLine(line), () => this.close(new Error(`${name} closed its output`)))
     // Writes after the child died surface through close(), not as unhandled stream errors.
     output.on('error', (err) => this.close(err))
   }

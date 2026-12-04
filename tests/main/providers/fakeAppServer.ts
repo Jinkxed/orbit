@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { createInterface } from 'node:readline'
+import { readLines } from '../../../src/main/lines'
 import type { ChildLike } from '../../../src/main/providers/common'
 
 type Json = Record<string, unknown>
@@ -59,16 +59,22 @@ export class FakeAppServer extends EventEmitter implements ChildLike {
   private waitingFor: unknown = undefined
   private held = false
   private pumping = false
+  /** The last thread each id's answers gave whole, served a page at a time (thread/turns/list, thread/items/list). */
+  private threads = new Map<string, Json & { turns: Turn[] }>()
 
   constructor(
     private fixture: Json[],
     private opts: { holdAfter?: (m: Json) => boolean } = {},
   ) {
     super()
-    createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
+    readLines(this.stdin, (line) => this.onClientLine(JSON.parse(line) as Json))
     // Every normal turn sets its folder's skill roots first; a test that cares replaces these.
     this.handlers.set('skills/extraRoots/set', () => ({}))
     this.handlers.set('skills/list', () => ({ data: [] }))
+    // A reattach resumes without turns and reads them a page at a time: from the thread its resume gave whole.
+    const known = (p: Json) => this.threads.get(String(p['threadId'])) ?? { turns: [] }
+    this.handlers.set('thread/turns/list', (p) => page(known(p).turns.map((t) => ({ ...t, items: [], itemsView: 'notLoaded' })), p))
+    this.handlers.set('thread/items/list', (p) => page(itemEntries(known(p).turns), p))
   }
 
   sent(method: string): Json[] {
@@ -110,6 +116,9 @@ export class FakeAppServer extends EventEmitter implements ChildLike {
   }
 
   emitLine(m: Json): void {
+    // A thread an answer gives whole (a scripted or recorded thread/resume): its pages are read from it.
+    const thread = (m['result'] as { thread?: Json & { id?: unknown; turns?: unknown[] } } | undefined)?.thread
+    if (thread && typeof thread.id === 'string' && thread.turns?.length) this.threads.set(thread.id, thread as Json & { turns: Turn[] })
     this.stdout.write(`${JSON.stringify(m)}\n`)
   }
 
@@ -163,3 +172,34 @@ export class FakeAppServer extends EventEmitter implements ChildLike {
     }
   }
 }
+
+/**
+ * Serves the thread `threadRead` answers (whole, as thread/read with includeTurns would) the way the adapter reads a
+ * history: thread/read without turns, then thread/turns/list without items and thread/items/list, a page at a time by
+ * `limit` and `cursor`. `threadRead` may return HOLD, or answer an error itself.
+ */
+export function serveThreadHistory(s: FakeAppServer, threadRead: (s: FakeAppServer, params: Json) => unknown): void {
+  const full = (p: Json) => (threadRead(s, p) as { thread: Json & { turns: Turn[] } }).thread
+  s.handlers.set('thread/read', (p) => {
+    const answer = threadRead(s, p)
+    if (answer === HOLD) return answer
+    const { thread } = answer as { thread: Json }
+    return { ...(answer as Json), thread: { ...thread, turns: [] } }
+  })
+  s.handlers.set('thread/turns/list', (p) => page(full(p).turns.map((t) => ({ ...t, items: [], itemsView: 'notLoaded' })), p))
+  s.handlers.set('thread/items/list', (p) => page(itemEntries(full(p).turns), p))
+}
+
+/** A turn as the fake holds it. */
+type Turn = Json & { items: Json[] }
+
+/** A page of `all` by `limit`, from the offset its `cursor` names, as the app-server pages a list. */
+function page<T>(all: T[], p: Json) {
+  const from = p['cursor'] ? Number(p['cursor']) : 0
+  const to = from + Number(p['limit'])
+  return { data: all.slice(from, to), nextCursor: to < all.length ? String(to) : null, backwardsCursor: null }
+}
+
+/** The thread's items as thread/items/list gives them: each with its turn and times. */
+const itemEntries = (turns: Turn[]) =>
+  turns.flatMap((t) => t.items.map((item) => ({ turnId: t['id'], item, startedAtMs: item['startedAtMs'] ?? null, completedAtMs: item['completedAtMs'] ?? null })))

@@ -50,6 +50,11 @@ import type { ThreadItem } from './protocol/v2/ThreadItem'
 import type { ThreadArchiveParams } from './protocol/v2/ThreadArchiveParams'
 import type { ThreadReadParams } from './protocol/v2/ThreadReadParams'
 import type { ThreadReadResponse } from './protocol/v2/ThreadReadResponse'
+import { allPages } from './pages'
+import type { ThreadItemsListParams } from './protocol/v2/ThreadItemsListParams'
+import type { ThreadItemsListResponse } from './protocol/v2/ThreadItemsListResponse'
+import type { ThreadTurnsListParams } from './protocol/v2/ThreadTurnsListParams'
+import type { ThreadTurnsListResponse } from './protocol/v2/ThreadTurnsListResponse'
 import type { ThreadSetNameParams } from './protocol/v2/ThreadSetNameParams'
 import type { RealtimeVoicesList } from './protocol/RealtimeVoicesList'
 import type { ThreadRealtimeListVoicesResponse } from './protocol/v2/ThreadRealtimeListVoicesResponse'
@@ -143,6 +148,20 @@ const SERVER_STEPS: CodexServerSteps = {
   stopServer: async () => void (await stopCodexServer()),
   leave: clearOrbitPresence,
 }
+
+/** Turns per thread/turns/list page in a history read; without their items each is a few hundred bytes. */
+const TURNS_PAGE = 500
+/**
+ * Items per thread/items/list page in a history read. Measured 2026-12-04 on Chad's threads: a whole history reached
+ * 215 MiB and one turn 49 MiB, while no item passed 2 MiB, so 50 stay well under the WebSocket's message limit.
+ */
+const ITEMS_PAGE = 50
+/** How many times a history read starts over when a turn starts or ends while it reads (threadTurns). */
+const SNAPSHOT_ATTEMPTS = 3
+
+/** Whether two listings of a thread's turns name the same turns, in the same states. */
+const sameTurns = (a: Turn[], b: Turn[]): boolean =>
+  a.length === b.length && a.every((t, i) => t.id === b[i]!.id && t.status === b[i]!.status && t.completedAt === b[i]!.completedAt)
 
 /** A run's name in the watcher's notification when it has none of its own. */
 const UNTITLED = 'a Codex session'
@@ -631,21 +650,21 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * Read-only: the thread's turns through thread/read on Orbit's own app-server. Null for an unknown thread. The
-   * thread/read call has its own deadline (so its pending entry is dropped); the recovery cap (readHistoryCapped)
-   * bounds the whole call, connecting included.
+   * Read-only: the thread's turns on Orbit's own app-server, read a page at a time (threadTurns). Null for an unknown
+   * thread. Each call has its own deadline (so its pending entry is dropped); the recovery cap (readHistoryCapped)
+   * bounds the whole read, connecting included.
    */
   async readHistory(nativeRef: string): Promise<ProviderHistory | null> {
-    const params: ThreadReadParams = { threadId: nativeRef, includeTurns: true }
+    const params: ThreadReadParams = { threadId: nativeRef, includeTurns: false }
     try {
       const rpc = await this.connect()
       const ms = this.opts.historyTimeoutMs ?? HISTORY_READ_TIMEOUT_MS
       const res = (await this.request(rpc, 'thread/read', params, ms)) as ThreadReadResponse
-      const turns = res.thread.turns.map(historyTurn)
+      const thread = { ...res.thread, turns: await this.threadTurns(rpc, nativeRef, ms) }
+      const turns = thread.turns.map(historyTurn)
       // A thread another process runs (the Codex app, a terminal) is not loaded here, so its unfinished turn reads as
       // interrupted; its rollout says whether that turn really ended, and its latest step as the thread view shows it.
       // A turn in progress here is one Orbit runs, whose own events give its step.
-      const { thread } = res
       const elsewhere =
         turns.at(-1)?.status === 'interrupted' && thread.status.type === 'notLoaded' && thread.path !== null ? await rolloutOpenTurn(thread.path) : null
       const openElsewhere = elsewhere !== null
@@ -653,16 +672,45 @@ export class CodexAdapter implements ProviderAdapter {
       // The app-server keeps times in whole seconds.
       return {
         turns,
-        lastActivityAt: lastActivity(res.thread),
+        lastActivityAt: lastActivity(thread),
         precision: 's',
-        startedAt: isoFromSeconds(res.thread.createdAt),
-        ...(res.thread.model ? { model: res.thread.model } : {}),
+        startedAt: isoFromSeconds(thread.createdAt),
+        ...(thread.model ? { model: thread.model } : {}),
         ...(openElsewhere ? { openElsewhere } : {}),
         ...(step ? { step } : {}),
       }
     } catch (err) {
       if (err instanceof JsonRpcError && NO_THREAD_RE.test(err.message)) return null
       throw err
+    }
+  }
+
+  /**
+   * A thread's turns with their items, as thread/read with includeTurns gives them, read a page at a time (the turns,
+   * then the thread's items, grouped by turn): a whole history in one message can pass the WebSocket's limit, and one
+   * turn alone can too. The turns are listed again after the items; when a turn started or ended meanwhile, the read
+   * is done again (up to SNAPSHOT_ATTEMPTS times), so a turn's status always matches its items.
+   */
+  private async threadTurns(rpc: JsonRpcClient, threadId: string, ms: number): Promise<Turn[]> {
+    const listTurns = () =>
+      allPages('thread/turns/list', (cursor) => {
+        const params: ThreadTurnsListParams = { threadId, cursor, limit: TURNS_PAGE, sortDirection: 'asc', itemsView: 'notLoaded' }
+        return this.request(rpc, 'thread/turns/list', params, ms) as Promise<ThreadTurnsListResponse>
+      })
+    for (let attempt = 1; ; attempt++) {
+      const turns = await listTurns()
+      const entries = await allPages('thread/items/list', (cursor) => {
+        const params: ThreadItemsListParams = { threadId, cursor, limit: ITEMS_PAGE, sortDirection: 'asc' }
+        return this.request(rpc, 'thread/items/list', params, ms) as Promise<ThreadItemsListResponse>
+      })
+      if (sameTurns(turns, await listTurns())) {
+        const items = new Map<string, ThreadItem[]>(turns.map((t) => [t.id, []]))
+        for (const { turnId, item, startedAtMs, completedAtMs } of entries) {
+          items.get(turnId)?.push({ ...item, startedAtMs: item.startedAtMs ?? startedAtMs, completedAtMs: item.completedAtMs ?? completedAtMs })
+        }
+        return turns.map((t) => ({ ...t, items: items.get(t.id)! }))
+      }
+      if (attempt === SNAPSHOT_ATTEMPTS) throw new Error(`codex thread ${threadId} kept starting or ending turns while it was read; try again`)
     }
   }
 
@@ -1116,8 +1164,12 @@ export class CodexAdapter implements ProviderAdapter {
     }
     signal?.addEventListener('abort', abandon, { once: true })
     let res: ThreadResumeResponse
+    let turns: Turn[]
     try {
-      res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, false))
+      // Resumed without turns, then read a page at a time: a long thread's whole history in one message can pass the
+      // WebSocket's limit. What the thread sends meanwhile is held, and the replay leaves out what it already shows.
+      res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+      turns = await this.threadTurns(await this.connect(), cfg.nativeRef, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
     } catch (err) {
       this.dropSession(session)
       if (err instanceof JsonRpcError && NO_THREAD_RE.test(err.message)) return 'none'
@@ -1131,7 +1183,7 @@ export class CodexAdapter implements ProviderAdapter {
       return 'none'
     }
     await this.alignEffort(cfg, res.reasoningEffort)
-    const result = this.replay(session, res.thread.turns, stored, sent)
+    const result = this.replay(session, turns, stored, sent)
     if (result === 'none') {
       // Reconciled instead: the thread is let go as at the deadline, what it sent meanwhile dropped.
       if (this.dropSession(session)) {
@@ -1173,6 +1225,8 @@ export class CodexAdapter implements ProviderAdapter {
     // What happened while Orbit was closed, stored now: marked replayed (NormalizedEvent).
     const emit = (e: NormalizedEvent) => this.emit(session.runId, { ...e, replayed: true })
     for (const [i, turn] of turns.slice(found < 0 ? turns.length - 1 : found).entries()) {
+      // Shown now, so its turn/started, held while the thread was read, does not start it again.
+      session.seen.add(turn.id)
       // A turn after the one Orbit last stored anything of: Orbit saw none of it.
       const unseen = i > 0
       if (unseen) emit(turnStarted(turn.id, isoFromSeconds(turn.startedAt)))
@@ -1766,6 +1820,8 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(n.params.threadId, n.params.turn.id)
         if (!s) return
         if (!s.finishedTurns.has(n.params.turn.id)) this.setActiveTurn(s, n.params.turn.id)
+        // A turn a reattach's replay already showed (its start arrived while the thread was read).
+        if (s.seen?.has(n.params.turn.id)) return
         this.emit(s.runId, turnStarted(n.params.turn.id))
         return
       }
@@ -1773,10 +1829,14 @@ export class CodexAdapter implements ProviderAdapter {
         const { threadId, turn } = n.params
         this.landed(threadId)
         const runId = this.threadToRun.get(threadId)
-        if (runId) this.sessions.get(runId)?.finishedTurns.add(turn.id)
+        const finished = runId ? this.sessions.get(runId)?.finishedTurns : undefined
+        // A turn a reattach's replay already ended (it ended while the thread was read).
+        const ended = finished?.has(turn.id) === true
+        finished?.add(turn.id)
         const s = this.route(threadId, turn.id)
         if (!s) return
         if (s.activeTurnId === turn.id) s.activeTurnId = null
+        if (ended) return
         this.flushHeldAnswer(s)
         this.emit(s.runId, turnEndEvent(turn))
         return
