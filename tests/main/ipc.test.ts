@@ -503,6 +503,88 @@ describe('outside session channels', () => {
   })
 })
 
+describe('orbit:search', () => {
+  it('answers with the sessions and the goal index hits matching the query, and refuses a query that is not text', async () => {
+    const { homedir } = await import('node:os')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { ensureSessionIndex } = await import('../../src/main/store/sessionIndex')
+    // As at launch, before any channel answers.
+    ensureSessionIndex(db, homedir())
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+
+    const goalId = createGoal(db, { title: 'Zebracorn launch', icon: 'rocket', color: 'blue' }).id
+    const { id: outsideId } = upsertExternalSession(db, {
+      provider: 'codex', nativeRef: '00000000-0000-4000-8000-00000000ab07', folder: `${homedir()}/fixture/outside`, title: 'Outside zebracorn session',
+      firstMessage: 'Placeholder ask about the quokkafish', lastActivityAt: 2_000,
+    })
+    const loose = createStepAndRun(db, {
+      goalId: null, instruction: 'Goal-less zebracorn run', action: null, provider: 'claude', model: 'placeholder-model', effort: null,
+      permissionProfile: 'auto', folder: '/opt/fixture/loose',
+    })
+
+    const found = (await call('orbit:search', '  zebracorn  ')) as { sessions: unknown[]; hits: unknown[] }
+    expect(found.hits).toEqual([{ goalId, kind: 'goal', refId: goalId, text: 'Zebracorn launch' }])
+    // Both title matches, the run (just started) newer than the listed session.
+    expect(found.sessions).toEqual([
+      { id: loose.id, kind: 'run', provider: 'claude', title: 'Goal-less zebracorn run', folder: '/opt/fixture/loose', activityAt: loose.startedAt },
+      { id: outsideId, kind: 'outside', provider: 'codex', title: 'Outside zebracorn session', folder: '~/fixture/outside', activityAt: new Date(2_000).toISOString() },
+    ])
+    // The same rows the board lists, by the same ids.
+    expect(((await call('orbit:outside:list')) as { id: string }[]).map((r) => r.id)).toEqual([outsideId])
+    expect(((await call('orbit:sessions:list')) as { id: string }[]).map((r) => r.id)).toEqual([loose.id])
+
+    // By first message and by folder as shown; a session is no goal hit.
+    expect(await call('orbit:search', 'quokkafish')).toEqual({ sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
+    expect(await call('orbit:search', '~/fixture/outside')).toEqual({ sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
+    expect(await call('orbit:search', 'nothing-holds-this')).toEqual({ sessions: [], hits: [] })
+    expect(await call('orbit:search', '   ')).toEqual({ sessions: [], hits: [] })
+    await expect(call('orbit:search', 42)).rejects.toThrow('Invalid query')
+    await expect(call('orbit:search')).rejects.toThrow('Invalid query')
+  })
+
+  it('when one of the two indexes cannot be read, the other still answers, with which failed and why; when neither can, the search fails', async () => {
+    const { homedir } = await import('node:os')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { ensureSessionIndex } = await import('../../src/main/store/sessionIndex')
+    ensureSessionIndex(db, homedir())
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const goalId = createGoal(db, { title: 'Zebracorn launch', icon: 'rocket', color: 'blue' }).id
+    const { id } = upsertExternalSession(db, {
+      provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000ab08', folder: null, title: 'Zebracorn session', firstMessage: 'Placeholder ask', lastActivityAt: 2_000,
+    })
+    const goalHits = [{ goalId, kind: 'goal', refId: goalId, text: 'Zebracorn launch' }]
+    const sessions = [expect.objectContaining({ id, kind: 'outside', title: 'Zebracorn session' })]
+    expect(await call('orbit:search', 'zebracorn')).toEqual({ sessions, hits: goalHits })
+
+    // The goal index's text table is gone: sessions are still found, and the answer says the goal half failed.
+    db.exec('ALTER TABLE search_fts RENAME TO search_fts_away')
+    expect(await call('orbit:search', 'zebracorn')).toEqual({
+      sessions,
+      hits: [],
+      error: expect.stringMatching(/^Goals, decisions, files and runs could not be searched: .*no such table: search_fts/),
+    })
+    db.exec('ALTER TABLE search_fts_away RENAME TO search_fts')
+    expect(await call('orbit:search', 'zebracorn')).toEqual({ sessions, hits: goalHits })
+
+    // The other way round: goal hits still come, and the answer says the session half failed.
+    db.exec('ALTER TABLE session_search_fts RENAME TO session_search_fts_away')
+    expect(await call('orbit:search', 'zebracorn')).toEqual({
+      sessions: [],
+      hits: goalHits,
+      error: expect.stringMatching(/^Sessions could not be searched: .*no such table: session_search_fts/),
+    })
+
+    // Neither: nothing to answer with, so the call fails and the search bar shows why.
+    db.exec('ALTER TABLE search_fts RENAME TO search_fts_away')
+    await expect(call('orbit:search', 'zebracorn')).rejects.toThrow(/no such table/)
+  })
+})
+
 describe('Tasks channels', () => {
   const setup = (runner?: { tell: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})

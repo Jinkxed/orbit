@@ -54,6 +54,22 @@ after 30 days with no way back. Chad wants one easy place to find any card or se
   500 characters, 78 KB of first messages in all.
 - A pasted `/Users/<name>/...` path also matches its `~/...` form; the path as typed still matches.
 
+## Changed since (TOOL-37, 2026-12-03)
+
+Session matching moved to main, the approach not chosen above. Board rows no longer carry `fullFirstMessage`, and
+`src/shared/sessionSearch.ts` is gone:
+
+- Tracked sessions have a search index of their own (`session_search_rows`, `session_search_index` and
+  `session_search_fts` in `src/main/store/schema.sql`), apart from the goal index so goal results rank as they did.
+  One row per outside session awaiting filing and per goal-less run holds its title, its first message (16,000
+  characters at most, Claude's slash-command wrapper tags taken out) and its folder as shown. Triggers keep it current,
+  and `ensureSessionIndex` refills it at launch whenever the view's definition differs from the one it was filled from.
+- `orbit:search` answers `{ sessions, hits }`. `src/main/outside/sessionSearch.ts` ranks the sessions as before
+  (title matches first, then the most recently active, 20 at most) and names, places and dates each hit as its board
+  row does (`sessionHit` in `src/shared/outside.ts`).
+- Session results now arrive with the goal results instead of as typed, and a failed search shows no sessions.
+- A pasted absolute path matches as `~/...` only under the real home folder, no longer under any `/Users/<name>`.
+
 ## Out of scope
 
 Transcript content search; filtering the board's cards in place.

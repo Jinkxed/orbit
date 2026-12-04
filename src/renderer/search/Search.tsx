@@ -10,10 +10,8 @@ import {
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { activityAt, rowTitle } from '../../shared/outside'
-import { indexSessions, matchSessions } from '../../shared/sessionSearch'
 import { formatAgo } from '../../shared/status'
-import type { Goal, OutsideRow, SearchHit } from '../../shared/types'
+import type { Goal, SearchHit, SearchResults, SessionHit } from '../../shared/types'
 import { HostBadge } from '../board/brands'
 import { folderName } from '../board/folders'
 import { relativeTo } from '../goal/Files'
@@ -32,15 +30,14 @@ const KIND_LABEL: Record<SearchHit['kind'], string> = {
 }
 
 export interface SearchBarProps {
-  search(query: string): Promise<SearchHit[]>
+  /** Every tracked session (on the board or gone quiet off it) and the goal index, searched in main. */
+  search(query: string): Promise<SearchResults>
   /** Goals as listed, for each result group's icon and color. */
   goals: Goal[]
-  /** Every tracked session, on the board or gone quiet off it; matched here by title, first message and folder. */
-  sessions: OutsideRow[]
   /** A goal, decision, file or run result was picked. */
   onSelect(hit: SearchHit): void
   /** A session result was picked. */
-  onOpenSession(row: OutsideRow): void
+  onOpenSession(session: SessionHit): void
 }
 
 interface HitGroup {
@@ -49,14 +46,18 @@ interface HitGroup {
 }
 
 /** One result in screen order: a session, or a hit from the goal index. */
-type Item = { kind: 'session'; row: OutsideRow } | { kind: 'hit'; hit: SearchHit }
+type Item = { kind: 'session'; session: SessionHit } | { kind: 'hit'; hit: SearchHit }
 
-/** The goal index's answer for a query; on a failure, no hits and why. */
-interface Answer {
+/**
+ * The search's answer for a query, and which asking it answers (a refocus asks again). On a failure, no results and
+ * why; when only one of the two indexes failed, the other's results with why (SearchResults.error).
+ */
+interface Answer extends SearchResults {
   query: string
-  hits: SearchHit[]
-  error?: string
+  asked: number
 }
+
+const NO_RESULTS: SearchResults = { sessions: [], hits: [] }
 
 /** The hits grouped by goal, groups in the order their best hit ranked; a hit whose goal is not listed is left out. */
 function groupByGoal(hits: SearchHit[], goals: ReadonlyMap<string, Goal>): HitGroup[] {
@@ -81,25 +82,25 @@ function splitPath(absolute: string, home: string): { name: string; folder: stri
 /** A result row's face: what it is called, a second line when it has one, and what sits at its end. */
 function face(item: Item, goal: Goal | undefined, now: number): { label: ReactNode; description?: ReactNode; count: ReactNode } {
   if (item.kind === 'session') {
-    const { row } = item
+    const { session } = item
     return {
       label: (
         <span className={styles.labelRow}>
           <span className={styles.mark}>
-            <HostBadge provider={row.provider} size={12} />
+            <HostBadge provider={session.provider} size={12} />
           </span>
-          <span className={styles.verbatim} title={rowTitle(row)}>
-            {rowTitle(row)}
+          <span className={styles.verbatim} title={session.title}>
+            {session.title}
           </span>
         </span>
       ),
       // The folder's name, as the session's card shows it; the whole path on hover.
-      description: row.folder ? (
-        <span className={`${styles.under} ${styles.verbatim}`} title={row.folder}>
-          {folderName(row.folder)}
+      description: session.folder ? (
+        <span className={`${styles.under} ${styles.verbatim}`} title={session.folder}>
+          {folderName(session.folder)}
         </span>
       ) : undefined,
-      count: formatAgo(activityAt(row), now),
+      count: formatAgo(session.activityAt, now),
     }
   }
   const { hit } = item
@@ -122,7 +123,7 @@ function face(item: Item, goal: Goal | undefined, now: number): { label: ReactNo
   }
 }
 
-const itemKey = (item: Item): string => (item.kind === 'session' ? `session:${item.row.id}` : `${item.hit.kind}:${item.hit.refId}`)
+const itemKey = (item: Item): string => (item.kind === 'session' ? `session:${item.session.id}` : `${item.hit.kind}:${item.hit.refId}`)
 
 /**
  * Search across every session and every goal, open or closed, done or not: a field at the end of the tab row with
@@ -131,15 +132,16 @@ const itemKey = (item: Item): string => (item.kind === 'session' ? `session:${it
  * which Command K focuses.
  */
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, goals, sessions, onSelect, onOpenSession },
+  { search, goals, onSelect, onOpenSession },
   ref,
 ) {
   const [query, setQuery] = useState('')
   const [focused, setFocused] = useState(false)
   const [answer, setAnswer] = useState<Answer | null>(null)
-  // Bumped on each focus, so a query kept in the field asks the goal index again (a goal made since is found).
+  // Bumped on each focus, so a query kept in the field is asked again (a goal made since, a session filed since). The
+  // answer held from before is then an older asking's: drawn, but no choice until this one answers.
   const [asked, setAsked] = useState(0)
-  // The highlighted result by its key, so a list that re-sorts under it (sessions working) keeps the same one lit.
+  // The highlighted result by its key, so a list that comes back re-sorted (sessions worked) keeps the same one lit.
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -156,13 +158,10 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     // A later keystroke cancels this one, and an answer that arrives after it is dropped.
     let current = true
     const timer = setTimeout(() => {
-      const settle = (hits: SearchHit[], error?: string) => {
-        if (current) setAnswer({ query: text, hits, error })
+      const settle = (results: SearchResults) => {
+        if (current) setAnswer({ query: text, asked, ...results })
       }
-      search(text).then(
-        (hits) => settle(hits),
-        (err: unknown) => settle([], errorMessage(err)),
-      )
+      search(text).then(settle, (err: unknown) => settle({ ...NO_RESULTS, error: errorMessage(err) }))
     }, DEBOUNCE_MS)
     return () => {
       current = false
@@ -170,32 +169,27 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     }
   }, [query, search, asked])
 
-  // Lowercased once per change to the sessions while the field has focus, so a keystroke only scans; none of it is built
-  // while search is not in use.
-  const index = useMemo(() => (focused ? indexSessions(sessions) : []), [focused, sessions])
   const text = query.trim()
-  // Sessions match the text in the field as it is typed: they are here already, so they never wait on the goal index
-  // (and still show when it fails). Nothing is matched while the list is hidden, so a query left in the field does not
-  // rescan as sessions change.
-  const sessionHits = useMemo(() => (focused && text ? matchSessions(index, text) : []), [focused, index, text])
-  // The goal index's answer for the text in the field. An older text's answer stays drawn while the new one is on its
-  // way, so the list does not jump at each keystroke, but its results are not choices: Enter only opens what matches.
-  const goalAnswer = answer?.query === text ? answer : null
-  const live = goalAnswer !== null
+  // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
+  // left and come back to) stays drawn while the new one is on its way, so the list does not jump, but its results are
+  // not choices: Enter only opens what matches now, never a session filed or dismissed since.
+  const answered = answer?.query === text && answer.asked === asked ? answer : null
+  const live = answered !== null
   const lookOf = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals])
-  const groups = useMemo(() => groupByGoal(answer?.hits ?? [], lookOf), [answer, lookOf])
+  const { sessions, hits } = answer ?? NO_RESULTS
+  const groups = useMemo(() => groupByGoal(hits, lookOf), [hits, lookOf])
   // The order on screen: sessions, then each goal's hits under it, so the keys follow this, not the index.
   const items = useMemo<Item[]>(
-    () => [
-      ...sessionHits.map((row) => ({ kind: 'session' as const, row })),
-      ...(live ? groups.flatMap((g) => g.hits.map((hit) => ({ kind: 'hit' as const, hit }))) : []),
-    ],
-    [sessionHits, groups, live],
+    () =>
+      live
+        ? [...sessions.map((session) => ({ kind: 'session' as const, session })), ...groups.flatMap((g) => g.hits.map((hit) => ({ kind: 'hit' as const, hit })))]
+        : [],
+    [sessions, groups, live],
   )
   const optionId = (i: number) => `${listId}-${i}`
-  const drawn = items.length > 0 || groups.length > 0
-  // The list shows only while the field has focus and text, and has something to show: results, or the goal index's
-  // answer (a failure, or No matches) once it has one for the text.
+  const drawn = sessions.length > 0 || groups.length > 0
+  // The list shows only while the field has focus and text, and has something to show: results, or the answer for
+  // the text (a failure, or No matches) once it has come.
   const open = focused && text !== '' && (drawn || live)
   const choosing = open && items.length > 0
   // The first result until one is picked out, or when the one picked out has left the list.
@@ -205,13 +199,13 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const activeId = choosing ? optionId(at) : null
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
-    // Not on every change to the items: sessions working would pull a list Chad scrolls by wheel back to the active row.
+    // Not on every change to the items: an answer that comes again would pull a list Chad scrolls by wheel back to the active row.
   }, [activeId, live])
 
   const choose = (item: Item) => {
     setQuery('')
     inputRef.current?.blur()
-    if (item.kind === 'session') onOpenSession(item.row)
+    if (item.kind === 'session') onOpenSession(item.session)
     else onSelect(item.hit)
   }
 
@@ -244,8 +238,8 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const now = Date.now()
   let shown = -1
   const option = (item: Item, goal?: Goal) => {
-    // An older text's goal result: drawn in place, but no option to choose until the new answer comes.
-    if (item.kind === 'hit' && !live) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, goal, now)} />
+    // An older text's result: drawn in place, but no option to choose until the new answer comes.
+    if (!live) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, goal, now)} />
     const i = ++shown
     return (
       <MenuOption
@@ -299,12 +293,12 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         // the keyboard still drives it after a click.
         <DropdownMenu className={styles.menu} onMouseDown={(e) => e.preventDefault()}>
           <DropdownMenuList id={listId} role="listbox" aria-label="Results" hidden={!drawn}>
-            {sessionHits.length > 0 && (
+            {sessions.length > 0 && (
               <div role="group" aria-label="Sessions" className={styles.group}>
                 <Text variant="body-emphasis-sm" as="div" className={styles.groupHead} aria-hidden>
                   Sessions
                 </Text>
-                {sessionHits.map((row) => option({ kind: 'session', row }))}
+                {sessions.map((session) => option({ kind: 'session', session }))}
               </div>
             )}
             {groups.map(({ goal, hits }) => {
@@ -327,15 +321,15 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
               )
             })}
           </DropdownMenuList>
-          {goalAnswer?.error ? (
+          {answered?.error ? (
             <DropdownMenuFooter>
               <Text variant="body-sm" tone="system-destructive" role="alert">
-                {goalAnswer.error}
+                {answered.error}
               </Text>
             </DropdownMenuFooter>
           ) : (
             items.length === 0 &&
-            goalAnswer && (
+            answered && (
               <Text variant="body-sm" tone="secondary" className={styles.status}>
                 No matches
               </Text>

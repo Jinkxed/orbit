@@ -265,14 +265,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       ref={searchRef}
                       search={bridge.search}
                       goals={orbit.goals}
-                      sessions={boardRows}
                       onSelect={(hit) => {
                         setSettingsOpen(false)
                         void orbit.openHit(hit)
                       }}
-                      onOpenSession={(row) => {
+                      onOpenSession={(session) => {
                         setSettingsOpen(false)
-                        void orbit.viewSession({ type: row.kind, id: row.id })
+                        void orbit.viewSession({ type: session.kind, id: session.id })
                       }}
                     />
                   </>

@@ -25,7 +25,6 @@ import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, se
 import { getComparison, listComparisons } from './store/comparisons'
 import { readSnapshotText } from './store/snapshots'
 import { addOwn, confirm, dismiss, listForGoal as listDecisions } from './store/decisions'
-import { search } from './store/search'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { readThemeFiles, setGround } from './themes'
@@ -36,6 +35,7 @@ import { openLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
+import { searchAll } from './outside/sessionSearch'
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
@@ -673,7 +673,8 @@ export function registerIpc(
   handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
-    return search(db, query.trim().slice(0, MAX_QUERY))
+    const text = query.trim().slice(0, MAX_QUERY)
+    return searchAll(db, homedir(), text)
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))
   handle('orbit:openLink', (_e, href: unknown, folder: unknown) =>

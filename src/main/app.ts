@@ -65,6 +65,7 @@ import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
 import { openDb } from './store/db'
 import { ensureSearchIndex } from './store/search'
+import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
@@ -296,6 +297,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     console.warn(`[themes] ${themesDir()} not watched, theme file edits need a restart: ${errorMessage(err)}`)
   }
   ensureSearchIndex(db)
+  ensureSessionIndex(db, homedir())
   // Where the approval hooks live (CLAUDE_CONFIG_DIR, CODEX_HOME): set by the start, from the terminal's environment.
   let hookPaths: ApprovalHookPaths | null = null
   // Only a launch on the real data root manages the approval hooks; every test, smoke and acceptance launch overrides

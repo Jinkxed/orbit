@@ -1,6 +1,6 @@
 import { knownNames } from './jobs'
 import { liveBackgroundJobs, needsYouReason, OUTSIDE_STALE_AFTER_MS } from './status'
-import type { Goal, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, StartedIn } from './types'
+import type { Goal, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
 /** Claude's slash-command echo wrappers at the start of a prompt, as the CLI records them. */
 export const LEADING_COMMAND_TAG = /^\s*<(command-name|command-message|command-args)>([\s\S]*?)<\/\1>/
@@ -100,13 +100,29 @@ export function continueBlock(run: Pick<Run, 'outside'>, now: number): ContinueB
  * A tracked session's latest activity (ISO): its record's newest write once read (a transcript's file time can move
  * without a new turn), else its listed activity.
  */
-export const activityAt = (row: OutsideRow): string => row.recordActivityAt ?? row.lastActivityAt
+export const activityAt = (row: Pick<OutsideRow, 'recordActivityAt' | 'lastActivityAt'>): string => row.recordActivityAt ?? row.lastActivityAt
 
 /** When a session last did anything, recorded or listed (epoch ms): a done mark holds until this passes it. */
 export const workedAt = (row: OutsideRow): number => Math.max(Date.parse(activityAt(row)), Date.parse(row.lastActivityAt))
 
 /** A session as a line names it: its title, else its first message. */
 export const rowTitle = (row: Pick<OutsideRow, 'title' | 'firstMessage'>): string => row.title ?? row.firstMessage
+
+/** Sessions a search shows at most; a longer query narrows to the rest. */
+export const SESSION_HITS_MAX = 20
+
+/** What a search result needs of a session's board row. */
+export type SessionLine = Pick<OutsideRow, 'id' | 'kind' | 'provider' | 'title' | 'firstMessage' | 'folder' | 'recordActivityAt' | 'lastActivityAt'>
+
+/** A session as a search result: named, placed and dated as its board row is. */
+export const sessionHit = (row: SessionLine): SessionHit => ({
+  id: row.id,
+  kind: row.kind,
+  provider: row.provider,
+  title: rowTitle(row),
+  folder: row.folder,
+  activityAt: activityAt(row),
+})
 
 /** The board's columns, oldest work first: placed by time and by what the work waits on, never by a click. */
 export type BoardColumn = 'previous' | 'recent' | 'working' | 'needs_you'

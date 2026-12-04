@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, SEARCH_MESSAGE_MAX, sessionRefKey } from '../../../src/main/outside/file'
+import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
+import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
 import { dbPath } from '../../../src/main/paths'
@@ -17,11 +18,11 @@ import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMa
 import { writeGitProgress } from '../../../src/main/store/gitProgress'
 import { createGoal } from '../../../src/main/store/goals'
 import { appendEvent, createStepAndRun, listEventsForGoal, listForGoal, setRunStatus } from '../../../src/main/store/runs'
+import { NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
 import { fakeJobs } from '../../fakeJobs'
 import { jobsText, stepText } from '../../../src/main/store/external'
 
-const NOW = Date.parse('2026-11-26T12:00:00Z')
 const SOURCES = Object.values(REAL_SOURCES)
 const FOLDER = '/Users/placeholder/fixture/outside'
 
@@ -44,17 +45,6 @@ afterEach(() => {
   delete process.env['ORBIT_HOME']
   delete process.env['CODEX_HOME']
   rmSync(root, { recursive: true, force: true })
-})
-
-let refs = 0
-const session = (over: Partial<OutsideSession> = {}): OutsideSession => ({
-  provider: 'claude',
-  nativeRef: `0000000${refs}-0000-4000-8000-${String(++refs).padStart(12, '0')}`,
-  folder: FOLDER,
-  title: null,
-  firstMessage: 'Placeholder outside ask',
-  lastActivityAt: NOW - 60_000,
-  ...over,
 })
 
 const goal = (title: string): string => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
@@ -295,20 +285,15 @@ describe('filing outside sessions', () => {
 })
 
 describe('outsideRows', () => {
-  it('a first message cut for showing carries its whole line for search; a short one does not', () => {
+  it('a first message is cut for showing, and no row carries a copy of it for search; search still reads it whole', () => {
     const long = upsertExternalSession(db, session({ firstMessage: `${'x'.repeat(600)}\nzebracorn`, lastActivityAt: NOW - 1_000 })).id
     const short = upsertExternalSession(db, session({ nativeRef: 'short-ref', firstMessage: 'short ask', lastActivityAt: NOW - 2_000 })).id
     const rows = outsideRows(db, '/Users/placeholder', SOURCES)
     const longRow = rows.find((r) => r.id === long)!
     expect(Array.from(longRow.firstMessage)).toHaveLength(500)
-    expect(longRow.fullFirstMessage).toBe(`${'x'.repeat(600)} zebracorn`)
-    expect(rows.find((r) => r.id === short)).not.toHaveProperty('fullFirstMessage')
-  })
-
-  it('the search copy of a first message stops at SEARCH_MESSAGE_MAX', () => {
-    const { id } = upsertExternalSession(db, session({ firstMessage: 'y'.repeat(SEARCH_MESSAGE_MAX + 5_000) }))
-    const row = outsideRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === id)!
-    expect(row.fullFirstMessage).toBe('y'.repeat(SEARCH_MESSAGE_MAX))
+    expect(longRow.firstMessage).not.toContain('zebracorn')
+    expect(rows.find((r) => r.id === short)!.firstMessage).toBe('short ask')
+    expect(searchSessions(db, '/Users/placeholder', 'zebracorn').map((h) => h.id)).toEqual([long])
   })
 
   it('lists new sessions newest first, one plain line each, folders relative to home', () => {
@@ -677,7 +662,7 @@ describe('waiting and seen on the board row', () => {
     const row = looseRunRows(db, '/home', SOURCES).find((r) => r.id === run.id)!
     // Its step instruction is the title; the session's message stays for search.
     expect(row.firstMessage).toBe('Named session')
-    expect(row.fullFirstMessage).toBe('set up the zebracorn pipeline')
+    expect(searchSessions(db, '/home', 'zebracorn pipeline')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Named session' })])
   })
 
   it('a goal-less run Orbit observes carries its jobs on its board row; one Orbit drives carries what its own record shows between turns', async () => {

@@ -1,0 +1,600 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { searchSessions } from '../../../src/main/outside/sessionSearch'
+import type { OutsideSession } from '../../../src/main/outside/sources/types'
+import { dbPath } from '../../../src/main/paths'
+import { FakeAdapter } from '../../../src/main/providers/fake'
+import { openDb } from '../../../src/main/store/db'
+import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
+import { createGoal } from '../../../src/main/store/goals'
+import { appendEvent, createStepAndRun, fileLooseRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
+import { ensureSearchIndex, search } from '../../../src/main/store/search'
+import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
+import { getSetting, setSetting } from '../../../src/main/store/settings'
+import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
+import { outsideLine, SESSION_HITS_MAX, sessionHit } from '../../../src/shared/outside'
+import type { OutsideRow, Provider } from '../../../src/shared/types'
+import { HOME, looseRun, NOW, outsideSession as session } from './builders'
+import { REAL_SOURCES } from './fakeSources'
+
+const SOURCES = Object.values(REAL_SOURCES)
+
+let root: string
+let db: DatabaseSync
+let claude: FakeAdapter
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'orbit-session-search-'))
+  process.env['ORBIT_HOME'] = root
+  db = openDb(dbPath())
+  // As at launch: the index knows the home folder its session folders read from.
+  ensureSessionIndex(db, HOME)
+  claude = new FakeAdapter('claude')
+})
+afterEach(() => {
+  db.close()
+  delete process.env['ORBIT_HOME']
+  rmSync(root, { recursive: true, force: true })
+})
+
+const add = (over: Partial<OutsideSession> = {}): string => upsertExternalSession(db, session(over)).id
+const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
+const goal = (title = 'Placeholder goal') => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
+const deps = () => ({ readHistory: (_p: Provider, ref: string) => claude.readHistory(ref) })
+
+const find = (query: string, limit?: number) => searchSessions(db, HOME, query, limit)
+const ids = (query: string, limit?: number) => find(query, limit).map((h) => h.id)
+/** The index's own rows for a session, for what a trigger did to them. */
+const indexed = (kind: 'outside' | 'loose', id: string) =>
+  db.prepare('SELECT text FROM session_search_index WHERE kind = ? AND ref_id = ?').all(kind, id) as { text: string }[]
+/** Rows written by `fn`, the index's and its text index's own tables included. */
+const written = (fn: () => void): number => {
+  const count = () => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
+  const from = count()
+  fn()
+  return count() - from
+}
+
+describe('searchSessions', () => {
+  it('finds an outside session by its title, its first message and its folder, in any letter case', () => {
+    const login = add({ title: 'Fix the login bug', firstMessage: 'users cannot sign in', folder: `${HOME}/code/app`, lastActivityAt: NOW - 3_000 })
+    const untitled = add({ title: null, firstMessage: 'Why does LOGIN redirect twice?', folder: `${HOME}/code/web`, lastActivityAt: NOW - 2_000 })
+    const deploy = add({ title: 'Deploy pipeline', firstMessage: 'set up render', folder: `${HOME}/code/login-service`, lastActivityAt: NOW - 1_000 })
+    add({ title: 'Pricing page', firstMessage: 'copy edits', folder: `${HOME}/docs`, lastActivityAt: NOW })
+    // Both titled matches (the untitled one names itself by its first message), newest first, then the folder-only one.
+    expect(ids('login')).toEqual([untitled, login, deploy])
+    expect(ids('SIGN IN')).toEqual([login])
+    expect(ids('Render')).toEqual([deploy])
+  })
+
+  it('needs every word, each anywhere in the session', () => {
+    const login = add({ title: 'Fix the login bug', firstMessage: 'users cannot sign in', folder: `${HOME}/code/app` })
+    const deploy = add({ title: 'Deploy pipeline', firstMessage: 'set up render', folder: `${HOME}/code/login-service` })
+    add({ title: 'Pricing page', firstMessage: 'copy edits', folder: `${HOME}/docs` })
+    // One word in the title, the other in the folder.
+    expect(ids('login app')).toEqual([login])
+    expect(ids('render code')).toEqual([deploy])
+    expect(ids('login pricing')).toEqual([])
+  })
+
+  it('a hit is its board row as a result: the same name, folder and activity', () => {
+    const named = add({ provider: 'codex', title: 'Listed title', firstMessage: 'zebracorn one', folder: `${HOME}/code/app`, lastActivityAt: NOW - 5_000 })
+    const untitled = add({ title: null, firstMessage: `<command-name>/review</command-name>\n<command-args>zebracorn two</command-args>`, folder: '/opt/work', lastActivityAt: NOW - 4_000 })
+    const read = add({ title: 'Read session', firstMessage: 'zebracorn three', folder: null, lastActivityAt: NOW - 9_000 })
+    setTrackedRecord(db, read, { lastTurn: 'completed', recordActivityAt: NOW - 1_000, awaitingUser: false, jobsText: null, sig: null })
+    const run = loose({ instruction: 'zebracorn four, as a goal-less run', folder: HOME })
+    appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'ok', final: true })
+    // A run of Orbit's whose session is tracked, its record read later than Orbit's own last event.
+    const tracked = loose({ instruction: 'zebracorn five, tracked' })
+    setNativeRef(db, tracked.id, 'orbit-run-ref')
+    trackOrbitSession(db, tracked.id)
+    db.prepare('UPDATE external_sessions SET record_activity_at = ? WHERE run_id = ?').run(Date.now() + 60_000, tracked.id)
+    // Another whose record is older than Orbit's last event but lists a job still running: the record's write counts.
+    const working = loose({ instruction: 'zebracorn six, with a job running' })
+    setNativeRef(db, working.id, 'orbit-job-ref')
+    trackOrbitSession(db, working.id)
+    setRunStatus(db, working.id, 'idle')
+    db.prepare('UPDATE external_sessions SET record_activity_at = 1000, background_job_list = ? WHERE run_id = ?').run('[{"id":"job-1"}]', working.id)
+
+    const rows = new Map<string, OutsideRow>([...outsideRows(db, HOME, SOURCES), ...looseRunRows(db, HOME, SOURCES)].map((r) => [r.id, r]))
+    const hits = find('zebracorn')
+    expect(hits.map((h) => h.id).sort()).toEqual([named, untitled, read, run.id, tracked.id, working.id].sort())
+    for (const hit of hits) expect(hit).toEqual(sessionHit(rows.get(hit.id)!))
+    const byId = new Map(hits.map((h) => [h.id, h]))
+    expect(byId.get(named)).toMatchObject({ kind: 'outside', provider: 'codex', title: 'Listed title', folder: '~/code/app' })
+    // An untitled session is named by its first message as one plain line; a folder outside home shows whole.
+    expect(byId.get(untitled)).toMatchObject({ title: '/review zebracorn two', folder: '/opt/work' })
+    // Its record's newer write is its activity.
+    expect(byId.get(read)).toMatchObject({ folder: null, activityAt: new Date(NOW - 1_000).toISOString() })
+    expect(byId.get(run.id)).toMatchObject({ kind: 'run', provider: 'claude', title: 'zebracorn four, as a goal-less run', folder: '~' })
+    expect(Date.parse(byId.get(tracked.id)!.activityAt)).toBeGreaterThan(Date.now())
+    expect(byId.get(working.id)!.activityAt).toBe(new Date(1000).toISOString())
+  })
+
+  it('sessions whose title holds every word come first; within each, the most recently active first', () => {
+    const oldTitled = add({ title: 'Quarterly zebracorn review', firstMessage: 'm', lastActivityAt: NOW - 90_000 })
+    const newTitled = add({ title: 'Zebracorn rollout', firstMessage: 'm', lastActivityAt: NOW - 10_000 })
+    const newest = add({ title: 'Something else', firstMessage: 'mentions the zebracorn', lastActivityAt: NOW - 1_000 })
+    const run = loose({ instruction: 'A goal-less zebracorn run' })
+    // The run was just started, so it is the newest of the titled ones.
+    expect(ids('zebracorn')).toEqual([run.id, newTitled, oldTitled, newest])
+    // One word in the title is not enough: both words must be there to rank as a title match.
+    expect(ids('zebracorn mentions')).toEqual([newest])
+    expect(ids('zebracorn review')).toEqual([oldTitled])
+  })
+
+  it('a folder under home matches as ~/..., and so does its absolute path, pasted', () => {
+    const app = add({ title: 'App', firstMessage: 'm', folder: `${HOME}/code/app` })
+    const service = add({ title: 'Service', firstMessage: 'm', folder: `${HOME}/code/login-service` })
+    const shared = add({ title: 'API', firstMessage: 'GET /users/123 returns 500', folder: '/Users/Shared/api' })
+    expect(ids('~/code/app')).toEqual([app])
+    expect(ids(`${HOME}/code/login-service`)).toEqual([service])
+    // Folders hold letter case; a pasted path need not.
+    expect(ids('/users/PLACEHOLDER/code/app')).toEqual([app])
+    expect(ids(`${HOME}/c`).sort()).toEqual([app, service].sort())
+    // The home folder's own name is no part of a session under it.
+    expect(ids('placeholder')).toEqual([])
+    // Home alone, with or without the slash Finder and tab completion end it with, is not read as ~: that would be
+    // every session under home.
+    expect(ids(HOME)).toEqual([])
+    expect(ids(`${HOME}/`)).toEqual([])
+    expect(ids(`${HOME}/ app`)).toEqual([])
+  })
+
+  it("another user's home is not this one: a path under it finds nothing here", () => {
+    add({ title: 'App', firstMessage: 'm', folder: `${HOME}/code/app` })
+    const shared = add({ title: 'API', firstMessage: 'GET /users/123 returns 500', folder: '/Users/Shared/api' })
+    expect(ids('/Users/chad/code/app')).toEqual([])
+    expect(ids('/opt/code/app')).toEqual([])
+    // A path still matches as typed: a folder outside home, and a /users/<x> in a message.
+    expect(ids('/Users/Shared/api')).toEqual([shared])
+    expect(ids('/users/123')).toEqual([shared])
+  })
+
+  it('a session begun with a slash command is found as its card names it, whether or not its record kept the slash', () => {
+    const review = add({ title: null, firstMessage: '<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>PR 12</command-args>' })
+    const compact = add({ title: null, firstMessage: '<command-name>compact</command-name>', lastActivityAt: NOW - 120_000 })
+    const plain = add({ title: 'Plain', firstMessage: 'compact the review notes' })
+    expect(find('/review')).toEqual([expect.objectContaining({ id: review, title: '/review PR 12' })])
+    expect(ids('/review 12')).toEqual([review])
+    expect(find('/compact')).toEqual([expect.objectContaining({ id: compact, title: '/compact' })])
+    expect(ids('/comp')).toEqual([compact])
+    expect(ids('compact').sort()).toEqual([compact, plain].sort())
+  })
+
+  it("the tags Claude wraps a slash command in are not the session's words", () => {
+    const review = add({ title: null, firstMessage: '<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>PR 12</command-args>' })
+    const said = add({ title: 'Docs', firstMessage: 'document the command line arguments' })
+    for (const word of ['command', 'command-name', 'name>', 'args', 'message', '//']) expect(ids(word).filter((id) => id === review)).toEqual([])
+    expect(ids('command')).toEqual([said])
+    // The index holds the message with the tags out and the command's name with its one slash.
+    expect(indexed('outside', review)).toEqual([{ text: '\n review is running… \n /review \n PR 12 \n~/fixture/outside' }])
+  })
+
+  it('the indexed first message reads as the line a card shows, so the view and outsideLine cannot drift apart unnoticed', () => {
+    /** What the index holds of a first message, as one line: the text between the name and the folder. */
+    const indexedLine = (firstMessage: string): string => {
+      const { text } = indexed('outside', add({ title: null, firstMessage, folder: null }))[0]!
+      return text.slice(text.indexOf('\n') + 1, text.lastIndexOf('\n')).replace(/\s+/g, ' ').trim()
+    }
+    // The very line a card shows.
+    for (const message of [
+      'Fix the login bug\n\nSteps:\n  1. open the page\t2. sign in',
+      '<command-name>/review</command-name>\n<command-args>PR 12</command-args>',
+      '<command-name>compact</command-name>',
+      '<command-name>/plan</command-name>\nthen the rest',
+      '<command-name>simplify</command-name><command-args>the diff</command-args> and tests',
+      'A <b>bold</b> ask with /a/path and a // comment',
+    ]) {
+      expect(indexedLine(message)).toBe(outsideLine(message))
+    }
+    // A card leaves a command's status message out once it has the name; the index keeps it, in the record's order.
+    const withMessage = '<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>PR 12</command-args>'
+    expect(outsideLine(withMessage)).toBe('/review PR 12')
+    expect(indexedLine(withMessage)).toBe('review is running… /review PR 12')
+    const echoed = '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>'
+    expect(outsideLine(echoed)).toBe('/clear')
+    expect(indexedLine(echoed)).toBe('/clear clear')
+    // A card only reads the tags at the start of a message; the index takes them out wherever they are written.
+    expect(outsideLine('Fix <div> rendering in <command-args>')).toBe('Fix <div> rendering in <command-args>')
+    expect(indexedLine('Fix <div> rendering in <command-args>')).toBe('Fix <div> rendering in')
+  })
+
+  it('a session in a git worktree is found by the worktree folder it works in', () => {
+    const wt = add({ title: 'Spike', firstMessage: 'try it', folder: `${HOME}/code/app/.claude/worktrees/feat-x/src` })
+    add({ title: 'Main checkout', firstMessage: 'm', folder: `${HOME}/code/app` })
+    expect(outsideRows(db, HOME, SOURCES).find((r) => r.id === wt)!.worktree).toEqual({ name: 'feat-x', path: '~/code/app/.claude/worktrees/feat-x' })
+    expect(ids('feat-x')).toEqual([wt])
+    expect(ids('~/code/app/.claude/worktrees/feat-x')).toEqual([wt])
+  })
+
+  it('reads the whole first message, not the line a card shows, up to 16,000 characters', () => {
+    const long = add({ title: 'Long prompt', firstMessage: `${'x'.repeat(600)}\nzebracorn ${'y'.repeat(15_000)} quokkafish ${'z'.repeat(1_000)} narwhalbat` })
+    expect(ids('zebracorn')).toEqual([long])
+    expect(ids('quokkafish')).toEqual([long])
+    // Past the indexed length.
+    expect(ids('narwhalbat')).toEqual([])
+    // The view cannot take the number as a parameter: every place it cuts a message says the one constant.
+    expect(INDEXED_MESSAGE_CHARS).toBe(16_000)
+    const view = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_search_rows'").get() as { sql: string }).sql
+    expect([...view.matchAll(/substr\([^()]*(?:\([^()]*\))?[^()]*, 1, (\d+)\)/g)].map((m) => Number(m[1]))).toEqual([
+      INDEXED_MESSAGE_CHARS,
+      INDEXED_MESSAGE_CHARS,
+      INDEXED_MESSAGE_CHARS,
+    ])
+    expect(view.match(/16000/g)).toHaveLength(3)
+  })
+
+  it('shows at most 20 sessions, the best first, and fewer when asked', () => {
+    const made: string[] = []
+    for (let i = 0; i < SESSION_HITS_MAX + 5; i++) made.push(add({ title: `Capped zebracorn ${i}`, firstMessage: 'm', lastActivityAt: NOW - i * 1_000 }))
+    expect(SESSION_HITS_MAX).toBe(20)
+    expect(ids('zebracorn')).toEqual(made.slice(0, 20))
+    expect(ids('zebracorn', 2)).toEqual(made.slice(0, 2))
+    // A longer query narrows to one past the cap.
+    expect(ids('zebracorn 24')).toEqual([made[24]])
+  })
+
+  it('a word that matches every session costs one small row each: only the start of a message a card could show, and only where it names the session', () => {
+    const pasted = add({ title: null, firstMessage: `zebracorn ${'log line\n'.repeat(40_000)}` })
+    const titled = add({ title: 'Titled zebracorn', firstMessage: `zebracorn ${'x'.repeat(40_000)}` })
+    const run = loose({ instruction: `zebracorn ${'y'.repeat(40_000)}` })
+    const named = loose({ instruction: `zebracorn ${'z'.repeat(40_000)}` })
+    setGeneratedTitle(db, named.id, 'Generated title')
+    // Room for the tags and whitespace a line drops, and far short of what the index holds.
+    expect(FIRST_LINE_READ).toBeGreaterThanOrEqual(FIRST_MESSAGE_MAX * 2)
+    expect(FIRST_LINE_READ).toBeLessThan(INDEXED_MESSAGE_CHARS / 4)
+    const matches = new Map(matchSessions(db, [['zebracorn']], FIRST_LINE_READ).map((m) => [m.id, m]))
+    expect([...matches.keys()].sort()).toEqual([pasted, titled, run.id, named.id].sort())
+    // An untitled session and a run with no title of its own are named by their first message.
+    expect(matches.get(pasted)!.message).toHaveLength(FIRST_LINE_READ)
+    expect(matches.get(run.id)!.message).toHaveLength(FIRST_LINE_READ)
+    expect(matches.get(titled)!.message).toBeNull()
+    expect(matches.get(named.id)!.message).toBeNull()
+    // And each result is still named as its card is.
+    const hits = new Map(find('zebracorn').map((h) => [h.id, h.title]))
+    const pastedRow = outsideRows(db, HOME, SOURCES).find((r) => r.id === pasted)!
+    // The card's line is the cut one, not the whole message.
+    expect(pastedRow.firstMessage.endsWith('…')).toBe(true)
+    expect(hits.get(pasted)).toBe(pastedRow.firstMessage)
+    expect(hits.get(run.id)).toBe(looseRunRows(db, HOME, SOURCES).find((r) => r.id === run.id)!.title)
+    // A slash command's tags and a long run of blank lines ahead of the text still leave the whole line.
+    const padded = add({ title: null, firstMessage: `<command-name>/review</command-name>\n<command-args>quokkafish</command-args>${'\n'.repeat(900)}${'word '.repeat(400)}` })
+    const paddedRow = outsideRows(db, HOME, SOURCES).find((r) => r.id === padded)!
+    expect(paddedRow.firstMessage.startsWith('/review quokkafish word word')).toBe(true)
+    expect(paddedRow.firstMessage.endsWith('…')).toBe(true)
+    expect(find('quokkafish')[0]!.title).toBe(paddedRow.firstMessage)
+  })
+
+  it('a word shorter than three characters matches too, like the goal index: every word as a substring', () => {
+    const go = add({ title: 'Go live', firstMessage: 'm', folder: `${HOME}/x` })
+    const hiring = add({ title: 'Hiring plan', firstMessage: 'm', folder: `${HOME}/y` })
+    const run = loose({ instruction: 'Ship v2 on Friday', folder: `${HOME}/z` })
+    expect(ids('go')).toEqual([go])
+    expect(ids('GO li')).toEqual([go])
+    expect(ids('v2')).toEqual([run.id])
+    expect(ids('v2 friday')).toEqual([run.id])
+    expect(ids('v2 monday')).toEqual([])
+    // ~/ as typed is every session under home.
+    expect(ids('~/').sort()).toEqual([go, hiring, run.id].sort())
+    expect(ids('qq')).toEqual([])
+  })
+
+  it('letter case folds as in the goal index: any script for a word of three characters or more', () => {
+    const cafe = add({ title: 'CAFÉ menu redesign', firstMessage: 'm' })
+    const greek = add({ title: 'Οδός Αθηνάς', firstMessage: 'm' })
+    expect(ids('café')).toEqual([cafe])
+    expect(ids('Café MENU')).toEqual([cafe])
+    expect(ids('ΟΔΌΣ')).toEqual([greek])
+    // Both title matches rank as title matches whatever case was typed.
+    const body = add({ title: 'Other', firstMessage: 'the café menu again', lastActivityAt: NOW })
+    expect(ids('CAFÉ')).toEqual([cafe, body])
+  })
+
+  it('a session whose card a goal-less run already holds shows once, as the run', () => {
+    // Listed by the watcher before its next scan drops it: the run Orbit started has the same provider session.
+    const s = session({ title: 'Twice-listed zebracorn', firstMessage: 'm' })
+    const id = upsertExternalSession(db, s).id
+    expect(ids('zebracorn')).toEqual([id])
+    const run = loose({ provider: 'codex', instruction: 'Twice-listed zebracorn run' })
+    setNativeRef(db, run.id, 'codex-thread-1')
+    db.prepare("UPDATE external_sessions SET provider = 'codex', native_ref = 'codex-thread-1' WHERE id = ?").run(id)
+    expect(outsideRows(db, HOME, SOURCES).map((r) => r.id)).toEqual([id])
+    expect(find('zebracorn')).toEqual([expect.objectContaining({ id: run.id, kind: 'run' })])
+  })
+
+  it('a blank query matches nothing, and search syntax, wildcards and markup are plain text', () => {
+    const odd = add({ title: 'a.*b <i>x</i> 50%_off "quoted" (beta) AND gamma*', firstMessage: 'm' })
+    add({ title: 'Plain title', firstMessage: 'plain message' })
+    expect(ids('   ')).toEqual([])
+    for (const q of ['"', 'a"b"c', '(', 'foo AND', 'NOT bar', 'x*', '^abc', 'a:b', 'col:val OR', "it's", '-', '\\', 'OR', '"a" OR "b"']) {
+      expect(() => find(q)).not.toThrow()
+    }
+    expect(ids('.*')).toEqual([odd])
+    expect(ids('<i>')).toEqual([odd])
+    expect(ids('"quoted"')).toEqual([odd])
+    expect(ids('AND gamma*')).toEqual([odd])
+    expect(ids('%_')).toEqual([odd])
+    expect(ids('%')).toEqual([odd])
+    expect(ids('_')).toEqual([odd])
+  })
+
+  it('the goal index leaves sessions out, and its hits do not come back as sessions', () => {
+    const g = goal('Zebracorn goal')
+    const s = add({ title: 'Zebracorn session', firstMessage: 'm' })
+    expect(search(db, 'zebracorn')).toEqual([{ goalId: g, kind: 'goal', refId: g, text: 'Zebracorn goal' }])
+    expect(ids('zebracorn')).toEqual([s])
+    // A run in a goal is the goal's hit, never a session.
+    createStepAndRun(db, { goalId: g, instruction: 'Quokkafish in a goal', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    expect(ids('quokkafish')).toEqual([])
+    expect(search(db, 'quokkafish')).toHaveLength(1)
+  })
+})
+
+describe('the session index follows tracked sessions', () => {
+  it('a listed session is found at once, and by its new title, first message and folder only once they change', () => {
+    const s = session({ title: 'Old zebracorn title', firstMessage: 'old quokkafish message', folder: `${HOME}/old-narwhalbat` })
+    const id = upsertExternalSession(db, s).id
+    expect(ids('zebracorn')).toEqual([id])
+    upsertExternalSession(db, { ...s, title: 'New axolotl title' })
+    expect(ids('zebracorn')).toEqual([])
+    expect(ids('axolotl')).toEqual([id])
+    upsertExternalSession(db, { ...s, title: 'New axolotl title', firstMessage: 'new pangolin message' })
+    expect(ids('quokkafish')).toEqual([])
+    expect(ids('pangolin')).toEqual([id])
+    upsertExternalSession(db, { ...s, title: 'New axolotl title', firstMessage: 'new pangolin message', folder: `${HOME}/new-capybara` })
+    expect(ids('narwhalbat')).toEqual([])
+    expect(ids('~/new-capybara')).toEqual([id])
+    expect(indexed('outside', id)).toHaveLength(1)
+  })
+
+  it('a rescan that changes nothing searched writes nothing to the index', () => {
+    const s = session({ title: 'Stable zebracorn', firstMessage: 'm' })
+    const id = upsertExternalSession(db, s).id
+    const before = indexed('outside', id)
+    // The watcher rewrites the same title, first message and folder on every scan; only activity moved: one row, the session's.
+    expect(written(() => upsertExternalSession(db, { ...s, lastActivityAt: NOW }))).toBe(1)
+    expect(indexed('outside', id)).toEqual(before)
+    // The newer activity still reaches the hit: it is read from the session, not the index.
+    expect(find('zebracorn')[0]!.activityAt).toBe(new Date(NOW).toISOString())
+    // A changed title is the session's row and its index row replaced.
+    expect(written(() => upsertExternalSession(db, { ...s, title: 'Moved zebracorn', lastActivityAt: NOW }))).toBeGreaterThan(1)
+    expect(indexed('outside', id)).toEqual([{ text: 'Moved zebracorn\nm\n~/fixture/outside' }])
+  })
+
+  it("a session's own name replaces its listed title in search: renamed, renamed again, or first read from its app", () => {
+    const s = session({ title: 'Listed zebracorn', firstMessage: 'm' })
+    const id = upsertExternalSession(db, s).id
+    expect(renameInOrbit(db, 'claude', s.nativeRef, 'Renamed quokkafish')).toBe(true)
+    expect(ids('quokkafish')).toEqual([id])
+    expect(find('quokkafish')[0]!.title).toBe('Renamed quokkafish')
+    // The listed title is no longer what the session is called.
+    expect(ids('zebracorn')).toEqual([])
+    renameInOrbit(db, 'claude', s.nativeRef, 'Renamed narwhalbat')
+    expect(ids('quokkafish')).toEqual([])
+    expect(ids('narwhalbat')).toEqual([id])
+    // A title first read from its app names another session too.
+    const other = session({ title: 'Listed pangolin', firstMessage: 'm' })
+    const otherId = upsertExternalSession(db, other).id
+    observeAppTitle(db, 'claude', other.nativeRef, 'App axolotl', true)
+    expect(ids('axolotl')).toEqual([otherId])
+    expect(ids('pangolin')).toEqual([])
+    expect(indexed('outside', id)).toHaveLength(1)
+  })
+
+  it('a session filed under a goal, dismissed, or dropped by the watcher is no longer a session hit', async () => {
+    const g = goal()
+    const filed = session({ title: 'Filed zebracorn', firstMessage: 'm' })
+    const filedId = upsertExternalSession(db, filed).id
+    const dismissed = add({ title: 'Dismissed zebracorn', firstMessage: 'm' })
+    const dropped = session({ title: 'Dropped zebracorn', firstMessage: 'm' })
+    const droppedId = upsertExternalSession(db, dropped).id
+    const kept = add({ title: 'Kept zebracorn', firstMessage: 'm' })
+    expect(ids('zebracorn').sort()).toEqual([filedId, dismissed, droppedId, kept].sort())
+
+    const run = await fileOutsideSession(db, filedId, g, deps())
+    expect(ids('zebracorn').sort()).toEqual([dismissed, droppedId, kept].sort())
+    // It is the goal's run now, found by the goal index.
+    expect(search(db, 'filed zebracorn')).toEqual([{ goalId: g, kind: 'run', refId: run.id, text: 'Filed zebracorn' }])
+
+    dismissOutsideSession(db, dismissed)
+    expect(ids('zebracorn').sort()).toEqual([droppedId, kept].sort())
+    // As the watcher drops a session a run of Orbit's turned out to hold.
+    db.prepare("DELETE FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new'").run(dropped.provider, dropped.nativeRef)
+    expect(ids('zebracorn')).toEqual([kept])
+    expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'outside'").get()).toEqual({ n: 1 })
+  })
+
+  it('a session continued without a goal is found as its goal-less run, still by its own first message', async () => {
+    const s = session({ title: 'Named session', firstMessage: 'set up the zebracorn pipeline', folder: `${HOME}/code/pipeline` })
+    const id = upsertExternalSession(db, s).id
+    const run = await fileOutsideSession(db, id, null, deps())
+    expect(find('zebracorn')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Named session', folder: '~/code/pipeline' })])
+    expect(ids('named session')).toEqual([run.id])
+    expect(indexed('outside', id)).toEqual([])
+    expect(indexed('loose', run.id)).toHaveLength(1)
+  })
+
+  it('a goal-less run is found by its instruction, its generated title, its folder and its own name', () => {
+    const run = loose({ instruction: 'Please refactor the billing module so the zebracorn invoices reconcile', folder: `${HOME}/code/billing-narwhalbat` })
+    expect(ids('zebracorn')).toEqual([run.id])
+    expect(ids('~/code/billing-narwhalbat')).toEqual([run.id])
+    setGeneratedTitle(db, run.id, 'Billing quokkafish refactor')
+    expect(find('quokkafish')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Billing quokkafish refactor' })])
+    // Its instruction stays searchable under the generated title.
+    expect(ids('reconcile')).toEqual([run.id])
+    // Once it has a native ref it can be renamed, and its name is its title.
+    setNativeRef(db, run.id, 'orbit-run-ref')
+    renameInOrbit(db, 'claude', 'orbit-run-ref', 'Renamed axolotl')
+    expect(find('axolotl')).toEqual([expect.objectContaining({ id: run.id, title: 'Renamed axolotl' })])
+    expect(ids('quokkafish')).toEqual([])
+    expect(indexed('loose', run.id)).toHaveLength(1)
+  })
+
+  it('a session named before its run had its native ref is found by that name once the run has the ref', () => {
+    const run = loose({ instruction: 'Placeholder instruction that runs well past the title cut: zebracorn' })
+    renameInOrbit(db, 'claude', 'late-ref', 'Named pangolin')
+    expect(ids('pangolin')).toEqual([])
+    setNativeRef(db, run.id, 'late-ref')
+    expect(find('pangolin')).toEqual([expect.objectContaining({ id: run.id, title: 'Named pangolin' })])
+  })
+
+  it('a goal-less run filed into a goal is no longer a session hit', () => {
+    const g = goal()
+    const filed = loose({ instruction: 'Filed zebracorn run' })
+    const kept = loose({ instruction: 'Kept zebracorn run' })
+    expect(ids('zebracorn').sort()).toEqual([filed.id, kept.id].sort())
+    fileLooseRun(db, filed.id, g)
+    expect(ids('zebracorn')).toEqual([kept.id])
+    expect(search(db, 'filed zebracorn')).toEqual([{ goalId: g, kind: 'run', refId: filed.id, text: 'Filed zebracorn run' }])
+    expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'loose'").get()).toEqual({ n: 1 })
+  })
+
+  it('a search matches in the text index first, then reads only the rows it matched, in one statement', () => {
+    add({ title: 'Zebracorn', firstMessage: 'm' })
+    loose({ instruction: 'Zebracorn run' })
+    // The statements the search really runs, as it prepares them.
+    const prepared: string[] = []
+    const prepare = db.prepare.bind(db)
+    db.prepare = (sql: string) => {
+      prepared.push(sql)
+      return prepare(sql)
+    }
+    expect(find('zebracorn planning-probe')).toEqual([])
+    expect(find('zebracorn')).toHaveLength(2)
+    db.prepare = prepare
+    const matched = [...new Set(prepared.filter((sql) => sql.includes('session_search_fts MATCH')))]
+    expect(matched).toHaveLength(1)
+    const steps = (db.prepare(`EXPLAIN QUERY PLAN ${matched[0]}`).all('"zebracorn"') as { detail: string }[]).map((r) => r.detail)
+    expect(steps[0]).toMatch(/^SCAN f VIRTUAL TABLE INDEX 0:M1$/)
+    expect(steps[1]).toBe('SEARCH s USING INTEGER PRIMARY KEY (rowid=?)')
+    // Every table after that is reached through a key.
+    expect(steps.join('\n')).not.toMatch(/\bSCAN (?!f VIRTUAL)/)
+  })
+
+  it('a trigger finds one session through its key, not a scan of every session', () => {
+    const plan = (sql: string, ...params: string[]) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((r) => r.detail).join('\n')
+    const one = plan("SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = 'x'")
+    expect(one).toMatch(/SEARCH es USING INDEX sqlite_autoindex_external_sessions_1 \(id=\?\)/)
+    expect(one).toMatch(/SEARCH r USING INDEX sqlite_autoindex_runs_1 \(id=\?\)/)
+    expect(one).not.toMatch(/\bSCAN\b/)
+    const byTitle = plan("SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = 'claude' AND native_ref = 'n')")
+    expect(byTitle).toMatch(/SEARCH es USING INDEX sqlite_autoindex_external_sessions_1 \(id=\?\)/)
+    expect(plan("DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = 'x'")).toMatch(/USING (COVERING )?INDEX/)
+  })
+})
+
+describe('ensureSessionIndex', () => {
+  /** A marker row only a refill would remove. */
+  const mark = () => db.prepare("INSERT INTO session_search_index (kind, ref_id, text) VALUES ('outside', 'marker', 'left alone by this launch')").run()
+  const marked = () => indexed('outside', 'marker').length === 1
+  const reopen = () => {
+    db.close()
+    db = openDb(dbPath())
+    ensureSearchIndex(db)
+    ensureSessionIndex(db, HOME)
+  }
+
+  it('a database whose index was filled from another definition, or from none, is refilled once; the next launch does nothing', () => {
+    const outside = add({ title: 'Listed zebracorn', firstMessage: 'm' })
+    const run = loose({ instruction: 'Goal-less zebracorn run' })
+    const both = [outside, run.id].sort()
+
+    // Filled from the current definition: a launch reads and writes nothing.
+    mark()
+    expect(written(() => ensureSessionIndex(db, HOME))).toBe(0)
+    expect(marked()).toBe(true)
+
+    // Filled from another definition (the view changed since): refilled, and the definition it now holds is the view's.
+    setSetting(db, 'search.sessionRows', 'CREATE VIEW session_search_rows AS SELECT an_older_definition')
+    ensureSessionIndex(db, HOME)
+    expect(marked()).toBe(false)
+    expect(ids('zebracorn').sort()).toEqual(both)
+    expect(getSetting(db, 'search.sessionRows')).toBe(
+      (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_search_rows'").get() as { sql: string }).sql,
+    )
+    mark()
+    expect(written(() => ensureSessionIndex(db, HOME))).toBe(0)
+    expect(marked()).toBe(true)
+
+    // Filled from none (never filled): the same, once.
+    db.prepare("DELETE FROM settings WHERE key = 'search.sessionRows'").run()
+    ensureSessionIndex(db, HOME)
+    expect(marked()).toBe(false)
+    expect(ids('zebracorn').sort()).toEqual(both)
+    expect(written(() => ensureSessionIndex(db, HOME))).toBe(0)
+  })
+
+  it('a database from before sessions were indexed gains them when it is next opened, and keeps its goal index', () => {
+    const g = goal('Vendor zebracorn MSA')
+    const named = session({ title: null, firstMessage: 'untitled quokkafish ask', folder: '/opt/work' })
+    const namedId = upsertExternalSession(db, named).id
+    renameInOrbit(db, named.provider, named.nativeRef, 'Renamed narwhalbat')
+    const listed = add({ title: 'Listed zebracorn', firstMessage: 'find the regression', folder: `${HOME}/code/app`, lastActivityAt: 300 })
+    const gone = add({ title: 'Dismissed zebracorn', firstMessage: 'm' })
+    dismissOutsideSession(db, gone)
+    const run = loose({ instruction: 'Ship the axolotl importer', folder: `${HOME}/code/importer` })
+    // As that Orbit left it: sessions and runs in their tables, goals indexed, no session index and nothing recorded of one.
+    db.exec('DROP TABLE session_search_fts')
+    db.exec('DROP TABLE session_search_index')
+    db.prepare("DELETE FROM settings WHERE key LIKE 'search.%'").run()
+    db.close()
+
+    db = openDb(dbPath())
+    // The schema alone indexes nothing that was already there: without the launch hook the sessions are not found.
+    expect(ids('zebracorn')).toEqual([])
+    ensureSearchIndex(db)
+    ensureSessionIndex(db, HOME)
+    expect(find('zebracorn')).toEqual([
+      { id: listed, kind: 'outside', provider: 'claude', title: 'Listed zebracorn', folder: '~/code/app', activityAt: new Date(300).toISOString() },
+    ])
+    expect(ids('~/code/app')).toEqual([listed])
+    expect(find('narwhalbat')).toEqual([expect.objectContaining({ id: namedId, title: 'Renamed narwhalbat', folder: '/opt/work' })])
+    expect(ids('quokkafish')).toEqual([namedId])
+    expect(find('axolotl')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Ship the axolotl importer', folder: '~/code/importer' })])
+    expect(search(db, 'zebracorn')).toEqual([{ goalId: g, kind: 'goal', refId: g, text: 'Vendor zebracorn MSA' }])
+
+    // The next launch finds it filled and leaves it alone, and the triggers keep it current from here.
+    mark()
+    reopen()
+    expect(marked()).toBe(true)
+    upsertExternalSession(db, { ...named, title: 'Listed capybara' })
+    renameInOrbit(db, named.provider, named.nativeRef, 'Renamed pangolin')
+    expect(ids('pangolin')).toEqual([namedId])
+    expect(ids('narwhalbat')).toEqual([])
+  })
+
+  it('session folders follow the home folder: a launch under another home refills the index', () => {
+    const id = add({ title: 'T', firstMessage: 'm', folder: `${HOME}/code/app` })
+    expect(ids('~/code/app')).toEqual([id])
+    expect(ids('placeholder')).toEqual([])
+    ensureSessionIndex(db, '/Users/someone-else')
+    expect(searchSessions(db, '/Users/someone-else', `${HOME}/code/app`).map((h) => h.folder)).toEqual([`${HOME}/code/app`])
+    expect(searchSessions(db, '/Users/someone-else', 'placeholder').map((h) => h.id)).toEqual([id])
+    expect(searchSessions(db, '/Users/someone-else', '~/code/app')).toEqual([])
+  })
+
+  it('a trigger whose body changed since a database was made is replaced when it is next opened', () => {
+    const s = session({ title: 'Listed zebracorn', firstMessage: 'm' })
+    const id = upsertExternalSession(db, s).id
+    const sqlOf = (name: string) => (db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(name) as { sql: string }).sql
+    const current = sqlOf('session_search_outside_upd')
+    // An earlier body that did not follow the title.
+    db.exec(`DROP TRIGGER session_search_outside_upd;
+      CREATE TRIGGER session_search_outside_upd AFTER UPDATE OF state ON external_sessions BEGIN
+        DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
+      END;`)
+    upsertExternalSession(db, { ...s, title: 'Retitled quokkafish' })
+    expect(ids('quokkafish')).toEqual([])
+    reopen()
+    expect(sqlOf('session_search_outside_upd')).toBe(current)
+    upsertExternalSession(db, { ...s, title: 'Retitled narwhalbat' })
+    expect(ids('narwhalbat')).toEqual([id])
+  })
+})

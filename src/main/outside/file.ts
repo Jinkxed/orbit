@@ -8,7 +8,7 @@ import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
-import type { NeedsYouReason, OutsideRow, Provider, Run, SessionStep } from '../../shared/types'
+import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
@@ -30,29 +30,16 @@ export const EXTERNAL_ACTION = 'external'
 /** The most of a first message the filing list shows and a filed step keeps, in characters. */
 export const FIRST_MESSAGE_MAX = 500
 
+/**
+ * How much of a first message is read where only its line is wanted (a search result's name): four times what the
+ * line shows, room for what a line drops on the way (a slash command's wrapper tags, the whitespace it collapses).
+ */
+export const FIRST_LINE_READ = FIRST_MESSAGE_MAX * 4
+
 /** The session's first message as one plain line, at most FIRST_MESSAGE_MAX code points (cut with an ellipsis). */
-function firstLine(text: string): string {
+export function firstLine(text: string): string {
   const line = outsideLine(text)
   return Array.from(line).length <= FIRST_MESSAGE_MAX ? line : cap(line, FIRST_MESSAGE_MAX - 1)
-}
-
-/**
- * The most of a first message search reads, in code points: far past what anyone types, while a pasted multi-megabyte
- * log is not sent and compared on every board change.
- */
-export const SEARCH_MESSAGE_MAX = 16_000
-
-/**
- * A row's first message: the capped line it shows, and the message as one line for search (up to SEARCH_MESSAGE_MAX)
- * when that says more: the cap cut it, or, for a run continuing an outside session, the session's own first message.
- */
-function firstMessageFields(shown: string, whole = shown): Pick<OutsideRow, 'firstMessage' | 'fullFirstMessage'> {
-  const line = outsideLine(whole)
-  // One code-point array per row serves both caps.
-  const points = Array.from(line)
-  const firstMessage = whole !== shown ? firstLine(shown) : points.length <= FIRST_MESSAGE_MAX ? line : cap(line, FIRST_MESSAGE_MAX - 1)
-  const full = points.length <= SEARCH_MESSAGE_MAX ? line : points.slice(0, SEARCH_MESSAGE_MAX).join('')
-  return full === firstMessage ? { firstMessage } : { firstMessage, fullFirstMessage: full }
 }
 
 export interface FileDeps {
@@ -119,7 +106,7 @@ export function outsideRows(
       provider: s.provider,
       title: s.sessionTitle ?? s.title,
       sync: s.sessionSync,
-      ...firstMessageFields(s.firstMessage),
+      firstMessage: firstLine(s.firstMessage),
       ...folderFields(s.folder, home, 'background'),
       lastActivityAt: new Date(s.lastActivityAt).toISOString(),
       suggestion: s.suggestedGoalId && s.suggestionSource ? { goalId: s.suggestedGoalId, source: s.suggestionSource } : null,
@@ -157,24 +144,17 @@ export function looseRunRows(
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const git = gitProgressByFolder(db)
-  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, originMessage, eventStep: event }) => {
+  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event }) => {
     const step = run.outside?.step ?? eventStep(event)
     const { url, resume } = runOpenWays(sources, run)
-    const lastActivityAt = run.lastEventAt ?? run.startedAt
-    // The record is not read while Orbit runs a turn, so Orbit's own later event stands in for it then. Jobs the record
-    // lists count from the record's own write, never from Orbit's event.
-    const record = run.outside?.recordActivityAt ?? null
-    const stale = record !== null && !run.outside?.jobs.length && Date.parse(record) < Date.parse(lastActivityAt)
-    const recordActivityAt = stale ? lastActivityAt : record
-    const message = firstMessageFields(instruction, originMessage ?? instruction)
-    const first = message.firstMessage
+    const { lastActivityAt, recordActivityAt } = runActivity(run)
     return {
       id: run.id,
       kind: 'run',
       provider: run.provider,
-      title: runDisplayTitle(run, first || run.title),
+      title: looseRunTitle(run, instruction),
       sync: run.sessionSync,
-      ...message,
+      firstMessage: firstLine(instruction),
       ...folderFields(run.folder, home, 'background'),
       lastActivityAt,
       suggestion: null,
@@ -193,6 +173,23 @@ export function looseRunRows(
       ...gitField(run.folder ? git.get(run.folder) : undefined),
     }
   })
+}
+
+/** A goal-less run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
+export const looseRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
+  runDisplayTitle(run, firstLine(instruction) || run.title)
+
+/**
+ * A goal-less run's activity as its row carries it. The record is not read while Orbit runs a turn, so Orbit's own
+ * later event stands in for it then. Jobs the record lists count from the record's own write, never from Orbit's event.
+ */
+export function runActivity(
+  run: Pick<Run, 'lastEventAt' | 'startedAt'> & { outside: Pick<RunOutside, 'recordActivityAt' | 'jobs'> | null },
+): Pick<OutsideRow, 'lastActivityAt' | 'recordActivityAt'> {
+  const lastActivityAt = run.lastEventAt ?? run.startedAt
+  const record = run.outside?.recordActivityAt ?? null
+  const stale = record !== null && !run.outside?.jobs.length && Date.parse(record) < Date.parse(lastActivityAt)
+  return { lastActivityAt, recordActivityAt: stale ? lastActivityAt : record }
 }
 
 /** A driven run's newest tool call or assistant message (LooseRun.eventStep) as a step, the call's summary on one line. */

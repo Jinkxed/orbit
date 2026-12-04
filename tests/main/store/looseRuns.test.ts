@@ -5,22 +5,23 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fileOutsideSession, looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
 import { createGoal, listGoals } from '../../../src/main/store/goals'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  appendEvent, closePendingByProviderId, createStepAndRun, fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
+  appendEvent, closePendingByProviderId, fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
   drivenActiveCount, drivenNow, runsNeedingScan, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { search } from '../../../src/main/store/search'
 import { isObserved } from '../../../src/shared/outside'
 import type { Provider } from '../../../src/shared/types'
+import { HOME, looseRun } from '../outside/builders'
 import { REAL_SOURCES } from '../outside/fakeSources'
 
 const SOURCES = Object.values(REAL_SOURCES)
-const HOME = '/Users/placeholder'
 
 let root: string
 let db: DatabaseSync
@@ -38,17 +39,7 @@ afterEach(() => {
 
 const goal = (title = 'Placeholder goal') => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
 
-const loose = (over: { provider?: Provider; instruction?: string; folder?: string } = {}) =>
-  createStepAndRun(db, {
-    goalId: null,
-    instruction: over.instruction ?? 'Placeholder loose ask',
-    action: null,
-    provider: over.provider ?? 'claude',
-    model: 'placeholder-model',
-    effort: null,
-    permissionProfile: 'auto',
-    folder: over.folder ?? `${HOME}/projects/app`,
-  })
+const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
 
 const rows = () => looseRunRows(db, HOME, SOURCES)
 const row = (id: string) => rows().find((r) => r.id === id)!
@@ -182,7 +173,11 @@ describe('looseRunRows', () => {
     setNativeRef(db, run.id, 'orbit-run-ref')
     setGeneratedTitle(db, run.id, 'Billing refactor')
     expect(row(run.id).firstMessage).toBe('Please refactor the billing module so the zebracorn invoices reconcile')
-    expect(row(run.id)).not.toHaveProperty('fullFirstMessage')
+    expect(searchSessions(db, HOME, 'zebracorn invoices').map((h) => h.id)).toEqual([run.id])
+    // Its index row: the title, the instruction, no outside session's message, the folder (whole: no home is set here).
+    expect(db.prepare("SELECT text FROM session_search_index WHERE kind = 'loose' AND ref_id = ?").all(run.id)).toEqual([
+      { text: `Billing refactor\nPlease refactor the billing module so the zebracorn invoices reconcile\n\n${HOME}/projects/app` },
+    ])
   })
 
   it("keys a run's card by run id until its native ref is set, then by provider and ref, as an outside session is", () => {

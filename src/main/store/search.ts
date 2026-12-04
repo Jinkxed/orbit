@@ -7,7 +7,7 @@ const MAX_PER_GOAL = 10
 /** Rows read before the per-goal cap and the limit apply; bounds the work for a very common term. */
 const FETCH_CAP = 1000
 /** The trigram tokenizer indexes 3-character substrings, so a shorter term can only be matched with LIKE. */
-const MIN_TRIGRAM = 3
+export const MIN_TRIGRAM = 3
 
 const KIND_ORDER = "CASE s.kind WHEN 'goal' THEN 0 WHEN 'decision' THEN 1 WHEN 'file' THEN 2 ELSE 3 END"
 
@@ -41,8 +41,8 @@ const COLUMNS = `s.goal_id, s.kind, s.ref_id, s.text`
 const FROM_MATCH = `FROM search_fts f JOIN search_index s ON s.id = f.rowid JOIN goals g ON g.id = s.goal_id`
 
 /** Each term as an FTS5 phrase, quotes doubled, so MATCH syntax typed by the user is only ever text. */
-const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
-const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, '\\$&')}%`
+export const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
+export const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, '\\$&')}%`
 
 /** Case folding differs: the trigram path folds all of Unicode, LIKE folds ASCII only (so `é` never matches `É` there). */
 function query(db: DatabaseSync, terms: string[]): Row[] {

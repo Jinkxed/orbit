@@ -9,7 +9,9 @@ import { openDb } from '../../../src/main/store/db'
 import { addOwn, confirm, dismiss, addCandidate } from '../../../src/main/store/decisions'
 import { createGoal, markDone, setTabOpen, updateGoal } from '../../../src/main/store/goals'
 import { createStepAndRun } from '../../../src/main/store/runs'
+import { upsertExternalSession } from '../../../src/main/store/external'
 import { ensureSearchIndex, rebuildSearchIndex, search } from '../../../src/main/store/search'
+import { outsideSession } from '../outside/builders'
 
 let root: string
 let db: DatabaseSync
@@ -199,5 +201,30 @@ describe('search', () => {
     updateGoal(db, id, { title: 'Vendor NDA' })
     expect(search(db, 'vendor msa')).toEqual([])
     expect(search(db, 'vendor nda')).toHaveLength(1)
+  })
+
+  it('goal hits rank the same whatever sessions exist: session text is no part of the goal index', () => {
+    const deploy = goal('Deploy')
+    const launch = goal('Launch plan')
+    addOwn(db, launch, `Before we deploy anything the checklist has to pass: ${'review the runbook and the rollback steps, '.repeat(6)}then deploy`)
+    addOwn(db, deploy, 'Deploy on Fridays only behind a flag')
+    file(launch, '/work/launch/deploy-notes.md')
+    const r = run(launch)
+    db.prepare('UPDATE runs SET title = ? WHERE id = ?').run('Draft the deploy announcement for the team', r)
+    const ranks = () =>
+      db.prepare(`SELECT s.kind, s.ref_id, f.rank FROM search_fts f JOIN search_index s ON s.id = f.rowid WHERE search_fts MATCH '"deploy"' ORDER BY f.rank, s.id`).all()
+    const before = { hits: search(db, 'deploy'), short: search(db, 'de'), ranks: ranks() }
+    expect(before.hits).toHaveLength(5)
+    expect(before.hits[0]).toEqual({ goalId: deploy, kind: 'goal', refId: deploy, text: 'Deploy' })
+
+    // As many sessions as a board tracks, each with a long first message about the same word.
+    for (let i = 0; i < 60; i++) {
+      upsertExternalSession(db, outsideSession({ title: `Deploy session ${i}`, firstMessage: `deploy ${'the deploy pipeline failed again while we deploy. '.repeat(40)}` }))
+    }
+    expect(search(db, 'deploy')).toEqual(before.hits)
+    expect(search(db, 'de')).toEqual(before.short)
+    // Not only the order: each hit's rank is the number it was.
+    expect(ranks()).toEqual(before.ranks)
+    expect(db.prepare("SELECT count(*) AS n FROM search_index WHERE kind NOT IN ('goal', 'decision', 'file', 'run')").get()).toEqual({ n: 0 })
   })
 })

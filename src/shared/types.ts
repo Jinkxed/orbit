@@ -220,11 +220,6 @@ export interface OutsideRow {
   sync: SessionSync
   /** The first user message as one plain line, capped for showing. */
   firstMessage: string
-  /**
-   * The first message as one line for search, up to SEARCH_MESSAGE_MAX code points; present only when it says more than firstMessage
-   * (which was cut short, or, for a run continuing an outside session, is its instruction rather than that session's message).
-   */
-  fullFirstMessage?: string
   /** The working folder, relative to home (~) when under it; null when the record names none. */
   folder: string | null
   /** The git worktree it was started in (its root folder relative to home like `folder`); absent when none. */
@@ -307,6 +302,28 @@ export interface SearchHit {
   kind: 'goal' | 'decision' | 'file' | 'run'
   refId: string
   text: string
+}
+
+/** A tracked session matching a search (on the board or gone quiet off it): what its result line shows and opens. */
+export interface SessionHit {
+  /** As its board row: an outside session's id, or a goal-less run's id (`kind: 'run'`). */
+  id: string
+  kind: OutsideRow['kind']
+  provider: Provider
+  /** As its card names it: its title, else its first message. */
+  title: string
+  /** Its working folder, relative to home (~) when under it; null when its record names none. */
+  folder: string | null
+  /** ISO time of its latest activity, recorded or listed. */
+  activityAt: string
+}
+
+/** A search's answer: the sessions matching, best first and at most 20, and the goal index's hits. */
+export interface SearchResults {
+  sessions: SessionHit[]
+  hits: SearchHit[]
+  /** When one of the two could not be searched: which, and why. The other's results are still here. */
+  error?: string
 }
 
 /** The typed surface preload exposes as window.orbit. */
@@ -555,10 +572,13 @@ export interface OrbitBridge {
     /** Clears the pause and checks the queue now. */
     resume(): Promise<void>
   }
-  /** Goals, decisions, file names and run titles matching the query, best first. Done and closed-tab goals included. */
   /** Talking to a session: live voice on Codex, turn by turn on the Mac's speech everywhere else. */
   voice: VoiceBridge
-  search(query: string): Promise<SearchHit[]>
+  /**
+   * Everything matching every word of the query: tracked sessions by title, first message and folder, and goals,
+   * decisions, file names and run titles, best first. Done and closed-tab goals included.
+   */
+  search(query: string): Promise<SearchResults>
   /** Opens an http(s) URL in the default browser; any other URL is rejected. */
   openExternal(url: string): Promise<void>
   /**

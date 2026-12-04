@@ -915,8 +915,6 @@ export interface LooseRun {
   waitingReason?: NeedsYouReason
   /** The session it was started under, as provider:native_ref; null when none. */
   parentRef: string | null
-  /** The first message of the outside session it continues (whole, for search); null for a run Orbit started (origin 'orbit'). */
-  originMessage: string | null
   /**
    * While Orbit drives a turn on it: that turn's newest tool call or assistant message (EVENT_STEP_SQL), as JSON of its
    * type, name, summary and the start of its text; null when it has none yet, or no turn of Orbit's is running.
@@ -960,8 +958,6 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS}, s.instruction AS step_instruction,
-       -- Only a session started outside Orbit has its own first message there; Orbit's own runs keep only their title.
-       CASE WHEN r.origin = 'external' THEN es.first_message END AS origin_message,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
        -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
@@ -969,7 +965,6 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
      ${RUN_FROM} WHERE r.goal_id IS NULL ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
   ).all() as unknown as (RunRow & {
     step_instruction: string
-    origin_message: string | null
     done_at: number | null
     open_approval: number
     open_question: number
@@ -988,7 +983,6 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
       doneAt: iso(r.done_at),
       ...(waitingReason ? { waitingReason } : {}),
       parentRef: r.parent_ref,
-      originMessage: r.origin_message,
       eventStep: r.event_step,
     }
   })

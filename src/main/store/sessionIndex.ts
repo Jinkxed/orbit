@@ -1,0 +1,111 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Provider, RunStatus } from '../../shared/types'
+import { stmt, transaction } from './db'
+import { RUN_SESSION_JOIN } from './external'
+import { likePattern, MIN_TRIGRAM, phrase } from './search'
+import { getSetting, setSetting } from './settings'
+
+/** The home folder the index's folders read from (~): session_search_rows reads this setting. */
+const HOME_KEY = 'search.home'
+/** session_search_rows as it was defined when the index was last filled from it. */
+const FILLED_FROM_KEY = 'search.sessionRows'
+
+/**
+ * Launch hook: refills the session index when it was last filled from another definition of session_search_rows than
+ * the schema's (a database from before sessions were indexed has none stored, and so no session rows), or under
+ * another home folder (folders are indexed as shown, from ~). Any other launch reads the two settings and the view's
+ * definition, and writes nothing.
+ */
+export function ensureSessionIndex(db: DatabaseSync, home: string): void {
+  const { sql } = stmt(db, "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'session_search_rows'").get() as { sql: string }
+  if (getSetting(db, FILLED_FROM_KEY) === sql && getSetting(db, HOME_KEY) === home) return
+  transaction(db, () => {
+    // Before the refill: the rows read it.
+    setSetting(db, HOME_KEY, home)
+    db.exec('DELETE FROM session_search_index')
+    db.exec('INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows')
+    // The text index is rebuilt whole from the rows, so it matches them even if it had drifted.
+    db.exec("INSERT INTO session_search_fts (session_search_fts) VALUES ('rebuild')")
+    setSetting(db, FILLED_FROM_KEY, sql)
+  })
+}
+
+/**
+ * How much of a first message session_search_rows indexes, in characters. The view cannot take it as a parameter, so
+ * it says the number itself; a test holds the two together.
+ */
+export const INDEXED_MESSAGE_CHARS = 16_000
+
+/** One word of a query as its spellings: the word is found where any one of them is. */
+export type Word = readonly string[]
+
+/**
+ * A tracked session a search matched, as stored: only what names, places and dates its result, so a word that matches
+ * every session costs one small row each. An outside session has `lastActivityAt`; a goal-less run has the rest.
+ */
+export interface SessionMatch {
+  kind: 'outside' | 'loose'
+  id: string
+  provider: Provider
+  /** Its own name (session_titles); null when it has none. */
+  sessionTitle: string | null
+  /** The title its listing gave an outside session, or a run's own short title. */
+  title: string | null
+  generatedTitle: string | null
+  /** The start of its first message (a run's instruction), read only when nothing above names it. */
+  message: string | null
+  folder: string | null
+  /** An outside session's listed activity (epoch ms). */
+  lastActivityAt: number | null
+  /** The newest write of its record, a run's being its tracked session's (epoch ms); null until read. */
+  recordActivityAt: number | null
+  lastEventAt: number | null
+  startedAt: number | null
+  status: RunStatus | null
+  /** 1 when a run has a session row (RUN_SESSION_JOIN), whose driver, jobs and process state follow. */
+  tracked: number
+  drivenAt: number | null
+  jobList: string | null
+  desktopRunning: number | null
+}
+
+/**
+ * The tracked sessions whose index row holds every word, each as a substring: through the text index when every
+ * spelling has the three characters a trigram needs, else by LIKE over the rows, as the goal index does (the trigram
+ * path folds letter case in every script, LIKE in ASCII only). An outside session whose provider session a goal-less
+ * run already has is left out: the board shows that card once, as the run, until the watcher's next scan drops the
+ * session's row. In no order and uncut: the caller ranks them all, then keeps the best, so a match stays small:
+ * `messageChars` is how much of a naming first message is read (what its line can show, never the whole message).
+ */
+export function matchSessions(db: DatabaseSync, words: readonly Word[], messageChars: number): SessionMatch[] {
+  if (words.length === 0) return []
+  const indexed = words.every((w) => w.every((t) => [...t].length >= MIN_TRIGRAM))
+  const any = (w: Word, one: string): string => (w.length === 1 ? one : `(${w.map(() => one).join(' OR ')})`)
+  const [from, where, params] = indexed
+    ? [
+        'FROM session_search_fts f JOIN session_search_index s ON s.id = f.rowid',
+        'session_search_fts MATCH ?',
+        [words.map((w) => (w.length === 1 ? phrase(w[0]!) : `(${w.map(phrase).join(' OR ')})`)).join(' AND ')],
+      ]
+    : ['FROM session_search_index s', words.map((w) => any(w, `s.text LIKE ? ESCAPE '\\'`)).join(' AND '), words.flatMap((w) => w.map(likePattern))]
+  return stmt(
+    db,
+    `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
+       coalesce(os.title, r.title) AS title, r.generated_title AS generatedTitle,
+       CASE WHEN st.title IS NULL AND os.title IS NULL AND r.generated_title IS NULL
+         THEN substr(coalesce(os.first_message, step.instruction), 1, ${Math.trunc(messageChars)}) END AS message,
+       coalesce(os.folder, r.folder) AS folder, os.last_activity_at AS lastActivityAt,
+       coalesce(os.record_activity_at, es.record_activity_at) AS recordActivityAt,
+       r.last_event_at AS lastEventAt, r.started_at AS startedAt, r.status, es.id IS NOT NULL AS tracked,
+       es.driven_at AS drivenAt, es.background_job_list AS jobList, es.desktop_running AS desktopRunning
+     ${from}
+     LEFT JOIN external_sessions os ON s.kind = 'outside' AND os.id = s.ref_id
+     LEFT JOIN runs r ON s.kind = 'loose' AND r.id = s.ref_id
+     LEFT JOIN steps step ON step.id = r.step_id
+     LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
+     LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
+     WHERE ${where}
+       AND (r.goal_id IS NULL AND r.id IS NOT NULL
+         OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.goal_id IS NULL AND held.provider = os.provider AND held.native_ref = os.native_ref))`,
+  ).all(...params) as unknown as SessionMatch[]
+}

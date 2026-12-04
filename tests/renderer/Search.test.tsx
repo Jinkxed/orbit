@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { ArtifactVersion, Decision, SearchHit } from '../../src/shared/types'
+import { sessionHit } from '../../src/shared/outside'
+import type { ArtifactVersion, Decision, SearchHit, SearchResults, SessionHit } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { SearchBar } from '../../src/renderer/search/Search'
 import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
@@ -43,11 +44,16 @@ const seed = (): FixtureSeed => ({
   artifacts: [brief],
 })
 
+/** A search's answer with goal hits only. */
+const goalHits = (hits: SearchHit[]): SearchResults => ({ sessions: [], hits })
+
+/** With `hits`, the goal index answers those whatever the query; sessions still come from the bridge's own search. */
 function setup(hits?: SearchHit[], edit?: (s: FixtureSeed) => void) {
   const s = seed()
   edit?.(s)
   const bridge = createFixtureBridge(s)
-  const search = vi.fn(hits ? async () => hits : bridge.search)
+  const real = bridge.search
+  const search = vi.fn(hits ? async (query: string): Promise<SearchResults> => ({ sessions: (await real(query)).sessions, hits }) : real)
   bridge.search = search
   const setTabOpen = vi.spyOn(bridge.goals, 'setTabOpen')
   render(<App bridge={bridge} />)
@@ -197,39 +203,44 @@ describe('Search', () => {
   })
 
   it('an older query answering after a newer one never replaces the newer results', async () => {
-    const answers = new Map<string, (hits: SearchHit[]) => void>()
+    const answers = new Map<string, (results: SearchResults) => void>()
     const { search } = setup()
-    search.mockImplementation((q: string) => new Promise<SearchHit[]>((resolve) => answers.set(q, resolve)))
+    search.mockImplementation((q: string) => new Promise<SearchResults>((resolve) => answers.set(q, resolve)))
     const hit = (text: string): SearchHit => ({ goalId: 'closed', kind: 'decision', refId: text, text })
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'cap' } })
     await waitFor(() => expect(answers.has('cap')).toBe(true))
     fireEvent.change(input, { target: { value: 'caps' } })
     await waitFor(() => expect(answers.has('caps')).toBe(true))
-    answers.get('caps')!([hit('newer answer')])
+    answers.get('caps')!(goalHits([hit('newer answer')]))
     expect(await screen.findByRole('option', { name: /newer answer/ })).toBeInTheDocument()
-    answers.get('cap')!([hit('older answer')])
+    answers.get('cap')!(goalHits([hit('older answer')]))
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByRole('option', { name: /older answer/ })).not.toBeInTheDocument()
     expect(screen.getByRole('option', { name: /newer answer/ })).toBeInTheDocument()
   })
 
-  it('goal results for an older query stay drawn while the new answer comes, but enter cannot open one', async () => {
-    const answers = new Map<string, (hits: SearchHit[]) => void>()
-    const { search } = setup()
-    search.mockImplementation((q: string) => new Promise<SearchHit[]>((resolve) => answers.set(q, resolve)))
+  it('results for an older query stay drawn while the new answer comes, sessions too, but enter cannot open one', async () => {
+    const answers = new Map<string, (results: SearchResults) => void>()
+    const capSession = outsideRow({ id: 's-cap', title: 'Cap table session', firstMessage: 'm' })
+    const { search } = setup(undefined, (s) => (s.outside = [capSession]))
+    search.mockImplementation((q: string) => new Promise<SearchResults>((resolve) => answers.set(q, resolve)))
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'cap' } })
     await waitFor(() => expect(answers.has('cap')).toBe(true))
-    answers.get('cap')!([
-      { goalId: 'closed', kind: 'decision', refId: 'd-cap', text: capDecision.text },
-      { goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' },
-    ])
-    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    answers.get('cap')!({
+      sessions: [sessionHit(capSession)],
+      hits: [
+        { goalId: 'closed', kind: 'decision', refId: 'd-cap', text: capDecision.text },
+        { goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' },
+      ],
+    })
+    expect(await screen.findAllByRole('option')).toHaveLength(3)
     // Typed on: "cap"'s results stay in place (no jump), but they are not "capx"'s, so none is a choice.
     fireEvent.change(input, { target: { value: 'capx' } })
     const stale = screen.getAllByRole('option')
-    expect(stale).toHaveLength(2)
+    expect(stale).toHaveLength(3)
+    expect(stale[0]).toHaveTextContent('Cap table session')
     for (const o of stale) expect(o).toHaveAttribute('aria-disabled', 'true')
     expect(input).not.toHaveAttribute('aria-activedescendant')
     // The list is still on screen, so the field says it is expanded.
@@ -240,9 +251,11 @@ describe('Search', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(input).toHaveValue('capx')
     expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+    // The stale session was no choice either: no thread opened.
+    expect(document.querySelector('[data-strip-title]')).toBeNull()
     // "capx" answers: its results replace them, choosable.
     await waitFor(() => expect(answers.has('capx')).toBe(true))
-    answers.get('capx')!([{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }])
+    answers.get('capx')!(goalHits([{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }]))
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
     expect(screen.getByRole('option')).not.toHaveAttribute('aria-disabled')
     expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'true')
@@ -313,24 +326,42 @@ describe('Search: sessions', () => {
       s.outside = sessions()
     })
 
-  it('lists matching sessions first, title matches before others, with folder and age', async () => {
-    withSessions([{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }])
+  it('lists the sessions the search returns first, in its order, with folder and age', async () => {
+    const [login, untitled, old] = sessions()
+    const { search } = withSessions()
+    // As main ranks them: both titled matches (the untitled one names itself by its first message) before the folder-only match.
+    search.mockResolvedValue({
+      sessions: [untitled!, login!, old!].map(sessionHit),
+      hits: [{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }],
+    })
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'login' } })
     const group = await screen.findByRole('group', { name: 'Sessions' })
     const names = within(group).getAllByRole('option').map((o) => o.textContent)
-    // Both titled matches (the untitled one names itself by its first message) before the folder-only match.
     expect(names).toHaveLength(3)
     // The folder reads by its name, as the card shows it.
     // Minutes-old ages read the same whatever the clock or calendar day.
     expect(names[0]).toMatch(/^Anthropicwhy does login redirect twiceweb\dm ago$/)
     expect(names[1]).toMatch(/^AnthropicFix the login bugapp3\dm ago$/)
     expect(names[2]).toMatch(/^AnthropicOld pricing noteslogin-svc[A-Z][a-z]{2} \d+$/)
-    // Sessions come before the goal groups, in one list (the goal group joins once the index answers).
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4))
+    // Sessions come before the goal groups, in one list.
     const all = screen.getAllByRole('option')
+    expect(all).toHaveLength(4)
     expect(all[3]).toHaveTextContent('Pricing modelGoal')
     expect(all[0]).toHaveAttribute('aria-selected', 'true')
+    expect(search).toHaveBeenCalledWith('login')
+  })
+
+  it('finds sessions through the search call: by title, first message and folder, title matches first', async () => {
+    withSessions([{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }])
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'login' } })
+    const group = await screen.findByRole('group', { name: 'Sessions' })
+    expect(within(group).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^Anthropicwhy does login redirect twice/),
+      expect.stringMatching(/^AnthropicFix the login bug/),
+      expect.stringMatching(/^AnthropicOld pricing notes/),
+    ])
   })
 
   it('clicking a session opens its thread', async () => {
@@ -351,13 +382,89 @@ describe('Search: sessions', () => {
     await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Old pricing notes'))
   })
 
-  it('sessions still show when the goal search fails, with the failure', async () => {
+  it('a failed search shows the failure, and no session left over from an earlier answer is a choice', async () => {
     const { search } = withSessions()
-    search.mockRejectedValue(new Error('Search index is busy'))
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'login bug' } })
+    expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toBeInTheDocument()
+    // Sessions are part of the call's answer, so a failed call has none: only why it failed.
+    search.mockRejectedValue(new Error('Search index is busy'))
+    fireEvent.change(input, { target: { value: 'login bugs' } })
     expect(await screen.findByRole('alert')).toHaveTextContent('Search index is busy')
-    expect(screen.getByRole('option', { name: /Fix the login bug/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(input).toHaveValue('login bugs')
+    expect(document.querySelector('[data-strip-title]')).toBeNull()
+  })
+
+  it('when only the goal index fails, the sessions found still show and open, with what failed', async () => {
+    const { search } = withSessions()
+    search.mockResolvedValue({
+      sessions: [sessionHit(sessions()[0]!)],
+      hits: [],
+      error: 'Goals, decisions, files and runs could not be searched: Search index is busy',
+    })
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'login bug' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Goals, decisions, files and runs could not be searched: Search index is busy')
+    // Not "No matches": there is one, and it is a choice.
+    expect(screen.queryByText('No matches')).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Fix the login bug'))
+  })
+
+  it('when only the session index fails, the goal results still show, with what failed', async () => {
+    const { search } = withSessions()
+    search.mockResolvedValue({
+      sessions: [],
+      hits: [{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }],
+      error: 'Sessions could not be searched: Search index is busy',
+    })
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'pricing' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sessions could not be searched: Search index is busy')
+    expect(screen.getByRole('option', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('group', { name: 'Sessions' })).not.toBeInTheDocument()
+  })
+
+  it('a session found before the field was left is no choice on coming back, until the search has been asked again', async () => {
+    const { search } = withSessions()
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'login bug' } })
+    expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
+    // Away from the field the session is filed into a goal: it is no tracked session any more. The query stays.
+    fireEvent.blur(input)
+    let answer!: (results: SearchResults) => void
+    search.mockImplementation(() => new Promise<SearchResults>((resolve) => (answer = resolve)))
+    const askedBefore = search.mock.calls.length
+    fireEvent.focus(input)
+    // The answer held from before is drawn in place, but it is the old asking's: not a choice.
+    const held = screen.getByRole('option', { name: /Fix the login bug/ })
+    expect(held).toHaveAttribute('aria-disabled', 'true')
+    expect(input).not.toHaveAttribute('aria-activedescendant')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(held)
+    await waitFor(() => expect(search.mock.calls.length).toBe(askedBefore + 1))
+    expect(input).toHaveValue('login bug')
+    expect(document.querySelector('[data-strip-title]')).toBeNull()
+    // Asked again, the search no longer has it.
+    answer({ sessions: [], hits: [] })
+    expect(await screen.findByText('No matches')).toBeInTheDocument()
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+  })
+
+  it('a session still there when the search is asked again on coming back is a choice again', async () => {
+    withSessions()
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'login bug' } })
+    await screen.findByRole('option', { name: /Fix the login bug/ })
+    fireEvent.blur(input)
+    fireEvent.focus(input)
+    await waitFor(() => expect(screen.getByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Fix the login bug'))
   })
 
   it('a session title renders markup as text', async () => {
@@ -370,18 +477,49 @@ describe('Search: sessions', () => {
     expect(option).toHaveTextContent('<img src=x onerror="window.pwned=1">bold')
     expect(option.querySelector('img')).toBeNull()
   })
-  it('sessions show as typed and enter opens one without waiting for the goal search', async () => {
+  it('sessions come with the answer: nothing to open until it arrives, then enter opens the first', async () => {
     const { search } = withSessions()
-    // The goal index never answers.
-    search.mockImplementation(() => new Promise<SearchHit[]>(() => {}))
+    let answer!: (results: SearchResults) => void
+    search.mockImplementation(() => new Promise<SearchResults>((resolve) => (answer = resolve)))
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'login bug' } })
-    expect(screen.getByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(search).toHaveBeenCalledWith('login bug'))
+    // Not answered yet: no list, and Enter opens nothing.
+    expect(shownResults()).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('login bug')
+    answer({ sessions: [sessionHit(sessions()[0]!)], hits: [] })
+    expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Fix the login bug'))
   })
 
-  it('focusing the field again asks the goal index again for the text kept in it', async () => {
+  it('a session and the goal-less run it became are one card, so one result: the run', async () => {
+    setup([], (s) => {
+      // The outside list has not reloaded since the session was continued in Orbit: both rows name the same provider session.
+      s.outside = [outsideRow({ id: 's-twice', title: 'Twice-listed zebracorn', firstMessage: 'm', cardKey: 'claude:native-twice' })]
+      s.runs!.push(run({ id: 'r-twice', goalId: null, provider: 'claude', nativeRef: 'native-twice', title: 'Twice-listed zebracorn', folder: '/Users/placeholder/code/zebra' }))
+    })
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'zebracorn' } })
+    expect(await screen.findAllByRole('option')).toHaveLength(1)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Twice-listed zebracorn'))
+  })
+
+  it('a goal-less run found by search opens its own thread', async () => {
+    setup([], (s) => {
+      s.runs!.push(run({ id: 'r-loose', goalId: null, provider: 'codex', title: 'Loose zebracorn run', folder: '/Users/placeholder/code/zebra' }))
+    })
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'zebracorn' } })
+    const option = await screen.findByRole('option', { name: /Loose zebracorn run/ })
+    expect(option).toHaveTextContent(/^OpenAILoose zebracorn runzebra/)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Loose zebracorn run'))
+  })
+
+  it('focusing the field again asks again for the text kept in it', async () => {
     const { search } = withSessions()
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'pricing' } })
@@ -418,32 +556,53 @@ describe('Search: sessions', () => {
 
 describe('SearchBar', () => {
   const now = Date.now()
-  const row = (id: string, title: string, minutes: number) =>
-    outsideRow({ id, title, firstMessage: title, folder: '~/code', lastActivityAt: new Date(now - minutes * 60_000).toISOString() })
+  const hit = (id: string, title: string, minutes: number): SessionHit =>
+    sessionHit(outsideRow({ id, title, firstMessage: title, folder: '~/code', lastActivityAt: new Date(now - minutes * 60_000).toISOString() }))
+  const none = async (): Promise<SearchResults> => ({ sessions: [], hits: [] })
 
-  it('the highlighted session stays highlighted, and is what Enter opens, when the list re-sorts under it', async () => {
+  it('the highlighted session stays highlighted, and is what Enter opens, when the list comes back re-sorted', async () => {
     const onOpenSession = vi.fn()
-    const props = { search: async () => [], goals: [], onSelect: vi.fn(), onOpenSession }
-    const { rerender } = render(<SearchBar {...props} sessions={[row('a', 'alpha task', 1), row('b', 'beta task', 2)]} />)
+    const search = vi.fn(async (): Promise<SearchResults> => ({ sessions: [hit('a', 'alpha task', 1), hit('b', 'beta task', 2)], hits: [] }))
+    render(<SearchBar search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'task' } })
     await screen.findByRole('option', { name: /beta task/ })
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(screen.getByRole('option', { name: /beta task/ })).toHaveAttribute('aria-selected', 'true')
-    // Beta works on and becomes the newest: it moves to the top, and stays the highlighted one.
-    rerender(<SearchBar {...props} sessions={[row('a', 'alpha task', 1), row('b', 'beta task', 0)]} />)
-    expect(screen.getAllByRole('option')[0]).toHaveTextContent('beta task')
+    // Beta works on and becomes the newest: asked again (the field was left and come back to), it is first, and stays the highlighted one.
+    search.mockResolvedValue({ sessions: [hit('b', 'beta task', 0), hit('a', 'alpha task', 1)], hits: [] })
+    fireEvent.blur(input)
+    fireEvent.focus(input)
+    await waitFor(() => expect(screen.getAllByRole('option')[0]).toHaveTextContent('beta task'))
     expect(screen.getByRole('option', { name: /beta task/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }))
+  })
+
+  it('a session result is drawn and opened from the search call alone: no board row, no first message', async () => {
+    const onOpenSession = vi.fn()
+    const found: SessionHit = { id: 'r-9', kind: 'run', provider: 'codex', title: 'Reconcile the ledger', folder: '~/work/ledger', activityAt: new Date(now - 5 * 60_000).toISOString() }
+    const search = vi.fn(async (): Promise<SearchResults> => ({ sessions: [found], hits: [] }))
+    render(<SearchBar search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'ledger' } })
+    const option = await screen.findByRole('option', { name: /Reconcile the ledger/ })
+    expect(option.textContent).toMatch(/^OpenAIReconcile the ledgerledger\dm ago$/)
+    // The whole folder on hover.
+    expect(within(option).getByText('ledger', { selector: '[title]' })).toHaveAttribute('title', '~/work/ledger')
+    fireEvent.click(option)
+    expect(onOpenSession).toHaveBeenCalledTimes(1)
+    expect(onOpenSession).toHaveBeenCalledWith(found)
+    expect(search).toHaveBeenCalledWith('ledger')
   })
 
   it('the second Escape hands focus back to what had it before the field', () => {
     render(
       <>
         <textarea aria-label="Composer" />
-        <SearchBar search={async () => []} goals={[]} sessions={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />
+        <SearchBar search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />
       </>,
     )
     const composer = screen.getByRole('textbox', { name: 'Composer' })
@@ -458,7 +617,7 @@ describe('SearchBar', () => {
   })
 
   it('an Escape that belongs to an input method composition leaves the text alone', () => {
-    render(<SearchBar search={async () => []} goals={[]} sessions={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />)
+    render(<SearchBar search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.change(input, { target: { value: 'half typed' } })
     fireEvent.keyDown(input, { key: 'Escape', isComposing: true })

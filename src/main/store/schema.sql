@@ -559,3 +559,129 @@ END;
 CREATE TRIGGER IF NOT EXISTS search_run_del AFTER DELETE ON runs BEGIN
   DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
 END;
+
+-- Search over tracked sessions: outside sessions awaiting filing and goal-less runs, by title, first message and folder.
+-- Its own index pair, apart from search_index: one shared text index would rank goal hits by statistics that include
+-- every session's first message. Same pattern: session_search_index is the keyed content table the triggers keep in
+-- step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
+-- it at launch whenever the stored copy of the view's definition differs from the view (so a change to what is indexed
+-- reaches every database once). Every trigger here is dropped and recreated, like the view, so a changed body reaches
+-- an existing database too.
+CREATE TABLE IF NOT EXISTS session_search_index (
+  id INTEGER PRIMARY KEY,
+  kind TEXT,
+  ref_id TEXT,
+  text TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_session_search_ref ON session_search_index(kind, ref_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS session_search_fts USING fts5(
+  text, content = 'session_search_index', content_rowid = 'id', tokenize = 'trigram'
+);
+
+DROP TRIGGER IF EXISTS session_search_fts_ins;
+CREATE TRIGGER session_search_fts_ins AFTER INSERT ON session_search_index BEGIN
+  INSERT INTO session_search_fts (rowid, text) VALUES (new.id, new.text);
+END;
+DROP TRIGGER IF EXISTS session_search_fts_del;
+CREATE TRIGGER session_search_fts_del AFTER DELETE ON session_search_index BEGIN
+  INSERT INTO session_search_fts (session_search_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+-- What the session index holds, defined once. A tracked session is one row, so every word of a query can match
+-- anywhere in it: an outside session awaiting filing ('outside', by its id) or a goal-less run ('loose', by its run id).
+-- Its text is three lines:
+-- - its name: its own (session_titles) first, as on its card;
+-- - its first message, 16,000 characters of it at most (INDEXED_MESSAGE_CHARS in sessionIndex.ts, which a test holds
+--   every substr below to): far past what anyone types, while a pasted multi-megabyte log does not fill the index. A
+--   run's is its step's instruction and, for a session started outside Orbit, that session's own first message. Claude
+--   records a slash command as wrapper tags; a card shows "/name args" (outsideLine), so the tags are taken out and
+--   the name has its one slash whether or not the record kept it, or "command" would match every such session;
+-- - its folder as its card shows it: from ~ when under the home folder settings holds as search.home.
+DROP VIEW IF EXISTS session_search_rows;
+CREATE VIEW session_search_rows (kind, ref_id, text) AS
+  SELECT kind, ref_id,
+    name || char(10)
+    || replace(replace(replace(replace(replace(replace(replace(message,
+         '<command-name>/', ' /'), '<command-name>', ' /'), '</command-name>', ' '),
+         '<command-message>', ' '), '</command-message>', ' '), '<command-args>', ' '), '</command-args>', ' ')
+    || char(10)
+    || CASE WHEN folder = home THEN '~'
+         WHEN substr(folder, 1, length(home) + 1) = home || '/' THEN '~' || substr(folder, length(home) + 1)
+         ELSE coalesce(folder, '') END
+  FROM (
+    SELECT 'outside' AS kind, es.id AS ref_id, coalesce(st.title, es.title, '') AS name,
+        substr(es.first_message, 1, 16000) AS message, es.folder AS folder, h.value AS home
+      FROM external_sessions es
+      LEFT JOIN session_titles st ON st.provider = es.provider AND st.native_ref = es.native_ref
+      LEFT JOIN settings h ON h.key = 'search.home'
+      WHERE es.state = 'new'
+    UNION ALL
+    SELECT 'loose', r.id, coalesce(st.title, r.generated_title, r.title, ''),
+        substr(coalesce(s.instruction, ''), 1, 16000) || char(10)
+        || coalesce((SELECT substr(es.first_message, 1, 16000) FROM external_sessions es
+             WHERE es.run_id = r.id AND r.origin = 'external' ORDER BY es.created_at, es.id LIMIT 1), ''),
+        r.folder, h.value
+      FROM runs r
+      LEFT JOIN steps s ON s.id = r.step_id
+      LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref
+      LEFT JOIN settings h ON h.key = 'search.home'
+      WHERE r.goal_id IS NULL
+  );
+
+-- One trigger for each write Orbit makes to something indexed. An update only replaces a row when a field it reads
+-- changed: the outside watcher rewrites a listed session's title, first message and folder on every scan, mostly
+-- unchanged. Filing or dismissing (state) takes the session's own row out; filing without a goal (run_id) gives the
+-- goal-less run it became its first message.
+DROP TRIGGER IF EXISTS session_search_outside_ins;
+CREATE TRIGGER session_search_outside_ins AFTER INSERT ON external_sessions BEGIN
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
+END;
+DROP TRIGGER IF EXISTS session_search_outside_upd;
+CREATE TRIGGER session_search_outside_upd AFTER UPDATE OF title, first_message, folder, state, run_id ON external_sessions
+WHEN old.title IS NOT new.title OR old.first_message IS NOT new.first_message OR old.folder IS NOT new.folder
+  OR old.state IS NOT new.state OR old.run_id IS NOT new.run_id BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = new.run_id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.run_id;
+END;
+-- The watcher drops a session's row once a run of Orbit's has its provider session.
+DROP TRIGGER IF EXISTS session_search_outside_del;
+CREATE TRIGGER session_search_outside_del AFTER DELETE ON external_sessions BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
+END;
+
+-- Goal-less runs: a generated title and a name (through its native ref) change its first line, and filing it into a
+-- goal (goal_id) takes its row out. Nothing else of a run that is indexed changes after it is made.
+DROP TRIGGER IF EXISTS session_search_loose_ins;
+CREATE TRIGGER session_search_loose_ins AFTER INSERT ON runs BEGIN
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+END;
+DROP TRIGGER IF EXISTS session_search_loose_upd;
+CREATE TRIGGER session_search_loose_upd AFTER UPDATE OF generated_title, goal_id, native_ref ON runs
+WHEN old.generated_title IS NOT new.generated_title OR old.goal_id IS NOT new.goal_id OR old.native_ref IS NOT new.native_ref BEGIN
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = old.id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+END;
+
+-- A session's own name is its card's title: naming or renaming one replaces the rows of its provider session (at most
+-- one outside session, by the table's unique key; any goal-less runs under that native ref).
+DROP TRIGGER IF EXISTS session_search_title_ins;
+CREATE TRIGGER session_search_title_ins AFTER INSERT ON session_titles BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+END;
+DROP TRIGGER IF EXISTS session_search_title_upd;
+CREATE TRIGGER session_search_title_upd AFTER UPDATE OF title ON session_titles WHEN old.title IS NOT new.title BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+END;

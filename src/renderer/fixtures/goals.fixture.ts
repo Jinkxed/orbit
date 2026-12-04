@@ -2,13 +2,13 @@
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
-import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
+import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { linkKind } from '../../shared/urls'
-import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
+import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
 import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
@@ -17,6 +17,7 @@ import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/status'
+import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY } from '../../shared/housekeeping'
@@ -904,8 +905,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       onEvent: () => () => {},
     },
     search: async (query) => {
-      const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-      if (terms.length === 0) return []
+      const terms = searchTerms(query.toLowerCase())
+      if (terms.length === 0) return { sessions: [], hits: [] }
+      const holds = (text: string) => terms.every((t) => text.toLowerCase().includes(t))
+      // Like main: one result per card, by title, first message and folder, title matches first, then the newest.
+      const sessions = oneRowPerCard([...outside, ...runs.filter((r) => r.goalId === null).map(runRow)])
+        .filter((r) => holds([rowTitle(r), r.firstMessage, r.folder ?? ''].join('\n')))
+        .map(sessionHit)
+        .sort((a, b) => Number(holds(b.title)) - Number(holds(a.title)) || b.activityAt.localeCompare(a.activityAt))
+        .slice(0, SESSION_HITS_MAX)
       const rows: SearchHit[] = [
         ...goals.map((x) => ({ goalId: x.id, kind: 'goal' as const, refId: x.id, text: x.title })),
         ...decisions
@@ -915,7 +923,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // Like main, a goal-less run is no goal's search hit.
         ...runs.flatMap((r) => (r.goalId ? [{ goalId: r.goalId, kind: 'run' as const, refId: r.id, text: r.title }] : [])),
       ]
-      return rows.filter((r) => goals.some((x) => x.id === r.goalId) && terms.every((t) => r.text.toLowerCase().includes(t)))
+      return { sessions, hits: rows.filter((r) => goals.some((x) => x.id === r.goalId) && holds(r.text)) }
     },
     goals: {
       list: async () => clone([...goals].sort((a, b) => a.tabPosition - b.tabPosition).map(withStatus)),
