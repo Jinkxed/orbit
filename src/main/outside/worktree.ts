@@ -30,6 +30,11 @@ function byConvention(folder: string): Worktree | null {
  * the folder (now, or remembered from before) with nothing refused, so a `user` caller can record the folder's grant; a
  * refused read is in no worktree. `unchecked` when the folder was not read because `access` may not touch it: in no
  * worktree as far as this read knows, not one found to be in none.
+ *
+ * The board's lists call this before the terminal's environment is in, when a CODEX_HOME set only in the shell profile
+ * is not known yet: a folder under it is then read by `.git` (named by its folder, or none when it is gone). The path
+ * layouts are checked on every call, ahead of the `.git` answers kept per folder, so that early answer is never the
+ * one kept: the next call after the environment is in names it by its path.
  */
 export function worktreeOf(folder: string, access: Access): { tree: Worktree | null; reached: boolean; unchecked?: true } {
   const known = byConvention(folder)

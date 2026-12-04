@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { CLOSED_LIST_MS, checkDate, checkText, stateForClose, undoKind } from '../../shared/todos'
 import type { ForYouOp, NewTodo, Provider, Todo, TodoActor, TodoEventKind, TodoPatch, TodoSuggestion } from '../../shared/types'
 import { openWays } from '../outside/file'
-import type { SessionSource } from '../outside/sources/types'
+import type { SessionLinks } from '../outside/sources/types'
 import { iso, stmt, transaction } from './db'
 import { goalExists } from './goals'
 
@@ -61,7 +61,7 @@ const SOURCED_FROM = `
   LEFT JOIN runs r ON r.id = e.run_id
   LEFT JOIN session_titles st ON st.provider = t.source_provider AND st.native_ref = t.source_ref`
 
-function toTodo(r: SourcedRow, sources: SessionSource[], lastEvent: TodoEvent | null): Todo {
+function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | null): Todo {
   return {
     id: r.id,
     text: r.text,
@@ -141,7 +141,7 @@ export function openTodos(db: DatabaseSync): Pick<Todo, 'id' | 'text' | 'origin'
   return stmt(db, `SELECT id, text, origin FROM todos WHERE state = 'open' AND deleted_at IS NULL`).all() as Pick<Todo, 'id' | 'text' | 'origin'>[]
 }
 
-export function listTodos(db: DatabaseSync, now: number, sources: SessionSource[]): { todos: Todo[]; suggestions: TodoSuggestion[] } {
+export function listTodos(db: DatabaseSync, now: number, sources: SessionLinks[]): { todos: Todo[]; suggestions: TodoSuggestion[] } {
   const rows = stmt(
     db,
     `SELECT ${SOURCED_COLUMNS}, ev.id AS event_id, ev."by" AS event_by, ev.kind AS event_kind
@@ -179,7 +179,7 @@ export interface CreateTodoInput extends NewTodo {
 }
 
 /** Adds an open todo and its 'added' event in one transaction. Text is trimmed and must not be empty; a due date is YYYY-MM-DD. */
-export function createTodo(db: DatabaseSync, input: CreateTodoInput, sources: SessionSource[] = []): Todo {
+export function createTodo(db: DatabaseSync, input: CreateTodoInput, sources: SessionLinks[] = []): Todo {
   const text = checkText(input.text)
   const dueOn = checkDate(input.dueOn)
   const id = randomUUID()

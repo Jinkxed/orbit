@@ -584,6 +584,12 @@ export interface OrbitBridge {
   }
   /** The installed Claude Code version ("2.1.319"); null when claude is not found or its version does not read. */
   claudeVersion(): Promise<string | null>
+  /**
+   * Resolves once main's launch has finished: the terminal's environment is in and the runs open at the last quit are
+   * checked. Until then most calls wait; the few that answer hold what that quit left, and main's change events at the
+   * end of the launch have a page read them again. Rejects with why when the launch failed.
+   */
+  launched(): Promise<void>
   usage: {
     /**
      * The last usage read of every visible, installed provider; a provider not read yet is absent. Main reads usage

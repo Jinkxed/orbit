@@ -307,7 +307,7 @@ export class RunSupervisor {
   }
 
   /**
-   * Run once at launch, before any IPC call is answered. A turn Orbit left running goes on under its keeper (Claude)
+   * Run once at launch, before any IPC call acts on a run. A turn Orbit left running goes on under its keeper (Claude)
    * or Orbit's Codex app-server, so each run that was active when Orbit closed is first taken back by its adapter, as is
    * every run a keeper folder names: its events continue from where the last Orbit left off, ordinary ones, with no
    * "Recovered" label. Each attempt is bounded like a history read, all in parallel. A run that cannot be taken back (its process

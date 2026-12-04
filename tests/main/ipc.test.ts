@@ -10,6 +10,8 @@ import type { ForYouOp } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { deferred } from '../deferred'
+import { AT_READY } from '../launchEvents'
 import type { Updater } from '../../src/main/updater'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -56,27 +58,141 @@ afterEach(() => {
 })
 
 describe('registerIpc before the launch check finishes', () => {
-  it('registers every channel at once and holds each call until ready resolves', async () => {
+  /**
+   * The channels that answer while `ready` is pending: the early ones (a setting, the theme files and the board's
+   * lists), and agent detection, which waits for the terminal's environment alone.
+   */
+  const BEFORE_READY = [
+    'orbit:agents:detect',
+    'orbit:board:layout',
+    'orbit:goals:list',
+    'orbit:outside:list',
+    'orbit:sessions:list',
+    'orbit:settings:get',
+    'orbit:themes:list',
+    'orbit:todos:list',
+  ]
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const supervisor = (claude = new FakeAdapter('claude')) =>
+    new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+  /** A call as the renderer makes it: a handler that throws at once rejects, like one that fails later. */
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
+  /** What a call has come to so far: 'pending' until it settles. */
+  const watched = (p: Promise<unknown>) => {
+    const seen: { state: 'pending' | 'answered' | 'failed'; value?: unknown } = { state: 'pending' }
+    p.then(
+      (value) => Object.assign(seen, { state: 'answered', value }),
+      (value: unknown) => Object.assign(seen, { state: 'failed', value }),
+    )
+    return seen
+  }
+
+  it('registers every channel at once and holds a call that acts until ready resolves', async () => {
     const goalId = createGoal(db, { title: 'Held', icon: 'rocket', color: 'blue' }).id
     const claude = new FakeAdapter('claude')
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-    let release!: () => void
-    const ready = new Promise<void>((r) => (release = r))
-    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, ready })
+    const ready = deferred()
+    registerIpc(db, supervisor(claude), { artifactsSettled: async () => {} }, { agents: AGENTS, ready: ready.promise })
     expect(handlers.has('orbit:goals:list')).toBe(true)
     expect(handlers.has('orbit:runs:start')).toBe(true)
 
-    let listed: unknown = null
-    void Promise.resolve(handlers.get('orbit:goals:list')!({})).then((v) => (listed = v))
     const started = handlers.get('orbit:runs:start')!({}, goalId, 'claude', 'Go', { model: 'claude-opus-5-5', fast: false })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(listed).toBeNull()
+    const made = watched(call('orbit:goals:create', { title: 'Made while launching', icon: 'rocket', color: 'blue' }))
+    await wait(20)
     expect(claude.callsOf('start')).toEqual([])
+    expect(made.state).toBe('pending')
+    expect(db.prepare('SELECT title FROM goals ORDER BY title').all()).toEqual([{ title: 'Held' }])
 
-    release()
+    ready.resolve()
     await started
-    expect(Array.isArray(listed)).toBe(true)
     expect(claude.callsOf('start')).toHaveLength(1)
+    expect(made).toMatchObject({ state: 'answered', value: { title: 'Made while launching' } })
+    expect(db.prepare('SELECT title FROM goals ORDER BY title').all()).toEqual([{ title: 'Held' }, { title: 'Made while launching' }])
+  })
+
+  it("the board's lists answer from the database while ready is still pending", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const { setPinned } = await import('../../src/main/store/board')
+    const { goalCardKey } = await import('../../src/shared/board')
+    const goalId = createGoal(db, { title: 'Left open', icon: 'rocket', color: 'blue' }).id
+    upsertExternalSession(db, {
+      provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cd01', folder: null, title: 'Outside placeholder', firstMessage: 'Placeholder ask', lastActivityAt: 1,
+    })
+    // A goal-less run a quit left running: its card shows that status until the launch settles it.
+    createStepAndRun(db, {
+      goalId: null, instruction: 'Loose placeholder', action: 'run', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+      permissionProfile: 'auto', folder: '', status: 'running',
+    })
+    createTodo(db, { text: 'Ping the vendor', by: 'chad', origin: 'manual' })
+    setPinned(db, goalCardKey(goalId), true)
+    registerIpc(db, supervisor(), { artifactsSettled: async () => {} }, { agents: AGENTS, ready: new Promise<void>(() => {}) })
+
+    expect(await call('orbit:goals:list')).toMatchObject([{ id: goalId, title: 'Left open' }])
+    expect(await call('orbit:outside:list')).toMatchObject([{ kind: 'outside', provider: 'claude', title: 'Outside placeholder' }])
+    expect(await call('orbit:sessions:list')).toMatchObject([{ kind: 'run', provider: 'codex', title: 'Loose placeholder', lastTurn: 'in_progress' }])
+    expect(await call('orbit:board:layout')).toEqual({ groups: [], groupOf: {}, pinned: [goalCardKey(goalId)] })
+    expect(await call('orbit:todos:list')).toMatchObject({ todos: [{ text: 'Ping the vendor', state: 'open' }], suggestions: [] })
+  })
+
+  it('no other channel answers before ready: a channel waits unless it is opted in', async () => {
+    registerIpc(db, supervisor(), { artifactsSettled: async () => {} }, { agents: AGENTS, ready: new Promise<void>(() => {}) })
+    const calls = [...handlers.keys()].sort().map((channel) => ({ channel, seen: watched(call(channel)) }))
+    await wait(30)
+    expect(calls.filter((c) => c.seen.state !== 'pending').map((c) => c.channel)).toEqual(BEFORE_READY)
+    // Reads of a goal's runs and of a session's thread are among those that wait, like every write.
+    const waiting = calls.filter((c) => c.seen.state === 'pending').map((c) => c.channel)
+    expect(waiting).toEqual(expect.arrayContaining(['orbit:runs:listForGoal', 'orbit:sessions:thread', 'orbit:sessions:folders', 'orbit:goals:create', 'orbit:launched']))
+  })
+
+  it('when ready settles, tells every window to read the early lists again, then answers orbit:launched', async () => {
+    const { BrowserWindow } = await import('electron')
+    const order: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => order.push(e) } }] as never)
+    try {
+      const ready = deferred()
+      registerIpc(db, supervisor(), { artifactsSettled: async () => {} }, { agents: AGENTS, ready: ready.promise })
+      const during = watched(call('orbit:launched').then((v) => (order.push('launched answered'), v)))
+      await wait(20)
+      expect(during.state).toBe('pending')
+      expect(order).toEqual([])
+      ready.resolve()
+      await wait(0)
+      // A page hears the events before its answer: what it read before the launch finished is stale, and nothing else is.
+      expect(order).toEqual([...AT_READY, 'launched answered'])
+      expect(during).toEqual({ state: 'answered', value: undefined })
+      // Asked after the launch: answered at once, with nothing told again (a page that asks now reads fresh lists).
+      expect(await call('orbit:launched')).toBeUndefined()
+      expect(order).toEqual([...AT_READY, 'launched answered'])
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
+  })
+
+  it('a launch that fails rejects every waiting call with why, and tells every window to read the early lists again', async () => {
+    const { BrowserWindow } = await import('electron')
+    const sent: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
+    try {
+      createGoal(db, { title: 'Held', icon: 'rocket', color: 'blue' })
+      const ready = deferred()
+      registerIpc(db, supervisor(), { artifactsSettled: async () => {} }, { agents: AGENTS, ready: ready.promise })
+      expect(await call('orbit:goals:list')).toMatchObject([{ title: 'Held' }])
+      const made = call('orbit:goals:create', { title: 'Never made', icon: 'rocket', color: 'blue' })
+      const launched = call('orbit:launched')
+      const runs = call('orbit:runs:listForGoal', 'any')
+      ready.reject(new Error('the check of last time’s runs threw'))
+      await expect(made).rejects.toThrow('the check of last time’s runs threw')
+      await expect(launched).rejects.toThrow('the check of last time’s runs threw')
+      await expect(runs).rejects.toThrow('the check of last time’s runs threw')
+      // A call made after the failure fails the same way.
+      await expect(call('orbit:launched')).rejects.toThrow('the check of last time’s runs threw')
+      expect(db.prepare('SELECT title FROM goals').all()).toEqual([{ title: 'Held' }])
+      // A check that settled some runs before it threw has changed what the early lists answer: the windows are told.
+      expect(sent).toEqual(AT_READY)
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
   })
 })
 

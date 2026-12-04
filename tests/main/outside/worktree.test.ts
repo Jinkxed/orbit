@@ -109,6 +109,28 @@ describe('worktreeOf', () => {
     expect(worktreeOf(join(wt, 'src'), 'user')).toEqual({ tree: { name: 'refused-wt', path: wt }, reached: true })
   })
 
+  it('names a Codex app worktree by its path once CODEX_HOME is known, whatever it answered before', () => {
+    // The board's lists answer before the terminal's environment is in, when a CODEX_HOME set only in the shell
+    // profile is not known yet: a worktree under it is read by `.git` then, and those answers are kept per folder.
+    const home = join(root, 'codex-elsewhere')
+    const live = join(home, 'worktrees/9a1c/app')
+    const gone = join(home, 'worktrees/77b0/app')
+    mkdirSync(join(live, 'src'), { recursive: true })
+    writeFileSync(join(live, '.git'), `gitdir: ${root}/repo/.git/worktrees/app\n`)
+    expect(treeOf(join(live, 'src'))).toEqual({ name: 'app', path: live })
+    expect(treeOf(gone)).toBeNull()
+
+    // The environment is in: the path names them, and no kept answer stands in its way.
+    const before = process.env['CODEX_HOME']
+    process.env['CODEX_HOME'] = home
+    try {
+      expect(treeOf(join(live, 'src'))).toEqual({ name: '9a1c', path: live })
+      expect(treeOf(gone)).toEqual({ name: '77b0', path: gone })
+    } finally {
+      process.env['CODEX_HOME'] = before
+    }
+  })
+
   it('a main checkout, a submodule, a folder in no repo and a missing folder are no worktree', () => {
     expect(treeOf(join(root, 'repo/src'))).toBeNull()
     expect(treeOf(join(root, 'repo/vendor/lib'))).toBeNull()

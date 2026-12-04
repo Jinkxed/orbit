@@ -85,9 +85,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // With a preferred agent stored the board opens at once, and setup covers it only if detection then asks for it; a
   // fresh install waits for detection.
   const findingAgents = !agents.detected && !isProvider(agents.stored)
+  // What the content area says while its view cannot show: a goal or a session opened before main's launch had checked
+  // the runs open at the last quit waits for that (orbit.awaitsLaunch), a fresh install for the installed agents. The
+  // board and Tasks show at once, from what that quit left. There is nothing to say before the first lists are in.
+  const waitingFor = orbit.awaitsLaunch ? 'Checking runs from last time' : findingAgents ? 'Looking for installed agents' : null
   // The view mounts under setup, hidden, as under Settings: one already on screen keeps an unsent draft, and a fresh
   // install's composers follow the preferred agent, so a new session starts on the one setup stores.
-  const viewReady = orbit.ready && !findingAgents
+  const viewReady = orbit.ready && !findingAgents && !orbit.awaitsLaunch
   useAppliedThemes(bridge)
   // Held here, not in the board, so returning to the board from a goal neither re-reads it nor flashes expanded.
   const previousFold = usePreviousFold(bridge.settings)
@@ -291,11 +295,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 <div className={styles.content} {...coverProps(covered)}>
                   {!covered && errorLine}
                   {!viewReady ? (
-                    // Main answers once its launch check of the runs open when Orbit last closed is done, and once its
-                    // launch detection of the installed agents is.
-                    <Text variant="body-sm" tone="tertiary" className={styles.checking}>
-                      {orbit.ready ? 'Looking for installed agents' : 'Checking runs from last time'}
-                    </Text>
+                    waitingFor && (
+                      <Text variant="body-sm" tone="tertiary" className={styles.checking}>
+                        {waitingFor}
+                      </Text>
+                    )
                   ) : view.kind === 'for-you' ? (
                     <ForYou
                       todos={orbit.todos}

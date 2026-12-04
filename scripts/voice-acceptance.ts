@@ -96,6 +96,8 @@ async function launch(micWav: string): Promise<{ app: ElectronApplication; page:
   seenLines.length = 0
   await page.setViewportSize({ width: 1280, height: 820 })
   await page.waitForSelector('[role="tablist"][aria-label="Goals"]')
+  // The tabs show before main's launch has finished; a step starts from a finished one.
+  await page.evaluate(() => window.orbit.launched())
   page.on('console', (m) => log.push(`[renderer ${m.type()}] ${m.text()}`))
   return { app, page, log }
 }

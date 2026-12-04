@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { processInfo } from '../../../src/main/detached'
 import { sourceKeeperLaunch } from '../../../src/main/keeper/client'
 import { clipTitle, TITLE_MAX_CHARS } from '../../../src/main/keeper/notify'
 import {
@@ -372,7 +373,10 @@ describe('codex watcher (keeper codex-watch mode)', () => {
       writeFileSync(orbitPresencePath(p), JSON.stringify(p))
       return orbitPresencePath(p)
     }
-    const startedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
+    // This process's start as ps has it, which is what the check reads. Not its own clock's start (uptime): that
+    // trails ps by however long the machine held the launch, and a test worker's Node can be held past the slack
+    // (measured 2026-12-04: up to 16 s with eight launching at once; the Electron binary stayed under a second).
+    const startedAt = new Date((await processInfo(process.pid))!.startedAt).toISOString()
     const live = record({ pid: process.pid, startedAt })
     await expect(orbitRunning()).resolves.toBe(true)
     rmSync(live)

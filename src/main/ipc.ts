@@ -111,6 +111,7 @@ export interface IpcOptions {
   agents: Pick<Agents, 'detect'>
   /** The terminal's environment is in (PATH included): agent detection waits for this alone, not for `ready`. */
   env?: Promise<unknown>
+  /** The launch's start (see registerIpc). Without one nothing waits, and no window is told anything at its end. */
   ready?: Promise<unknown>
   outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'> }
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
@@ -137,9 +138,11 @@ export interface IpcOptions {
 }
 
 /**
- * Registers every orbit:* handler. Each mutation broadcasts a change event after it succeeds. Every call waits for
- * `ready` (the launch's start: the terminal's environment in, last time's runs checked), so the window can open first
- * and nothing reads or acts on a run before it is settled.
+ * Registers every orbit:* handler. Each mutation broadcasts a change event after it succeeds. A call waits for `ready`
+ * (the launch's start: the terminal's environment in, last time's runs checked), so the window can open first, nothing
+ * acts on a run before it is settled, and a new channel waits unless it is registered otherwise. Two kinds answer
+ * sooner: a channel registered with `early`, and orbit:agents:detect, the one bare handler, which waits for the
+ * terminal's environment alone.
  */
 export function registerIpc(
   db: DatabaseSync,
@@ -148,7 +151,7 @@ export function registerIpc(
   {
     agents,
     env = Promise.resolve(),
-    ready = Promise.resolve(),
+    ready: launch,
     outside = { scan: async () => 0, sources: [], replies: {} },
     forYou = () => undefined,
     watches,
@@ -166,11 +169,33 @@ export function registerIpc(
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
   const waiting = approvals ? (provider: Provider, ref: string) => approvals.waiting(provider, ref) : undefined
+  // Registered with no launch to wait for (a test that is not about one), nothing waits.
+  const ready = launch ?? Promise.resolve()
   const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
     ipcMain.handle(channel, async (e, ...args) => {
       await ready
       return fn(e, ...(args as never[]))
     })
+  /** The event each early channel names (one per kind), told to every window when `ready` settles. */
+  const rereads = new Map<ChangeEvent['kind'], ChangeEvent>()
+  /**
+   * A channel that answers before `ready`, so the window paints at once with what the last quit left. Only for a read
+   * of the database, of Orbit's own theme files and of what openOrbit built (the session sources' links, the open
+   * approvals) that writes nothing, starts nothing, looks up no CLI, reads no provider's record and touches no adapter
+   * or supervisor state. `reread` is the change event that makes a page read the channel again: what the launch settled
+   * (a run's status, a field read from the terminal's environment) then replaces what the page read before. A channel
+   * the launch changes nothing of names none.
+   */
+  const early = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown, reread?: ChangeEvent) => {
+    if (reread) rereads.set(reread.kind, reread)
+    ipcMain.handle(channel, (e, ...args) => fn(e, ...(args as never[])))
+  }
+  // Told however the launch ends: one that fails may have settled some runs before it threw, and the windows show
+  // those too.
+  const tellRereads = (): void => rereads.forEach((event) => broadcast(event))
+  void launch?.then(tellRereads, tellRereads)
+  // The launch, as a page follows it: answers once `ready` settles, or fails with it.
+  handle('orbit:launched', () => {})
   /** A write that tells every window `event` once it succeeds. */
   const mutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R, event: ChangeEvent = { kind: 'goals' }) =>
     handle(channel, (_e, ...args) => {
@@ -179,6 +204,8 @@ export function registerIpc(
       return result
     })
   const board: ChangeEvent = { kind: 'board' }
+  // A page reads its outside sessions, its goal-less sessions and its todos again on this one event.
+  const outsideChanged: ChangeEvent = { kind: 'outside' }
   // Where Chad's typed text enters main, it is classified once, against the list the composer's `/` menu showed for the
   // same target; no later layer looks it up again. Messages Orbit builds itself are never marked.
   // A message whose command a menu row completed (`picked`) and that no longer calls it (gone since) is refused, never
@@ -189,7 +216,7 @@ export function registerIpc(
     return command ? { ...message, command } : message
   }
 
-  handle('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }))
+  early('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }), { kind: 'goals' })
   mutate('orbit:goals:create', (input: NewGoal) => createGoal(db, input))
   mutate('orbit:goals:update', (id: string, patch: GoalPatch) => updateGoal(db, id, patch))
   mutate('orbit:goals:reorder', (ids: string[]) => reorderTabs(db, ids))
@@ -259,7 +286,7 @@ export function registerIpc(
 
   // Settings and theme files answer at once, not after the launch check: the renderer reads its theme before first
   // paint, and neither depends on runs.
-  ipcMain.handle('orbit:settings:get', (_e, key: string) => getSetting(db, key))
+  early('orbit:settings:get', (_e, key: string) => getSetting(db, key))
   handle('orbit:settings:set', (_e, key: string, value: string) => {
     setSetting(db, key, value)
     broadcast({ kind: 'settings', key })
@@ -275,7 +302,7 @@ export function registerIpc(
     return detection
   })
   // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.
-  ipcMain.handle('orbit:themes:list', () => readThemeFiles(themesDir()))
+  early('orbit:themes:list', () => readThemeFiles(themesDir()))
   handle('orbit:themes:setGround', (_e, ground: unknown) => setGround(db, ground))
   // A provider's approval hook toggle installs or removes Orbit's entries in that provider's user settings first,
   // saved only once that worked. Without hook paths (a launch with ORBIT_HOME overridden) it only saves the setting,
@@ -364,9 +391,11 @@ export function registerIpc(
   handle('orbit:comparisons:revealSnapshot', (_e, comparisonId: unknown) => {
     shell.showItemInFolder(snapshotOf(comparisonId))
   })
+  // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
+  // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
+  early('orbit:outside:list', () => outsideRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
   // Outside sessions reach a goal only through orbit:outside:file, Chad's click; filing reads the session's record
   // and starts no CLI.
-  handle('orbit:outside:list', () => outsideRows(db, homedir(), outside.sources, { waiting }))
   // Filing under a goal or dismissing takes the session's card off the board, out of its group and pins. The outside
   // list is told with the board once the session is claimed, before the history read, so no window shows the new
   // layout over the old list.
@@ -425,7 +454,7 @@ export function registerIpc(
     }
   const sessionKey = keyOf(isSessionCardKey, 'session card')
   const pinnableKey = keyOf(isPinnableKey, 'card')
-  handle('orbit:board:layout', () => boardLayout(db))
+  early('orbit:board:layout', () => boardLayout(db), board)
   mutate(
     'orbit:board:group',
     (keys: unknown, label: unknown) => {
@@ -505,7 +534,7 @@ export function registerIpc(
     ...outside.replies,
   }
   held?.bind(sessions)
-  handle('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }))
+  early('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
@@ -606,7 +635,7 @@ export function registerIpc(
       if (result !== false) notifyTodos()
       return result
     })
-  handle('orbit:todos:list', () => listTodos(db, Date.now(), outside.sources))
+  early('orbit:todos:list', () => listTodos(db, Date.now(), outside.sources), outsideChanged)
   todoMutate('orbit:todos:create', (input: unknown) =>
     createTodo(db, { ...parseNewTodo(input), by: 'chad', origin: 'manual' }, outside.sources),
   )

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { launching, slowDetail } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -53,19 +54,96 @@ describe('App', () => {
     expect(openai()).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('says it is checking runs from last time until main answers, then shows the app', async () => {
+  it('shows the board at once while main is still launching, with its cards and no checking line', async () => {
     const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
-    const list = bridge.goals.list
-    let release!: () => void
-    const gate = new Promise<void>((r) => (release = r))
-    // Main holds every call until its launch check of last time's runs is done.
-    bridge.goals.list = () => gate.then(list)
+    // Main's launch never finishes here: the board's lists are all there is to show.
+    launching(bridge)
+    render(<App bridge={bridge} />)
+    expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
+    expect(within(screen.getByRole('main')).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Vendor contract review/ })).toBeInTheDocument()
+    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+  })
+
+  it('a goal open at launch says it is checking runs from last time until the launch finishes; the board shows meanwhile', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
+    const launch = launching(bridge)
     render(<App bridge={bridge} />)
     expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument()
-    release()
+    // Its tab is there (the goals list answers at once); its runs are not read until the launch has checked them.
+    expect(screen.getByRole('tab', { name: /Vendor contract review/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /Vendor contract review/ }))
+    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
+
+    await act(async () => launch.finish())
+    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
+    expect(await screen.findAllByRole('group', { name: 'Needs you' })).toHaveLength(3)
+    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+  })
+
+  it("a session open at launch says it is checking runs from last time until the launch finishes, then shows its thread", async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'session:run:l1' } })
+    const launch = launching(bridge)
+    render(<App bridge={bridge} />)
+    // Its thread is read only once the launch has finished: until then the line says so, instead of an empty view.
+    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Rename the billing webhook handlers' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Home' })).not.toBeInTheDocument()
+
+    await act(async () => launch.finish())
+    expect(await screen.findByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
+    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+  })
+
+  it('a goal open at launch keeps the checking line until its runs are in: no empty goal after the launch finishes', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
+    const launch = launching(bridge)
+    const detail = slowDetail(bridge)
+    render(<App bridge={bridge} />)
+    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
+    await act(async () => launch.finish())
+    await act(async () => new Promise<void>((r) => setTimeout(r, 20)))
+    // Main has answered the launch; the goal's runs have not landed yet.
+    expect(screen.getByText('Checking runs from last time')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+    await act(async () => detail.arrive())
+    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
+    expect(await screen.findAllByRole('group', { name: 'Needs you' })).toHaveLength(3)
+    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+  })
+
+  it('a launch that fails says why over the board, whatever view was stored: nothing is being checked any more', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
+    const launch = launching(bridge)
+    render(<App bridge={bridge} />)
+    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
+    await act(async () => launch.fail('Orbit could not check the runs from last time'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Orbit could not check the runs from last time')
+    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+    // The board's lists did load, so the board shows under the error; not the goal, whose runs were never read.
+    expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
+    expect(within(screen.getByRole('main')).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+    expect(screen.getByRole('main').querySelector('[class*="checking"]')).toBeNull()
+  })
+
+  it('says nothing, with no empty line, in the moment before the first lists are in', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
+    const list = bridge.goals.list
+    let arrive!: () => void
+    const gate = new Promise<void>((r) => (arrive = r))
+    bridge.goals.list = () => gate.then(list)
+    render(<App bridge={bridge} />)
+    await act(async () => new Promise<void>((r) => setTimeout(r, 20)))
+    expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument()
+    expect(screen.getByRole('main').querySelector('[class*="checking"]')).toBeNull()
+    await act(async () => arrive())
+    expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
   it('New todo focuses quick add; leaving Tasks and coming back does not', async () => {

@@ -101,9 +101,9 @@ void ownLock.then((mine) => mine || app.exit(0))
 // An app opened from Finder or the Dock has launchd's minimal environment, and a dev launch's may not be the
 // terminal's either: every launch on the real data root reads the terminal's once the lock is its own, alongside
 // Electron's start. The window opens meanwhile; everything that reads config from process.env (CLAUDE_CONFIG_DIR,
-// CODEX_HOME, PATH, ...) starts only once this settles, and IPC calls wait for it (launchInOrder). Smoke and ORBIT_HOME
-// launches (tests, started from a terminal, which already gave them its environment) skip the shell read, so nothing
-// waits.
+// CODEX_HOME, PATH, ...) starts only once this settles, and IPC calls wait for it (launchInOrder; registerIpc's early
+// channels aside). Smoke and ORBIT_HOME launches (tests, started from a terminal, which already gave them its
+// environment) skip the shell read, so nothing waits.
 const envAdopted = MANAGES_USER_HOOKS ? ownLock.then((mine) => (mine ? adoptTerminalEnv() : undefined)) : Promise.resolve()
 // Saved attached images load in the renderer from their own scheme, registered before ready as a standard, secure
 // origin (so the page's CSP can allow it by name); its handler is set once the app is ready.
@@ -246,9 +246,12 @@ function createWindow(): void {
           console.error(err)
         }
         console.log(`ORBIT_SMOKE db=${dbOk ? 'ok' : 'fail'}`)
+        // The goals list is an early channel, so the check waits for the launch first: it passes only when the start
+        // ran to its end.
         let ipcOk = false
         try {
-          ipcOk = (await win.webContents.executeJavaScript('window.orbit.goals.list().then((g) => Array.isArray(g))')) === true
+          ipcOk =
+            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => window.orbit.goals.list()).then((g) => Array.isArray(g))')) === true
         } catch (err) {
           console.error(err)
         }
@@ -277,8 +280,8 @@ function createWindow(): void {
 /**
  * Opens Orbit, synchronously (launchInOrder runs it before any link opens and before the terminal's environment is
  * in): the store, the services (built only: no constructor reads config from process.env, looks up or starts a CLI),
- * IPC, whose every call waits for `ready`, the window and the Dock handler. Returns the start launchInOrder runs once the
- * environment is in: everything that reads it.
+ * IPC, whose calls wait for `ready` (registerIpc's early channels aside: they read only what is opened here), the window
+ * and the Dock handler. Returns the start launchInOrder runs once the environment is in: everything that reads it.
  */
 function openOrbit(ready: Promise<void>): () => Promise<void> {
   protocol.handle(ATTACHMENT_SCHEME, serveAttachment)
@@ -559,9 +562,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     }
     // A quit lets turns still running go on (Claude's under their keepers, Codex's in Orbit's app-server), so each run
     // active at the quit is first taken back by its adapter, and only one that cannot be is settled from its provider's
-    // record, all before any IPC call can touch it, and after the Codex watcher a quit left has stopped (above). Each
-    // attempt and read waits up to 10 s, all in parallel. The window is open meanwhile: every IPC call waits for the
-    // start, and the renderer says it is checking until its first call answers.
+    // record, all before any IPC call can act on it, and after the Codex watcher a quit left has stopped (above). Each
+    // attempt and read waits up to 10 s, all in parallel. The window is open meanwhile, its board showing the runs as
+    // the quit left them (registerIpc's early channels); every other IPC call waits for the start.
     await stopped
     await supervisor.reconcileAfterRestart()
     runsSettled = true

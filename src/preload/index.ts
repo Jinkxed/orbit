@@ -161,6 +161,7 @@ const orbit: OrbitBridge = {
     install: () => ipcRenderer.invoke('orbit:update:install'),
   },
   claudeVersion: () => ipcRenderer.invoke('orbit:claude:version'),
+  launched: () => ipcRenderer.invoke('orbit:launched'),
   usage: {
     get: () => ipcRenderer.invoke('orbit:usage:get'),
   },

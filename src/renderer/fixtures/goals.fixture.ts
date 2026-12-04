@@ -1426,6 +1426,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       listeners.add(cb)
       return () => listeners.delete(cb)
     },
+    // The fixture has no launch to wait for.
+    launched: async () => {},
     // The fixture has no orbit:// links.
     pendingNavigate: async () => null,
     onNavigate: () => () => {},

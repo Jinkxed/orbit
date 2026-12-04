@@ -53,8 +53,8 @@ export async function instanceLock(onRealRoot: boolean, opts: InstanceLockOpts):
  * terminal's environment (`env`: adopted, failed or timed out; at once in a launch that adopts none) and runs the start
  * `open` returned: everything that reads config from process.env (the approval hooks, the check of last time's runs, the
  * watchers, every CLI lookup and start). `open` gets `ready`, which settles with that start: every IPC handler waits for
- * it, so a call made while the environment is still being read waits for it too. `open` returns the start and
- * `linksReady` undefined, so an async one (an await slipped in) does not type-check.
+ * it (registerIpc's early channels aside), so a call made while the environment is still being read waits for it too.
+ * `open` returns the start and `linksReady` undefined, so an async one (an await slipped in) does not type-check.
  */
 export interface LaunchSteps {
   lock: Promise<boolean>

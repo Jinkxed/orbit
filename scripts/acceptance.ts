@@ -149,6 +149,8 @@ async function launch(extraEnv: Record<string, string> = {}): Promise<Launched> 
   const page = await app.firstWindow()
   await page.setViewportSize({ width: 1280, height: 820 })
   await page.waitForSelector('[role="tablist"][aria-label="Goals"]')
+  // The tabs show before main's launch has finished; a step starts from a finished one.
+  await page.evaluate(() => window.orbit.launched())
   const pid = app.process().pid
   if (!pid) throw new Error('No Electron main pid')
   openApps.add(app)

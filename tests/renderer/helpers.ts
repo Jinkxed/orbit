@@ -1,5 +1,7 @@
 import { vi } from 'vitest'
-import type { Goal, OutsideRow, Run, Todo } from '../../src/shared/types'
+import type { ChangeEvent, Goal, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
+import { deferred } from '../deferred'
+import { AT_READY } from '../launchEvents'
 
 export function goal(partial: Partial<Goal> & Pick<Goal, 'id' | 'title'>): Goal {
   return {
@@ -93,6 +95,73 @@ export function todo(partial: Partial<Todo> & Pick<Todo, 'id' | 'text'>): Todo {
     lastEvent: null,
     ...partial,
   }
+}
+
+type Held = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => (...args: A) => Promise<R>
+
+/** A wrapper that keeps a call from starting until `gate` settles (and fails it when `gate` does). */
+const heldBy =
+  (gate: Promise<void>): Held =>
+  (fn) =>
+  (...args) =>
+    gate.then(() => fn(...args))
+
+/** Wraps each of the six reads that make up a goal's detail. */
+function wrapDetail(bridge: OrbitBridge, held: Held): void {
+  bridge.runs.listForGoal = held(bridge.runs.listForGoal)
+  bridge.runs.events = held(bridge.runs.events)
+  bridge.pending.list = held(bridge.pending.list)
+  bridge.decisions.list = held(bridge.decisions.list)
+  bridge.artifacts.current = held(bridge.artifacts.current)
+  bridge.comparisons.list = held(bridge.comparisons.list)
+}
+
+/**
+ * Holds a bridge the way main does while its launch is still going: `launched` and every call main keeps waiting that
+ * these tests reach (a goal's detail reads, a session's thread, opening a tab, saving a setting) wait, and the rest
+ * answer at once. `finish` ends the launch as main does: every page is told to read its early lists again (AT_READY),
+ * then the held calls answer. `fail` fails it with a reason, telling the pages the same.
+ */
+export function launching(bridge: OrbitBridge): { finish(): void; fail(reason: string): void } {
+  const ready = deferred()
+  // A launch a test never ends or fails is not an unhandled rejection.
+  ready.promise.catch(() => {})
+  const held = heldBy(ready.promise)
+  const pages = new Set<(event: ChangeEvent) => void>()
+  const subscribe = bridge.onChange
+  bridge.onChange = (cb) => {
+    pages.add(cb)
+    const off = subscribe(cb)
+    return () => {
+      pages.delete(cb)
+      off()
+    }
+  }
+  const tell = (): void => {
+    for (const event of AT_READY) for (const page of [...pages]) page(event)
+  }
+  bridge.launched = held(async () => {})
+  bridge.settings.set = held(bridge.settings.set)
+  bridge.goals.setTabOpen = held(bridge.goals.setTabOpen)
+  bridge.sessions.thread = held(bridge.sessions.thread)
+  wrapDetail(bridge, held)
+  return {
+    finish: () => {
+      tell()
+      ready.resolve()
+    },
+    fail: (reason) => {
+      tell()
+      ready.reject(new Error(reason))
+    },
+  }
+}
+
+/** Keeps a goal's detail reads from answering until `arrive()`: replies that land after everything else has. */
+export function slowDetail(bridge: OrbitBridge): { arrive(): void } {
+  const gate = deferred()
+  wrapDetail(bridge, heldBy(gate.promise))
+  return { arrive: () => gate.resolve() }
 }
 
 /** In-memory settings shaped like the bridge's, with spies so a test can hold or fail a call. */

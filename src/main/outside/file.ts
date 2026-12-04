@@ -22,7 +22,7 @@ import { createStepAndRun, getRun, listLooseRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
-import type { OpenWays, SessionSource } from './sources/types'
+import type { OpenWays, SessionLinks } from './sources/types'
 
 /** The step action of a filed outside session. */
 export const EXTERNAL_ACTION = 'external'
@@ -106,7 +106,7 @@ function waitingFields(approval: boolean, reason: NeedsYouReason | undefined, wa
 export function outsideRows(
   db: DatabaseSync,
   home: string,
-  sources: SessionSource[],
+  sources: SessionLinks[],
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
@@ -152,7 +152,7 @@ export function outsideRows(
 export function looseRunRows(
   db: DatabaseSync,
   home: string,
-  sources: SessionSource[],
+  sources: SessionLinks[],
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
@@ -275,11 +275,11 @@ export function dismissOutsideSession(db: DatabaseSync, id: string): void {
  * a session it has, by the desktop's own id; the Codex app for any Codex thread) and the command that resumes it in a
  * terminal; each null when its provider has no source or the session has none.
  */
-export function openWays(sources: SessionSource[], s: Pick<ExternalSession, 'provider' | 'nativeRef' | 'desktopSessionId'>): OpenWays {
+export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'provider' | 'nativeRef' | 'desktopSessionId'>): OpenWays {
   return sources.find((source) => source.provider === s.provider)?.open(s) ?? { url: null, resume: null }
 }
 
 /** How a run's session opens, by its provider and native ref (a run has no desktop session id); none before it has a native ref. */
-export function runOpenWays(sources: SessionSource[], run: Pick<Run, 'provider' | 'nativeRef'>): OpenWays {
+export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef'>): OpenWays {
   return run.nativeRef ? openWays(sources, { provider: run.provider, nativeRef: run.nativeRef, desktopSessionId: null }) : { url: null, resume: null }
 }

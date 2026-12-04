@@ -73,6 +73,13 @@ export interface OpenWays {
   resume: string | null
 }
 
+/**
+ * The part of a source the board's lists take: how a session opens, built from stored ids alone. Those lists answer
+ * before the launch finishes (registerIpc's early channels), when no provider's record may be read; with only this in
+ * hand, a list builder that tried would not compile.
+ */
+export type SessionLinks = Pick<SessionSource, 'provider' | 'open'>
+
 /** One provider's way of finding the sessions Chad starts outside Orbit, and of reading and opening them. */
 export interface SessionSource {
   provider: Provider

@@ -88,6 +88,16 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
  */
 export function useOrbit(bridge: OrbitBridge) {
   const [ready, setReady] = useState(false)
+  /** Main's launch has finished (bridge.launched): from then on a goal's runs and a session's thread can be read. */
+  const [launched, setLaunched] = useState(false)
+  /**
+   * The selection on screen was made before main's launch had finished: restored when the page opened, or picked on
+   * the early board. A goal picked then stays behind the checking line until its detail is in, so it never paints
+   * empty; one picked later shows at once, as ever.
+   */
+  const [pickedEarly, setPickedEarly] = useState(true)
+  /** The goal whose closed tab a pick is opening, until main's goals say it is open too, or the write fails. */
+  const [opening, setOpening] = useState<string | null>(null)
   const [goals, setGoals] = useState<Goal[]>([])
   const layout = useSettingsChoice<Layout>(bridge.settings, 'top', readLayout)
   const navLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readNavLabels)
@@ -101,6 +111,8 @@ export function useOrbit(bridge: OrbitBridge) {
   // Kept apart: a successful refresh clears its own error, never an action's.
   const [actionError, setActionError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  // Why main's launch failed. Kept apart too: the board's lists still answer then, and their refresh must not clear it.
+  const [launchError, setLaunchError] = useState<string | null>(null)
   const [focus, setFocus] = useState<SearchFocus | null>(null)
   const [outside, setOutside] = useState<OutsideRow[]>([])
   /** Goal-less runs as board rows (kind 'run'). */
@@ -118,8 +130,18 @@ export function useOrbit(bridge: OrbitBridge) {
   // The selection only counts while its goal exists and its tab is open; otherwise the board shows. Tasks and a
   // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
   // through `view`.
-  const stored = viewFromKey(selectedSetting)
-  const selected = (stored.kind === 'goal' && goals.find((g) => g.id === stored.id && g.tabOpen)) || null
+  // The tab a pick is opening shows open over the goals as read, not written into them: a read made while the write
+  // still waits (before main's launch has finished, for seconds) would close it again and drop the view to the board.
+  const shownGoals = useMemo(
+    () => (opening ? goals.map((g) => (g.id === opening && !g.tabOpen ? { ...g, tabOpen: true } : g)) : goals),
+    [goals, opening],
+  )
+  useEffect(() => {
+    if (opening && goals.some((g) => g.id === opening && g.tabOpen)) setOpening(null)
+  }, [goals, opening])
+  // After a launch that failed only the board's lists can be read, so the board shows whatever was stored or picked.
+  const stored = launchError !== null ? BOARD : viewFromKey(selectedSetting)
+  const selected = (stored.kind === 'goal' && shownGoals.find((g) => g.id === stored.id && g.tabOpen)) || null
   const shownKey = stored.kind === 'for-you' || stored.kind === 'session' ? viewKey(stored) : selected ? selected.id : 'board'
   const view = useMemo<View>(() => (selected ? goalView(selected.id) : viewFromKey(shownKey)), [shownKey, selected?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   /** When each card was marked done here (by card key), until reopened: the rows may not show it yet. */
@@ -140,15 +162,18 @@ export function useOrbit(bridge: OrbitBridge) {
    * while one runs fold into a single further pass.
    */
   const refresh = useCallback(
-    async (opts: { detail: boolean } = { detail: true }) => {
+    async (opts: { detail: boolean; goals?: Goal[] } = { detail: true }) => {
       queued.current = { detail: (queued.current?.detail ?? false) || opts.detail }
       if (running.current) return
       running.current = true
+      // A goals list the caller has just read stands in for this run's first read of it.
+      let inHand = opts.goals
       try {
         while (queued.current) {
           const wantDetail = queued.current.detail
           queued.current = null
-          const list = await bridge.goals.list()
+          const list = inHand ?? (await bridge.goals.list())
+          inHand = undefined
           setGoals(list)
           const id = selectedRef.current
           const goal = id ? list.find((g) => g.id === id) : undefined
@@ -208,8 +233,16 @@ export function useOrbit(bridge: OrbitBridge) {
       const key = viewKey(viewFromKey(s))
       setSelectedSetting(key)
       selectedRef.current = key
-      await refresh()
-      if (live) setReady(true)
+      // The goals first, with the lists below: the shell shows on them, while a restored goal's detail, read after,
+      // waits for main's launch. A first read that failed still opens the shell, with its error.
+      const list = await bridge.goals.list().catch((err: unknown) => {
+        if (live) setRefreshError(errorMessage(err))
+        return undefined
+      })
+      if (!live) return
+      if (list) setGoals(list)
+      setReady(true)
+      await refresh({ detail: true, goals: list })
     })
     // Outside sessions tracked on the board: loaded now and again whenever main lists, reads, files or updates one.
     const loadOutside = () =>
@@ -246,6 +279,12 @@ export function useOrbit(bridge: OrbitBridge) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadBoard()
+    // While main launches, the lists above hold what the last quit left; its change events at the end of the launch
+    // read them again, like any change.
+    void bridge.launched().then(
+      () => live && setLaunched(true),
+      (err: unknown) => live && setLaunchError(errorMessage(err)),
+    )
     // A run change for another goal only moves the board and tabs; the open goal's detail stays as loaded.
     const off = bridge.onChange((e) => {
       if (e.kind === 'goals') void refresh({ detail: !e.goalId || e.goalId === selectedRef.current })
@@ -270,13 +309,16 @@ export function useOrbit(bridge: OrbitBridge) {
 
   /**
    * Shows a view: the board, Tasks, or a goal (opening its tab if it was closed). Persists the choice. An intent
-   * rides along once (Tasks focuses quick add); a navigation without one clears any not yet consumed.
+   * rides along once (Tasks focuses quick add); a navigation without one clears any not yet consumed. The view changes
+   * here at once and the writes follow: before main's launch has finished they wait for it, and a click on the early
+   * board must not look dead meanwhile.
    */
   const select = useCallback(
     async (next: View, withIntent: ViewIntent | null = null) => {
       const key = viewKey(next)
       setSelectedSetting(key)
       setOpenedKey(key)
+      setPickedEarly(!launched)
       setIntent(withIntent ? { key, intent: withIntent } : null)
       selectedRef.current = key
       if (detailRef.current?.goalId !== key) {
@@ -284,11 +326,18 @@ export function useOrbit(bridge: OrbitBridge) {
         setDetail(null)
       }
       const goal = next.kind === 'goal' ? goals.find((g) => g.id === next.id) : undefined
-      if (goal && !goal.tabOpen) await bridge.goals.setTabOpen(goal.id, true)
+      if (goal && !goal.tabOpen) {
+        // Its tab shows open at once (shownGoals); a write that fails shows the real tabs again.
+        setOpening(goal.id)
+        await bridge.goals.setTabOpen(goal.id, true).catch((err: unknown) => {
+          setOpening((id) => (id === goal.id ? null : id))
+          throw err
+        })
+      }
       await bridge.settings.set(SELECTED_KEY, key)
       await refresh()
     },
-    [bridge, goals, refresh],
+    [bridge, goals, refresh, launched],
   )
 
 
@@ -335,11 +384,22 @@ export function useOrbit(bridge: OrbitBridge) {
   /** Whether another card open on the board, as it stands now, works in `row`'s worktree. */
   const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
 
+  /** The selected goal's detail, once it is the one loaded. */
+  const shownDetail = detail && selected && detail.goalId === selected.id ? detail : null
+
   return {
     // Ready once the stored layout and tab labels are applied too, so the shell never shows its defaults first.
     ready: ready && layout.ready && navLabels.ready,
-    error: actionError ?? refreshError,
-    goals,
+    /** Main's launch has finished; until then a goal's runs and a session's thread are not read. */
+    launched,
+    /**
+     * The view on screen still waits on main's launch, behind the checking line: a session until the launch has
+     * finished, and a goal until its detail is in when it was restored or picked before then.
+     */
+    awaitsLaunch:
+      view.kind === 'session' ? !launched : selected !== null && shownDetail === null && (!launched || pickedEarly),
+    error: actionError ?? launchError ?? refreshError,
+    goals: shownGoals,
     outside,
     sessionRows,
     todos: followUps.todos,
@@ -358,7 +418,7 @@ export function useOrbit(bridge: OrbitBridge) {
     consumeIntent,
     /** Whether Chad navigated to the view on screen himself (a click, a link), not the view restored at launch. */
     opened: openedKey !== null && openedKey === viewKey(view),
-    detail: detail && selected && detail.goalId === selected.id ? detail : null,
+    detail: shownDetail,
     select,
     /** The hit the open goal should scroll to, while it has not yet. */
     focus: focus && selected?.id === focus.goalId ? focus : null,
