@@ -1,5 +1,5 @@
 import { isoFromSeconds } from '../../shared/dates'
-import { isRecord } from '../../shared/guards'
+import { isRecord, trimmedText } from '../../shared/guards'
 import type { ProviderUsage, UsageKind, UsageWindow } from '../../shared/usage'
 import { parseJsonObject } from '../jsonl'
 import type { RateLimitSnapshot } from '../providers/codex/protocol/v2/RateLimitSnapshot'
@@ -44,21 +44,19 @@ interface ClaudeRateLimits {
   extra_usage?: { is_enabled?: unknown; utilization?: unknown } | null
 }
 
-const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
-
 /** The display name a scoped Claude row is for (a model, else a surface), when it has one. */
-const scopeName = (row: ClaudeLimitRow): string | null => text(row.scope?.model?.display_name) ?? text(row.scope?.surface?.display_name)
+const scopeName = (row: ClaudeLimitRow): string | null => trimmedText(row.scope?.model?.display_name) ?? trimmedText(row.scope?.surface?.display_name)
 
 /** One Claude limit row as a window, or null when it carries no percent. Unknown meters are kept as other. */
 function claudeWindow(row: ClaudeLimitRow): UsageWindow | null {
   if (typeof row.percent !== 'number' || !Number.isFinite(row.percent)) return null
-  const resetsAt = text(row.resets_at)
+  const resetsAt = trimmedText(row.resets_at)
   const scope = scopeName(row)
   if (row.kind === 'session') return { label: 'Session', kind: 'session', percentUsed: row.percent, resetsAt }
   if (row.kind === 'weekly_all' || row.kind === 'weekly_scoped') {
     return { label: scope ? `${scope} weekly` : 'Weekly', kind: 'weekly', percentUsed: row.percent, resetsAt }
   }
-  return { label: scope ?? text(row.kind) ?? 'Limit', kind: 'other', percentUsed: row.percent, resetsAt }
+  return { label: scope ?? trimmedText(row.kind) ?? 'Limit', kind: 'other', percentUsed: row.percent, resetsAt }
 }
 
 /**
@@ -136,7 +134,7 @@ export function parseAgyUsage(stdout: string): ParsedUsage {
   const report = parseJsonObject<AgyReport>(stdout.trim())
   if (!report || Array.isArray(report)) return failed(UNREADABLE)
   if (report.status !== 'SUCCESS') {
-    const message = typeof report.response === 'string' ? text(report.response.split('\n')[0]) : null
+    const message = typeof report.response === 'string' ? trimmedText(report.response.split('\n')[0]) : null
     return failed(message ?? 'Gemini could not report usage.')
   }
   const groups = report.command?.data?.groups
@@ -144,13 +142,13 @@ export function parseAgyUsage(stdout: string): ParsedUsage {
 
   const windows: UsageWindow[] = []
   for (const group of groups.filter(isRecord)) {
-    const groupName = text(group.name) ?? 'Gemini'
+    const groupName = trimmedText(group.name) ?? 'Gemini'
     const buckets = Array.isArray(group.buckets) ? (group.buckets as unknown[]).filter(isRecord) : []
     for (const bucket of buckets as AgyBucket[]) {
       if (typeof bucket.remaining_fraction !== 'number' || !Number.isFinite(bucket.remaining_fraction)) continue
       const percentUsed = Math.round((1 - bucket.remaining_fraction) * 100)
-      const resetsAt = text(bucket.reset_time)
-      const period = text(bucket.window)
+      const resetsAt = trimmedText(bucket.reset_time)
+      const period = trimmedText(bucket.window)
       const kind: UsageKind = period === 'weekly' ? 'weekly' : 'other'
       windows.push({ label: period ? `${groupName} ${period}` : groupName, kind, percentUsed, resetsAt })
     }

@@ -95,6 +95,90 @@ describe('Claude history', () => {
     expect(moved?.awaitingUser).toBeUndefined()
   })
 
+  it('claude history says the last turn waits on the person when a desktop turn ended on a next-step question, until anything follows it', async () => {
+    const at = (s: number) => `2026-11-30T15:10:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const prompt = entry({ type: 'user', timestamp: at(0), message: { role: 'user', content: 'Switch to 46 weeks' } })
+    const wrapUp = (input: object) =>
+      entry({
+        type: 'assistant',
+        timestamp: at(5),
+        message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_w', name: 'mcp__ccd_turn__wrap_up', input }] },
+      })
+    const shown = (extra: object = {}) =>
+      entry({ type: 'user', timestamp: at(6), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'Shown', ...extra }] } })
+    const closing = entry({
+      type: 'assistant',
+      timestamp: at(8),
+      message: { id: 'm2', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done. Update the artifact too?' }] },
+    })
+    const asks = { ask: 'Update the artifact too?', actions: [{ label: 'Yes, update it' }] }
+    const reply = entry({ type: 'user', timestamp: at(20), message: { role: 'user', content: 'Yes, update it' } })
+    const queued = entry({ type: 'attachment', timestamp: at(20), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Yes' } })
+    const work = entry({
+      type: 'assistant',
+      timestamp: at(25),
+      message: { id: 'm3', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] },
+    })
+    const sessions: Record<string, string[]> = {
+      '301': [prompt, wrapUp(asks), shown(), closing],
+      '302': [prompt, wrapUp({ recap: 'Done.' }), shown(), closing],
+      '303': [prompt, wrapUp(asks), shown(), closing, reply],
+      '304': [prompt, wrapUp(asks), shown(), closing, queued],
+      '305': [prompt, wrapUp(asks), shown(), closing, work],
+      '306': [prompt, wrapUp(asks), shown({ is_error: true })],
+      // Asked, but the turn's closing message has not landed: it still runs.
+      '307': [prompt, wrapUp(asks), shown()],
+      // Asked, then the turn failed on an API error: it failed, and asks nothing.
+      '308': [
+        prompt,
+        wrapUp(asks),
+        shown(),
+        entry({ type: 'assistant', timestamp: at(9), isApiErrorMessage: true, message: { id: 'm9', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error' }] } }),
+      ],
+    }
+    const ref = (n: string) => `aaaaaaaa-0000-4000-8000-000000000${n}`
+    const adapter = projects(Object.fromEntries(Object.entries(sessions).map(([n, lines]) => [ref(n), { dir: '-x', content: lines.join('\n') + '\n' }])))
+    const waits = async (n: string) => (await adapter.readHistory(ref(n)))?.awaitingUser
+    // Asked as the turn ended: the turn is completed, and it waits on the person.
+    expect(await adapter.readHistory(ref('301'))).toMatchObject({ awaitingUser: true, turns: [{ status: 'completed' }] })
+    // A wrap-up that asks nothing; one answered by a reply, or by a message sent while a turn ran; more work after it; a
+    // wrap-up call that failed (the app showed no box): none waits.
+    for (const n of ['302', '303', '304', '305', '306']) expect(await waits(n), n).toBeUndefined()
+    // Until the turn completes it is Working, not waiting (a reply is not held for it); a failed turn is Failed.
+    expect(await adapter.readHistory(ref('307'))).toMatchObject({ turns: [{ status: 'in_progress' }] })
+    expect(await waits('307')).toBeUndefined()
+    expect(await adapter.readHistory(ref('308'))).toMatchObject({ turns: [{ status: 'failed' }] })
+    expect(await waits('308')).toBeUndefined()
+  })
+
+  it("claude history's next-step question closes when a turn Orbit hides runs after it", async () => {
+    const at = (s: number) => `2026-11-30T15:11:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const request = renameRequestText('Slides for Greg')
+    trustOrbitPosters([orbitPoster(4242, [request])])
+    try {
+      const lines = [
+        entry({ type: 'user', timestamp: at(0), message: { role: 'user', content: 'Switch to 46 weeks' } }),
+        entry({
+          type: 'assistant',
+          timestamp: at(5),
+          message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_w', name: 'mcp__ccd_turn__wrap_up', input: { ask: 'Update it too?' } }] },
+        }),
+        entry({ type: 'user', timestamp: at(6), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'Shown' }] } }),
+        entry({ type: 'assistant', timestamp: at(8), message: { id: 'm2', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }),
+        peerLine(request, { pid: 4242, uuid: 'p-r', timestamp: new Date().toISOString() }),
+      ]
+      const adapter = projects({ 'aaaaaaaa-0000-4000-8000-000000000311': { dir: '-x', content: lines.join('\n') + '\n' } })
+      const history = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000311')
+      // Hidden: the last turn is still the one that asked, and it no longer waits.
+      expect(history?.turns.map((t) => t.userText)).toEqual(['Switch to 46 weeks'])
+      expect(history?.awaitingUser).toBeUndefined()
+    } finally {
+      forgetOrbitPosters()
+    }
+  })
+
   it('claude history opens a new in-progress turn when Claude works again after a system message, not a typed prompt', async () => {
     const at = (s: number) => `2026-11-30T15:21:${String(s).padStart(2, '0')}.000Z`
     const entry = (o: object) => JSON.stringify(o)

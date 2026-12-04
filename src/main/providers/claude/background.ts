@@ -112,7 +112,7 @@ export function applyEntry(e: ScanEntry, scan: JobScan): void {
       if (call) scan.pendingCalls.delete(callId!)
       // A CronDelete ends its job once it worked: one declined or failed (an error result) leaves the job running.
       if (call?.tool === 'delete') {
-        if ((result as { is_error?: unknown }).is_error !== true) end(call.jobId, scan)
+        if (result.is_error !== true) end(call.jobId, scan)
         return
       }
       const prompt = call?.prompt

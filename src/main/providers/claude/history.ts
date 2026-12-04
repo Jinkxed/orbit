@@ -4,11 +4,12 @@ import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cleanFileName, FILE_FALLBACK_NAME, parseFileLines, PDF_FALLBACK_NAME, PDF_MEDIA_TYPE } from '../../../shared/attachments'
 import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
-import { isRecord } from '../../../shared/guards'
+import { isRecord, trimmedText } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
 import { isMissing } from '../../fsErrors'
 import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 import { liveBackgroundJobs } from '../../../shared/status'
+import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
@@ -173,7 +174,18 @@ function newestLastPrompt(lines: string[]): string | null {
   return null
 }
 
-export type Block = { type?: unknown; text?: unknown; name?: unknown; id?: unknown; tool_use_id?: unknown; input?: unknown; title?: unknown; source?: unknown }
+export type Block = {
+  type?: unknown
+  text?: unknown
+  name?: unknown
+  id?: unknown
+  tool_use_id?: unknown
+  is_error?: unknown
+  content?: unknown
+  input?: unknown
+  title?: unknown
+  source?: unknown
+}
 
 /** A PDF a prompt carries (a `document` block of a PDF; a text document is no PDF): its title as shown (cleanFileName), else null. */
 export function pdfDocumentName(b: Block): string | null {
@@ -185,6 +197,58 @@ export function pdfDocumentName(b: Block): string | null {
 const ASK_TOOL = 'AskUserQuestion'
 
 export const blocks = (content: unknown): Block[] => (Array.isArray(content) ? (content as Block[]) : [])
+
+/** The desktop app's wrap-up tool: it closes the task list, and can end the turn on a question in its next-step box. */
+export const WRAP_UP_TOOL = 'mcp__ccd_turn__wrap_up'
+
+/**
+ * The question a wrap-up call (`callId`) puts in the app's next-step box (`ask`), with the labels of the answers it
+ * offers (`actions`); null when it asks nothing, or the call has no id.
+ */
+function wrapUpAsk(callId: unknown, input: unknown): NextStepAsk | null {
+  if (typeof callId !== 'string' || !isRecord(input)) return null
+  const text = trimmedText(input['ask'])
+  if (!text) return null
+  const raw = input['actions']
+  const actions = Array.isArray(raw) ? raw.flatMap((a: unknown) => trimmedText(isRecord(a) ? a['label'] : null) ?? []) : []
+  return { id: callId, text, actions }
+}
+
+/**
+ * The question a Claude record's turn ended on in the desktop app's next-step box, followed line by line (`line`, every
+ * line in order, the ones a parser hides too, sub-agent lines left out). A wrap-up call that asks one opens it; it
+ * closes once anything but a tool's result reaches the session (shown as a message or not: another session's, a
+ * command, a wake-up, a message sent while a turn ran, a turn Orbit starts), once a later tool call starts more work, or
+ * when the wrap-up call itself failed. The thread's box and the board's waits-on-you both read it, so they open and
+ * close together.
+ */
+export class NextStepQuestion {
+  #ask: NextStepAsk | null = null
+
+  get ask(): NextStepAsk | null {
+    return this.#ask
+  }
+
+  line(e: Entry): void {
+    if (e.type === 'assistant') {
+      for (const b of blocks(e.message?.content)) if (b.type === 'tool_use') this.#ask = b.name === WRAP_UP_TOOL ? wrapUpAsk(b.id, b.input) : null
+    } else if (!this.#ask) {
+      return
+    } else if (e.type === 'user') {
+      const { id } = this.#ask
+      let result = false
+      for (const b of blocks(e.message?.content)) {
+        if (b.type !== 'tool_result') continue
+        result = true
+        if (b.is_error === true && b.tool_use_id === id) this.#ask = null
+      }
+      if (!result) this.#ask = null
+    } else if (e.type === 'attachment' && isRecord(e.attachment) && e.attachment['type'] === 'queued_command') {
+      this.#ask = null
+    }
+  }
+}
+
 export const textOf = (content: unknown): string =>
   typeof content === 'string'
     ? content
@@ -566,6 +630,8 @@ function parseTranscript(
   }
   /** The turns Orbit starts itself (a rename, Stop ending the loops) are left out, each by its own policy. */
   const orbitTurns = new OrbitTurns(['rename', 'stopLoop'])
+  /** The question the latest turn ended on in the desktop app's next-step box, still open. */
+  const nextStep = new NextStepQuestion()
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue
     let e: Entry
@@ -577,6 +643,7 @@ function parseTranscript(
     onEntry?.(e, index)
     lastPrompt = lastPromptOf(e) ?? lastPrompt
     if (e.isSidechain) continue
+    nextStep.line(e)
     if (orbitTurns.hide(e)) continue
     const at = typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null
     const uuid = typeof e.uuid === 'string' ? e.uuid : null
@@ -626,7 +693,9 @@ function parseTranscript(
     }
   }
   const open = turns.at(-1)?.status === 'in_progress'
-  const awaitingUser = asked.size > 0 && open
+  // An unanswered AskUserQuestion holds its turn open; a next-step question waits once its turn has completed (until
+  // its closing message lands the turn still runs, and a turn that failed after it asks nothing).
+  const awaitingUser = (asked.size > 0 && open) || (nextStep.ask !== null && turns.at(-1)?.status === 'completed')
   let step: SessionStep | null = null
   for (let i = said.length - 1; open && !step && i >= 0; i--) step = stepOf(said[i]!)
   return { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, ...(step ? { step } : {}) }

@@ -129,7 +129,10 @@ export interface ProviderHistory {
   startedAt?: string | null
   /** The model the session last ran on, when the record shows it; absent when it does not. */
   model?: string
-  /** The last turn is waiting on a question the agent asked the person (Claude's AskUserQuestion, unanswered). */
+  /**
+   * The last turn is waiting on a question the agent asked the person: Claude's AskUserQuestion, unanswered, or the
+   * question a Claude desktop turn ended on in the app's next-step box, while nothing has followed it.
+   */
   awaitingUser?: boolean
   /**
    * The background jobs (shells, subagents) the session started and has not seen end, as of its newest whole line, a
