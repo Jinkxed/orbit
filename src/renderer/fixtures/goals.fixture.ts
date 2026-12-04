@@ -1787,7 +1787,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       side(o('o11', 'claude', '~/work/orbit', 'Add the approval hook', 8), 'Orbit: approval signal', { needsYou: true, waitingReason: 'text', git: orbitGit }),
       side(o('o12', 'claude', '~/work/orbit', 'Fix the due date editor', 50), 'Orbit: todo due dates', { seenAt: ago(5), git: orbitGit }),
       // o13 stands for a session whose turn ended while a codex review it started runs in the background; its side
-      // session o14 waits on a background test run too, so the card reads In background with both jobs. It runs in a
+      // session o14 waits on a background test run too, so the card's hourglass names both jobs on hover. It runs in a
       // worktree on a branch with commits not yet on main, so its card shows the git chip.
       // It also created the plan's Linear tickets, some finished, so its title leads with their progress chip.
       {

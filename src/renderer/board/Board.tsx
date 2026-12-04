@@ -313,11 +313,6 @@ export function Board({
                           </Text>
                         )}
                         {c.goal.updateLine && <GeneratedLine text={c.goal.updateLine} />}
-                        {c.column === 'working' && c.background > 0 && c.jobs && (
-                          <Text variant="body-xs" tone="tertiary" as="span" className={styles.titleLine}>
-                            {placementLook(c).note}
-                          </Text>
-                        )}
                       </button>
                       <div className={styles.goalActions}>
                         <ReasonTag reason={c.reason} className={styles.goalReason} />

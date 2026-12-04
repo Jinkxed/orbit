@@ -15,7 +15,7 @@ const UNNAMED: Record<BackgroundJob['kind'], string> = { agent: 'Background agen
 export const jobLabel = (job: Pick<BackgroundJob, 'kind' | 'name'>): string => job.name ?? UNNAMED[job.kind]
 
 /**
- * Background jobs named for a card: the one job's name ("Build approval box"), or the count and every name known
+ * Background jobs named for a card's hover: the one job's name ("Build approval box"), or the count and every name known
  * ("2 jobs: Build approval box, codex review"); null when no name is known.
  */
 export function jobNames(count: number, names: readonly string[] = []): string | null {

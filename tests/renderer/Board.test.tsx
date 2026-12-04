@@ -228,7 +228,7 @@ describe('Board tracks outside sessions', () => {
     expect(screen.getByRole('listitem', { name: 'Past the hour' }).className).not.toMatch(/fresh/)
   })
 
-  it('a session whose turn ended with background jobs running is Working, labelled In background', () => {
+  it('a session whose turn ended with background jobs running is Working, labelled just Working', () => {
     render(
       <BoardOf
         goals={[]}
@@ -241,7 +241,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })
-    expect(card).toHaveTextContent('vale · In background · 2m ago')
+    expect(card).toHaveTextContent('vale · Working · 2m ago')
     expect(card.style.getPropertyValue('--card-status')).toBe('var(--status-working)')
     // The card counts its side session's job too.
     expect(within(card).getByTitle('Working in background: 3 jobs')).toBeInTheDocument()
@@ -260,13 +260,14 @@ describe('Board tracks outside sessions', () => {
     expect(spins()).toBe(true)
   })
 
-  it("a card in background names its jobs (its side sessions' too) on its line and on hover", () => {
+  it("a card in background says only Working on its line and names its jobs (its side sessions' too) on hover", () => {
     const job = (id: string, name: string) => ({ id, kind: 'agent' as const, name, startedAt: null, activity: null })
     const { rerender } = render(
       <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session({ id: 'one', firstMessage: 'One job', jobs: [job('a1', 'Build approval box')] })]} />,
     )
     let card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'One job' })
-    expect(card).toHaveTextContent('vale · Build approval box · 2m ago')
+    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).not.toHaveTextContent('Build approval box')
     expect(within(card).getByTitle('Working in background: Build approval box')).toBeInTheDocument()
     rerender(
       <BoardOf
@@ -280,7 +281,8 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Two jobs' })
-    expect(card).toHaveTextContent('vale · 2 jobs: Build approval box, codex review · 2m ago')
+    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).not.toHaveTextContent('codex review')
     expect(within(card).getByTitle('Working in background: 2 jobs: Build approval box, codex review')).toBeInTheDocument()
   })
 
@@ -445,7 +447,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })
-    expect(card).toHaveTextContent('vale · In background · 2m ago')
+    expect(card).toHaveTextContent('vale · Working · 2m ago')
     expect(card).not.toHaveTextContent('Working 1m')
     expect(card).not.toHaveTextContent('Bash codex review')
   })
@@ -634,27 +636,28 @@ describe('Board on the fixture bridge', () => {
     fireEvent.click(open)
     const header = await screen.findByRole('heading', { name: 'Collector branch', level: 1 })
     const status = within(header.closest('header')!).getByTitle('Working in background: 2 jobs')
-    expect(status).toHaveTextContent('In background')
+    expect(status).toHaveTextContent('Working')
   })
 
-  it('a goal working in background names its jobs on its card line, on hover and in its view', async () => {
+  it('a goal working in background names its jobs on hover only, never on its card line', async () => {
     const bg = goal({ id: 'gnamed', title: 'Collector branch', status: 'working', background: 2, jobs: ['Build approval box', 'codex review'], summary: 'Review gate working in background' })
     render(<App bridge={createFixtureBridge({ goals: [bg], settings: { 'ui.selected': 'board' } })} />)
     const working = await screen.findByRole('region', { name: 'Working' })
     const open = await within(working).findByRole('button', { name: 'Open Collector branch' })
     expect(within(open).getByTitle('Working in background: 2 jobs: Build approval box, codex review')).toBeInTheDocument()
-    expect(open).toHaveTextContent('2 jobs: Build approval box, codex review')
+    expect(open).not.toHaveTextContent('Build approval box')
     fireEvent.click(open)
     const header = await screen.findByRole('heading', { name: 'Collector branch', level: 1 })
     const status = within(header.closest('header')!).getByTitle('Working in background: 2 jobs: Build approval box, codex review')
-    expect(status).toHaveTextContent('In background')
+    expect(status).toHaveTextContent('Working')
   })
 
   it('the sample shows a card working in background with a side session also in it', async () => {
     render(<App bridge={createFixtureBridge(sampleSeed())} />)
     const working = await screen.findByRole('region', { name: 'Working' })
     const card = await within(working).findByRole('listitem', { name: 'Vale: review gate' })
-    expect(card).toHaveTextContent('2 jobs: codex review, Build approval box')
+    expect(card).toHaveTextContent('Working · 4m ago')
+    expect(card).not.toHaveTextContent('codex review')
     expect(within(card).getByTitle('Working in background: 2 jobs: codex review, Build approval box')).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: '1 side session' })).toBeInTheDocument()
   })

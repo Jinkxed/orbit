@@ -116,10 +116,11 @@ export const BOARD_COLUMNS: { column: BoardColumn; label: string; Icon: LucideIc
 export const COLUMN_LOOK = Object.fromEntries(BOARD_COLUMNS.map((c) => [c.column, c])) as Record<BoardColumn, (typeof BOARD_COLUMNS)[number]>
 
 /**
- * What a card working in background says on hover and to screen readers, for `jobs` jobs whose names read `named`
- * (jobNames): those names when known, else their count.
+ * What a card working in background says on hover and to screen readers, for `count` jobs named `names` as far as
+ * known: those names (jobNames) when known, else their count.
  */
-const backgroundHint = (jobs: number, named: string | null): string => `Working in background: ${named ?? plural(jobs, 'job', 'jobs')}`
+const backgroundHint = (count: number, names?: readonly string[]): string =>
+  `Working in background: ${jobNames(count, names) ?? plural(count, 'job', 'jobs')}`
 
 /** How a placed card or tab shows its state: see placementLook. */
 export interface PlacementLook {
@@ -129,7 +130,7 @@ export interface PlacementLook {
   spin: boolean
   /** What the icon says on hover; null when the words beside it already say it. */
   hint: string | null
-  /** A word for the card's line ("In background"); null when its column says it. */
+  /** A word for the card's line where no live turn's timer says it (Working in background); else null. */
   note: string | null
   /** The state as a tab reads it out after its title; null when CardIcon's own "New output" or nothing says it. */
   spoken: string | null
@@ -140,16 +141,15 @@ export interface PlacementLook {
 /**
  * A placement's look, in its column's color: Working's spinning arc and Needs you's triangle; on Recent and Previous
  * work a filled dot while it holds output Chad has not looked at, a ring once he has. Working only in background is a
- * still hourglass (nothing is being said in the session itself) that names its jobs on hover; the card's line names them
- * too ("In background" while no name is known).
+ * still hourglass (nothing is being said in the session itself) that names its jobs on hover. The card's line says only
+ * "Working": job names are long (a loop's whole prompt) and would take over the card (Chad, 2026-12-04).
  */
 export function placementLook({ column, unseen, background, jobs }: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'>): PlacementLook {
   const { Icon, color, label } = COLUMN_LOOK[column]
   const none = { hint: null, note: null, spoken: null, newOutput: false }
   if (column === 'working' && background) {
-    const named = jobNames(background, jobs)
-    const text = backgroundHint(background, named)
-    return { ...none, Icon: Hourglass, color, spin: false, hint: text, note: named ?? 'In background', spoken: text }
+    const text = backgroundHint(background, jobs)
+    return { ...none, Icon: Hourglass, color, spin: false, hint: text, note: label, spoken: text }
   }
   if (column === 'working' || column === 'needs_you') return { ...none, Icon, color, spin: column === 'working', spoken: label }
   return { ...none, Icon: unseen ? CircleDot : Circle, color, spin: false, newOutput: unseen }
