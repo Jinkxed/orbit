@@ -61,17 +61,25 @@ export type ProcessMatch = string | readonly string[] | ((info: ProcessInfo) => 
 const LSTART_WIDTH = 24
 /**
  * How far a process's start may be from the time recorded for it: `ps` gives whole seconds, and the time is taken
- * just after the spawn (or, for Orbit itself, from its uptime). Measured 2026-12-02 on Chad's Mac with Electron 45's own
- * binary running a main script that compares `Date.now() - process.uptime() * 1000` with `ps -o lstart=`: Node's clock
- * starts 75 to 83 ms after the spawn on launches one at a time, 160 to 193 ms with eight launching at once, so with the
- * whole-second `ps` time the two differed by 0.21 to 1.07 s. A launch from a cold disk cache (which needs root to force,
- * so was not measured) only adds Electron's own load time ahead of Node's clock; 5 s leaves room for it.
+ * just after the spawn. A process recording itself (Orbit's presence, the codex watcher) takes `ps`'s own time, never
+ * one counted from Node's start (`Date.now() - process.uptime() * 1000`): an endpoint-security agent can hold the exec
+ * between the two for many seconds (measured 2026-12-04: up to 17.6 s), far past this slack.
  */
 const START_SLACK_MS = 5000
 
 /** The start time and full command line of `pid`, or null when it does not run (or `ps` cannot say). */
 export function processInfo(pid: number): Promise<ProcessInfo | null> {
   return pidAlive(pid) ? readPs(pid) : Promise.resolve(null)
+}
+
+/**
+ * This process's start time and command line as `ps` has them, for a record of itself a later check compares with `ps`
+ * (sameProcess). Throws, saying `who` cannot record itself, when `ps` cannot say.
+ */
+export async function ownProcessInfo(who: string): Promise<ProcessInfo> {
+  const info = await processInfo(process.pid)
+  if (!info) throw new Error(`ps could not say how ${who} was started, so it cannot record itself`)
+  return info
 }
 
 /** What `ps` says of `pid`, or null when it says nothing (the process is gone, or `ps` failed). */

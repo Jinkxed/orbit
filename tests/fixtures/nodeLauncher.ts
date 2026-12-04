@@ -39,16 +39,20 @@ export const fakeClaudeBin = (): string => nodeLauncher(join(__dirname, 'keeper/
 
 /**
  * The fake codex CLI (codex/fake-codex.mjs). Its `--version`, which Orbit runs before every server start, is answered
- * by the shell as the fixture answers it (FAKE_CODEX_VERSION, else 0.0.0), so the check costs a shell's start, not a
- * node's: under load a node start could outrun the check's own 5 s limit. Anything else execs node on the fixture, so
- * the server's command line keeps the arguments Orbit recognizes it by.
+ * by the shell as the fixture answers it (FAKE_CODEX_VERSION, else 0.0.0, once FAKE_CODEX_VERSION_HOLD's file exists),
+ * so the check costs a shell's start, not a node's. Anything else execs node on the fixture, so the server's command
+ * line keeps the arguments Orbit recognizes it by.
  */
 export const fakeCodexBin = (): string =>
   executable(
     'fake-codex.mjs',
     [
       '#!/bin/sh',
-      'if [ "$1" = --version ]; then echo "codex-cli ${FAKE_CODEX_VERSION-0.0.0}"; exit 0; fi',
+      'if [ "$1" = --version ]; then',
+      // FAKE_CODEX_VERSION_HOLD names a file to wait for first, as a codex whose start is held up.
+      '  while [ -n "$FAKE_CODEX_VERSION_HOLD" ] && [ ! -e "$FAKE_CODEX_VERSION_HOLD" ]; do sleep 0.1; done',
+      '  echo "codex-cli ${FAKE_CODEX_VERSION-0.0.0}"; exit 0',
+      'fi',
       `exec ${sh(process.execPath)} ${sh(join(__dirname, 'codex/fake-codex.mjs'))} "$@"`,
       '',
     ].join('\n'),

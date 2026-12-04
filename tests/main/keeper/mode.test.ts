@@ -165,5 +165,5 @@ describe('keeper mode', () => {
     const unknown = spawnSync(command, [...args, '--orbit-keeper', 'gemini'], { encoding: 'utf8', cwd: '/', timeout: 15_000 })
     expect(unknown.status).toBe(1)
     expect(unknown.stderr).toMatch(/unknown keeper mode "gemini"/)
-  }, 20_000)
+  })
 })

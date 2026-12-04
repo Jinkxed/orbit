@@ -8,7 +8,9 @@
 //   socket in that folder, as the real server does, and takes that folder's lock, so a second server on PATH exits
 //   while the first runs, as the real one does. FAKE_CODEX_DRAIN_MS keeps it serving that long after SIGTERM, as
 //   a server draining its turns. FAKE_CODEX_LISTEN_DELAY_MS makes it publish its socket that long after it starts, as
-//   a server slow to come up.
+//   a server slow to come up. FAKE_CODEX_LISTEN_HOLD names a file the socket waits for, as a server whose start is held
+//   up (by an endpoint-security agent's queue, say) for as long as a test needs. (The launcher in
+//   tests/fixtures/nodeLauncher.ts answers `--version` itself, and holds it with FAKE_CODEX_VERSION_HOLD.)
 // A test starts the server detached, as Orbit starts the real one, so nothing stops it when the run that started it is
 // killed mid-test or tears down without its pid. It ends itself once the test process that owns it
 // (ORBIT_TEST_OWNER_PID, which tests/setup.ts sets in every worker) is gone, or the ORBIT_HOME it serves was removed. It
@@ -28,6 +30,12 @@ import { existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from
 const args = process.argv.slice(2)
 const env = process.env
 const list = (v) => (v ? v.split(',').filter(Boolean) : [])
+
+/** Calls `then` once the file `hold` names exists (at once without one). */
+const afterHold = (hold, then) => {
+  if (!hold || existsSync(hold)) return then()
+  setTimeout(() => afterHold(hold, then), 20)
+}
 
 if (args[0] === '--version') {
   console.log(`codex-cli ${env.FAKE_CODEX_VERSION ?? '0.0.0'}`)
@@ -219,12 +227,16 @@ setInterval(() => {
   if ((owner && stopped(owner)) || (homeSeen && !there)) exit()
   homeSeen ||= there
 }, Number(env.FAKE_CODEX_WATCH_MS ?? 1000)).unref()
-setTimeout(() => {
-  http.listen(target, () => {
-    if (target !== path) symlinkSync(target, path)
-    console.log(`fake codex listening on ${path} in ${process.cwd()}`)
-  })
-}, Number(env.FAKE_CODEX_LISTEN_DELAY_MS ?? 0))
+setTimeout(
+  () =>
+    afterHold(env.FAKE_CODEX_LISTEN_HOLD, () =>
+      http.listen(target, () => {
+        if (target !== path) symlinkSync(target, path)
+        console.log(`fake codex listening on ${path} in ${process.cwd()}`)
+      }),
+    ),
+  Number(env.FAKE_CODEX_LISTEN_DELAY_MS ?? 0),
+)
 process.on('SIGTERM', () => {
   if (env.FAKE_CODEX_DRAIN_MS) setTimeout(exit, Number(env.FAKE_CODEX_DRAIN_MS))
   else exit()

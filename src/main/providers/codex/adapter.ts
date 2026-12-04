@@ -359,6 +359,8 @@ interface Connection {
   link: Link
   rpc: JsonRpcClient
   ready: Promise<void>
+  /** Until `ready` settles: the server is still being started or connected to, or the handshake is out. */
+  making: boolean
   gone: boolean
   /** The app-server runs with --enable default_mode_request_user_input. */
   questionFlag: boolean
@@ -476,6 +478,11 @@ export class CodexAdapter implements ProviderAdapter {
   private abandoned = new Set<string>()
   /** Each run's thread/resume still out, so a second resume (live voice holding the thread) waits on it. */
   private resuming = new Map<string, Promise<void>>()
+  /**
+   * For each run whose start or resume has no session yet (it may be waiting on the server's start), what ends that wait
+   * at once for a Stop (beforeSession).
+   */
+  private beforeSessionStops = new Map<string, Set<() => void>>()
   private requests = new Map<string, OpenRequest>()
   /** Paths of started file-change items, so a file change approval can show what it would touch. */
   private fileChangePaths = new Map<string, string[]>()
@@ -663,12 +670,18 @@ export class CodexAdapter implements ProviderAdapter {
   async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
-    const settings = await this.startSettings(cfg)
-    const res = cfg.forkFrom
-      ? await this.call<ThreadForkResponse>('thread/fork', {
-          threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
-        } satisfies ThreadForkParams)
-      : await this.call<ThreadStartResponse>('thread/start', { cwd: cfg.folder, model: cfg.model, ...settings } satisfies ThreadStartParams)
+    const res = await this.beforeSession(
+      cfg.runId,
+      async () => {
+        const settings = await this.startSettings(cfg)
+        return cfg.forkFrom
+          ? this.call<ThreadForkResponse>('thread/fork', {
+              threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
+            } satisfies ThreadForkParams)
+          : this.call<ThreadStartResponse>('thread/start', { cwd: cfg.folder, model: cfg.model, ...settings } satisfies ThreadStartParams)
+      },
+      (late) => this.letGoLate(late.thread.id, cfg.runId),
+    )
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
@@ -962,6 +975,36 @@ export class CodexAdapter implements ProviderAdapter {
     return [...listed.filter((s) => !own.has(s.name)).map(({ name, description }) => ({ name, description })), ...CODEX_COMMANDS]
   }
 
+  /**
+   * `fn`, the part of a start or resume before its run has a session, ended at once with StoppedBeforeSendError by a
+   * Stop meanwhile (interrupt). Orbit puts no time limit on the server's start, so a Stop is what ends a wait on one that
+   * never answers. What `fn` still does goes on unawaited: the server is every run's. Should it still give a thread,
+   * no session takes it: `late` lets it go.
+   */
+  private async beforeSession<T>(runId: string, fn: () => Promise<T>, late: (result: T) => void): Promise<T> {
+    let stop!: () => void
+    const stopped = new Promise<never>((_, reject) => (stop = () => reject(new StoppedBeforeSendError())))
+    const stops = this.beforeSessionStops.get(runId) ?? new Set()
+    this.beforeSessionStops.set(runId, stops.add(stop))
+    const work = fn()
+    try {
+      return await Promise.race([work, stopped])
+    } catch (err) {
+      if (err instanceof StoppedBeforeSendError) work.then(late, () => {})
+      throw err
+    } finally {
+      stops.delete(stop)
+      if (!stops.size && this.beforeSessionStops.get(runId) === stops) this.beforeSessionStops.delete(runId)
+    }
+  }
+
+  /** A thread a run stopped before its session existed: what it sends is dropped, and Orbit unsubscribes from it. */
+  private letGoLate(threadId: string, runId: string): void {
+    if (this.sessions.get(runId)?.threadId === threadId) return
+    this.abandoned.add(threadId)
+    this.unsubscribe(threadId)
+  }
+
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
   async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
     if (this.sessions.has(cfg.runId)) return
@@ -975,9 +1018,16 @@ export class CodexAdapter implements ProviderAdapter {
   private async resumeThread(cfg: RunConfig & { nativeRef: string }): Promise<void> {
     // A thread a reattach let go of is taken again: what it sends right behind the answer is this run's.
     this.abandoned.delete(cfg.nativeRef)
-    const res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+    const res = await this.beforeSession(
+      cfg.runId,
+      async () => {
+        const resumed = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+        await this.alignEffort(cfg, resumed.reasoningEffort)
+        return resumed
+      },
+      () => this.letGoLate(cfg.nativeRef, cfg.runId),
+    )
     this.checkTier(cfg, res.serviceTier)
-    await this.alignEffort(cfg, res.reasoningEffort)
     // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
     if (!this.sessions.has(cfg.runId)) this.readGoal(this.addSession(cfg, cfg.nativeRef, resumedTier(cfg)))
   }
@@ -1215,7 +1265,16 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async interrupt(runId: string, retry?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
     const session = this.sessions.get(runId)
-    if (!session) return retry ? this.settleGoalAway(retry.nativeRef) : undefined
+    if (!session) {
+      // A start or resume still waiting (on the server's start, say) ends now: nothing reached a thread. When no other run
+      // waits on a connection still being made, that ends too, so the next start begins afresh rather than wait on it.
+      // A read waiting on it with no run (a usage or model list read) fails then: it waited on the same codex that has
+      // not answered, and is read again on its own next pass.
+      for (const stop of this.beforeSessionStops.get(runId) ?? []) stop()
+      this.beforeSessionStops.delete(runId)
+      if (this.conn?.making && this.beforeSessionStops.size === 0) this.drop(this.conn)
+      return retry ? this.settleGoalAway(retry.nativeRef) : undefined
+    }
     // A send still preparing (its skills, the roots lock) never reaches the thread now.
     session.stops++
     const turnId = session.activeTurnId
@@ -1566,6 +1625,7 @@ export class CodexAdapter implements ProviderAdapter {
       link,
       rpc,
       ready: Promise.resolve(),
+      making: true,
       gone: false,
       questionFlag,
       stopsSent: new Map(),
@@ -1578,6 +1638,8 @@ export class CodexAdapter implements ProviderAdapter {
       const account = (await this.request(rpc, 'account/read', {})) as GetAccountResponse
       if (!account.account && account.requiresOpenaiAuth) throw new Error(NOT_SIGNED_IN)
     })()
+    const made = () => void (conn.making = false)
+    conn.ready.then(made, made)
     return conn
   }
 
@@ -1976,6 +2038,8 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
   const stdout = new PassThrough()
   let lines: WsLines | null = null
   let closing = false
+  // Closed while the server is still being started: the start's wait ends (it has no time limit of its own).
+  const stopping = new AbortController()
   let markClosed = () => {}
   const closed = new Promise<void>((r) => (markClosed = r))
   let markConnected = () => {}
@@ -1991,8 +2055,8 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
     let logFrom: number
     try {
       // Recorded before the server is ensured, so a watcher deciding to stop it meanwhile sees Orbit is back.
-      writeOrbitPresence()
-      const server = await ensureCodexServer({ bin, args, env })
+      await writeOrbitPresence()
+      const server = await ensureCodexServer({ bin, args, env, signal: stopping.signal })
       logFrom = codexServerLogSize()
       lines = await connectCodexServer(server.sock)
     } catch (err) {
@@ -2017,6 +2081,7 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
     closed,
     close: () => {
       closing = true
+      stopping.abort(new Error('codex app-server connection closed'))
       lines?.close()
     },
   }

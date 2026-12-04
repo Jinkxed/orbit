@@ -2,10 +2,9 @@
 import { appendFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git as gitIn, run } from './run'
 
-vi.setConfig({ testTimeout: 30_000 }) // each case runs git and node as subprocesses
 const SCRIPT = resolve(__dirname, '../../scripts/release-notes.mjs')
 
 let repo: string

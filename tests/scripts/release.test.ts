@@ -1,10 +1,9 @@
 // @vitest-environment node
 import { resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { githubRepo } from '../../scripts/githubRepo.mjs'
 import { standIns } from './standIns'
 
-vi.setConfig({ testTimeout: 30_000 }) // each case starts node and stand-in CLIs as subprocesses, slow under a loaded parallel suite
 const SCRIPT = resolve(__dirname, '../../scripts/release.mjs')
 
 let cli: ReturnType<typeof standIns>

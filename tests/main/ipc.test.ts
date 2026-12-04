@@ -12,6 +12,7 @@ import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
 import { AT_READY } from '../launchEvents'
+import { waitUntil } from '../processes'
 import type { Updater } from '../../src/main/updater'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -664,10 +665,10 @@ describe('session channels', () => {
     await expect(call('orbit:sessions:shell', ref, '   ')).rejects.toThrow('Type a command after !')
     await call('orbit:sessions:shell', ref, 'pwd; nope-not-a-command')
     let t: { shells: { stdout: string; stderr: string; exitCode: number | null; running: boolean }[] } = { shells: [] }
-    await vi.waitFor(async () => {
+    await waitUntil(async () => {
       t = (await call('orbit:sessions:thread', ref)) as typeof t
       expect(t.shells[0]?.running).toBe(false)
-    }, { timeout: 10_000 })
+    })
     expect(t.shells[0]).toMatchObject({ stdout: `${realpathSync(root)}\n`, exitCode: 127 })
     expect(t.shells[0]!.stderr).toContain('nope-not-a-command')
     // Running it started no turn.
@@ -684,7 +685,7 @@ describe('session channels', () => {
     await call('orbit:sessions:reply', ref, 'And now?')
     expect(sent().at(-1)).toBe('And now?')
     shells.dispose()
-  }, 30_000)
+  })
 
   it('a command reply goes alone and leaves the `!` output for the next message', async () => {
     const claude = new FakeAdapter('claude')
@@ -699,10 +700,10 @@ describe('session channels', () => {
     const ref = { type: 'run', id: run.id }
     claude.emit(run.id, { type: 'turn.completed' })
     await call('orbit:sessions:shell', ref, 'echo hi')
-    await vi.waitFor(async () => {
+    await waitUntil(async () => {
       const t = (await call('orbit:sessions:thread', ref)) as { shells: { running: boolean }[] }
       expect(t.shells[0]?.running).toBe(false)
-    }, { timeout: 10_000 })
+    })
 
     await call('orbit:sessions:reply', ref, '/compact')
     expect(claude.callsOf('send').at(-1)).toMatchObject({ text: '/compact', command: { name: 'compact', args: '' } })
@@ -712,7 +713,7 @@ describe('session channels', () => {
     expect(claude.callsOf('send').at(-1)!.text).toMatch(/^<bash-input>echo hi<\/bash-input><bash-stdout>hi<\/bash-stdout>[\s\S]*\n\nWhat did it print\?$/)
     expect(((await call('orbit:sessions:thread', ref)) as { shells: unknown[] }).shells).toEqual([])
     shells.dispose()
-  }, 30_000)
+  })
 
   it("classifies Chad's typed text once where it enters, against the target the `/` menu listed for", async () => {
     const goalId = createGoal(db, { title: 'Typed', icon: 'rocket', color: 'blue' }).id
@@ -1078,7 +1079,7 @@ describe('board channels', () => {
       // Done again: the worktree is already gone.
       expect(await call('orbit:board:cleanUpWorktree', 'outside', inWorktree, false)).toEqual({ status: 'none' })
     })
-  }, 30_000)
+  })
 
   it('marking a card done reads its folder where background work may not, and records the grant it got', async () => {
     const { mkdirSync } = await import('node:fs')
@@ -1106,7 +1107,7 @@ describe('board channels', () => {
     } finally {
       rmSync(repoRoot, { recursive: true, force: true })
     }
-  }, 30_000)
+  })
 
   it("reads a row's worktree for Chad where background work may not, as a row shows it, and records the grant it got", async () => {
     const { mkdirSync } = await import('node:fs')
@@ -1136,7 +1137,7 @@ describe('board channels', () => {
     } finally {
       rmSync(repoRoot, { recursive: true, force: true })
     }
-  }, 30_000)
+  })
 
   it('marking done a worktree named by its layout (.claude/worktrees) records the grant its cleanup got', async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
@@ -1159,7 +1160,7 @@ describe('board channels', () => {
     } finally {
       rmSync(repoRoot, { recursive: true, force: true })
     }
-  }, 30_000)
+  })
 })
 
 describe('the approval hook channels', () => {

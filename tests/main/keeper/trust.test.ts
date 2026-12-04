@@ -132,7 +132,7 @@ describe('the launcher check', () => {
     expect(await launcherRefusal({ parent: process.execPath }, viaSlow)).toMatch(/could not read what its parent/)
     expect(Date.now() - at).toBeGreaterThanOrEqual(2 * TIMEOUT)
     expect(Date.now() - at).toBeLessThan(2 * TIMEOUT + 2000)
-  }, 15_000)
+  })
 })
 
 describe('readTrustedFile (the Codex watcher titles)', () => {
@@ -275,7 +275,7 @@ describe('a keeper process', () => {
     // Nothing of the run started: no socket, no meta, no child.
     expect(existsSync(join(folder, KEEPER_FILES.meta))).toBe(false)
     expect(existsSync(join(folder, KEEPER_FILES.buffer))).toBe(false)
-  }, 20_000)
+  })
 
   it('takes its config only from stdin: a config file in its folder is never read, and with nothing on stdin it refuses', async () => {
     const { folder, text } = makeConfig()
@@ -285,7 +285,7 @@ describe('a keeper process', () => {
     expect(code).toBe(1)
     expect(stderr).toMatch(/failed: no config came on stdin/)
     expect(existsSync(join(folder, KEEPER_FILES.meta))).toBe(false)
-  }, 20_000)
+  })
 
   it('refuses a config on stdin for another keeper folder', async () => {
     const mine = makeConfig()
@@ -295,5 +295,5 @@ describe('a keeper process', () => {
     expect(refused.stderr).toMatch(/not the keeper folder it was started with/)
     expect(existsSync(join(mine.folder, KEEPER_FILES.meta))).toBe(false)
     expect(existsSync(join(other.folder, KEEPER_FILES.meta))).toBe(false)
-  }, 20_000)
+  })
 })

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
@@ -25,7 +26,7 @@ import {
 } from '../../../src/main/providers/codex/server'
 import { connectWsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
-import { alive, killAll, shortOrbitHome } from '../../processes'
+import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
 import { fakeCodexBin } from '../../fixtures/nodeLauncher'
@@ -34,13 +35,6 @@ import { letRunsGo } from '../../../src/main/supervisor'
 
 const FAKE = fakeCodexBin()
 const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
-
-/**
- * For a test that starts a second real server after stopping one. Each start is a `codex --version` run, a Node process
- * that loads ws and listens, and a socket poll; a stop is a SIGTERM and an exit poll. About 0.8 s alone, but the
- * process starts slow down several times over while the whole suite runs in parallel.
- */
-const RESTART_MS = 15_000
 
 let home = ''
 /** Every server pid a test started, so cleanup kills only those. */
@@ -55,8 +49,8 @@ const failure = (p: Promise<unknown>): Promise<Error> =>
     (e: unknown) => e as Error,
   )
 
-async function ensure(env: Record<string, string> = {}, args = ARGS): Promise<CodexServerRecord> {
-  const record = await ensureCodexServer({ bin: FAKE, args, env: { FAKE_CODEX_VERSION: '1.0.0', ...env } })
+async function ensure(env: Record<string, string> = {}, args = ARGS, signal?: AbortSignal): Promise<CodexServerRecord> {
+  const record = await ensureCodexServer({ bin: FAKE, args, env: { FAKE_CODEX_VERSION: '1.0.0', ...env }, signal })
   started.add(record.pid)
   return record
 }
@@ -115,7 +109,7 @@ describe('ensureCodexServer', () => {
     expect(upgraded.version).toBe('codex-cli 2.0.0')
     expect(alive(first.pid)).toBe(false)
     expect(readCodexServerRecord()).toEqual(upgraded)
-  }, RESTART_MS)
+  })
 
   it('restarts on an args mismatch when no loaded thread has an active turn', async () => {
     const first = await ensure({ FAKE_CODEX_LOADED: 't-idle' })
@@ -124,7 +118,7 @@ describe('ensureCodexServer', () => {
     expect(base.args).toEqual(['app-server'])
     expect(alive(first.pid)).toBe(false)
     expect(readCodexServerRecord()).toEqual(base)
-  }, RESTART_MS)
+  })
 
   it('errors on a mismatch, naming it, while a loaded thread has an active turn, and leaves that server running', async () => {
     const first = await ensure({ FAKE_CODEX_LOADED: 't-idle,t-busy', FAKE_CODEX_ACTIVE: 't-busy' })
@@ -152,7 +146,7 @@ describe('ensureCodexServer', () => {
     const again = await ensure()
     expect(again.pid).not.toBe(process.pid)
     expect(alive(process.pid)).toBe(true)
-  }, RESTART_MS)
+  })
 
   it('a server that exits before it answers fails with its output, and leaves no record', async () => {
     const err = await failure(ensure({ FAKE_CODEX_FAIL: 'fatal: config.toml is broken' }))
@@ -161,10 +155,101 @@ describe('ensureCodexServer', () => {
     expect(existsSync(codexServerRecordPath())).toBe(false)
   })
 
+  describe('waits for as long as codex runs, with no time limit', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('on `codex --version`', async () => {
+      // On the real clock: the check runs under child_process's own timer, which faked timers never reach. Held past
+      // the 5 s the check once allowed, as an endpoint-security agent's queue holds a healthy codex.
+      const hold = join(home, 'version-hold')
+      const releasedAt = Date.now() + 6000
+      const release = setTimeout(() => writeFileSync(hold, ''), 6000)
+      try {
+        await ensure({ FAKE_CODEX_VERSION_HOLD: hold })
+      } finally {
+        clearTimeout(release)
+      }
+      expect(Date.now()).toBeGreaterThanOrEqual(releasedAt)
+    })
+
+    it('on the new server answering on its socket', async () => {
+      // Orbit's clock (timers and Date) is faked and run a minute on while codex is held, four times the 15 s the wait
+      // once allowed; codex itself runs on the real clock. Each step lets one poll of Orbit's run, so the wait sees the time pass as it would.
+      const hold = join(home, 'listen-hold')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+      let outcome: string | null = null
+      const starting = ensure({ FAKE_CODEX_LISTEN_HOLD: hold }).then(
+        () => (outcome = 'started'),
+        (err: Error) => (outcome = err.message),
+      )
+      // The server is started and recorded, then polled for while it is held.
+      await waitUntil(async () => {
+        await vi.advanceTimersByTimeAsync(50)
+        expect(readCodexServerRecord()).not.toBeNull()
+      })
+      started.add(readCodexServerRecord()!.pid)
+      for (let second = 0; second < 60; second++) await vi.advanceTimersByTimeAsync(1000)
+      expect(outcome).toBeNull()
+      writeFileSync(hold, '')
+      await waitUntil(async () => {
+        await vi.advanceTimersByTimeAsync(50)
+        expect(outcome).not.toBeNull()
+      })
+      await starting
+      expect(outcome).toBe('started')
+    })
+  })
+
+  describe('a start ended by its signal (a Stop, or its connection closed)', () => {
+    it('ends a held `codex --version`; the next start runs it again', async () => {
+      const hold = join(home, 'version-hold')
+      const ending = new AbortController()
+      const starting = ensure({ FAKE_CODEX_VERSION_HOLD: hold }, ARGS, ending.signal)
+      ending.abort(new Error('stopped'))
+      await expect(starting).rejects.toThrow('stopped')
+      expect(readCodexServerRecord()).toBeNull()
+      writeFileSync(hold, '')
+      const record = await ensure({ FAKE_CODEX_VERSION_HOLD: hold })
+      expect(alive(record.pid)).toBe(true)
+    })
+
+    it('leaves a held `codex --version` running for another start still waiting on it', async () => {
+      const hold = join(home, 'version-hold')
+      const ending = new AbortController()
+      const stopped = ensure({ FAKE_CODEX_VERSION_HOLD: hold }, ARGS, ending.signal)
+      const waiting = ensure({ FAKE_CODEX_VERSION_HOLD: hold })
+      ending.abort(new Error('stopped'))
+      await expect(stopped).rejects.toThrow('stopped')
+      writeFileSync(hold, '')
+      const record = await waiting
+      expect(alive(record.pid)).toBe(true)
+    })
+
+    it('ends the wait on a new server that has not answered; the next start replaces it', async () => {
+      const hold = join(home, 'listen-hold')
+      const ending = new AbortController()
+      const starting = ensure({ FAKE_CODEX_LISTEN_HOLD: hold }, ARGS, ending.signal)
+      await waitUntil(() => expect(readCodexServerRecord()).not.toBeNull(), starting)
+      const held = readCodexServerRecord()!.pid
+      started.add(held)
+      ending.abort(new Error('stopped'))
+      await expect(starting).rejects.toThrow('stopped')
+      // Recorded and running, it is the next start's to check.
+      expect(readCodexServerRecord()?.pid).toBe(held)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const record = await ensure()
+      warn.mockRestore()
+      expect(record.pid).not.toBe(held)
+      await waitUntil(() => expect(alive(held)).toBe(false))
+    })
+  })
+
   it('stopCodexServer stops the recorded server and removes its record and socket', async () => {
     const record = await ensure()
     await stopCodexServer()
-    await vi.waitFor(() => expect(alive(record.pid)).toBe(false))
+    await waitUntil(() => expect(alive(record.pid)).toBe(false))
     expect(existsSync(codexServerRecordPath())).toBe(false)
     expect(existsSync(record.sock)).toBe(false)
   })
@@ -189,11 +274,11 @@ describe('ensureCodexServer', () => {
       const lost = await lose(env)
       const fresh = await ensure(env)
       expect(fresh.pid).not.toBe(lost.pid)
-      await vi.waitFor(() => expect(alive(lost.pid)).toBe(false))
+      await waitUntil(() => expect(alive(lost.pid)).toBe(false))
       expect(readCodexServerRecord()).toEqual(fresh)
       const lines = await connectCodexServer(fresh.sock)
       lines.close()
-    }, RESTART_MS)
+    })
 
     it('with a turn running is recorded again and used as it is, its socket linked back', async () => {
       const busyEnv = { FAKE_CODEX_SOCK_DIR: daemonDir(), FAKE_CODEX_LOADED: 'thr-busy', FAKE_CODEX_ACTIVE: 'thr-busy' }
@@ -203,7 +288,7 @@ describe('ensureCodexServer', () => {
       expect(alive(lost.pid)).toBe(true)
       // Reachable again at Orbit's path, so runs, the watcher and the next launch can use or stop it.
       await expect(codexServerBusyThreads()).resolves.toEqual(['thr-busy'])
-    }, RESTART_MS)
+    })
 
     it('still recorded, with only its socket link lost, is linked back and reused, never stopped mid-turn', async () => {
       const env = { FAKE_CODEX_SOCK_DIR: daemonDir(), FAKE_CODEX_LOADED: 'thr-busy', FAKE_CODEX_ACTIVE: 'thr-busy' }
@@ -212,7 +297,7 @@ describe('ensureCodexServer', () => {
       await expect(ensure(env)).resolves.toEqual(record)
       expect(alive(record.pid)).toBe(true)
       await expect(codexServerBusyThreads()).resolves.toEqual(['thr-busy'])
-    }, RESTART_MS)
+    })
 
     it('answering on the socket, but not a process Orbit can place, is never started over', async () => {
       mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true })
@@ -224,13 +309,13 @@ describe('ensureCodexServer', () => {
         env: { ...process.env, FAKE_CODEX_VERSION: '1.0.0' },
       })
       started.add(other.pid!)
-      await vi.waitFor(async () => (await connectCodexServer(sock)).close(), { timeout: RESTART_MS })
+      await waitUntil(async () => (await connectCodexServer(sock)).close(), once(other, 'exit'))
       const err = await failure(ensure())
       expect(err.message).toMatch(/answers on .*codex\.sock, but Orbit cannot tell which process it is/)
       expect(alive(other.pid!)).toBe(true)
       expect(existsSync(sock)).toBe(true)
       expect(readCodexServerRecord()).toBeNull()
-    }, RESTART_MS)
+    })
 
     it('leaves a process that only names the path, holding no socket, alone', async () => {
       mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true })
@@ -241,7 +326,7 @@ describe('ensureCodexServer', () => {
       const fresh = await ensure()
       expect(fresh.pid).not.toBe(lookalike.pid)
       expect(alive(lookalike.pid!)).toBe(true)
-    }, RESTART_MS)
+    })
   })
 
   it('refuses a socket path too long for macOS', () => {
@@ -341,7 +426,7 @@ describe('CodexAdapter on the socket', () => {
     await next.dispose()
     expect(next.connectionGen).toBeNull()
     expect(readCodexServerRecord()).toBeNull()
-    await vi.waitFor(() => expect(alive(record.pid)).toBe(false))
+    await waitUntil(() => expect(alive(record.pid)).toBe(false))
   })
 
   it("a presence record that cannot be written fails the call at once with that error, starting no server", async () => {
@@ -361,7 +446,6 @@ describe('CodexAdapter on the socket', () => {
     expect(readCodexServerRecord()).toBeNull()
   })
 
-  // Two server starts back to back: past the 5 s default on a loaded machine.
   it('a build that rejects the question flag is restarted without it, from the server output', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const adapter = adapterFor({ FAKE_CODEX_NO_ENABLE: '1' })
@@ -370,14 +454,14 @@ describe('CodexAdapter on the socket', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/rejected --enable/))
     warn.mockRestore()
     await adapter.dispose()
-  }, RESTART_MS)
+  })
 
   it('a server that dies fails the pending call with its output', async () => {
     const adapter = adapterFor()
     await adapter.call('fake/echo', {})
     track()
     await expect(adapter.call('fake/crash', {})).rejects.toThrow(/fake codex crashed on request/)
-    await vi.waitFor(() => expect(adapter.connectionGen).toBeNull())
+    await waitUntil(() => expect(adapter.connectionGen).toBeNull())
   })
 })
 
@@ -537,7 +621,7 @@ describe('CodexAdapter dispose and activeThreads', () => {
     expect(atQuit.watch).toHaveBeenCalled()
     expect(atQuit.stopServer).not.toHaveBeenCalled()
     expect(server().sent('thread/realtime/stop')).toHaveLength(1)
-  }, RESTART_MS)
+  })
 
   it('after the slowest old watcher stop, connect and server check a quit allows, the watcher Codex starts still gets a whole answer time', async () => {
     const { adapter, atQuit } = adapterWithFake()
@@ -674,7 +758,7 @@ describe("Orbit's server around a quit and a stop", () => {
     for (const pid of left) started.add(pid)
     expect(left).toEqual([])
     expect(readCodexServerRecord()).toBeNull()
-  }, RESTART_MS)
+  })
 
   it('closeForSmoke waits for a server still being started, then stops it, whatever it says it runs, and never starts a watcher', async () => {
     const steps = {
@@ -695,15 +779,16 @@ describe("Orbit's server around a quit and a stop", () => {
     expect(left).toEqual([])
     expect(readCodexServerRecord()).toBeNull()
     expect(steps.watch).not.toHaveBeenCalled()
-  }, RESTART_MS)
+  })
 
   it('a quit while the server takes long to start decides what becomes of it within the quit bound', async () => {
-    // A codex whose app-server never answers on its socket: the start polls for it far longer than a quit may take.
+    // A codex whose app-server never answers on its socket: the start waits on it for as long as it runs. Its server is
+    // Apple's sleep, which an endpoint-security agent never holds, so the test spends its time on the quit, not a start.
     const bin = join(__dirname, '../../fixtures/codex/slow-codex')
     const steps = { watch: vi.fn(), busyThreads: vi.fn(async (): Promise<string[] | null> => null), stopServer: vi.fn(async () => {}), leave: vi.fn() }
     const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: bin, env: {}, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
-    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
+    await waitUntil(() => expect(readCodexServerRecord()).not.toBeNull())
     const pid = readCodexServerRecord()!.pid
     started.add(pid)
     await letRunsGo([{ provider: 'codex', dispose: () => adapter.dispose() }])
@@ -714,7 +799,7 @@ describe("Orbit's server around a quit and a stop", () => {
     // The start ends once its server does, within this test's ORBIT_HOME.
     await killAll([pid])
     await call
-  }, RESTART_MS)
+  })
 
   it('a quit whose server check is slow hands the server to the watcher within the quit bound, rather than leave it', async () => {
     // A server that comes up late (most of the connect wait), then answers its check only once Codex's time at the quit
@@ -728,7 +813,7 @@ describe("Orbit's server around a quit and a stop", () => {
     }
     const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
-    await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
+    await waitUntil(() => expect(readCodexServerRecord()).not.toBeNull())
     started.add(readCodexServerRecord()!.pid)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await letRunsGo([{ provider: 'codex', dispose: () => adapter.dispose() }])
@@ -738,7 +823,7 @@ describe("Orbit's server around a quit and a stop", () => {
     expect(steps.watch).toHaveBeenCalled()
     expect(steps.stopServer).not.toHaveBeenCalled()
     await call
-  }, RESTART_MS)
+  })
 
   it("records Orbit's presence (0600) when it connects to its server, and removes it when it quits", async () => {
     const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
@@ -771,7 +856,7 @@ describe("Orbit's server around a quit and a stop", () => {
     expect(alive(next.pid)).toBe(true)
     expect(readCodexServerRecord()).toEqual({ ...next })
     expect(existsSync(next.sock)).toBe(true)
-  }, RESTART_MS)
+  })
 
   it('a stop whose stopper died midway (a watcher stopped at launch) is over: a running server is unmarked and reused', async () => {
     const record = await ensure()
@@ -800,5 +885,5 @@ describe("Orbit's server around a quit and a stop", () => {
     const record = await ensure({ FAKE_CODEX_SOCK_DIR: closed })
     const lines = await connectCodexServer(record.sock)
     lines.close()
-  }, RESTART_MS)
+  })
 })

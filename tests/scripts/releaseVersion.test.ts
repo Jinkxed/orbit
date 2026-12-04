@@ -1,11 +1,10 @@
 // @vitest-environment node
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BUMPS, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
 import { standIns } from './standIns'
 
-vi.setConfig({ testTimeout: 30_000 }) // each script case starts node and stand-in CLIs as subprocesses, slow under a loaded parallel suite
 const SCRIPT = resolve(__dirname, '../../scripts/release-version.mjs')
 const WORKFLOW = readFileSync(resolve(__dirname, '../../.github/workflows/release.yml'), 'utf8')
 

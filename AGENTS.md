@@ -34,6 +34,11 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
 - A flaky test, or one that is not testing the right thing, is fixed at its root in the branch that meets it, whatever
   the branch's change is: no rerunning until green, no longer timeouts, no skipping, no handing it back as "unrelated".
   Find why it fails (a dependency on the machine, its load, the user's shell or data, timing) and remove that cause.
+- Process starts wait on the process, not a clock (Chad, 2026-12-04). On Chad's Mac every start of a program that is not
+  Apple's queues on the endpoint-security agent (measured up to 17.6 s), so no bound sized to that queue is right: in
+  Orbit, a start waits while the process runs, fails at once with its output when it exits, and is ended by Stop; in
+  tests, wait with `waitUntil` (tests/processes.ts), passing the process's exit when there is one, and set no per-test
+  limit under the processes stage's 30 s (vitest.config.ts).
 - `pnpm build`, `pnpm dev` build and run the app.
 - `pnpm test:live`, `pnpm acceptance`, `pnpm bakeoff` hit real CLIs and are slow; run them when the change
   touches what they cover, not as a dev-loop gate.

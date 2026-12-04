@@ -2,10 +2,9 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { run } from './run'
 
-vi.setConfig({ testTimeout: 30_000 }) // each case starts node and stand-in CLIs as subprocesses, slow under a loaded parallel suite
 const SCRIPT = resolve(__dirname, '../../scripts/release-secrets.mjs')
 
 let root: string

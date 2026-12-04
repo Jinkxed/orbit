@@ -6,7 +6,7 @@
  */
 import { rmSync } from 'node:fs'
 import { errorMessage } from '../../../shared/errors'
-import { isProcess, type ProcessInfo, sameProcess, stopPid } from '../../detached'
+import { isProcess, ownProcessInfo, type ProcessInfo, sameProcess, stopPid } from '../../detached'
 import { writePrivateJson } from '../../fsAtomic'
 import { defaultKeeperLaunch, spawnConfirmed } from '../../keeper/client'
 import {
@@ -37,19 +37,34 @@ export function writeCodexWatchTitles(titles: Record<string, string>): void {
   writePrivateJson(codexWatchTitlesPath(), titles)
 }
 
-/** This process's presence: its pid and when it started, fixed once so its file keeps one name. */
-let presence: OrbitPresence | null = null
-const ownPresence = (): OrbitPresence =>
-  (presence ??= { pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() })
+/**
+ * This Orbit's presence, once written: its pid and its start time as `ps` has it, the time a check compares it with
+ * (sameProcess). Read once, so its file keeps one name.
+ */
+let own: OrbitPresence | null = null
+/** Counts clearOrbitPresence calls, so a write still reading ps when Orbit quit never lands after it. */
+let cleared = 0
 
-/** Records this Orbit as one using its app-server, in a file of its own beside any other Orbit's. */
-export function writeOrbitPresence(): void {
-  writePrivateJson(orbitPresencePath(ownPresence()), ownPresence())
+/**
+ * Records this Orbit as one using its app-server, in a file of its own beside any other Orbit's. When ps cannot say
+ * when this Orbit started, the record is skipped with a warning rather than fail the connection: a watcher that finds
+ * no Orbit only stops the server once it is idle, and the next connection records Orbit again.
+ */
+export async function writeOrbitPresence(): Promise<void> {
+  const at = cleared
+  try {
+    own ??= { pid: process.pid, startedAt: new Date((await ownProcessInfo('this Orbit')).startedAt).toISOString() }
+  } catch (err) {
+    console.warn(`[orbit] ${errorMessage(err)}`)
+    return
+  }
+  if (cleared === at) writePrivateJson(orbitPresencePath(own), own)
 }
 
 /** Removes this Orbit's presence file (another Orbit's stays): once none is left, the watcher acts for them. */
 export function clearOrbitPresence(): void {
-  rmSync(orbitPresencePath(ownPresence()), { force: true })
+  cleared++
+  if (own) rmSync(orbitPresencePath(own), { force: true })
 }
 
 /** How often a new watcher's record is looked for: one that refuses ends the wait at once, by its exit. */

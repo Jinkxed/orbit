@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { adoptTerminalEnv, SHELL_SCRIPT, ShellRuns, spawnLoginShell, warmTerminalEnv, type ShellChild, type SpawnShell } from '../../src/main/shell'
 import type { ShellRun } from '../../src/shared/shell'
+import { waitUntil } from '../processes'
 
 /** A plain /bin/sh in its own group, as spawnLoginShell runs the login shell: real processes, no profile to load. */
 const sh: SpawnShell = (command, cwd) => spawn('/bin/sh', ['-c', SHELL_SCRIPT, 'sh', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -51,15 +52,12 @@ afterEach(() => {
 })
 
 /** The session's command once it has ended. */
-async function ended(key: string, id: string, timeout = 5000): Promise<ShellRun> {
+async function ended(key: string, id: string): Promise<ShellRun> {
   let run: ShellRun | undefined
-  await vi.waitFor(
-    () => {
-      run = runs.list(key).find((r) => r.id === id)
-      expect(run?.running).toBe(false)
-    },
-    { timeout, interval: 20 },
-  )
+  await waitUntil(() => {
+    run = runs.list(key).find((r) => r.id === id)
+    expect(run?.running).toBe(false)
+  })
   return run!
 }
 
@@ -70,7 +68,7 @@ describe('ShellRuns', () => {
     const run = await ended('run:r1', started.id)
     expect(run).toMatchObject({ stdout: `${dir}\nout\n`, stderr: 'err\n', exitCode: 0, signal: null, error: null })
     // The view hears of the command itself, finished, without re-reading the session.
-    await vi.waitFor(() => expect(broadcasts.at(-1)).toEqual({ key: 'run:r1', shells: [run] }))
+    await waitUntil(() => expect(broadcasts.at(-1)).toEqual({ key: 'run:r1', shells: [run] }))
   })
 
   it('a failing command keeps its stderr and exit code', async () => {
@@ -93,14 +91,14 @@ describe('ShellRuns', () => {
       const started = runs.start('run:r1', dir, 'sleep 30; echo never')
       await new Promise((r) => setTimeout(r, 300))
       runs.stop('run:r1')
-      const run = await ended('run:r1', started.id, 10_000)
+      const run = await ended('run:r1', started.id)
       await new Promise((r) => setTimeout(r, 300))
       expect(run.stdout).toBe('')
       expect(runs.list('run:r1')[0]!.stdout).toBe('')
       expect(run.stopped).toBe(true)
       runs.dispose()
     }
-  }, 25_000) // two shells, each up to its 10 s wait for the stop
+  })
 
   it('a Stop before the shell started ends the command at once, and it never starts', async () => {
     let release!: () => void
@@ -204,10 +202,10 @@ describe('ShellRuns', () => {
   it('Stop gives the command itself a SIGTERM to clean up, not an outright kill', async () => {
     const started = runs.start('run:r1', dir, `node -e "const fs = require('fs'); process.on('SIGTERM', () => { fs.writeFileSync('cleaned', 'yes'); process.exit(0) }); fs.writeFileSync('ready', 'yes'); setInterval(() => {}, 1000)"`)
     // Stop only once the command has its handler: a fixed wait loses that race when node is slow to start.
-    await vi.waitFor(() => expect(existsSync(join(dir, 'ready'))).toBe(true), { timeout: 30_000 })
+    await waitUntil(() => expect(existsSync(join(dir, 'ready'))).toBe(true))
     runs.stop('run:r1')
     await ended('run:r1', started.id)
-    await vi.waitFor(() => expect(existsSync(join(dir, 'cleaned'))).toBe(true))
+    await waitUntil(() => expect(existsSync(join(dir, 'cleaned'))).toBe(true))
   }, 60_000)
 
   it('Stop ends a running pipeline, and the command reads as stopped', async () => {
@@ -242,8 +240,8 @@ describe('ShellRuns', () => {
     const earlier = { ...later, id: 'held-1', command: 'echo earlier', stdout: 'earlier\n' }
     runs.restore('run:r1', [earlier])
     expect(runs.list('run:r1').map((r) => r.command)).toEqual(['echo earlier', 'echo later'])
-    // Broadcasts are throttled (OUTPUT_BROADCAST_MS), so under a loaded full run this can take past waitFor's 1 s default.
-    await vi.waitFor(() => expect(broadcasts.at(-1)?.shells.map((r) => r.id)).toEqual(['held-1', later.id]), { timeout: 5000, interval: 20 })
+    // Broadcasts are throttled (OUTPUT_BROADCAST_MS): the last one comes a moment later.
+    await waitUntil(() => expect(broadcasts.at(-1)?.shells.map((r) => r.id)).toEqual(['held-1', later.id]))
   })
 
   it('a refused send keeps its commands, unless the session recorded them first', async () => {
@@ -366,18 +364,18 @@ describe('spawnLoginShell', () => {
     // Read as the terminal starts: interactive and login, so both the login profile and the rc file ran.
     expect(terminal).toMatchObject({ HOME: profileHome, ORBIT_TEST_LOGIN: '1', ORBIT_TEST_RC: '1', LANG: 'en_US.UTF-8' })
     expect(terminal['PATH']).toContain('/usr/bin')
-    const run = await ended('run:r1', runs.start('run:r1', dir, 'pwd; echo "$PATH"; echo "${LANG-unset}:${ORBIT_TEST_RC-unset}"').id, 10_000)
+    const run = await ended('run:r1', runs.start('run:r1', dir, 'pwd; echo "$PATH"; echo "${LANG-unset}:${ORBIT_TEST_RC-unset}"').id)
     expect(run.exitCode).toBe(0)
     const [cwd, path, set] = run.stdout.split('\n')
     expect(cwd).toBe(dir)
     // The terminal's environment as it is: its PATH not reordered by a login profile, and what the profile set.
     expect(path).toBe(terminal['PATH'])
     expect(set).toBe('en_US.UTF-8:1')
-  }, 15_000) // a login shell read, then a command waited on for up to 10 s
+  })
 
   it('names the command line after the shell and gives it no arguments, as a terminal does', async () => {
     runs = new ShellRuns(() => {}, spawnLoginShell)
-    const run = await ended('run:r1', runs.start('run:r1', dir, 'echo "$0:$#:$1"').id, 10_000)
+    const run = await ended('run:r1', runs.start('run:r1', dir, 'echo "$0:$#:$1"').id)
     expect(run.stdout).toMatch(/^(zsh|bash|sh|ksh|dash):0:\n$/)
-  }, 15_000)
+  })
 })

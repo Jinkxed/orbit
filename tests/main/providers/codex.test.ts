@@ -757,6 +757,101 @@ describe('CodexAdapter final review', () => {
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow('codex app-server did not respond to initialize within 40ms')
   })
 
+  it('a Stop while the start still waits on the connection ends it at once: nothing reaches a thread', async () => {
+    const { adapter, server, types } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
+    const starting = adapter.start(cfg(), msg('hi'))
+    await vi.waitFor(() => expect(server().sent('initialize')).toHaveLength(1))
+    await expect(adapter.interrupt('run-1')).resolves.toBeUndefined()
+    await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(server().sent('thread/start')).toHaveLength(0)
+    expect(types()).toEqual([])
+  })
+
+  it('a Stop while thread/start is out ends the start; the thread answered after it gets no session and no message', async () => {
+    let answer!: () => void
+    const { adapter, server, types } = setup('simple', {}, (s) =>
+      s.handlers.set('thread/start', (_p, id) => {
+        answer = () => s.emitLine({ id, result: { thread: { id: 'thr-late' } } })
+        return HOLD
+      }),
+    )
+    const starting = adapter.start(cfg(), msg('hi'))
+    await vi.waitFor(() => expect(server().sent('thread/start')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    answer()
+    await vi.waitFor(() => expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: 'thr-late' }]))
+    expect(server().sent('turn/start')).toHaveLength(0)
+    expect(types()).toEqual([])
+    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
+  })
+
+  it('a Stop while a resume waits on thread/resume ends the resume; the thread answered after it is let go', async () => {
+    let answer!: () => void
+    const { adapter, server } = setup('simple', {}, (s) =>
+      s.handlers.set('thread/resume', (p, id) => {
+        answer = () => s.emitLine({ id, result: { thread: { id: p['threadId'] } } })
+        return HOLD
+      }),
+    )
+    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' })
+    await vi.waitFor(() => expect(server().sent('thread/resume')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
+    answer()
+    await vi.waitFor(() => expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: 'thr-old' }]))
+    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
+  })
+
+  it("a Stop while a resume sets the thread to the run's effort ends the resume: no session is added after it", async () => {
+    const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('thread/settings/update', () => HOLD))
+    const resuming = adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: 'thr-old' })
+    await vi.waitFor(() => expect(server().sent('thread/settings/update')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await expect(adapter.send('run-1', msg('again'))).rejects.toThrow(/No live Codex session/)
+  })
+
+  it('a Stop ends both a start and a resume of the run that wait together', async () => {
+    const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
+    const resuming = adapter.resume({ ...cfg(), nativeRef: 'thr-old' })
+    const starting = adapter.start(cfg(), msg('hi'))
+    await vi.waitFor(() => expect(server().sent('initialize')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(resuming).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
+  })
+
+  it('a Stop drops a connection still being made once no run waits on it, so the next start makes a new one', async () => {
+    const { adapter, servers, types } = setup('simple', {}, (s, i) => {
+      if (i === 0) s.handlers.set('initialize', () => HOLD)
+    })
+    const starting = adapter.start(cfg(), msg('hi'))
+    await vi.waitFor(() => expect(servers[0]!.sent('initialize')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(starting).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(servers[0]!.killed).toBe(true)
+    await adapter.start(cfg({ runId: 'run-2' }), msg('hi'))
+    expect(servers).toHaveLength(2)
+    await vi.waitFor(() => expect(types()).toContain('turn.completed'))
+  })
+
+  it('a Stop keeps a connection still being made while another run waits on it', async () => {
+    const { adapter, servers } = setup('simple', {}, (s) => s.handlers.set('initialize', () => HOLD))
+    const first = adapter.start(cfg(), msg('hi'))
+    const second = adapter.start(cfg({ runId: 'run-2' }), msg('hi'))
+    second.catch(() => {})
+    await vi.waitFor(() => expect(servers[0]!.sent('initialize')).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    await expect(first).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(servers[0]!.killed).toBe(false)
+    expect(servers).toHaveLength(1)
+    await adapter.interrupt('run-2')
+    await expect(second).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(servers[0]!.killed).toBe(true)
+  })
+
   it('respawns once without the request-user-input flag when the app-server rejects it', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { adapter, servers, args, types, waitFor } = setup('simple', {}, (s, i) => {

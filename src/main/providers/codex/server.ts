@@ -2,7 +2,7 @@
  * Orbit's own Codex app-server: one `codex app-server --listen unix://$ORBIT_HOME/run/codex.sock` process, detached so
  * its turns outlive an Orbit quit, recorded in $ORBIT_HOME/codex-server.json. See the detached runs spec. Electron-free.
  */
-import { execFile } from 'node:child_process'
+import { type ChildProcess, execFile } from 'node:child_process'
 import { lstatSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
@@ -11,7 +11,7 @@ import { ensurePrivateDir, privateDirRefusal, writeFileAtomicSync } from '../../
 import { isMissing } from '../../fsErrors'
 import { orbitHome, unixSocketPath } from '../../paths'
 import { parseJsonObject, readTextSync } from '../../jsonl'
-import { retryUntil, sleep, withDeadline } from '../../timeout'
+import { retryWhile, sleep, unlessAborted, withDeadline } from '../../timeout'
 import { readLastLines, STDERR_TAIL } from '../common'
 import { JsonRpcClient } from '../jsonrpc'
 import type { InitializeParams } from './protocol/InitializeParams'
@@ -30,12 +30,6 @@ export const CODEX_INITIALIZE: InitializeParams = {
   capabilities: { experimentalApi: true, requestAttestation: false },
 }
 
-/**
- * How long a new server may take to answer on its socket. On a Mac with an endpoint-security agent, starting a program
- * that is not Apple's waits in the agent's queue with every other start on the machine: measured 2026-12-04 at p90 12 s
- * and worst 17.6 s under load (5 to 34 ms quiet), so 15 s gave up on servers that were only queued.
- */
-export const START_TIMEOUT_MS = 30_000
 /** How long the recorded server may take to answer a check (connect, initialize, a thread read). */
 const CHECK_TIMEOUT_MS = 5000
 const POLL_MS = 50
@@ -68,6 +62,11 @@ export interface CodexServerOptions {
   args: string[]
   /** Added to Orbit's own environment for `codex --version` and the server. */
   env?: NodeJS.ProcessEnv
+  /**
+   * Ends the wait on a codex still starting (there is no time limit on it): a `codex --version` still running is killed,
+   * and a new server that has not answered yet is left to the next start, which replaces it if it still does not.
+   */
+  signal?: AbortSignal
 }
 
 /**
@@ -139,7 +138,7 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
   let version: string
   let ours: boolean
   try {
-    ;[version, ours] = await Promise.all([codexVersion(opts.bin, env, opts.env), record ? commandLineMatches(record.pid, serverCommand(sock)) : false])
+    ;[version, ours] = await Promise.all([codexVersion(opts.bin, env, opts.env, opts.signal), record ? commandLineMatches(record.pid, serverCommand(sock)) : false])
   } catch (err) {
     void checking.then((c) => c?.close())
     throw err
@@ -175,7 +174,7 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
   }
   if (await adoptUnrecorded(sock, readCodexServerRecord())) return null
   if (unrecordedAnswers) throw new Error(`a codex app-server answers on ${sock}, but Orbit cannot tell which process it is; try again`)
-  return startServer(opts.bin, want, env)
+  return startServer(opts.bin, want, env, opts.signal)
 }
 
 /**
@@ -354,12 +353,18 @@ export function codexServerLogSince(from: number): string[] {
 }
 
 /**
- * `codex --version` outputs, by binary (as installed now: an upgrade at the same path is read again) and added
- * environment. Every connection checks the server's version, and the binary does not change between connections.
+ * `codex --version` runs, by binary (as installed now: an upgrade at the same path is read again) and added environment,
+ * each with its child while it runs and how many starts wait on it. Every connection checks the server's version, and
+ * the binary does not change between connections.
  */
-const versions = new Map<string, Promise<string>>()
+const versions = new Map<string, { read: Promise<string>; child: ChildProcess; waiting: number }>()
 
-function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined): Promise<string> {
+/**
+ * The binary's version. No time limit: on a Mac whose endpoint-security agent queues every program's start, a healthy
+ * codex can take many seconds just to begin. A codex that exits says why at once; `signal` ends this start's wait on
+ * one that does not, and once no start waits on it, it is killed, so the next start runs it afresh.
+ */
+function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
   let installed = ''
   try {
     const st = statSync(bin)
@@ -368,17 +373,34 @@ function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.Process
     // Not a path to stat (or gone): execFile says what is wrong with it.
   }
   const key = JSON.stringify([bin, installed, added ?? {}])
-  const cached = versions.get(key)
-  if (cached) return cached
-  const read = new Promise<string>((resolve, reject) =>
-    execFile(bin, ['--version'], { env, encoding: 'utf8', timeout: CHECK_TIMEOUT_MS }, (err, out) => {
-      if (err) reject(new Error(`codex --version failed for ${bin}: ${err.message}`))
-      else resolve(out.trim())
-    }),
-  )
-  versions.set(key, read)
-  read.catch(() => versions.delete(key))
-  return read
+  let run = versions.get(key)
+  if (!run) {
+    let child!: ChildProcess
+    const read = new Promise<string>((resolve, reject) => {
+      child = execFile(bin, ['--version'], { env, encoding: 'utf8' }, (err, out) => {
+        if (err) reject(new Error(`codex --version failed for ${bin}: ${err.message}`))
+        else resolve(out.trim())
+      })
+    })
+    const made = { read, child, waiting: 0 }
+    versions.set(key, made)
+    read.catch(() => versions.get(key) === made && versions.delete(key))
+    run = made
+  }
+  const current = run
+  current.waiting++
+  let waits = true
+  const leave = () => {
+    if (waits) current.waiting--
+    waits = false
+  }
+  current.read.then(leave, leave)
+  return unlessAborted(current.read, signal, () => {
+    leave()
+    if (current.waiting > 0 || versions.get(key) !== current) return
+    versions.delete(key)
+    current.child.kill()
+  })
 }
 
 const sameArgs = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
@@ -441,7 +463,7 @@ async function activeThreadIds(rpc: JsonRpcClient): Promise<string[]> {
   return reads.filter((r) => r.thread.status.type === 'active').map((r) => r.thread.id)
 }
 
-async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, env: NodeJS.ProcessEnv): Promise<CodexServerRecord> {
+async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<CodexServerRecord> {
   ensurePrivateDir(dirname(want.sock))
   // A socket left by a server that did not exit cleanly; the new one makes its own.
   removeFile(want.sock)
@@ -454,18 +476,19 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
     const tail = codexServerLogSince(0)
     return tail.length ? `. Its output:\n${tail.join('\n')}` : ''
   }
-  // Set once the server exited: polling the socket stops at once rather than at the deadline.
-  const ended: { how: string | null } = { how: null }
-  void exited.then((how) => (ended.how = how))
+  // Set once the server exited: polling the socket stops at once.
+  let ended: string | null = null
+  void exited.then((how) => (ended = how))
   const pid = child.pid
   if (pid === undefined) throw new Error(`codex app-server at ${bin} ${await exited}${output()}`)
   const record: CodexServerRecord = { pid, ...want }
   // Recorded before it answers, so a later launch finds it even if Orbit dies meanwhile.
   writeRecord(record)
   try {
-    const lines = await retryUntil(() => connectCodexServer(want.sock, CHECK_TIMEOUT_MS), {
-      until: Date.now() + START_TIMEOUT_MS,
-      retryable: (err) => !(err instanceof UntrustedSocketError) && ended.how === null,
+    // Polled for as long as the server runs, with no time limit: its start can wait many seconds behind an
+    // endpoint-security agent. One that exits ends the wait with its output.
+    const lines = await retryWhile(() => connectCodexServer(want.sock, CHECK_TIMEOUT_MS), {
+      retryable: (err) => !(err instanceof UntrustedSocketError) && ended === null && !signal?.aborted,
       everyMs: POLL_MS,
     })
     lines.close()
@@ -475,12 +498,11 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
       await stopRecorded(record)
       throw err
     }
-    if (ended.how !== null) {
-      forget(record)
-      throw new Error(`codex app-server at ${bin} ${ended.how} before it answered on ${want.sock}${output()}`)
-    }
-    await stopRecorded(record)
-    throw new Error(`codex app-server at ${bin} did not answer on ${want.sock} within ${START_TIMEOUT_MS / 1000}s${output()}`)
+    // Recorded, it is the next start's to check: one that answers by then is reused, one that does not is replaced.
+    if (ended === null && signal?.aborted) throw signal.reason
+    // Only its exit stops the polling otherwise.
+    forget(record)
+    throw new Error(`codex app-server at ${bin} ${ended} before it answered on ${want.sock}${output()}`)
   }
 }
 

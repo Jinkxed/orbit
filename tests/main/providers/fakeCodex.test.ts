@@ -1,15 +1,15 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { spawnDetached } from '../../../src/main/detached'
-import { alive, killAll, shortOrbitHome } from '../../processes'
+import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
 
 /** The fake server's own lifetime rule; the header of fake-codex.mjs says why it has one. */
 const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
 
-vi.setConfig({ testTimeout: 60_000 }) // each case starts one or two Node processes, slow to start on a loaded machine
 
 const pids = new Set<number>()
 const homes: string[] = []
@@ -31,11 +31,11 @@ async function server(ownerPid: number | null): Promise<{ pid: number; home: str
   else env['ORBIT_TEST_OWNER_PID'] = String(ownerPid)
   const child = spawnDetached(process.execPath, [FAKE, 'app-server', '--listen', `unix://${sock}`], { logPath: join(home, 'server.log'), env })
   pids.add(child.pid!)
-  await vi.waitFor(() => expect(existsSync(sock)).toBe(true), { timeout: 20_000, interval: 50 })
+  await waitUntil(() => expect(existsSync(sock)).toBe(true), once(child, 'exit'))
   return { pid: child.pid!, home }
 }
 
-const gone = (pid: number) => vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 20_000, interval: 50 })
+const gone = (pid: number) => waitUntil(() => expect(alive(pid)).toBe(false))
 
 /** Ten of the server's checks at FAKE_CODEX_WATCH_MS: long enough for it to have ended itself if it were going to. */
 const watchedAWhile = () => new Promise((r) => setTimeout(r, 500))

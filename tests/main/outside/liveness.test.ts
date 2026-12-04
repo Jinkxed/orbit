@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, setAppStates, setClaudeRunning, setTrackedRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { fakeJobs } from '../../fakeJobs'
+import { waitUntil } from '../../processes'
 import { jobsText } from '../../../src/main/store/external'
 
 let root: string
@@ -280,11 +282,11 @@ describe('ClaudeLiveness', () => {
     try {
       // Killed only once its first registry read (which runs ps) holds the process: one finishing after the kill, as a
       // loaded machine can, never sees it alive, so has no exit to report.
-      await vi.waitFor(() => expect(liveness.holder(REF(6))).not.toBeNull(), { timeout: 5_000 })
+      await waitUntil(() => expect(liveness.holder(REF(6))).not.toBeNull(), once(child, 'exit'))
       expect(getExternalSession(db, id)?.processRunning).toBe(true)
       const killedAt = performance.now()
       child.kill()
-      await vi.waitFor(() => expect(changedAt).toBeGreaterThan(0), { timeout: 5_000 })
+      await waitUntil(() => expect(changedAt).toBeGreaterThan(0))
       const latency = changedAt - killedAt
       console.log(`[liveness] process exit to board change: ${Math.round(latency)} ms`)
       expect(latency).toBeLessThan(2_500)
@@ -293,9 +295,7 @@ describe('ClaudeLiveness', () => {
     } finally {
       liveness.stop()
     }
-    // The latency bound above is the claim; this budget only covers spawning the child and reading its start time,
-    // which take seconds on a loaded machine (vitest's 5 s default timed it out at a load average of 60).
-  }, 20_000)
+  })
 
   it('a process that removes its record on exit reaches the board as fast as the folder watch reports it', async () => {
     const id = claudeSession(7, 1)
@@ -313,11 +313,11 @@ describe('ClaudeLiveness', () => {
     })
     liveness.start()
     try {
-      await vi.waitFor(() => expect(liveness.holder(REF(7))).not.toBeNull())
+      await waitUntil(() => expect(liveness.holder(REF(7))).not.toBeNull(), once(child, 'exit'))
       const exitedAt = performance.now()
       child.kill()
       unlinkSync(join(registry, `${child.pid}.json`))
-      await vi.waitFor(() => expect(changedAt).toBeGreaterThan(0), { timeout: 3_000 })
+      await waitUntil(() => expect(changedAt).toBeGreaterThan(0))
       console.log(`[liveness] record removed to board change: ${Math.round(changedAt - exitedAt)} ms`)
       expect(changedAt - exitedAt).toBeLessThan(1_000)
       expect(getExternalSession(db, id)?.processRunning).toBe(false)

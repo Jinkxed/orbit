@@ -31,24 +31,40 @@ export function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boole
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * `promise`, or, once `signal` aborts first, a rejection with its reason, `onAbort` called then. With no signal, the
+ * promise itself.
+ */
+export function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort?: () => void): Promise<T> {
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort?.()
+      reject(signal.reason)
+    }
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort, { once: true })
+    const settle = () => signal.removeEventListener('abort', abort)
+    promise.then(
+      (v) => (settle(), resolve(v)),
+      (err: unknown) => (settle(), reject(err)),
+    )
+  })
+}
+
 export interface RetryOptions {
-  /** Epoch ms after which a failure is final. */
-  until: number
   /** Whether a failure may pass if tried again. */
   retryable: (err: unknown) => boolean | Promise<boolean>
   everyMs: number
 }
 
-/**
- * Calls `fn` until it resolves, again every `everyMs` while its failure is retryable and `until` has not passed; else
- * rejects with its last failure.
- */
-export async function retryUntil<T>(fn: () => Promise<T>, opts: RetryOptions): Promise<T> {
+/** Calls `fn` until it resolves, again every `everyMs` while its failure is retryable; else rejects with that failure. */
+export async function retryWhile<T>(fn: () => Promise<T>, opts: RetryOptions): Promise<T> {
   for (;;) {
     try {
       return await fn()
     } catch (err) {
-      if (Date.now() >= opts.until || !(await opts.retryable(err))) throw err
+      if (!(await opts.retryable(err))) throw err
       await sleep(opts.everyMs)
     }
   }

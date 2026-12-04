@@ -5,13 +5,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { connect, createServer, type Socket } from 'node:net'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { attachKept, discardKeeper, keeperAlive, KeptChild as KeptChildClass, listKeepers, readDeadKeeper, sourceKeeperLaunch, spawnConfirmed, spawnKept, type KeptChild } from '../../../src/main/keeper/client'
 import { keptClaudeArgs, parseClientMessage, startClaudeKeeper, type KeeperDeps } from '../../../src/main/keeper/keeper'
 import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { fakeJobs } from '../../fakeJobs'
-import { alive, killAll, shortOrbitHome } from '../../processes'
+import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
 import { fakeClaudeBin } from '../../fixtures/nodeLauncher'
 
 const ROOT = resolve(__dirname, '../../..')
@@ -115,9 +115,6 @@ async function attach(k: Kept): Promise<Attached> {
 const userLine = (text: string) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`
 const fakeLine = (m: Json) => `${JSON.stringify({ type: 'fake', ...m })}\n`
 const types = (a: Attached) => a.lines.map((l) => l.m['type'])
-// Most waits here include starting the keeper's child, which queues on the endpoint-security agent like every start (the
-// processes stage's 30 s limit, vitest.config.ts): they wait for the event inside that limit instead of timing the queue.
-const waitFor = (fn: () => void, timeout = 25_000) => vi.waitFor(fn, { timeout, interval: 20 })
 
 describe('claude keeper', () => {
   it("passes the child's stdout lines through, numbered from 1", async () => {
@@ -126,7 +123,7 @@ describe('claude keeper', () => {
     expect(a.child.hello).toMatchObject({ protocol: KEEPER_PROTOCOL, childPid: k.childPid, busy: false, exited: null })
     expect(a.child.pid).toBe(k.childPid)
     a.child.stdin.write(userLine('hi'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant', 'result']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'result']), k.exited)
     expect(a.lines.map((l) => l.n)).toEqual([1, 2, 3])
     expect(a.lines[1]!.m).toMatchObject({ message: { content: [{ text: 'echo: hi' }] } })
     // The child runs the claude it was given with the command line the keeper built from the typed launch.
@@ -140,21 +137,21 @@ describe('claude keeper', () => {
     const k = await startKeeper()
     const a = await attach(k)
     a.child.stdin.write(userLine('hi'))
-    await waitFor(() => expect(a.lines).toHaveLength(3))
+    await waitUntil(() => expect(a.lines).toHaveLength(3), k.exited)
     expect(bufferNs(k)).toEqual([1, 2, 3])
     a.child.ack(1)
-    await waitFor(() => expect(bufferNs(k)).toEqual([2, 3]))
+    await waitUntil(() => expect(bufferNs(k)).toEqual([2, 3]), k.exited)
     await a.child.detach()
 
     const b = await attach(k)
     // The keeper had written 3 lines when b connected: those it replays are marked buffered.
     expect(b.child.hello?.keptThrough).toBe(3)
-    await waitFor(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3]))
+    await waitUntil(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3]), k.exited)
     b.child.ack(3)
-    await waitFor(() => expect(bufferNs(k)).toEqual([]))
+    await waitUntil(() => expect(bufferNs(k)).toEqual([]), k.exited)
     // Numbering carries on across clients.
     b.child.stdin.write(userLine('again'))
-    await waitFor(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3, 4, 5, 6]))
+    await waitUntil(() => expect(b.lines.map((l) => l.n)).toEqual([2, 3, 4, 5, 6]), k.exited)
     expect(b.lines.map((l) => l.buffered)).toEqual([true, true, false, false, false])
     b.child.ack(6)
     await b.child.detach()
@@ -162,7 +159,7 @@ describe('claude keeper', () => {
     const c = await attach(k)
     expect(c.child.hello?.keptThrough).toBe(6)
     c.child.stdin.write(userLine('third'))
-    await waitFor(() => expect(c.lines.map((l) => l.n)).toEqual([7, 8, 9]))
+    await waitUntil(() => expect(c.lines.map((l) => l.n)).toEqual([7, 8, 9]), k.exited)
     expect(c.lines.every((l) => !l.buffered)).toBe(true)
   })
 
@@ -173,7 +170,7 @@ describe('claude keeper', () => {
     a.child.on('out', (_n: number, _line: string, _buffered: boolean, at?: number) => times.push(at))
     const before = Date.now()
     a.child.stdin.write(userLine('hi'))
-    await waitFor(() => expect(times).toHaveLength(3))
+    await waitUntil(() => expect(times).toHaveLength(3), k.exited)
     const after = Date.now()
     for (const at of times) expect(at).toBeGreaterThanOrEqual(before)
     for (const at of times) expect(at).toBeLessThanOrEqual(after)
@@ -185,7 +182,7 @@ describe('claude keeper', () => {
     const b = await attach(k)
     const again: (number | undefined)[] = []
     b.child.on('out', (_n: number, _line: string, _buffered: boolean, at?: number) => again.push(at))
-    await waitFor(() => expect(again).toEqual(times))
+    await waitUntil(() => expect(again).toEqual(times), k.exited)
   })
 
   it('refuses a second client while one is attached', async () => {
@@ -194,21 +191,21 @@ describe('claude keeper', () => {
     await expect(attachKept(k.runId, k.gen)).rejects.toThrow(/another client/i)
     // The first client is untouched.
     a.child.stdin.write(userLine('still here'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant', 'result']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'result']), k.exited)
   })
 
   it('tracks busy from a user message to its result', async () => {
     const k = await startKeeper()
     const a = await attach(k)
     a.child.stdin.write(userLine('hold'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     a.child.ack(2)
     await a.child.detach()
 
     const b = await attach(k)
     expect(b.child.hello?.busy).toBe(true)
     b.child.stdin.write(fakeLine({ do: 'result' }))
-    await waitFor(() => expect(types(b)).toEqual(['result']))
+    await waitUntil(() => expect(types(b)).toEqual(['result']), k.exited)
     b.child.ack(3)
     await b.child.detach()
 
@@ -220,17 +217,17 @@ describe('claude keeper', () => {
     const k = await startKeeper()
     const a = await attach(k)
     a.child.stdin.write(userLine('ask'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request']), k.exited)
     a.child.ack(3)
     await a.child.detach()
 
     // Acked, but still open: re-sent with its own number, and named open in hello.
     const b = await attach(k)
     expect(b.child.hello?.open).toEqual(['req-1'])
-    await waitFor(() => expect(b.lines).toHaveLength(1))
+    await waitUntil(() => expect(b.lines).toHaveLength(1), k.exited)
     expect(b.lines[0]).toMatchObject({ n: 3, m: { type: 'control_request', request_id: 'req-1' } })
     b.child.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'req-1', response: { behavior: 'allow', updatedInput: {} } } })}\n`)
-    await waitFor(() => expect(types(b)).toEqual(['control_request', 'result']))
+    await waitUntil(() => expect(types(b)).toEqual(['control_request', 'result']), k.exited)
     b.child.ack(4)
     await b.child.detach()
 
@@ -239,7 +236,7 @@ describe('claude keeper', () => {
     const c = await attach(k)
     expect(c.child.hello?.open).toEqual([])
     c.child.stdin.write(userLine('next'))
-    await waitFor(() => expect(types(c)).toEqual(['system', 'assistant', 'result']))
+    await waitUntil(() => expect(types(c)).toEqual(['system', 'assistant', 'result']), k.exited)
     expect(c.lines.map((l) => l.n)).toEqual([5, 6, 7])
   })
 
@@ -247,14 +244,14 @@ describe('claude keeper', () => {
     const k = await startKeeper()
     const a = await attach(k)
     a.child.stdin.write(userLine('ask 300'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     await a.child.detach()
-    await waitFor(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]))
+    await waitUntil(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]), k.exited)
 
     // Reattaching and leaving again does not post it twice. The keeper takes a new client only once it handled the
     // last one leaving, which is when it would notify.
     const b = await attach(k)
-    await waitFor(() => expect(types(b)).toContain('control_request'))
+    await waitUntil(() => expect(types(b)).toContain('control_request'), k.exited)
     await b.child.detach()
     await attach(k)
     expect(k.notes).toHaveLength(1)
@@ -264,10 +261,10 @@ describe('claude keeper', () => {
     const k = await startKeeper()
     const a = await attach(k)
     a.child.stdin.write(userLine('ask'))
-    await waitFor(() => expect(types(a)).toContain('control_request'))
+    await waitUntil(() => expect(types(a)).toContain('control_request'), k.exited)
     expect(k.notes).toEqual([])
     await a.child.detach()
-    await waitFor(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]))
+    await waitUntil(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]), k.exited)
   })
 
   it("with no client, a finished turn with no background jobs ends the child's stdin at once", async () => {
@@ -279,7 +276,7 @@ describe('claude keeper', () => {
     })
     const a = await attach(k)
     a.child.stdin.write(userLine('tick 3'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     await a.child.detach()
     // The fake exits when its stdin ends; the keeper follows.
     expect(await k.exited).toBe(0)
@@ -293,9 +290,9 @@ describe('claude keeper', () => {
     const k = await startKeeper({ pendingJobs: async () => (++calls < 3 ? fakeJobs(1) : []) }, 100)
     const a = await attach(k)
     a.child.stdin.write(userLine('tick 2'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     await a.child.detach()
-    await waitFor(() => expect(calls).toBe(1))
+    await waitUntil(() => expect(calls).toBe(1), k.exited)
     expect(alive(k.childPid)).toBe(true)
     expect(await k.exited).toBe(0)
     expect(calls).toBe(3)
@@ -305,7 +302,7 @@ describe('claude keeper', () => {
     const k = await startKeeper({ pendingJobs: async () => [] })
     const a = await attach(k)
     a.child.stdin.write(userLine('hi'))
-    await waitFor(() => expect(types(a)).toContain('result'))
+    await waitUntil(() => expect(types(a)).toContain('result'), k.exited)
     await new Promise((r) => setTimeout(r, 150))
     expect(alive(k.childPid)).toBe(true)
   })
@@ -326,7 +323,7 @@ describe('claude keeper', () => {
     const a = await attach(k)
     a.child.stdin.write(fakeLine({ do: 'stderr', text: 'a warning' }))
     a.child.stdin.write(userLine('tick 2'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     a.child.ack(1)
     await a.child.detach()
     expect(await k.exited).toBe(0)
@@ -425,14 +422,14 @@ describe('a keeper never dies while its child lives', () => {
     const logs: string[] = []
     const k = await startKeeper({ log: (m) => logs.push(m) })
     const c = await rawClient(k)
-    await waitFor(() => expect(c.got[0]).toMatchObject({ t: 'hello' }))
+    await waitUntil(() => expect(c.got[0]).toMatchObject({ t: 'hello' }), k.exited)
     c.send({ t: 'kill', signal: 'SIGBOGUS' })
     c.send({ t: 'in', line: 42 })
     c.send({ t: 'ack', n: 'three' })
     c.send({ t: 'nope' })
     c.send('not json at all')
     c.send({ t: 'in', line: userLine('still here').trimEnd() })
-    await waitFor(() => expect(outTypes(c.got)).toEqual(['system', 'assistant', 'result']))
+    await waitUntil(() => expect(outTypes(c.got)).toEqual(['system', 'assistant', 'result']), k.exited)
     expect(alive(k.childPid)).toBe(true)
     expect(logs.filter((m) => m.startsWith('ignored a client line'))).toHaveLength(5)
     c.close()
@@ -445,8 +442,8 @@ describe('a keeper never dies while its child lives', () => {
     rmSync(keeperDir(k.runId, k.gen), { recursive: true, force: true })
     a.child.stdin.write(fakeLine({ do: 'stderr', text: 'warn' }))
     a.child.stdin.write(userLine('hi'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant', 'result']))
-    await waitFor(() => expect(logs.some((m) => m.startsWith('writing stderr.log failed'))).toBe(true))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'result']), k.exited)
+    await waitUntil(() => expect(logs.some((m) => m.startsWith('writing stderr.log failed'))).toBe(true), k.exited)
     expect(alive(k.childPid)).toBe(true)
     // The exit still reaches the client, though exit.json cannot be written.
     const closed = new Promise<unknown>((r) => a.child.on('close', (code: number | null) => r(code)))
@@ -473,10 +470,10 @@ describe('a keeper never dies while its child lives', () => {
     const a = await attach(k)
     a.child.stdin.write(fakeLine({ do: 'stderr', text: 'warn' }))
     a.child.stdin.write(userLine('ask'))
-    await waitFor(() => expect(types(a)).toContain('control_request'))
+    await waitUntil(() => expect(types(a)).toContain('control_request'), k.exited)
     expect(statSync(join(keeperDir(k.runId, k.gen), KEEPER_FILES.stderr)).mode & 0o777).toBe(0o600)
     await a.child.detach()
-    await waitFor(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]))
+    await waitUntil(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]), k.exited)
     expect(logs.some((m) => m.includes(`run ${k.runId}`))).toBe(true)
     expect(logs.some((m) => m.includes(TITLE))).toBe(false)
   })
@@ -487,7 +484,7 @@ describe('a keeper folder with torn files', () => {
     const k = await startKeeper({ pendingJobs: async () => [] })
     const a = await attach(k)
     a.child.stdin.write(userLine('tick 1'))
-    await waitFor(() => expect(types(a)).toEqual(['system', 'assistant']))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
     await a.child.detach()
     expect(await k.exited).toBe(0)
     const dir = keeperDir(k.runId, k.gen)
@@ -536,29 +533,29 @@ describe('the buffer file', () => {
     const a = await attach(k)
     // 100 turns of 3 lines each (init, echo, result), at once.
     a.child.stdin.write(Array.from({ length: 100 }, (_, i) => userLine(`m${i}`)).join(''))
-    await waitFor(() => expect(a.lines).toHaveLength(300))
+    await waitUntil(() => expect(a.lines).toHaveLength(300), k.exited)
     expect(entries(k)).toHaveLength(300)
 
     a.child.ack(10)
-    await waitFor(() => expect(raw(k)).toContain('{"acked":10}'))
+    await waitUntil(() => expect(raw(k)).toContain('{"acked":10}'), k.exited)
     expect(entries(k)).toHaveLength(301)
     expect(bufferNs(k)[0]).toBe(11)
 
     // 260 acked lines in the file: rewritten with only the 40 unacked ones.
     a.child.ack(260)
-    await waitFor(() => expect(entries(k)).toHaveLength(40))
+    await waitUntil(() => expect(entries(k)).toHaveLength(40), k.exited)
     expect(raw(k)).not.toContain('acked')
     expect(bufferNs(k)).toEqual(Array.from({ length: 40 }, (_, i) => 261 + i))
 
     a.child.ack(300)
-    await waitFor(() => expect(raw(k)).toBe(''))
+    await waitUntil(() => expect(raw(k)).toBe(''), k.exited)
 
     a.child.stdin.write(userLine('more'))
-    await waitFor(() => expect(a.lines).toHaveLength(303))
+    await waitUntil(() => expect(a.lines).toHaveLength(303), k.exited)
     a.child.ack(301)
-    await waitFor(() => expect(raw(k)).toContain('{"acked":301}'))
+    await waitUntil(() => expect(raw(k)).toContain('{"acked":301}'), k.exited)
     await a.child.detach()
-    await waitFor(() => expect(raw(k)).not.toContain('acked'))
+    await waitUntil(() => expect(raw(k)).not.toContain('acked'), k.exited)
     expect(bufferNs(k)).toEqual([302, 303])
   })
 })
@@ -594,12 +591,12 @@ describe('KeptChild', () => {
       child.ack(1)
       child.ack(3)
       child.ack(2)
-      await waitFor(() => expect(fake.got).toEqual([{ t: 'ack', n: 3 }]))
+      await waitUntil(() => expect(fake.got).toEqual([{ t: 'ack', n: 3 }]))
       // An ack at or below one already sent is not sent again.
       child.ack(3)
       child.ack(4)
       await child.detach()
-      await waitFor(() => expect(fake.got.at(-1)).toEqual({ t: 'ack', n: 4 }))
+      await waitUntil(() => expect(fake.got.at(-1)).toEqual({ t: 'ack', n: 4 }))
       expect(fake.got).toHaveLength(2)
     } finally {
       fake.close()
@@ -693,7 +690,7 @@ describe('KeptChild', () => {
       let said = 0
       child.on('delivered', () => said++)
       child.stdin.write(userLine('y'.repeat(4 * 1024 * 1024)))
-      await waitFor(() => expect(child.delivered).toBe(true))
+      await waitUntil(() => expect(child.delivered).toBe(true))
       expect(said).toBe(1)
       expect(await child.detach(2000)).toBe(true)
     } finally {
@@ -719,12 +716,12 @@ describe('KeptChild', () => {
       clients.push(child)
       const heard: [number, boolean][] = []
       child.on('out', (n: number, _line: string, buffered: boolean) => heard.push([n, buffered]))
-      await waitFor(() => expect(heard).toHaveLength(2))
+      await waitUntil(() => expect(heard).toHaveLength(2))
       await sleep(30)
       peer!.write(`${JSON.stringify({ t: 'out', n: 3, line: 'c' })}\n`)
-      await waitFor(() => expect(heard).toHaveLength(3))
+      await waitUntil(() => expect(heard).toHaveLength(3))
       peer!.write(`${JSON.stringify({ t: 'out', n: 4, line: 'd' })}\n`)
-      await waitFor(() => expect(heard).toEqual([[1, true], [2, true], [3, true], [4, false]]))
+      await waitUntil(() => expect(heard).toEqual([[1, true], [2, true], [3, true], [4, false]]))
     } finally {
       server.close()
     }
@@ -746,11 +743,11 @@ describe('KeptChild', () => {
       clients.push(child)
       const heard: [number, boolean, number | undefined][] = []
       child.on('out', (n: number, _line: string, buffered: boolean, at?: number) => heard.push([n, buffered, at]))
-      await waitFor(() => expect(heard).toHaveLength(2))
+      await waitUntil(() => expect(heard).toHaveLength(2))
       await sleep(30)
       peer!.write(`${JSON.stringify({ t: 'out', n: 3, line: 'c' })}\n`)
       // Nor does it stamp its lines with when it received them.
-      await waitFor(() => expect(heard).toEqual([[1, true, undefined], [2, true, undefined], [3, false, undefined]]))
+      await waitUntil(() => expect(heard).toEqual([[1, true, undefined], [2, true, undefined], [3, false, undefined]]))
     } finally {
       server.close()
     }
@@ -764,11 +761,11 @@ describe('KeptChild', () => {
       let streamed = ''
       child.stdout.on('data', (c: Buffer) => (streamed += c.toString()))
       fake.send({ t: 'out', n: 1, line: 'unheard' })
-      await waitFor(() => expect(streamed).toBe('unheard\n'))
+      await waitUntil(() => expect(streamed).toBe('unheard\n'))
       const heard: string[] = []
       child.on('out', (_n: number, line: string) => heard.push(line))
       fake.send({ t: 'out', n: 2, line: 'heard' })
-      await waitFor(() => expect(heard).toEqual(['heard']))
+      await waitUntil(() => expect(heard).toEqual(['heard']))
       await sleep(50)
       expect(streamed).toBe('unheard\n')
     } finally {
@@ -783,9 +780,6 @@ describe('a keeper process', () => {
    * and the keeper's folder is checked, even while the whole suite loads the machine (10 ticks were not).
    */
   const TICKS = 60
-  /** Two Node processes start from TypeScript source, then the turn runs its 3 s. */
-  const PROCESS_TEST_MS = 20_000
-
   /** spawnKept from a separate node process that then exits, as Orbit quitting leaves its keepers. */
   async function spawnFromAnotherProcess(runId: string): Promise<{ keeperPid: number; childPid: number; gen: string }> {
     const script = `
@@ -833,25 +827,25 @@ describe('a keeper process', () => {
 
     const a = await attach({ runId, gen })
     expect(a.child.hello).toMatchObject({ busy: true, childPid })
-    await waitFor(() => expect(a.lines.at(-1)?.m).toMatchObject({ type: 'result', result: `ticked ${TICKS}` }))
+    const closed = new Promise((r) => a.child.on('close', r))
+    await waitUntil(() => expect(a.lines.at(-1)?.m).toMatchObject({ type: 'result', result: `ticked ${TICKS}` }), closed)
     // Nothing was acked, so the whole turn arrives once, in order.
     expect(a.lines.map((l) => l.n)).toEqual(Array.from({ length: TICKS + 3 }, (_, i) => i + 1))
 
-    const closed = new Promise((r) => a.child.on('close', r))
     a.child.kill('SIGTERM')
     await closed
-    await waitFor(() => expect(alive(keeperPid)).toBe(false))
+    await waitUntil(() => expect(alive(keeperPid)).toBe(false))
     expect(alive(childPid)).toBe(false)
-  }, PROCESS_TEST_MS)
+  })
 
   it('a keeper SIGKILLed mid-turn leaves a stale socket that refuses, its unacked lines, and no exit.json', async () => {
     const runId = randomUUID()
     const { keeperPid, childPid, gen } = await spawnFromAnotherProcess(runId)
     const k = { runId, gen }
     // Some of the turn is written, none of it acked.
-    await waitFor(() => expect(bufferNs(k).length).toBeGreaterThan(3))
+    await waitUntil(() => expect(bufferNs(k).length).toBeGreaterThan(3))
     process.kill(keeperPid, 'SIGKILL')
-    await waitFor(() => expect(alive(keeperPid)).toBe(false))
+    await waitUntil(() => expect(alive(keeperPid)).toBe(false))
 
     expect(existsSync(keeperSocket(runId, gen))).toBe(true)
     await expect(attachKept(runId, gen)).rejects.toThrow(/no keeper runs/)
@@ -864,25 +858,24 @@ describe('a keeper process', () => {
     expect(existsSync(join(keeperDir(runId, gen), KEEPER_FILES.exit))).toBe(false)
     // Nothing runs it, so the folder goes.
     expect(await discardKeeper(runId, () => {})).toBe(true)
-  }, PROCESS_TEST_MS)
+  })
 })
 
 describe('spawnConfirmed', () => {
-  /** A Node process start, which slows down several times over while the whole suite runs. */
-  const SPAWN_TEST_MS = 20_000
   /** A Node process running `script`, as a keeper's launch: the keeper's own arguments follow it, unread. */
   const node = (script: string) => ({ launch: { command: process.execPath, args: [] }, args: ['-e', script] })
   const confirm = <T>(script: string, probe: () => Promise<T | null>, everyMs: number) =>
     spawnConfirmed({ ...node(script), logPath: join(home, 'spawned.log'), env: process.env, input: '{}', name: 'the test keeper', before: 'it confirmed', probe, everyMs })
 
   it('a keeper that exits while the wait sleeps ends the wait at its exit, not at the next probe', async () => {
-    const at = Date.now()
     const { keeper, confirmed } = confirm('setTimeout(() => process.exit(1), 300)', async () => null, 10_000)
     pids.push(keeper.pid!)
+    const exitedAt = new Promise<number>((r) => keeper.once('exit', () => r(Date.now())))
     await expect(confirmed).rejects.toThrow(/the test keeper exited \(code 1\) before it confirmed/)
-    // A wait woken only by its next probe would end 10 s on.
-    expect(Date.now() - at).toBeLessThan(5000)
-  }, SPAWN_TEST_MS)
+    // A wait woken only by its next probe would end up to 10 s after the exit. Timed from the exit, not the spawn: the
+    // keeper's own start can wait seconds in an endpoint-security agent's queue.
+    expect(Date.now() - (await exitedAt)).toBeLessThan(5000)
+  })
 
   it("a probe's own failure rejects with that failure at once, never read as the keeper not answering yet", async () => {
     const at = Date.now()
@@ -890,7 +883,7 @@ describe('spawnConfirmed', () => {
     pids.push(keeper.pid!)
     await expect(confirmed).rejects.toThrow('EACCES: permission denied, open keeper.sock')
     expect(Date.now() - at).toBeLessThan(2000)
-  }, SPAWN_TEST_MS)
+  })
 
   it('resolves with the first answer a probe gives; null is not yet', async () => {
     let probes = 0
@@ -898,5 +891,5 @@ describe('spawnConfirmed', () => {
     pids.push(keeper.pid!)
     await expect(confirmed).resolves.toBe('answered')
     expect(probes).toBe(3)
-  }, SPAWN_TEST_MS)
+  })
 })

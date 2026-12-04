@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
@@ -7,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { isMissing } from '../../../src/main/fsErrors'
 import { codexServerBusyThreads, codexServerRecordPath, connectCodexServer } from '../../../src/main/providers/codex/server'
-import { killAll, shortOrbitHome } from '../../processes'
+import { killAll, shortOrbitHome, waitUntil } from '../../processes'
 
 /**
  * What realpathSync answers next, when set: the socket's folder is checked on one answer and the socket may change
@@ -104,10 +105,10 @@ describe('connectCodexServer', () => {
     const server = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)', 'app-server', '--listen', `unix://${sock}`], { stdio: 'ignore' })
     pids.push(server.pid!)
     writeFileSync(codexServerRecordPath(), JSON.stringify({ pid: server.pid, sock, version: 'codex-cli 1.0.0', args: ['app-server'] }))
-    await vi.waitFor(async () => {
+    await waitUntil(async () => {
       realpathDenied(sock)
       await expect(codexServerBusyThreads()).resolves.toBeNull()
-    })
+    }, once(server, 'exit'))
   })
 
   it('connects to the socket whose folder it checked, not through the path, which may point elsewhere by then', async () => {

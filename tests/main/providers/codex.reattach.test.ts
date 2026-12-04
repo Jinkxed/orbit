@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { CODEX_INITIALIZE, codexServerSocket, ensureCodexServer, readCodexServerRecord, stopCodexServer } from '../../../src/main/providers/codex/server'
 import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { noSkills } from './fakeAppServer'
-import { killAll, shortOrbitHome } from '../../processes'
+import { killAll, shortOrbitHome, waitUntil } from '../../processes'
 import { fakeCodexBin } from '../../fixtures/nodeLauncher'
 
 const FAKE = fakeCodexBin()
@@ -110,7 +110,7 @@ const turnStarted = (turnId: string) => ({ type: 'turn.started', turnId }) as No
 /** Events as a reattach emits them: each marked replayed. */
 const replayed = (events: NormalizedEvent[]): NormalizedEvent[] => events.map((e) => ({ ...e, replayed: true }))
 
-const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
+const waitFor = (pred: () => boolean) => waitUntil(() => expect(pred()).toBe(true))
 
 describe('CodexAdapter.reattach', () => {
   it('a turn that finished while Orbit was closed lands with its final message, each item once, and the run ends idle', async () => {
@@ -388,7 +388,7 @@ describe('CodexAdapter.reattach', () => {
     await fake('fake/thread', { thread: { id: 't-gone', status: idle, turns: [turn('turn-1', 'interrupted', [user('u')])] } })
     const { adapter, of } = launch()
     await expect(adapter.reattach(cfg('run-g', 't-gone'))).resolves.toBe('none')
-    await vi.waitFor(async () => expect(await fake('fake/clients', { threadId: 't-gone' })).toEqual({ clients: 0 }))
+    await waitUntil(async () => expect(await fake('fake/clients', { threadId: 't-gone' })).toEqual({ clients: 0 }))
     await fake('fake/emit', { threadId: 't-gone', message: { method: 'item/started', params: { threadId: 't-gone', turnId: 'turn-2', item: cmd('exec-9', 'inProgress') } } })
     await adapter.call('fake/echo', {})
     expect(of('run-g')).toEqual([])

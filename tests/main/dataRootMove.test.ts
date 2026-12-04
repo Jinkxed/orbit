@@ -11,7 +11,6 @@ import { approvalSocketPath, defaultOrbitHome, legacyOrbitHome } from '../../src
 import { openDb } from '../../src/main/store/db'
 import { createStepAndRun } from '../../src/main/store/runs'
 
-vi.setConfig({ testTimeout: 30_000 }) // the script case starts node and lsof, slow under a loaded parallel suite
 
 let root: string
 let from: string

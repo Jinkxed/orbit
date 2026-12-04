@@ -14,13 +14,13 @@ import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
-import { isProcess, processInfo } from '../detached'
+import { isProcess, ownProcessInfo } from '../detached'
 import { writePrivateJson } from '../fsAtomic'
 import { isMissing } from '../fsErrors'
 import { parseJsonObject, readJsonObjectSync } from '../jsonl'
 import { pidAlive } from '../outside/liveness'
 import { orbitHome } from '../paths'
-import { retryUntil } from '../timeout'
+import { retryWhile } from '../timeout'
 import { ASK_METHODS, requestKey } from '../providers/codex/requests'
 import {
   CODEX_INITIALIZE,
@@ -30,7 +30,6 @@ import {
   NO_THREAD_RE,
   readCodexServerRecord,
   recordedServerRunning,
-  START_TIMEOUT_MS,
   stopCodexServer,
   timedRequest,
   UntrustedSocketError,
@@ -136,8 +135,7 @@ export function readCodexWatchTitles(untrusted: (reason: string) => void = () =>
  * check, is never taken for one running. Its start time and command line are `ps`'s own, as a later check reads them.
  */
 export async function recordCodexWatcher(): Promise<void> {
-  const info = await processInfo(process.pid)
-  if (!info) throw new Error('ps could not say how this watcher was started, so it cannot record itself')
+  const info = await ownProcessInfo('this watcher')
   const record: CodexWatcherRecord = { pid: process.pid, startedAt: new Date(info.startedAt).toISOString(), command: info.command }
   writePrivateJson(codexWatcherPidPath(), record)
 }
@@ -195,6 +193,8 @@ const RETRY_MAX_MS = 30_000
 const CALL_TIMEOUT_MS = 10_000
 /** How often a connection to a server still coming up is tried again. */
 const CONNECT_RETRY_MS = 100
+/** How often connectWhenUp asks ps whether the recorded server still runs. */
+const RUNNING_CHECK_MS = 1000
 const UNTITLED = 'A Codex session'
 
 /** Connects and starts watching; resolves after the first read of the threads (and the stop, when nothing runs). */
@@ -403,17 +403,23 @@ class CodexWatch {
 
 /**
  * Connects to Orbit's app-server. A server records itself before its socket answers, so while the recorded one still
- * runs and is not being stopped, a failed connection is tried again, for as long as a new server may take to start: a
- * watcher started at a quit that came before the socket did still watches it. A socket that is not this user's is
- * never tried again.
+ * runs and is not being stopped, a failed connection is tried again, with no time limit (its start can wait many seconds
+ * behind an endpoint-security agent): a watcher started at a quit that came before the socket did still watches it. A
+ * socket that is not this user's is never tried again.
  */
 async function connectWhenUp(): Promise<WsLines> {
-  return retryUntil(() => connectCodexServer(codexServerSocket()), {
-    until: Date.now() + START_TIMEOUT_MS,
+  // Whether the recorded server runs is asked of ps at most once a second (the record itself every try): with no time
+  // limit, a held start would otherwise cost a ps run every CONNECT_RETRY_MS for as long as it is held.
+  let checked: { pid: number; at: number } | null = null
+  return retryWhile(() => connectCodexServer(codexServerSocket()), {
     retryable: async (err) => {
       if (err instanceof UntrustedSocketError) return false
       const record = readCodexServerRecord()
-      return record !== null && record.stopping === undefined && (await recordedServerRunning(record))
+      if (record === null || record.stopping !== undefined) return false
+      if (checked?.pid === record.pid && Date.now() - checked.at < RUNNING_CHECK_MS) return true
+      if (!(await recordedServerRunning(record))) return false
+      checked = { pid: record.pid, at: Date.now() }
+      return true
     },
     everyMs: CONNECT_RETRY_MS,
   })
