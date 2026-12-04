@@ -135,27 +135,28 @@ function harness(seed: { settings?: Record<string, string>; files?: ThemeFiles }
     },
   }
 }
-const textPicker = () => within(screen.getByRole('group', { name: 'Appearance' })).getByRole('button', { name: /^Text:/ })
+const textList = () => within(screen.getByRole('group', { name: 'Appearance' })).getByRole('radiogroup', { name: 'Text' })
+/** The text theme the Text list shows as chosen. */
+const textChosen = () => within(textList()).getByRole('radio', { checked: true }).textContent
 
 describe('Appearance section', () => {
-  it('shows a picker per registered level; a pick saves the choice and restyles live, keeping other levels', async () => {
+  it('shows a list per registered level; a pick saves the choice and restyles live, keeping other levels', async () => {
     const h = harness({ settings: { appearance: '{"icon":"seti"}' } })
     h.render()
-    await waitFor(() => expect(textPicker()).toHaveAccessibleName('Text: Plain'))
-    fireEvent.click(textPicker())
+    await waitFor(() => expect(textChosen()).toBe('Plain'))
     // The default color theme is dark: the built-in text themes made for a light ground are not offered.
     const onDark = TEXT_THEMES.filter((t) => t.kind !== 'light').map((t) => t.label)
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([...onDark, 'Plain', 'Ink'])
-    fireEvent.click(screen.getByRole('option', { name: 'Ink' }))
+    expect(within(textList()).getAllByRole('radio').map((o) => o.textContent)).toEqual([...onDark, 'Plain', 'Ink'])
+    fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
     await waitFor(() => expect(heading()).toBe('gold'))
     expect(JSON.parse((await h.bridge.settings.get('appearance'))!)).toEqual({ icon: 'seti', text: 'ink' })
-    expect(textPicker()).toHaveAccessibleName('Text: Ink')
+    expect(textChosen()).toBe('Ink')
   })
 
   it('applies the stored choice on mount, as after a restart', async () => {
     harness({ settings: { appearance: '{"text":"ink"}' } }).render()
     await waitFor(() => expect(heading()).toBe('gold'))
-    expect(textPicker()).toHaveAccessibleName('Text: Ink')
+    expect(textChosen()).toBe('Ink')
   })
 
   it('lists each rejected theme file by name, and a live edit of a file updates the list and the theme in use', async () => {
@@ -166,7 +167,7 @@ describe('Appearance section', () => {
     })
     h.render()
     await waitFor(() => expect(heading()).toBe('black'))
-    const alerts = () => within(screen.getByRole('group', { name: 'Appearance' })).queryAllByRole('alert').map((a) => a.textContent)
+    const alerts = () => screen.queryAllByRole('alert').map((a) => a.textContent)
     expect(alerts()).toEqual(['Theme file broken.json: not valid JSON (x)', 'Theme file clash.json: "ink" is a built-in text theme; pick another id'])
     act(() => h.editFiles({ themes: [sepia('navy')], errors: [] }))
     await waitFor(() => expect(heading()).toBe('navy'))
@@ -174,12 +175,12 @@ describe('Appearance section', () => {
     // The file goes away: its theme is gone and the default is drawn.
     act(() => h.editFiles({ themes: [], errors: [] }))
     await waitFor(() => expect(heading()).toBe('white'))
-    expect(textPicker()).toHaveAccessibleName('Text: Plain')
+    expect(textChosen()).toBe('Plain')
   })
 
   it('a row that cannot be read says so and leaves the default drawn', async () => {
     harness({ settings: { appearance: 'ink' } }).render()
-    await waitFor(() => expect(within(screen.getByRole('group', { name: 'Appearance' })).getByRole('alert')).toHaveTextContent(/^Could not read: /))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^Could not read: /))
     expect(heading()).toBe('white')
   })
 
@@ -191,8 +192,7 @@ describe('Appearance section', () => {
     const get = h.bridge.settings.get
     h.bridge.settings.get = async (key) => (await gate, get(key))
     render(<AppearanceSettings settings={h.bridge.settings} />)
-    fireEvent.click(textPicker())
-    fireEvent.click(screen.getByRole('option', { name: 'Ink' }))
+    fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
     release()
     await waitFor(async () => expect(JSON.parse((await get('appearance'))!)).toEqual({ text: 'ink', icon: 'seti' }))
   })

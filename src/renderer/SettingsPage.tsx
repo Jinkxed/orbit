@@ -28,19 +28,22 @@ const NAV_LABELS = [
   { value: 'icons', label: 'Icons', icon: <Shapes /> },
 ] as const
 
+/** `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes. */
 const SECTIONS = [
   { value: 'general', label: 'General' },
   { value: 'providers', label: 'Providers' },
   { value: 'schedule', label: 'Schedule' },
   { value: 'approvals', label: 'Approvals' },
   { value: 'for-you', label: 'Tasks' },
-  { value: 'appearance', label: 'Appearance' },
+  { value: 'appearance', label: 'Appearance', fill: true },
   { value: 'voice', label: 'Voice' },
   { value: 'export', label: 'Export' },
   { value: 'supported', label: 'Supported features' },
 ] as const
 
 type Section = (typeof SECTIONS)[number]['value']
+
+const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
 
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
@@ -177,22 +180,22 @@ export function SettingsPage({
             onValueChange={(next) => setSection(next as Section)}
           />
         </div>
-        <div className={styles.main}>
+        <div className={styles.main} data-fill={fills(SECTIONS.find((s) => s.value === section)!) || undefined}>
           {/* Every section stays mounted, the others hidden, so a pick still being applied (an approval hook's file
               write) keeps its row, and its error, when Chad looks at another section. */}
-          {SECTIONS.map(({ value, label }) => (
+          {SECTIONS.map((s) => (
             <div
-              key={value}
+              key={s.value}
               role="tabpanel"
-              id={`${id}-${value}`}
-              aria-labelledby={`${id}-${value}-title`}
-              hidden={value !== section}
-              className={styles.panel}
+              id={`${id}-${s.value}`}
+              aria-labelledby={`${id}-${s.value}-title`}
+              hidden={s.value !== section}
+              className={fills(s) ? `${styles.panel} ${styles.fillPanel}` : styles.panel}
             >
-              <Text variant="heading-h3" as="h2" id={`${id}-${value}-title`}>
-                {label}
+              <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`}>
+                {s.label}
               </Text>
-              {sectionBody(value)}
+              {sectionBody(s.value)}
             </div>
           ))}
         </div>

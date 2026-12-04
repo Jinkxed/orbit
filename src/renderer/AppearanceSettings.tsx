@@ -1,5 +1,4 @@
-import { DropdownSelect, type DropdownSelectProps, Text } from '@orbit/design-system'
-import { useRef } from 'react'
+import { InputControlItem, RadioGroup, Text } from '@orbit/design-system'
 import { APPEARANCE_KEY, type Appearance, type ThemeLevel } from '../shared/themes'
 import type { OrbitBridge } from '../shared/types'
 import { AppearancePreview } from './AppearancePreview'
@@ -24,37 +23,10 @@ const offered = (level: ThemeLevel, themes: ThemeDef[], ground: ThemeKind | unde
   level === 'color' || !ground ? themes : themes.filter((t) => !t.kind || t.kind === ground || !isBuiltIn(t))
 
 /**
- * A theme picker whose list opens with the chosen theme in its middle, not at its bottom edge, so the themes after
- * it are in view: picking one near the end of a long list, then the next, needs no scrolling.
- */
-function ThemeSelect(props: DropdownSelectProps) {
-  const root = useRef<HTMLDivElement>(null)
-  const centerChosen = () =>
-    // After the list's own scroll on open, which only brings the chosen row to the nearest edge.
-    requestAnimationFrame(() => root.current?.querySelector('[role="listbox"] [aria-selected="true"]')?.scrollIntoView({ block: 'center' }))
-  return (
-    <div ref={root} className={styles.themeSelect}>
-      <DropdownSelect
-        {...props}
-        onClick={(e) => {
-          props.onClick?.(e)
-          centerChosen()
-        }}
-        onKeyDown={(e) => {
-          props.onKeyDown?.(e)
-          // The arrow keys open it from the button.
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') centerChosen()
-        }}
-      />
-    </div>
-  )
-}
-
-/**
- * The Appearance section of Settings, built from the registered theme levels: one picker each, listing its built-in
- * and file themes, darks then lights. A pick is saved at once (keeping the other levels' choices) and the app
- * restyles when the setting changes; a failed write shows the choice as it still is, with why. Every rejected theme
- * file is listed by name.
+ * The Appearance section of Settings, built from the registered theme levels: each a list of its built-in and file
+ * themes, darks then lights, beside the preview, so clicking down a list (or arrowing through it) shows each theme
+ * there at once. A pick is saved at once (keeping the other levels' choices) and the app restyles when the setting
+ * changes; a failed write shows the choice as it still is, with why. Every rejected theme file is listed by name.
  */
 export function AppearanceSettings({ settings }: { settings: OrbitBridge['settings'] }) {
   const { levels, fileErrors } = useThemeRegistry()
@@ -67,36 +39,46 @@ export function AppearanceSettings({ settings }: { settings: OrbitBridge['settin
     write(next, [[APPEARANCE_KEY, JSON.stringify(next)]])
   }
   return (
-    <>
-      <div role="group" aria-label="Appearance" className={styles.group}>
+    <div className={styles.appearance}>
+      {/* Over both panes, out of their scroll: a failed pick far down a list still says why it snapped back. */}
+      {(error || fileErrors.length > 0) && (
+        <div className={styles.appearanceErrors}>
+          {error && <SettingsError error={error} />}
+          {fileErrors.map(({ file, message }) => (
+            <SettingsError key={`${file}:${message}`} error={`Theme file ${file}: ${message}`} />
+          ))}
+        </div>
+      )}
+      <div role="group" aria-label="Appearance" className={styles.themeLists}>
         {levels.map(({ level, label, defaultId, themes }) => {
           const listed = byKind(offered(level, themes, ground))
           // A stored id no theme has any more, or one for the other ground, shows as the default: how it is drawn.
           const chosen = value[level]
           const shown = chosen !== undefined && listed.some((t) => t.id === chosen) ? chosen : defaultId
           return (
-            <div key={level} className={styles.row}>
-              <Text variant="body-sm" tone="secondary">
+            <div key={level} className={styles.themeLevel}>
+              <Text variant="body-emphasis-sm" tone="secondary" as="h3">
                 {label}
               </Text>
-              <ThemeSelect
-                name={label}
-                options={listed.map((t) => ({ value: t.id, label: t.label }))}
-                value={shown}
-                // Against the stored choice, not what is shown: picking the shown default replaces a hidden choice.
-                onValueChange={(next) => next !== chosen && pick(level, next)}
-                size="xs"
-                hierarchy="secondary"
-              />
+              <RadioGroup aria-label={label} className={styles.themeList}>
+                {listed.map((t) => (
+                  <InputControlItem
+                    key={t.id}
+                    label={t.label}
+                    // The whole name on hover, where a narrow list cuts it short.
+                    title={t.label}
+                    state={t.id === shown ? 'selected' : 'enabled'}
+                    // Against the stored choice, not what is shown: picking the shown default replaces a hidden choice.
+                    onToggle={() => t.id !== chosen && pick(level, t.id)}
+                    className={styles.themeRow}
+                  />
+                ))}
+              </RadioGroup>
             </div>
           )
         })}
-        {error && <SettingsError error={error} />}
-        {fileErrors.map(({ file, message }) => (
-          <SettingsError key={`${file}:${message}`} error={`Theme file ${file}: ${message}`} />
-        ))}
       </div>
       <AppearancePreview />
-    </>
+    </div>
   )
 }

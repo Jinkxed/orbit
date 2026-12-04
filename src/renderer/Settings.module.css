@@ -151,9 +151,85 @@
   width: 136px;
 }
 
-/* A theme picker's wrapper only scopes its list; the row lays out the picker itself. */
-.themeSelect {
-  display: contents;
+/*
+ * A section that fills (SECTIONS' `fill`) takes the content area's height and a wider measure, and scrolls its own
+ * panes, so the area itself does not scroll while it shows. Where the sidebar becomes a band (below), it scrolls with
+ * the page like the others.
+ */
+.main[data-fill] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fillPanel {
+  flex: 1;
+  min-height: 0;
+  max-width: 1120px;
+}
+
+/*
+ * Appearance: the theme lists and the preview side by side, each scrolling on its own under the section's title, so a
+ * theme clicked anywhere down a list shows in the preview beside it, a board card's width wide.
+ */
+.appearance {
+  flex: 1;
+  display: grid;
+  /* The lists give up width before the preview does. */
+  grid-template-columns: clamp(150px, 25%, 220px) minmax(0, 1fr);
+  /* A row for the errors over both panes (empty without them), then the panes. */
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: var(--padding-2xl);
+  min-height: 0;
+}
+
+.appearanceErrors {
+  grid-column: 1 / -1;
+  padding-bottom: var(--padding-md);
+}
+
+/* Each pane scrolls on its own; the inset keeps a focused row's ring inside the scroll. */
+.appearance > :not(.appearanceErrors) {
+  grid-row: 2;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--padding-xs);
+}
+
+.themeLists {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xl);
+}
+
+.themeLevel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+.themeList {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A theme row runs the list's width and keeps to the page's ground until hovered or chosen. The :not() outranks the
+   design system's base fill whatever order the sheets load in, and leaves the chosen row's fill alone. */
+.themeRow:not([data-state='selected']) {
+  --item-fill: transparent;
+}
+
+/* A name too long for a narrow list is cut with an ellipsis, not mid-letter. */
+.themeRow > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.themeRow {
+  width: 100%;
+  height: var(--size-height-standard-sm);
+  padding-inline: var(--padding-sm);
 }
 
 /* Too narrow for the sidebar beside a section (a small window, the left rail open): it becomes a band on top. */
@@ -171,6 +247,23 @@
 
   .main {
     padding: var(--padding-xl) var(--padding-md);
+  }
+
+  /* A filling section scrolls with the page too; Appearance stacks its lists over the preview. */
+  .main[data-fill] {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .appearance {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: var(--padding-2xl);
+  }
+
+  .appearance > :not(.appearanceErrors) {
+    grid-row: auto;
+    overflow-y: visible;
   }
 }
 

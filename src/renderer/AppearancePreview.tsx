@@ -1,7 +1,13 @@
 import { Button, HStack, Text } from '@orbit/design-system'
 import { ArrowUp, Mic, Paperclip } from 'lucide-react'
-import { useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
+import type { BoardColumn } from '../shared/outside'
+import type { NeedsYouReason, OutsideRow, Provider } from '../shared/types'
+import board from './board/Board.module.css'
+import { SessionCard } from './board/SessionCard'
+import { ColumnHead, ColumnIcon } from './board/status'
 import { FolderPicker } from './composer/FolderPicker'
+import { BOARD_COLUMNS } from './goal/look'
 import { ModelPicker } from './composer/ModelPicker'
 import { PermissionPicker } from './composer/PermissionPicker'
 import { newSessionChoice } from './composer/send'
@@ -33,17 +39,95 @@ export const tiers = ['starter', 'team', 'enterprise'] as const
 
 const TYPED = 'Draft the Thursday update from this thread'
 const noop = () => {}
+const ignore = async () => {}
 
 /**
- * A thread slice and the prompt box, drawn with their own components and styles, so a theme pick shows at once. A
- * picture of the app: inert, and out of the accessibility tree, so its Send and Message are never the composer's.
+ * One session per board column, as the board would show it: active minutes ago, so a card that shows its title on a
+ * band of its column's color does here. Previous work's is marked done, and a done card is never banded.
  */
-export function AppearancePreview() {
+const CARDS: Record<BoardColumn, { title: string; provider: Provider; minutesAgo: number; reason?: NeedsYouReason; step?: string }> = {
+  previous: { title: 'Seat limit audit', provider: 'claude', minutesAgo: 50 },
+  recent: { title: 'Finance review notes', provider: 'codex', minutesAgo: 12 },
+  working: { title: 'Q4 plan numbers', provider: 'claude', minutesAgo: 0, step: 'Checking the tier totals' },
+  needs_you: { title: 'Pricing page copy', provider: 'gemini', minutesAgo: 2, reason: 'approval' },
+}
+
+/** Each column's sample session as a board row; Previous work's is marked done, Working's turn still runs. */
+const sampleRow = (column: BoardColumn, now: number): OutsideRow => {
+  const { title, provider, minutesAgo, reason, step } = CARDS[column]
+  const at = new Date(now - minutesAgo * 60_000).toISOString()
+  return {
+    id: `preview-${column}`,
+    kind: 'outside',
+    provider,
+    title,
+    sync: null,
+    firstMessage: title,
+    folder: '~/work/orbit',
+    lastActivityAt: at,
+    suggestion: null,
+    lastTurn: column === 'working' ? 'in_progress' : 'completed',
+    recordActivityAt: at,
+    opensIn: provider,
+    resumeCommand: null,
+    needsYou: reason !== undefined,
+    waitingReason: reason,
+    seenAt: null,
+    markedDoneAt: column === 'previous' ? at : null,
+    parentId: null,
+    cardKey: `preview:${column}`,
+    step: step ? { tool: null, text: step } : undefined,
+  }
+}
+
+/** A sample card under each board column's head, in the board's order, drawn with its own components, so its colors show. */
+function BoardPreview() {
+  const [now] = useState(Date.now)
+  return (
+    <div className={styles.columns} aria-hidden="true" {...inertWhen(true)}>
+      {BOARD_COLUMNS.map(({ column, label }) => {
+        const row = sampleRow(column, now)
+        return (
+          <div key={column} className={board.column}>
+            <ColumnHead icon={<ColumnIcon column={column} spin={column === 'working'} />} label={label} count={1} />
+            <ul className={board.cards}>
+              <SessionCard
+                row={row}
+                goals={[]}
+                column={column}
+                reason={row.waitingReason}
+                lastSeenWorking={false}
+                background={0}
+                unseen={column === 'recent'}
+                done={row.markedDoneAt !== null}
+                now={now}
+                onView={noop}
+                onFile={ignore}
+                onNewGoal={noop}
+                onOpen={ignore}
+                onSetDone={ignore}
+              />
+            </ul>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * A sample card from each board column, a thread slice and the prompt box, drawn with their own components and styles,
+ * so a theme pick shows at once. A picture of the app: inert, and out of the accessibility tree, so its Send and
+ * Message are never the composer's. It takes no props and restyles through the theme's CSS variables, so a pick does
+ * not render it again.
+ */
+export const AppearancePreview = memo(function AppearancePreview() {
   return (
     <section aria-label="Preview" className={styles.preview}>
-      <Text variant="body-sm" tone="secondary" as="h2">
+      <Text variant="body-emphasis-sm" tone="secondary" as="h3">
         Preview
       </Text>
+      <BoardPreview />
       <ol className={thread.items} aria-hidden="true" {...inertWhen(true)}>
         <li className={thread.user}>
           <div className={thread.userMessage}>
@@ -60,7 +144,7 @@ export function AppearancePreview() {
       </ol>
     </section>
   )
-}
+})
 
 /** The prompt box as SessionComposer lays it out, its own pickers at rest on the preferred agent, text in the box. */
 function ComposerPreview() {
