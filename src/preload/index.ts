@@ -49,6 +49,9 @@ const orbit: OrbitBridge = {
     status: (provider) => ipcRenderer.invoke('orbit:approvalHook:status', provider),
     set: (provider, on) => ipcRenderer.invoke('orbit:approvalHook:set', provider, on),
   },
+  chrome: {
+    installed: () => ipcRenderer.invoke('orbit:chrome:installed'),
+  },
   storage: {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),
     reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),

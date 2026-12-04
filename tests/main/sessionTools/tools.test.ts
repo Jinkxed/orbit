@@ -244,6 +244,22 @@ describe('the provider a side session runs on', () => {
     expect(adapters.claude.callsOf('start').at(-1)!.cfg).toMatchObject({ sessionTools: true })
   })
 
+  it("runs get their provider's Chrome as each starts, and none when the provider's setting decides none", async () => {
+    const chrome: Partial<Record<string, boolean>> = { claude: true, codex: false }
+    const asked: string[] = []
+    const sup = new RunSupervisor(db, adapters, () => {}, {}, { chrome: (p) => (asked.push(p), chrome[p]) })
+    const startOn = (provider: 'claude' | 'codex', model: string) =>
+      startSession({ ...deps, supervisor: sup }, { provider, model, effort: null, fast: false, folder, permissionProfile: 'auto', text: 'x' })
+    await startOn('claude', 'claude-opus-5-5')
+    await startOn('codex', DEFAULT_MODEL.codex.model)
+    expect(adapters.claude.callsOf('start').at(-1)!.cfg).toMatchObject({ chrome: true })
+    expect(adapters.codex.callsOf('start').at(-1)!.cfg).toMatchObject({ chrome: false })
+    expect(asked).toEqual(['claude', 'codex'])
+    delete chrome['claude']
+    await startOn('claude', 'claude-opus-5-5')
+    expect(adapters.claude.callsOf('start').at(-1)!.cfg).not.toHaveProperty('chrome')
+  })
+
   it('a parent on a model Orbit no longer lists starts its side session on its provider\'s default model', async () => {
     const parent = await session()
     db.prepare('UPDATE runs SET model = ? WHERE id = ?').run('claude-retired-1', parent.id)

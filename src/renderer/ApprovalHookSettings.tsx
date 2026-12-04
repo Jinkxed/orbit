@@ -1,16 +1,12 @@
 import { useEffect, useState } from 'react'
 import { DropdownSelect, Text } from '@orbit/design-system'
 import { APPROVAL_HOOK_KEYS, type ApprovalHookInfo, approvalHookOn, type HookProvider } from '../shared/approvalHook'
+import { ON_OFF_OPTIONS } from '../shared/onOff'
 import type { OrbitBridge } from '../shared/types'
 import { PROVIDER_LABEL } from './composer/send'
 import styles from './Settings.module.css'
 import { SettingsError } from './HousekeepingPicker'
 import { readFailed, saveFailed } from './state/useSettingsChoice'
-
-const OPTIONS = [
-  { value: 'on', label: 'On' },
-  { value: 'off', label: 'Off' },
-]
 
 /** The quiet line under the toggle: where the hook is, that it is off, or that Claude's settings could not be read. */
 function statusText({ state, path }: ApprovalHookInfo): string {
@@ -74,7 +70,7 @@ export function ApprovalHookSettings({
           {label}
         </Text>
         {value !== null && (
-          <DropdownSelect name={label} options={OPTIONS} value={value} onValueChange={pick} size="xs" hierarchy="secondary" />
+          <DropdownSelect name={label} options={ON_OFF_OPTIONS} value={value} onValueChange={pick} size="xs" hierarchy="secondary" />
         )}
       </div>
       {info && (

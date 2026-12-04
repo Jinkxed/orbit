@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { CHROME_MISSING } from '../../src/renderer/ChromeSettings'
 import { ProvidersSettings } from '../../src/renderer/ProvidersSettings'
 import { HostFilter } from '../../src/renderer/board/HostFilter'
 import { AgentsProvider } from '../../src/renderer/state/useAgents'
@@ -41,13 +42,13 @@ const USAGE: UsageSnapshot = {
   },
 }
 
-function setup(agents: DetectedAgents = everyAgent('installed'), settings: Record<string, string> = {}, usage: UsageSnapshot = USAGE) {
-  const bridge = createFixtureBridge({ agents, settings, usage })
+function setup(agents: DetectedAgents = everyAgent('installed'), settings: Record<string, string> = {}, usage: UsageSnapshot = USAGE, chromeInstalled = true) {
+  const bridge = createFixtureBridge({ agents, settings, usage, chromeInstalled })
   render(
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
         <HostFilter host={null} onChange={() => {}} />
-        <ProvidersSettings />
+        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} />
       </UsageProvider>
     </AgentsProvider>,
   )
@@ -201,5 +202,71 @@ describe('ProvidersSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not check: no PATH')
     expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled()
+  })
+})
+
+describe('ProvidersSettings Chrome', () => {
+  const toggle = (provider: 'Claude' | 'ChatGPT') => screen.getByRole('button', { name: new RegExp(`^Chrome in ${provider} sessions:`) })
+  const pick = (provider: 'Claude' | 'ChatGPT', label: string) => {
+    fireEvent.click(toggle(provider))
+    fireEvent.click(screen.getByRole('option', { name: label }))
+  }
+
+  it("is On for Claude and ChatGPT by default, under each provider's own row, with no note while Chrome is installed", async () => {
+    setup()
+    await waitFor(() => expect(toggle('Claude')).toHaveAccessibleName('Chrome in Claude sessions: On'))
+    expect(toggle('ChatGPT')).toHaveAccessibleName('Chrome in ChatGPT sessions: On')
+    expect(block('Claude').getByRole('button', { name: /^Chrome in Claude sessions/ })).toBeInTheDocument()
+    expect(block('ChatGPT').getByRole('button', { name: /^Chrome in ChatGPT sessions/ })).toBeInTheDocument()
+    expect(block('Gemini').queryByText('Chrome')).toBeNull()
+    expect(screen.queryByText(CHROME_MISSING)).toBeNull()
+  })
+
+  it('shows what each provider has stored, and turning one off writes only its own setting', async () => {
+    const bridge = setup(everyAgent('installed'), { 'codex.chrome': 'off' })
+    await waitFor(() => expect(toggle('ChatGPT')).toHaveAccessibleName('Chrome in ChatGPT sessions: Off'))
+    pick('Claude', 'Off')
+    await waitFor(async () => expect(await bridge.settings.get('claude.chrome')).toBe('off'))
+    expect(toggle('Claude')).toHaveAccessibleName('Chrome in Claude sessions: Off')
+    pick('ChatGPT', 'On')
+    await waitFor(async () => expect(await bridge.settings.get('codex.chrome')).toBe('on'))
+    expect(await bridge.settings.get('claude.chrome')).toBe('off')
+  })
+
+  it('a provider that is not installed or hidden has no Chrome line', async () => {
+    setup({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { [HIDDEN_KEY]: JSON.stringify(['claude']) })
+    await waitFor(() => expect(block('Gemini').getByText('Installed')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /^Chrome in / })).toBeNull()
+  })
+
+  it('says under each Chrome line when Google Chrome is not installed', async () => {
+    setup(everyAgent('installed'), {}, USAGE, false)
+    await waitFor(() => expect(block('Claude').getByText(CHROME_MISSING)).toBeInTheDocument())
+    expect(block('ChatGPT').getByText(CHROME_MISSING)).toBeInTheDocument()
+  })
+
+  it('says when it could not check for Google Chrome, and Check again says so too', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), settings: {}, usage: USAGE })
+    const chrome = { installed: async () => Promise.reject(new Error('no access')) }
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={chrome} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not check for Google Chrome: no access'))
+    expect(screen.queryByText(CHROME_MISSING)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not check: no access'))
+  })
+
+  it('a failed save shows the choice as it still is, and why', async () => {
+    const bridge = setup()
+    bridge.settings.set = async () => Promise.reject(new Error('read-only disk'))
+    await waitFor(() => expect(toggle('Claude')).toHaveAccessibleName('Chrome in Claude sessions: On'))
+    pick('Claude', 'Off')
+    await waitFor(() => expect(block('Claude').getByRole('alert')).toHaveTextContent('Not saved: read-only disk'))
+    expect(toggle('Claude')).toHaveAccessibleName('Chrome in Claude sessions: On')
   })
 })

@@ -9,6 +9,8 @@ import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/approvalHook'
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
+import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
+import { chromeFor, chromeInstalled } from './chrome'
 import type { Provider } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
@@ -467,7 +469,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // A quit waiting for idle looks again as messages waiting behind a slash command go; what waits at a quit goes once
     // Orbit is back and detection finished, unless its provider is hidden or missing by then. Runs get the session tools
     // while their socket listens.
-    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents), providersKnown, sessionTools: () => tools.listening },
+    // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
+    {
+      heldChanged: () => quitGuard.turnEnded(),
+      providerShown: providerShown(db, agents),
+      providersKnown,
+      sessionTools: () => tools.listening,
+      chrome: (provider) => (isChromeProvider(provider) ? chromeFor(getSetting(db, CHROME_KEYS[provider]), chromeInstalled()) : undefined),
+    },
   )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.

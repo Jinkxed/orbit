@@ -1903,3 +1903,62 @@ describe('Orbit\'s session tools', () => {
     expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('config')
   })
 })
+
+describe('Chrome', () => {
+  // The browser runtime as the ChatGPT app writes it into config.toml, as config/read answers it.
+  const runtime = (backends: string) => ({
+    config: { mcp_servers: { node_repl: { command: '/Applications/ChatGPT.app/node_repl', env: { BROWSER_USE_AVAILABLE_BACKENDS: backends, OTHER: '1' } } } },
+    origins: {},
+    layers: null,
+  })
+  const withRuntime = (backends: string) => (s: FakeAppServer) =>
+    s.handlers.set('config/read', () => runtime(backends))
+  const chromeOff = { node_repl: { env: { BROWSER_USE_AVAILABLE_BACKENDS: 'iab,mcpapps' } } }
+
+  it('Chrome off drops chrome from the browser runtime of a new thread and a resumed one, read as the folder sees it', async () => {
+    const { adapter, server } = setup('simple', {}, withRuntime('chrome,iab,mcpapps'))
+    await adapter.start(cfg({ runId: 'r1', chrome: false }), msg('hi'))
+    expect(server().sent('config/read')[0]!['params']).toEqual({ cwd: cfg().folder })
+    expect(server().sent('thread/start')[0]!['params']).toMatchObject({ config: { mcp_servers: chromeOff } })
+    await adapter.resume({ ...cfg({ runId: 'r2', chrome: false }), nativeRef: '019a0000-0000-7000-8000-00000000beef' })
+    expect(server().sent('thread/resume')[0]!['params']).toMatchObject({ config: { mcp_servers: chromeOff } })
+  })
+
+  it('Chrome off keeps the session tools beside the browser runtime, and a fork gets both', async () => {
+    const forked = fixtureThreadId('simple')
+    const { adapter, server } = setup('simple', {}, (s) => {
+      withRuntime('chrome,iab')(s)
+      s.handlers.set('thread/fork', () => ({ thread: { id: forked } }))
+    })
+    await adapter.start(cfg({ runId: 'run-f', forkFrom: '019a0000-0000-7000-8000-00000000f0a1', sessionTools: true, chrome: false }), msg('hi'))
+    expect(server().sent('thread/fork')[0]!['params']).toMatchObject({
+      config: { mcp_servers: { orbit: sessionToolsServer('run-f'), node_repl: { env: { BROWSER_USE_AVAILABLE_BACKENDS: 'iab' } } } },
+    })
+  })
+
+  it('Chrome on or unset reads nothing and leaves the runtime as configured', async () => {
+    for (const chrome of [true, undefined]) {
+      const { adapter, server } = setup('simple', {}, withRuntime('chrome,iab'))
+      await adapter.start(cfg(chrome === undefined ? {} : { chrome }), msg('hi'))
+      expect(server().sent('config/read')).toEqual([])
+      expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('config')
+    }
+  })
+
+  it('Chrome off with no runtime that has chrome leaves the thread config alone', async () => {
+    const { adapter, server } = setup('simple', {}, withRuntime('iab,mcpapps'))
+    await adapter.start(cfg({ chrome: false }), msg('hi'))
+    expect(server().sent('config/read')).toHaveLength(1)
+    expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('config')
+  })
+
+  it('a tool-less run never reads or touches the browser runtime (its lockdown already turns browsers off)', async () => {
+    const { adapter, server } = setup('simple', {}, (s) => {
+      withRuntime('chrome')(s)
+      s.handlers.set('mcpServerStatus/list', () => ({ data: [], nextCursor: null }))
+    })
+    await adapter.start(cfg({ tools: 'none', chrome: false }), msg('hi'))
+    expect(server().sent('config/read')).toEqual([])
+    expect(JSON.stringify(server().sent('thread/start')[0]!['params'])).not.toContain('BROWSER_USE_AVAILABLE_BACKENDS')
+  })
+})

@@ -31,6 +31,11 @@ export interface RunConfig {
    * sessionToolsFor), unless it has no tools. Set for every run the supervisor starts; absent gives none.
    */
   sessionTools?: true
+  /**
+   * The run can use Chad's Chrome (main/chrome.ts chromeFor): true starts it with Chrome, false without; absent leaves
+   * it to the provider's own configuration. A tool-less run never gets Chrome.
+   */
+  chrome?: boolean
   /** The run's name, for the notification a turn posts when it needs Chad while Orbit is closed. */
   title?: string
   /**

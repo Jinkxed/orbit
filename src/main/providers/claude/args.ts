@@ -47,6 +47,8 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   const toolless = cfg.tools === 'none'
   const skillsDir = toolless ? undefined : opts.skillsDir
   const tools = sessionToolsFor(cfg)
+  // Chrome: a tool-less run never has it, else the run's choice; absent leaves Claude Code's own default (/chrome).
+  const chrome = toolless ? false : cfg.chrome
   return [
     ...baseArgs(cfg.model, claudePermissionMode(cfg, env)),
     ...(cfg.effort ? ['--effort', cfg.effort] : []),
@@ -62,6 +64,7 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
     // No tools: an empty string disables the built-ins (`claude --help`: --tools ""); safe mode drops hooks, MCP
     // servers, plugins and CLAUDE.md (not --bare, which drops OAuth); strict config loads no MCP server file.
     ...(toolless ? ['--tools', '', '--safe-mode', '--strict-mcp-config'] : []),
+    ...(chrome === undefined ? [] : [chrome ? '--chrome' : '--no-chrome']),
     // The other providers' skills, as project skills of an added folder (`<dir>/.claude/skills`); a tool-less run has none.
     ...(skillsDir ? ['--add-dir', skillsDir] : []),
     // Orbit's session tools (start and list side sessions), beside the user's own MCP servers; a tool-less run has none.
@@ -113,6 +116,8 @@ export interface KeptClaudeChild {
   tools?: 'none'
   /** The child gets Orbit's session tools (RunConfig.sessionTools), built for the keeper config's run. */
   sessionTools?: true
+  /** The run's Chrome (RunConfig.chrome): --chrome when true, --no-chrome when false. */
+  chrome?: boolean
   /** Resumes the session rather than starting it. */
   resume: boolean
   /** The run's skills folder (ClaudeLaunch), passed with --add-dir. */
@@ -139,6 +144,7 @@ export function keptChildOf(cfg: RunConfig, launch: ClaudeLaunch): KeptClaudeChi
     ...(cfg.forkFrom !== undefined ? { forkFrom: cfg.forkFrom } : {}),
     ...(cfg.tools ? { tools: cfg.tools } : {}),
     ...(cfg.sessionTools ? { sessionTools: true as const } : {}),
+    ...(cfg.chrome !== undefined ? { chrome: cfg.chrome } : {}),
     resume: launch.resume,
     ...(launch.skillsDir !== undefined ? { skillsDir: launch.skillsDir } : {}),
   }
@@ -184,7 +190,7 @@ function argsRefusal(sessionId: unknown, v: { model: unknown; effort?: unknown; 
   return null
 }
 
-const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'sessionTools', 'skillsDir', 'resume'])
+const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'sessionTools', 'chrome', 'skillsDir', 'resume'])
 
 /** Why `v` is not a KeptClaudeChild (every field it has, of its type, and nothing else), or null when it is one. */
 function keptChildShapeRefusal(v: unknown): string | null {
@@ -194,6 +200,7 @@ function keptChildShapeRefusal(v: unknown): string | null {
   if (v['forkFrom'] !== undefined && typeof v['forkFrom'] !== 'string') return `Cannot fork Claude session ${JSON.stringify(v['forkFrom'])}: not a session id`
   if (v['skillsDir'] !== undefined && typeof v['skillsDir'] !== 'string') return 'a kept Claude child\'s skillsDir is a path'
   if (v['sessionTools'] !== undefined && v['sessionTools'] !== true) return 'a kept Claude child\'s sessionTools is true or absent'
+  if (v['chrome'] !== undefined && typeof v['chrome'] !== 'boolean') return 'a kept Claude child\'s chrome is a boolean or absent'
   const typed =
     typeof v['fast'] === 'boolean' && isPermissionProfile(v['permissionProfile']) && (v['tools'] === undefined || v['tools'] === 'none') && typeof v['resume'] === 'boolean'
   return typed ? null : 'a kept Claude child needs fast, a permission profile, resume and at most tools "none"'

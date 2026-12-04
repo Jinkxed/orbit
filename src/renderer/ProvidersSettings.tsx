@@ -1,13 +1,15 @@
 import { Button, InputControlItem, Text } from '@orbit/design-system'
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { effectiveHidden, installedAgents } from '../shared/agents'
 import type { AgentPresence } from '../shared/agents'
+import { isChromeProvider } from '../shared/chrome'
 import { errorMessage } from '../shared/errors'
 import { PROVIDERS } from '../shared/types'
-import type { Provider } from '../shared/types'
+import type { OrbitBridge, Provider } from '../shared/types'
 import { severityOf } from '../shared/usage'
 import type { ProviderUsage, UsageWindow } from '../shared/usage'
 import { HOST_COLOR, HostMark } from './board/brands'
+import { ChromeLine } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from './providerNames'
 import styles from './Settings.module.css'
@@ -28,14 +30,21 @@ const RESET_TICK_MS = 60_000
  * is none. Turning Show off stores the provider in `providers.hidden` (useAgents' setHidden), which hides it everywhere
  * at once (pickers, setup, defaults, the usage corner); the last installed provider still shown cannot be hidden, so
  * Orbit always has an agent. Usage comes from the UsageProvider; main reads it again itself after a provider is hidden
- * or shown, and after Check again's fresh detection.
+ * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
+ * Check again looks for Google Chrome again too.
  */
-export function ProvidersSettings() {
+export function ProvidersSettings({ settings, chrome }: { settings: OrbitBridge['settings']; chrome: OrbitBridge['chrome'] }) {
   const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
   const snapshot = useUsage() ?? {}
   const now = useNow(RESET_TICK_MS)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [chromeInstalled, setChromeInstalled] = useState<boolean | null>(null)
+  // Whether Google Chrome is installed, for the Chrome lines; a failed check says so, as Check again's does.
+  const readChrome = useCallback(() => chrome.installed().then(setChromeInstalled), [chrome])
+  useEffect(() => {
+    readChrome().catch((err: unknown) => setError(`Could not check for Google Chrome: ${errorMessage(err)}`))
+  }, [readChrome])
 
   const installed = raw ? installedAgents(raw) : []
   /** Hiding `p` would leave no installed provider shown: it is installed and hiding it too would hide nothing in effect (effectiveHidden). */
@@ -60,7 +69,7 @@ export function ProvidersSettings() {
     setChecking(true)
     setError(null)
     try {
-      await refresh()
+      await Promise.all([refresh(), readChrome()])
     } catch (err) {
       setError(`Could not check: ${errorMessage(err)}`)
     } finally {
@@ -105,6 +114,7 @@ export function ProvidersSettings() {
                 />
               </div>
               {shown && presence === 'installed' && <Usage usage={snapshot[p]} now={now} />}
+              {shown && presence === 'installed' && isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
             </div>
           )
         })}

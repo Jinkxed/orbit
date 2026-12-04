@@ -64,6 +64,7 @@ export function SettingsPage({
   onNavLabels,
   settings,
   approvalHook,
+  chrome,
   voice,
   storage,
   updates,
@@ -80,6 +81,7 @@ export function SettingsPage({
   onNavLabels(labels: NavLabels): void
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
+  chrome: OrbitBridge['chrome']
   voice: OrbitBridge['voice']
   storage: OrbitBridge['storage']
   /** The update's state and its changes, for the Updates row. */
@@ -140,7 +142,7 @@ export function SettingsPage({
           </div>
         )
       case 'providers':
-        return <ProvidersSettings />
+        return <ProvidersSettings settings={settings} chrome={chrome} />
       case 'schedule':
         return <ScheduleSettings settings={settings} />
       case 'approvals':

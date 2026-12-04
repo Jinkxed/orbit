@@ -260,6 +260,8 @@ export interface SupervisorOptions {
   recordRetryMs?: number
   /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
   sessionTools?: () => boolean
+  /** A run's Chrome by its provider (RunConfig.chrome), read as each run starts or resumes. Absent: left to the provider. */
+  chrome?: (provider: Provider) => boolean | undefined
 }
 
 /**
@@ -1640,6 +1642,7 @@ export class RunSupervisor {
   }
 
   private configFor(run: Run): RunConfig {
+    const chrome = this.opts.chrome?.(run.provider)
     return {
       runId: run.id,
       folder: run.folder,
@@ -1651,6 +1654,7 @@ export class RunSupervisor {
       ...(run.nativeRef ? { nativeRef: run.nativeRef } : {}),
       title: runDisplayTitle(run),
       ...((this.opts.sessionTools?.() ?? true) ? { sessionTools: true as const } : {}),
+      ...(chrome === undefined ? {} : { chrome }),
     }
   }
 

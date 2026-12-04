@@ -1741,6 +1741,29 @@ describe('a kept child\'s session tools', () => {
   })
 })
 
+describe('a kept child\'s Chrome', () => {
+  const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001'
+
+  it.each([true, false])('a kept child carries the run\'s Chrome and the keeper builds the same args (chrome %s)', (chrome) => {
+    const run: RunConfig = { ...newRun(), nativeRef: SESSION, chrome }
+    const child = keptChildOf(run, { resume: true })
+    expect(child.chrome).toBe(chrome)
+    expect(keptChildRefusal(SESSION, child)).toBeNull()
+    const config = { runId: run.runId, gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: run.folder, jobsCheckMs: 60_000, child }
+    const args = keptClaudeArgs(config)
+    expect(args).toEqual(buildClaudeArgs(run, { resume: true }))
+    expect(args).toContain(chrome ? '--chrome' : '--no-chrome')
+  })
+
+  it('a run that leaves Chrome to Claude Code carries none, and isKeptClaudeChild rejects a Chrome that is not a boolean', () => {
+    const child = keptChildOf({ ...newRun(), nativeRef: SESSION }, { resume: false })
+    expect(child).not.toHaveProperty('chrome')
+    for (const chrome of ['on', 1, null]) {
+      expect(isKeptClaudeChild({ ...child, chrome }), JSON.stringify(chrome)).toBe(false)
+    }
+  })
+})
+
 describe('a kept child\'s skills folder', () => {
   const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001'
   const SKILLS = '/abs/skills/claude/k'

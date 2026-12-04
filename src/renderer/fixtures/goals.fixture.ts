@@ -115,6 +115,8 @@ export interface FixtureSeed {
   runsDone?: Record<string, string>
   /** Claude's settings file as the approval hook finds it; absent: readable, so the hook follows the setting. */
   approvalHook?: 'unreadable'
+  /** Whether Google Chrome is installed; absent: installed. */
+  chromeInstalled?: boolean
   /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
   codexApprovalHook?: 'unreadable' | 'needs_trust'
   /** The whole input of a cut approval, by approval id, as Show full input fetches it. */
@@ -1104,6 +1106,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       list: async () => ({ themes: [], errors: [] }),
       setGround: async () => {},
     },
+    chrome: { installed: async () => seed.chromeInstalled ?? true },
     // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
     approvalHook: (() => {
       const FILE: Record<HookProvider, string> = { claude: '~/.claude/settings.json', codex: '~/.codex/hooks.json' }

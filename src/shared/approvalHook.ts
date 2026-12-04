@@ -1,3 +1,5 @@
+import { onUnlessOff } from './onOff'
+
 /**
  * The providers with an approval hook for sessions Orbit does not drive. Gemini has none: its outside sessions are
  * not listed in v1, so nothing of it is installed, forwarded or answered.
@@ -12,7 +14,7 @@ export const isHookProvider = (value: unknown): value is HookProvider => HOOK_PR
 export const APPROVAL_HOOK_KEYS: Record<HookProvider, string> = { claude: 'claude.approval_hook', codex: 'codex.approval_hook' }
 
 /** Whether the approval hook should be installed for this stored value: anything but 'off' is on. */
-export const approvalHookOn = (value: string | null | undefined): boolean => value !== 'off'
+export const approvalHookOn = onUnlessOff
 
 /**
  * Orbit's hook in the provider's user settings: there, not there, or the file could not be read (left untouched).

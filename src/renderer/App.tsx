@@ -460,6 +460,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     onNavLabels={orbit.setNavLabels}
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
+                    chrome={bridge.chrome}
                     voice={bridge.voice}
                     storage={bridge.storage}
                     updates={bridge}

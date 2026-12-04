@@ -14,6 +14,7 @@ import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion
 import { previewHandoff } from './context/packet'
 import { acceptMessage, sendOrDiscard } from './attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
+import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { parseHandoffRequest } from './handoffRequest'
 import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
@@ -326,6 +327,7 @@ export function registerIpc(
     if (!isHookProvider(p)) throw new Error('Invalid provider')
     return p
   }
+  handle('orbit:chrome:installed', () => chromeInstalled())
   handle('orbit:approvalHook:set', async (_e, p: unknown, on: unknown) => {
     const which = hookProviderArg(p)
     if (typeof on !== 'boolean') throw new Error('Invalid approval hook choice')

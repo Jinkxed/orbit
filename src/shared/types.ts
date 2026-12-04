@@ -408,6 +408,11 @@ export interface OrbitBridge {
      */
     set(provider: HookProvider, on: boolean): Promise<ApprovalHookInfo | null>
   }
+  /** Chrome for sessions (Settings > Providers): each provider's setting is CHROME_KEYS in `settings`. */
+  chrome: {
+    /** Whether Google Chrome is installed, so sessions can be started with it. */
+    installed(): Promise<boolean>
+  }
   /** Where session history lives on this Mac (Settings > Export). */
   storage: {
     /** Claude Code's transcripts, Codex's rollouts and Orbit's data root, as this launch resolves them. */

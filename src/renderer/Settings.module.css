@@ -122,6 +122,14 @@
   padding-left: calc(var(--size-height-contained-xs) + var(--gap-lg));
 }
 
+/* A provider's Chrome line, under its usage and lined up with it. */
+.chrome {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+  padding-left: calc(var(--size-height-contained-xs) + var(--gap-lg));
+}
+
 /* A window per line: its label, how much is used, when it resets, each column aligned down the provider's lines. */
 .usage {
   display: grid;

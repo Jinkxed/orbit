@@ -31,6 +31,29 @@ describe('buildClaudeArgs tools', () => {
   })
 })
 
+describe('buildClaudeArgs chrome', () => {
+  it.each([false, true])('--chrome when the run has Chrome, --no-chrome when it does not (resume %s)', (resume) => {
+    const on = buildClaudeArgs(cfg({ chrome: true }), { resume }, {})
+    expect(on).toContain('--chrome')
+    expect(on).not.toContain('--no-chrome')
+    const off = buildClaudeArgs(cfg({ chrome: false }), { resume }, {})
+    expect(off).toContain('--no-chrome')
+    expect(off).not.toContain('--chrome')
+  })
+
+  it("no flag when the run leaves Chrome to Claude Code's own default", () => {
+    const args = buildClaudeArgs(cfg(), { resume: false }, {})
+    expect(args).not.toContain('--chrome')
+    expect(args).not.toContain('--no-chrome')
+  })
+
+  it.each([true, undefined])('a tool-less run always starts with --no-chrome (chrome %s)', (chrome) => {
+    const args = buildClaudeArgs(cfg({ tools: 'none', ...(chrome === undefined ? {} : { chrome }) }), { resume: false }, {})
+    expect(args).toContain('--no-chrome')
+    expect(args).not.toContain('--chrome')
+  })
+})
+
 describe('buildClaudeArgs fork', () => {
   const ORIGINAL = 'aaaaaaaa-0000-4000-8000-000000000001'
 

@@ -31,6 +31,10 @@ import { serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
+import { chromeOffServers } from './chrome'
+import type { JsonValue } from './protocol/serde_json/JsonValue'
+import type { ConfigReadParams } from './protocol/v2/ConfigReadParams'
+import type { ConfigReadResponse } from './protocol/v2/ConfigReadResponse'
 import { delegationInput, unwrapDelegation } from './delegation'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsParams } from './protocol/v2/GetAccountRateLimitsParams'
@@ -213,6 +217,7 @@ const TIMED_METHODS = new Set([
   'thread/fork',
   'thread/resume',
   'turn/start',
+  'config/read',
   'turn/steer',
   'skills/extraRoots/set',
   'skills/list',
@@ -727,7 +732,7 @@ export class CodexAdapter implements ProviderAdapter {
     const res = await this.beforeSession(
       signal,
       async () => {
-        const settings = { ...(await this.startSettings(cfg)), ...this.toolsConfig(cfg) }
+        const settings = { ...(await this.startSettings(cfg)), ...(await this.threadServers(cfg)) }
         return cfg.forkFrom
           ? this.call<ThreadForkResponse>('thread/fork', {
               threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
@@ -1129,19 +1134,30 @@ export class CodexAdapter implements ProviderAdapter {
       // from Orbit) keeps the tier it has, that app's choice, not Orbit's.
       ...(tier !== null ? { serviceTier: tier } : {}),
       ...(await this.permissions(cfg)),
-      ...this.toolsConfig(cfg),
+      ...(await this.threadServers(cfg)),
     }
   }
 
   /**
-   * Orbit's session tools for a run with tools, as the thread's own MCP server (`config.mcp_servers`, merged over the
-   * user's): given to a new thread, a fork (which would otherwise keep its source's, naming the source's run) and every
-   * resume, so a thread always calls them as its own run. A call may wait past the relay's own wait (SESSION_TOOLS_CLIENT_TIMEOUT_S),
-   * past Codex's default tool timeout, since a start waits for its side session's CLI to start.
+   * The thread's own MCP servers (`config.mcp_servers`, merged over the user's), given to a new thread, a fork (which
+   * would otherwise keep its source's) and every resume alike:
+   * - Orbit's session tools for a run with tools, so a thread always calls them as its own run. A call may wait past the
+   *   relay's own wait (SESSION_TOOLS_CLIENT_TIMEOUT_S), past Codex's default tool timeout, since a start waits for its
+   *   side session's CLI to start.
+   * - With Chrome off for the run (cfg.chrome false), the ChatGPT browser runtime without Chrome (chromeOffServers, from
+   *   the config as the run's folder sees it). Chrome on or unset leaves the user's runtime as it is. A change of the
+   *   setting reaches a thread when Orbit next starts or takes it up, as the session tools do. A failed read fails the
+   *   start rather than give a thread Chrome it was set not to have.
    */
-  private toolsConfig(cfg: RunConfig): Pick<ThreadStartParams, 'config'> {
+  private async threadServers(cfg: RunConfig): Promise<Pick<ThreadStartParams, 'config'>> {
     const tools = sessionToolsFor(cfg)
-    return tools ? { config: { mcp_servers: { [SESSION_TOOLS_SERVER]: { ...tools, tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S } } } } : {}
+    const servers: Record<string, JsonValue> = {}
+    if (tools) servers[SESSION_TOOLS_SERVER] = { ...tools, tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S }
+    if (cfg.tools !== 'none' && cfg.chrome === false) {
+      const read = await this.call<ConfigReadResponse>('config/read', { cwd: cfg.folder } satisfies ConfigReadParams)
+      Object.assign(servers, chromeOffServers(read.config))
+    }
+    return Object.keys(servers).length > 0 ? { config: { mcp_servers: servers } } : {}
   }
 
   /**
