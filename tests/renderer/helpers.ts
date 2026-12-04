@@ -93,6 +93,9 @@ export function todo(partial: Partial<Todo> & Pick<Todo, 'id' | 'text'>): Todo {
     closedAt: null,
     closedBy: null,
     lastEvent: null,
+    groupId: null,
+    sent: null,
+    screen: null,
     ...partial,
   }
 }

@@ -1,0 +1,133 @@
+/* Wide enough for a task, its tags and reason, and its folder on one line. */
+.content {
+  width: min(760px, calc(100vw - 2 * var(--padding-2xl)));
+  max-height: calc(100vh - 2 * var(--padding-3xl));
+  overflow-y: auto;
+}
+
+/* The title, and the default agent at its right. */
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The tasks as the Tasks page lists them: one line each over the faintest rule. */
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+  padding: var(--padding-xs) 0 var(--padding-sm);
+  border-bottom: var(--border-width-thin) solid var(--border-disabled);
+  min-width: 0;
+}
+
+/* The tick and the task's text, its folder at the right. */
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+/* Under the text, past the tick: its tags and screen, wrapping rather than cut short. */
+.detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-sm) var(--gap-md);
+  margin-left: calc(var(--size-height-contained-md) + var(--gap-lg));
+  min-width: 0;
+}
+
+/* The tick and the task's text: no fill of its own, the text taking what the facts leave. */
+.tick.tick[data-state] {
+  --item-fill: transparent;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 0;
+}
+
+.tick > span:last-child {
+  min-width: 0;
+}
+
+.text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag {
+  flex: none;
+}
+
+.reason {
+  min-width: 0;
+}
+
+.where {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--gap-md);
+  flex: none;
+  max-width: 200px;
+  min-width: 0;
+}
+
+.folderName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A folder that is gone reads in the needs-you color, like an overdue day. */
+.gone {
+  flex: none;
+  color: var(--status-needs-you);
+  white-space: nowrap;
+}
+
+/* Why a task cannot run, in the same needs-you color; it wraps rather than being cut short. */
+.problem {
+  min-width: 0;
+  color: var(--status-needs-you);
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+.failures {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}

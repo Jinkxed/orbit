@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ArtifactVersion, BoardLayout, CompareRequest, CompareTarget, Comparison, Decision, Goal, GoalPatch, NewGoal, NewTodo, OrbitBridge,
-  OutsideRow, PendingRequest, RequestAnswer, Run, RunEvent, SearchHit, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
+  OutsideRow, PendingRequest, RequestAnswer, Run, RunEvent, SearchHit, SendRequest, TaskGroup, TaskPassRate, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
 import type { GoalRunJobs, StandingList } from '../../shared/standing'
@@ -119,6 +119,8 @@ export function useOrbit(bridge: OrbitBridge) {
   /** Goal-less runs as board rows (kind 'run'). */
   const [sessionRows, setSessionRows] = useState<OutsideRow[]>([])
   const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
+  /** The live task groups and this week's screen pass rate. */
+  const [tasks, setTasks] = useState<{ groups: TaskGroup[]; passRate: TaskPassRate }>({ groups: [], passRate: { ready: 0, screened: 0 } })
   const [forYouPaused, setForYouPaused] = useState<string | null>(null)
   /** Chad's groups and pins on the board. */
   const [boardLayout, setBoardLayout] = useState<BoardLayout>(EMPTY_LAYOUT)
@@ -283,6 +285,14 @@ export function useOrbit(bridge: OrbitBridge) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadTodos()
+    // Task groups and the pass rate: loaded now and again with the todos (every group change tells 'todos') and the
+    // board (a dissolved Home group clears Open on Home).
+    const loadTaskGroups = () =>
+      bridge.tasks.groups().then(
+        (next) => live && setTasks((old) => keep(old, next)),
+        (err: unknown) => live && setRefreshError(errorMessage(err)),
+      )
+    void loadTaskGroups()
     // Whether the Tasks session is paused: loaded now and again whenever it pauses or resumes.
     const loadForYou = () =>
       bridge.foryou.status().then(
@@ -311,6 +321,8 @@ export function useOrbit(bridge: OrbitBridge) {
       if (e.kind === 'sessions' || e.kind === 'outside') void loadSessions()
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
       if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
+      // A group's counts change with its todos, and its Home group (Open on Home) with the board.
+      if (e.kind === 'todos' || e.kind === 'board') void loadTaskGroups()
       if (e.kind === 'foryou') void loadForYou()
       if (e.kind === 'board') void loadBoard()
     })
@@ -511,6 +523,10 @@ export function useOrbit(bridge: OrbitBridge) {
     sessionRows,
     todos: followUps.todos,
     suggestions: followUps.suggestions,
+    /** The live task groups, oldest first. */
+    taskGroups: tasks.groups,
+    /** Of the Auto tasks first screened this week, how many were ready (hidden by the page when none were screened). */
+    passRate: tasks.passRate,
     /** Top strip or left rail; a pick shows at once, and a failed save puts the stored choice back with `layoutError`. */
     layout: layout.value,
     layoutError: layout.error,
@@ -661,6 +677,17 @@ export function useOrbit(bridge: OrbitBridge) {
     openTodoSource: (id: string) => bridge.todos.openSource(id),
     acceptSuggestion: (id: string) => bridge.todos.acceptSuggestion(id),
     dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
+    /** Task group actions resolve or reject to the tab, which shows its own error; main's 'todos' broadcast reloads the groups. */
+    createTaskGroup: (name: string, todoIds?: string[]) => bridge.tasks.createGroup(name, todoIds),
+    renameTaskGroup: (id: string, name: string) => bridge.tasks.renameGroup(id, name),
+    setTaskGroupFolder: (id: string, folder: string | null) => bridge.tasks.setGroupFolder(id, folder),
+    dissolveTaskGroup: (id: string) => bridge.tasks.dissolveGroup(id),
+    moveTodo: (todoId: string, groupId: string | null) => bridge.tasks.move(todoId, groupId),
+    groupSimilar: () => bridge.tasks.groupSimilar(),
+    undoTaskBatch: (batchId: string) => bridge.tasks.undoBatch(batchId),
+    screenTaskGroup: (groupId: string) => bridge.tasks.screen(groupId),
+    previewTaskSend: (groupId: string) => bridge.tasks.sendPreview(groupId),
+    sendTaskGroup: (req: SendRequest) => bridge.tasks.send(req),
     /** Why the Tasks session is paused, or null while it runs. */
     forYouPaused,
     /** Standing agents for the Agents tab, read while it shows; null until the first read there. */

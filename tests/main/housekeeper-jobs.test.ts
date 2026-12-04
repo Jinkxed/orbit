@@ -949,8 +949,11 @@ describe('HousekeeperJobs final review', () => {
     const { jobs, sup } = setup(hk)
     await sup.startRun(goalId, 'claude', msg(LONG))
     await jobs.idle()
+    expect(jobs.housekeeper()).toBe(hk)
     jobs.dispose()
     expect(dispose).not.toHaveBeenCalled()
+    // Other callers (Group similar, the screen) read housekeeping as off from here on.
+    expect(jobs.housekeeper()).toBeNull()
     const before = hk.calls.length
     await sup.startRun(goalId, 'claude', msg(`${LONG}, again`))
     await jobs.idle()

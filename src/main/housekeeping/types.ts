@@ -5,10 +5,20 @@ import { join } from 'node:path'
 import type { HousekeepingBackend } from '../../shared/housekeeping'
 import { GEMINI_FASTEST } from '../../shared/models'
 import type { TicketState } from '../../shared/tickets'
+import type { ScreenVerdict } from '../../shared/types'
 import type { ChildLike } from '../providers/common'
 import { withDeadline } from '../timeout'
 
-export type HousekeepingTask = 'title' | 'update' | 'decision' | 'lookup' | 'suggest_goal' | 'waiting' | 'tickets'
+export type HousekeepingTask =
+  | 'title'
+  | 'update'
+  | 'decision'
+  | 'lookup'
+  | 'suggest_goal'
+  | 'waiting'
+  | 'tickets'
+  | 'group_tasks'
+  | 'screen_tasks'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export interface HousekeepingResult<T> {
@@ -81,6 +91,20 @@ export interface LookupOutput {
 /** Current Linear workflow states of the tickets asked about; a ticket the lookup could not find is left out. */
 export interface TicketsOutput {
   tickets: TicketState[]
+}
+/** One screen verdict as asked for: `rewrite` is a clearer text, meant only for needs_detail. */
+export interface ScreenTaskVerdict {
+  id: string
+  verdict: ScreenVerdict
+  reason: string
+  rewrite: string | null
+}
+/**
+ * A screen_tasks answer: one verdict per task asked. validate checks only that `verdicts` is a list; each entry is
+ * checked on its own (acceptVerdicts), so one malformed verdict costs only its task.
+ */
+export interface ScreenTasksOutput {
+  verdicts: unknown[]
 }
 
 /**

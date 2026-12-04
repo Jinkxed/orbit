@@ -142,6 +142,27 @@ describe('todos store', () => {
     expect(events(t.id).map((e) => e.kind)).toEqual(['added', 'edited', 'edited', 'dismissed'])
   })
 
+  it('a new todo is in no group, never sent and not screened', () => {
+    const t = manual('Fresh')
+    expect(t).toMatchObject({ groupId: null, sent: null, screen: null })
+    expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)).toMatchObject({ groupId: null, sent: null, screen: null })
+  })
+
+  it('undoing an event written before snapshots carried groupId restores its fields and leaves the group alone', () => {
+    const t = manual('Old wording')
+    db.prepare("INSERT INTO task_groups (id, name, created_by, created_at) VALUES ('g1', 'Group', 'chad', 1)").run()
+    db.prepare("UPDATE todos SET text = 'New wording', group_id = 'g1' WHERE id = ?").run(t.id)
+    const snap = (text: string) => JSON.stringify({ text, dueOn: null, goalId: null, state: 'open', closedAt: null, closedBy: null, deletedAt: null })
+    db.prepare(`INSERT INTO todo_events (id, todo_id, kind, "by", before, after, at) VALUES ('old-edit', ?, 'edited', 'chad', ?, ?, ?)`).run(
+      t.id,
+      snap('Old wording'),
+      snap('New wording'),
+      Date.now(),
+    )
+    expect(undoEvent(db, 'old-edit')).toBe(true)
+    expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)).toMatchObject({ text: 'Old wording', groupId: 'g1' })
+  })
+
   it('a goal that does not exist is refused by name on create and update', () => {
     expect(() => manual('Orphan', { goalId: 'no-such-goal' })).toThrow('Unknown goal no-such-goal')
     const t = manual('Unlinked')

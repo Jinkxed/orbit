@@ -200,6 +200,12 @@ export function migrate(db: DatabaseSync): void {
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
   addMissingColumns(db, 'external_sessions', ADDED_EXTERNAL_COLUMNS)
+  // todos shipped before task groups and sends.
+  addMissingColumns(db, 'todos', [
+    { column: 'group_id', decl: 'TEXT REFERENCES task_groups(id)' },
+    { column: 'run_id', decl: 'TEXT' },
+    { column: 'sent_at', decl: 'INTEGER' },
+  ])
   // for_you_session shipped on build/for-you before retired_at, and before archived_at.
   addMissingColumns(db, 'for_you_session', [
     { column: 'retired_at', decl: 'INTEGER' },
@@ -208,10 +214,13 @@ export function migrate(db: DatabaseSync): void {
   // Goal-less runs: goal_id was NOT NULL on steps and runs before them. Once rebuilt, the schema is applied again
   // for the indexes and search triggers the old tables took with them.
   if (makeGoalOptional(db)) db.exec(schema)
-  // Side sessions by their parent (the session tools walk a card's family): here, not in the schema, as both columns
-  // came by addMissingColumns above, and after any rebuild, which drops a table's indexes.
+  // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
+  // they were sent to: here, not in the schema, as these columns came by addMissingColumns above, and after any
+  // rebuild, which drops a table's indexes.
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_todos_group ON todos(group_id)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_todos_run ON todos(run_id)')
   // Claude runs Orbit started before their sessions got rows (trackOrbitSession): one driven row each, once.
   db.exec(`INSERT INTO external_sessions (id, provider, native_ref, folder, title, first_message, last_activity_at, state, run_id, driven_at, created_at)
     SELECT lower(hex(randomblob(16))), r.provider, r.native_ref, r.folder, NULL, coalesce(r.title, ''), coalesce(r.last_event_at, r.started_at, 0),

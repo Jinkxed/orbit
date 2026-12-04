@@ -329,6 +329,7 @@ describe('GoalTabs', () => {
     const todo = (id: string, dueOn: string | null, state: 'open' | 'done' = 'open') => ({
       id, text: id, dueOn, goalId: null, origin: 'manual' as const, source: null, state,
       createdBy: 'chad' as const, createdAt: '2026-11-01T00:00:00Z', closedAt: null, closedBy: null, lastEvent: null,
+      groupId: null, sent: null, screen: null,
     })
     const bridge = createFixtureBridge({
       goals: three,

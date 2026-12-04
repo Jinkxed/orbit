@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { CLOSED_LIST_MS, checkDate, checkText, stateForClose, undoKind } from '../../shared/todos'
-import type { ForYouOp, NewTodo, Provider, Todo, TodoActor, TodoEventKind, TodoPatch, TodoSuggestion } from '../../shared/types'
+import type { ForYouOp, NewTodo, Provider, ScreenVerdict, Todo, TodoActor, TodoEventKind, TodoPatch, TodoSuggestion } from '../../shared/types'
 import { openWays } from '../outside/file'
 import type { SessionLinks } from '../outside/sources/types'
 import { iso, stmt, transaction } from './db'
@@ -22,12 +22,25 @@ interface TodoRow {
   closed_at: number | null
   closed_by: TodoActor | null
   deleted_at: number | null
+  group_id: string | null
+  run_id: string | null
+  sent_at: number | null
 }
 
-/** A row with its source session's title and desktop id joined in, as the list and a new todo show it. */
+/**
+ * A row with its source session's title and desktop id, its live task group and its current screen joined in, as the
+ * list and a new todo show it.
+ */
 interface SourcedRow extends TodoRow {
   source_title: string | null
   source_desktop_id: string | null
+  live_group_id: string | null
+  screen_id: string | null
+  screen_verdict: ScreenVerdict | null
+  screen_reason: string | null
+  screen_rewrite: string | null
+  screen_at: number | null
+  sent_status: string | null
 }
 
 type TodoEvent = NonNullable<Todo['lastEvent']>
@@ -37,6 +50,7 @@ interface Snapshot {
   text: string
   dueOn: string | null
   goalId: string | null
+  groupId: string | null
   state: Todo['state']
   closedAt: number | null
   closedBy: TodoActor | null
@@ -47,19 +61,30 @@ const snapshotOf = (r: TodoRow): Snapshot => ({
   text: r.text,
   dueOn: r.due_on,
   goalId: r.goal_id,
+  groupId: r.group_id,
   state: r.state,
   closedAt: r.closed_at,
   closedBy: r.closed_by,
   deletedAt: r.deleted_at,
 })
 
-/** The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. */
-const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id`
+/**
+ * The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. The
+ * group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
+ * latest one that judged the todo's current text, so an edited task reads as not screened. The status of the run it was
+ * sent to tells a failed send.
+ */
+const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id,
+  g.id AS live_group_id, sc.id AS screen_id, sc.verdict AS screen_verdict, sc.reason AS screen_reason,
+  sc.rewrite AS screen_rewrite, sc.at AS screen_at, sr.status AS sent_status`
 const SOURCED_FROM = `
   FROM todos t
   LEFT JOIN external_sessions e ON e.provider = t.source_provider AND e.native_ref = t.source_ref
   LEFT JOIN runs r ON r.id = e.run_id
-  LEFT JOIN session_titles st ON st.provider = t.source_provider AND st.native_ref = t.source_ref`
+  LEFT JOIN session_titles st ON st.provider = t.source_provider AND st.native_ref = t.source_ref
+  LEFT JOIN task_groups g ON g.id = t.group_id AND g.deleted_at IS NULL
+  LEFT JOIN task_screens sc ON sc.rowid = (SELECT max(rowid) FROM task_screens WHERE todo_id = t.id AND text = t.text)
+  LEFT JOIN runs sr ON sr.id = t.run_id`
 
 function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | null): Todo {
   return {
@@ -83,6 +108,12 @@ function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | n
     closedAt: iso(r.closed_at),
     closedBy: r.closed_by,
     lastEvent,
+    groupId: r.live_group_id,
+    sent: r.run_id !== null && r.sent_at !== null ? { runId: r.run_id, at: iso(r.sent_at)!, failed: r.sent_status === 'failed' } : null,
+    screen:
+      r.screen_id !== null
+        ? { id: r.screen_id, verdict: r.screen_verdict!, reason: r.screen_reason!, rewrite: r.screen_rewrite, at: iso(r.screen_at)! }
+        : null,
   }
 }
 
@@ -101,6 +132,16 @@ function checkGoal(db: DatabaseSync, goalId: string | null | undefined): string 
   if (goalId === null || goalId === undefined) return null
   if (!goalExists(db, goalId)) throw new Error(`Unknown goal ${goalId}`)
   return goalId
+}
+
+/**
+ * The task group id itself, or null; a group that does not exist or is dissolved is refused by name, as getTaskGroup
+ * does (read here, not through store/taskGroups, which imports this module).
+ */
+function checkTaskGroup(db: DatabaseSync, groupId: string | null | undefined): string | null {
+  if (groupId === null || groupId === undefined) return null
+  if (!stmt(db, 'SELECT 1 FROM task_groups WHERE id = ? AND deleted_at IS NULL').get(groupId)) throw new Error(`Unknown task group ${groupId}`)
+  return groupId
 }
 
 /** The live todo with its source joined in, or a thrown error naming it. */
@@ -129,6 +170,36 @@ function record(db: DatabaseSync, todoId: string, kind: TodoEventKind, by: TodoA
   return { id, by, kind }
 }
 
+/** The open (not deleted) todos' ids, texts and origins: what Tasks' ops are checked against. */
+export function openTodos(db: DatabaseSync): Pick<Todo, 'id' | 'text' | 'origin'>[] {
+  return stmt(db, `SELECT id, text, origin FROM todos WHERE state = 'open' AND deleted_at IS NULL`).all() as Pick<Todo, 'id' | 'text' | 'origin'>[]
+}
+
+/** The open (not deleted) todos in no live task group, newest first: what Group similar sorts. */
+export function ungroupedOpenTodos(db: DatabaseSync): Pick<Todo, 'id' | 'text' | 'origin'>[] {
+  return stmt(
+    db,
+    `SELECT t.id, t.text, t.origin FROM todos t
+     WHERE t.state = 'open' AND t.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM task_groups g WHERE g.id = t.group_id AND g.deleted_at IS NULL)
+     ORDER BY t.created_at DESC, t.rowid DESC`,
+  ).all() as Pick<Todo, 'id' | 'text' | 'origin'>[]
+}
+
+/**
+ * The open (not deleted) todos in task group `groupId`, newest first, as the list shows them but without their newest
+ * event (`lastEvent` null) or a source that opens (no session links): what a group's screen and send read.
+ */
+export function openTodosInGroup(db: DatabaseSync, groupId: string): Todo[] {
+  const rows = stmt(
+    db,
+    `SELECT ${SOURCED_COLUMNS} ${SOURCED_FROM}
+     WHERE t.group_id = ? AND t.state = 'open' AND t.deleted_at IS NULL
+     ORDER BY t.created_at DESC, t.rowid DESC`,
+  ).all(groupId) as unknown as SourcedRow[]
+  return rows.map((r) => toTodo(r, [], null))
+}
+
 /**
  * The follow-ups the tab shows: every open one, and those closed (done or dismissed) within the last
  * CLOSED_VISIBLE_DAYS + 1 days of `now` (epoch ms), a superset the renderer narrows to its local-day rule; never a
@@ -136,11 +207,6 @@ function record(db: DatabaseSync, todoId: string, kind: TodoEventKind, by: TodoA
  * Also the suggestions still pending. A source session opens in its app when its provider's source in `sources` can
  * build a link.
  */
-/** The open (not deleted) todos' ids, texts and origins: what Tasks' ops are checked against. */
-export function openTodos(db: DatabaseSync): Pick<Todo, 'id' | 'text' | 'origin'>[] {
-  return stmt(db, `SELECT id, text, origin FROM todos WHERE state = 'open' AND deleted_at IS NULL`).all() as Pick<Todo, 'id' | 'text' | 'origin'>[]
-}
-
 export function listTodos(db: DatabaseSync, now: number, sources: SessionLinks[]): { todos: Todo[]; suggestions: TodoSuggestion[] } {
   const rows = stmt(
     db,
@@ -175,6 +241,8 @@ export interface CreateTodoInput extends NewTodo {
   source?: { provider: Provider; nativeRef: string } | null
   /** The key of the turn it was taken from (the dedupe handle for Tasks). */
   sourceTurn?: string | null
+  /** The live task group it starts in. */
+  groupId?: string | null
   batchId?: string | null
 }
 
@@ -186,23 +254,42 @@ export function createTodo(db: DatabaseSync, input: CreateTodoInput, sources: Se
   return transaction(db, () => {
     stmt(
       db,
-      `INSERT INTO todos (id, text, due_on, goal_id, origin, source_provider, source_ref, source_turn, state, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
-    ).run(id, text, dueOn, checkGoal(db, input.goalId), input.origin, input.source?.provider ?? null, input.source?.nativeRef ?? null, input.sourceTurn ?? null, input.by, Date.now())
+      `INSERT INTO todos (id, text, due_on, goal_id, group_id, origin, source_provider, source_ref, source_turn, state, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+    ).run(
+      id,
+      text,
+      dueOn,
+      checkGoal(db, input.goalId),
+      checkTaskGroup(db, input.groupId),
+      input.origin,
+      input.source?.provider ?? null,
+      input.source?.nativeRef ?? null,
+      input.sourceTurn ?? null,
+      input.by,
+      Date.now(),
+    )
     const event = record(db, id, 'added', input.by, null, input.batchId ?? null)
     return toTodo(sourcedRow(db, id), sources, event)
   })
 }
 
-/** Changes a todo's text, due date or goal. Returns whether anything changed; a patch that changes nothing writes no event. */
-export function updateTodo(db: DatabaseSync, id: string, patch: TodoPatch, by: TodoActor, batchId?: string | null): boolean {
+/** A change to a todo: Chad's patch from the Tasks tab, or main's move to a task group (moveTodo). */
+type TodoChange = TodoPatch & { groupId?: string | null }
+
+/**
+ * Changes a todo's text, due date, goal or task group (which must be live). Returns whether anything changed; a patch
+ * that changes nothing writes no event.
+ */
+export function updateTodo(db: DatabaseSync, id: string, patch: TodoChange, by: TodoActor, batchId?: string | null): boolean {
   return transaction(db, () => {
     const row = liveRow(db, id)
     const text = patch.text === undefined ? row.text : checkText(patch.text)
     const dueOn = patch.dueOn === undefined ? row.due_on : checkDate(patch.dueOn)
     const goalId = patch.goalId === undefined ? row.goal_id : checkGoal(db, patch.goalId)
-    if (text === row.text && dueOn === row.due_on && goalId === row.goal_id) return false
-    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ? WHERE id = ?').run(text, dueOn, goalId, id)
+    const groupId = patch.groupId === undefined ? row.group_id : checkTaskGroup(db, patch.groupId)
+    if (text === row.text && dueOn === row.due_on && goalId === row.goal_id && groupId === row.group_id) return false
+    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ?, group_id = ? WHERE id = ?').run(text, dueOn, goalId, groupId, id)
     record(db, id, 'edited', by, snapshotOf(row), batchId ?? null)
     return true
   })
@@ -267,8 +354,8 @@ export function undoEvent(db: DatabaseSync, eventId: string): boolean {
       for (const key of Object.keys(before) as (keyof Snapshot)[]) if (before[key] !== after[key]) Object.assign(target, { [key]: before[key] })
     }
     if ((Object.keys(now) as (keyof Snapshot)[]).every((key) => target[key] === now[key])) return false
-    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ?, state = ?, closed_at = ?, closed_by = ?, deleted_at = ? WHERE id = ?').run(
-      target.text, target.dueOn, target.goalId, target.state, target.closedAt, target.closedBy, target.deletedAt, event.todo_id,
+    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ?, group_id = ?, state = ?, closed_at = ?, closed_by = ?, deleted_at = ? WHERE id = ?').run(
+      target.text, target.dueOn, target.goalId, target.groupId, target.state, target.closedAt, target.closedBy, target.deletedAt, event.todo_id,
     )
     const kind = undoKind({ state: now.state, deleted: now.deletedAt !== null }, { state: target.state, deleted: target.deletedAt !== null })
     record(db, event.todo_id, kind, 'chad', now, null)

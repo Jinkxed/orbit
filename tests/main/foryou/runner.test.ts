@@ -11,6 +11,7 @@ import { dbPath, forYouHome } from '../../../src/main/paths'
 import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
+import { recordScreen, recordSend } from '../../../src/main/store/taskGroups'
 import { createTodo } from '../../../src/main/store/todos'
 import { AGENT_PREFERRED_KEY, type DetectedAgents } from '../../../src/shared/agents'
 import { FOR_YOU_DEFAULTS, FOR_YOU_MODE_KEY, FOR_YOU_MODEL_KEY, FOR_YOU_PROVIDER_KEY, isForYouProvider } from '../../../src/shared/foryou'
@@ -228,6 +229,34 @@ describe('ForYouRunner', () => {
     expect(batchIds(message).at(-1)).toBe(ids[0])
     expect(queued()).toEqual([])
     expect(sessions()).toEqual([{ provider: 'claude', model: 'claude-haiku-5-5', native_ref: 'claude-thread-1' }])
+  })
+
+  it("feeds the batch the screened-out tasks and, on a sent session's turn ending, the todos it was sent for", async () => {
+    const sent = createTodo(db, { text: 'Fix the retry', by: 'for_you', origin: 'session' })
+    db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', NULL, 'Placeholder', 1)").run()
+    db.prepare("INSERT INTO runs (id, step_id, provider, native_ref, status, started_at) VALUES ('rn', 'st', 'claude', '00000000-0000-4000-8000-00000000cc01', 'idle', 1)").run()
+    recordSend(db, sent.id, 'sent', 'rn', null)
+    const vague = createTodo(db, { text: 'Look into it', by: 'for_you', origin: 'session' })
+    recordScreen(db, vague.id, { text: 'Look into it', verdict: 'needs_detail', reason: 'No file or outcome named', rewrite: null, backend: 'claude', model: 'haiku' })
+    start()
+    const [fromSent] = queue(1)
+    const input = db.prepare(
+      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
+       VALUES (?, ?, ?, ?, NULL, NULL, NULL, 'Other answer', NULL, NULL, ?, NULL)`,
+    )
+    input.run('input-other', 'codex', 'unrelated-ref', 'k', Date.now() + 100)
+    // A second turn ending of the sent session carries its todos too.
+    input.run('input-again', 'claude', '00000000-0000-4000-8000-00000000cc01', 'k2', Date.now() + 200)
+    await tick(125_000)
+    expect(claude.messages).toHaveLength(1)
+    const message = claude.messages[0]!
+    const batch = JSON.parse(message.slice(message.lastIndexOf('{"open"'))) as { screenedOut: unknown[]; turnEndings: Record<string, unknown>[] }
+    expect(batch.screenedOut).toEqual([{ text: 'Look into it', verdict: 'needs_detail', reason: 'No file or outcome named' }])
+    expect(batch.turnEndings.map((t) => [t.id, t.forTasks])).toEqual([
+      [fromSent, [sent.id]],
+      ['input-other', undefined],
+      ['input-again', [sent.id]],
+    ])
   })
 
   it('sends 2 minutes after the last batch when at least one is queued', async () => {

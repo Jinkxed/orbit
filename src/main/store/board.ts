@@ -27,9 +27,13 @@ export function boardLayout(db: DatabaseSync): BoardLayout {
  */
 function currentKey(db: DatabaseSync, key: string): string {
   const card = parseCardKey(key)
-  if (card?.kind !== 'run') return key
-  const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(card.runId) as { provider: Provider; native_ref: string | null } | undefined
-  return run ? sessionCardKey(run.provider, run.native_ref, card.runId) : key
+  return card?.kind === 'run' ? (runCardKey(db, card.runId) ?? key) : key
+}
+
+/** A run's card key as stored now: `provider:nativeRef` once its native ref is known, else `run:<id>`; null for an unknown run. */
+export function runCardKey(db: DatabaseSync, runId: string): string | null {
+  const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
+  return run ? sessionCardKey(run.provider, run.native_ref, runId) : null
 }
 
 const groupOf = (db: DatabaseSync, key: string): string | null =>
@@ -40,6 +44,10 @@ const isPinned = (db: DatabaseSync, key: string): boolean =>
 
 const memberCount = (db: DatabaseSync, groupId: string): number =>
   (stmt(db, 'SELECT count(*) AS n FROM board_cards WHERE group_id = ?').get(groupId) as { n: number }).n
+
+/** Whether the Home group exists and is not dissolved. */
+export const isLiveGroup = (db: DatabaseSync, groupId: string): boolean =>
+  stmt(db, 'SELECT 1 FROM board_groups WHERE id = ? AND dissolved_at IS NULL').get(groupId) !== undefined
 
 /** Throws unless the group exists and is not dissolved. */
 function assertLive(db: DatabaseSync, groupId: string): void {

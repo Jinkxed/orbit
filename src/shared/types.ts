@@ -128,6 +128,15 @@ export interface Todo {
   closedBy: TodoActor | null
   /** The newest change to it, for the "by Tasks" mark and its undo. */
   lastEvent: { id: string; by: TodoActor; kind: TodoEventKind } | null
+  /** The live task group it is in; null when none. */
+  groupId: string | null
+  /**
+   * The run it was last sent to and when, and whether that run failed (then it counts as unsent: it can be sent again);
+   * null when it was never sent. A stopped session stays sent.
+   */
+  sent: { runId: string; at: string; failed: boolean } | null
+  /** The latest screen that judged its current text; null when none did (never screened, or edited since). */
+  screen: TaskScreen | null
 }
 
 export interface NewTodo {
@@ -137,6 +146,100 @@ export interface NewTodo {
 }
 
 export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn' | 'goalId'>>
+
+/** A screen's judgment of an Auto task: could an agent working alone in its folder do it now? */
+export const SCREEN_VERDICTS = ['ready', 'needs_detail', 'human_only', 'not_needed'] as const
+export type ScreenVerdict = (typeof SCREEN_VERDICTS)[number]
+
+/** One screen of a task by housekeeping (task_screens). `rewrite` is a clearer text, only for needs_detail. */
+export interface TaskScreen {
+  id: string
+  verdict: ScreenVerdict
+  reason: string
+  rewrite: string | null
+  at: string
+}
+
+/** Tasks Chad (or Group similar) gathered to screen and send together. */
+export interface TaskGroup {
+  id: string
+  name: string
+  /** Where its tasks with no usable source folder run; null until picked. */
+  folder: string | null
+  createdBy: 'chad' | 'housekeeping'
+  createdAt: string
+  /** The Home group its latest send made or joined; null when none, or when that group has dissolved. */
+  boardGroupId: string | null
+  /** Its open tasks (sent or not): a group with none is done, and Group similar adds nothing to it. */
+  openCount: number
+  /** Its tasks ever sent (open or closed, not deleted), counted in the store, not from the loaded list. */
+  sentCount: number
+}
+
+/** Of the Auto tasks first screened in the last 7 days, how many were ready. */
+export interface TaskPassRate {
+  ready: number
+  screened: number
+}
+
+/**
+ * What Group similar did: the batch undoBatch reverses (null when it placed nothing), groups made, tasks placed. It
+ * sorts at most the newest GROUP_SIMILAR_MAX open tasks in no group: `considered` of the `total` there were.
+ */
+export interface GroupSimilarResult {
+  batchId: string | null
+  created: number
+  joined: number
+  considered: number
+  total: number
+}
+
+/** A task's screen as the send dialog shows it: its verdict, or why it has none ("Not screened: ..."). */
+export type TaskScreenResult = TaskScreen | { error: string }
+
+/**
+ * Where a task would run if sent now: its source session's folder, the repo of its gone worktree, the group's folder,
+ * or nowhere ('gone': a folder it needs no longer exists; 'none': it never had one).
+ */
+export type TaskFolderState = 'source' | 'worktree-root' | 'group' | 'gone' | 'none'
+
+/** One open unsent task of a group in the send dialog's preview. */
+export interface SendPreviewRow {
+  todoId: string
+  folder: string | null
+  folderState: TaskFolderState
+  /** It came from a folder that no longer exists (and is no worktree whose repo is left), so it needs the group's folder. */
+  sourceGone: boolean
+  /** Why where it runs cannot be told (a folder macOS refuses to read); null when it can. Only this task is affected. */
+  error: string | null
+}
+
+/** The send dialog's preview: each open unsent task, and whether the group's saved folder is gone. */
+export interface SendPreview {
+  rows: SendPreviewRow[]
+  /** The group has a saved folder that does not exist (or is no longer a folder). */
+  groupFolderGone: boolean
+}
+
+/** What Screen and send sends: the ticked tasks, the ones Chad held back, the group folder and the default choice. */
+export interface SendRequest {
+  groupId: string
+  todoIds: string[]
+  held: string[]
+  /** Where tasks with no usable source folder run; null: the group's own folder. */
+  folder: string | null
+  /** By task id, the screen the dialog showed for it; recorded with its send or hold (one of another task is ignored). */
+  screens: Record<string, string>
+  choice: { provider: Provider; model: string; effort: string | null; fast: boolean }
+  permissionProfile: PermissionProfile
+}
+
+/** A send's outcome: the sessions started, the tasks refused with why, and the Home group holding them (null when none). */
+export interface SendResult {
+  started: { todoId: string; runId: string }[]
+  failed: { todoId: string; error: string }[]
+  boardGroupId: string | null
+}
 
 /** One change the Tasks session asks for; stored as a suggestion until Chad accepts it, or applied at once. */
 export type ForYouOp =
@@ -585,6 +688,37 @@ export interface OrbitBridge {
     acceptSuggestion(id: string): Promise<void>
     /** Drops a pending suggestion; no todo changes. */
     dismissSuggestion(id: string): Promise<void>
+  }
+  /** Task groups: gathering tasks, Group similar, and Screen and send. Every change tells the windows `todos`. */
+  tasks: {
+    /** The live task groups, oldest first, and this week's screen pass rate. */
+    groups(): Promise<{ groups: TaskGroup[]; passRate: TaskPassRate }>
+    /**
+     * A new group of Chad's; its name is trimmed and 1 to 60 characters. `todoIds` move into it in the same change
+     * (each a live todo, or nothing is made).
+     */
+    createGroup(name: string, todoIds?: string[]): Promise<TaskGroup>
+    /** Renames the group, and its live Home group with it. */
+    renameGroup(id: string, name: string): Promise<void>
+    /** Where its tasks with no usable source folder run (an absolute path), or null to clear it. */
+    setGroupFolder(id: string, folder: string | null): Promise<void>
+    /** Dissolves the group, moving its tasks to no group; resolves to the batch id undoBatch reverses. */
+    dissolveGroup(id: string): Promise<string>
+    /** Moves a task into a live group, or out of any with null. */
+    move(todoId: string, groupId: string | null): Promise<void>
+    /** One housekeeping call groups the open tasks in no group; rejects with why when housekeeping is off. */
+    groupSimilar(): Promise<GroupSimilarResult>
+    /** Reverses a Group similar or a dissolve. */
+    undoBatch(batchId: string): Promise<void>
+    /**
+     * Screens the group's open unsent Auto tasks; resolves per task id to its screen or why it has none. Each call's
+     * verdicts are stored, and the windows told `todos`, as that call lands.
+     */
+    screen(groupId: string): Promise<Record<string, TaskScreenResult>>
+    /** Where each open unsent task of the group would run now, and whether the group's saved folder is gone. */
+    sendPreview(groupId: string): Promise<SendPreview>
+    /** Starts one session per ticked task and gathers them on Home; a refused task is named in `failed`, the rest still go. */
+    send(req: SendRequest): Promise<SendResult>
   }
   /** The Agents tab: standing agents (scheduled tasks, routines, automations) and cloud runs across providers. */
   standing: {

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
-import { launching, slowDetail } from './helpers'
+import { launching, slowDetail, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -155,12 +155,27 @@ describe('App', () => {
     const input = await screen.findByRole('textbox', { name: 'New todo' })
     // The page, not quick add, holds focus on arrival, so the first key reaches type-to-add.
     expect(input).not.toHaveFocus()
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Tasks' }).parentElement)
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Tasks' }).closest('[tabindex="-1"]'))
     fireEvent.keyDown(document.activeElement!, { key: 'f' })
     expect(input).toHaveFocus()
     // jsdom does not insert the character itself; a browser lands it in the newly focused field, as here.
     fireEvent.change(document.activeElement!, { target: { value: 'f' } })
     expect(input).toHaveValue('f')
+  })
+
+  it("Screen and send starts a group with no folder on the folder Home's prompt box remembers", async () => {
+    const KEXO = '/Users/chad/work/kexo'
+    const bridge = createFixtureBridge({
+      ...sampleSeed(),
+      settings: { ...SETTLED, 'composer.folder': KEXO },
+      taskGroups: [{ id: 'tg-queue', name: 'Queue questions', folder: null, createdBy: 'chad', createdAt: '2026-11-30T10:00:00.000Z', boardGroupId: null }],
+      todos: [todo({ id: 'q1', text: 'Ask Jack about the queue', groupId: 'tg-queue' })],
+    })
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Tasks/ }))
+    const card = within(await screen.findByRole('listitem', { name: 'Queue questions' }))
+    await act(async () => fireEvent.click(card.getByRole('button', { name: 'Screen and send' })))
+    expect(await screen.findByRole('button', { name: 'Folder: kexo' })).toBeInTheDocument()
   })
 
   it('the Tasks tab tells the session, and shows a pause from main until Retry resumes it', async () => {

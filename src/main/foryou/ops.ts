@@ -6,6 +6,7 @@ import type { ForYouOp, TodoActor } from '../../shared/types'
 import { stmt, transaction } from '../store/db'
 import { inputExists, readInputs, type TodoInputRow } from '../store/followups'
 import { goalExists } from '../store/goals'
+import { sentGroupForRef } from '../store/taskGroups'
 import { closeTodo, createTodo, mergeTodos, openTodos, updateTodo } from '../store/todos'
 
 /** The most ops one reply may carry; the rest are dropped. */
@@ -199,7 +200,8 @@ const targetOf = (op: ForYouOp): string | null => (op.op === 'add' ? null : op.o
 /**
  * Applies one op through the todos store, so each change writes its event. An add is a session todo, or a manual one
  * when Chad asked for it (`fromChad`), so the manual-todo protection covers it; one taken from a turn ending carries
- * that session as its source and the turn's key. Returns whether anything changed.
+ * that session as its source and the turn's key, and when that session was sent to do a task, starts in that task's
+ * live group. Returns whether anything changed.
  */
 function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string, input: (id: string) => TodoInputRow | undefined, fromChad = false): boolean {
   switch (op.op) {
@@ -213,6 +215,7 @@ function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string,
         origin: fromChad ? 'manual' : 'session',
         source: from ? { provider: from.provider, nativeRef: from.native_ref } : null,
         sourceTurn: from?.turn_key ?? null,
+        groupId: from ? sentGroupForRef(db, from.provider, from.native_ref) : null,
         batchId,
       })
       return true

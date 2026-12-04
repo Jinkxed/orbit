@@ -3,12 +3,30 @@ import { CalendarClock, ChevronRight, Circle, CircleCheck, Sparkles } from 'luci
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { dueLabel } from '../../shared/dates'
-import { sectionTodos } from '../../shared/todos'
-import type { Goal, NewTodo, Todo, TodoPatch, TodoSuggestion } from '../../shared/types'
+import { plural } from '../../shared/text'
+import { sectionTodos, unsentInGroup } from '../../shared/todos'
+import type {
+  AgentChoice,
+  Goal,
+  GroupSimilarResult,
+  NewTodo,
+  PermissionProfile,
+  SendPreview,
+  SendRequest,
+  SendResult,
+  TaskGroup,
+  TaskPassRate,
+  TaskScreenResult,
+  Todo,
+  TodoPatch,
+  TodoSuggestion,
+} from '../../shared/types'
 import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
 import styles from './ForYou.module.css'
+import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
+import { SendDialog } from './SendDialog'
 import { PausedLine, TellBox } from './TellBox'
 import { TodoRow } from './TodoRow'
 
@@ -37,13 +55,46 @@ export interface ForYouProps {
   onTell(text: string): Promise<{ reply: string | null }>
   /** Retry on a paused session. */
   onResume(): Promise<unknown>
+  /** The live task groups, oldest first; those with no open task show nowhere (no card, not in Move to). */
+  taskGroups: TaskGroup[]
+  /** This week's screen pass rate, for the header line. */
+  passRate: TaskPassRate
+  /** Makes a group of that name, with these tasks in it when given. */
+  onCreateGroup(name: string, todoIds?: string[]): Promise<TaskGroup>
+  onRenameGroup(id: string, name: string): Promise<unknown>
+  onSetGroupFolder(id: string, folder: string | null): Promise<unknown>
+  /** Dissolves a group; resolves to the batch id onUndoBatch reverses. */
+  onDissolveGroup(id: string): Promise<string>
+  onMove(todoId: string, groupId: string | null): Promise<unknown>
+  onGroupSimilar(): Promise<GroupSimilarResult>
+  onUndoBatch(batchId: string): Promise<unknown>
+  onScreen(groupId: string): Promise<Record<string, TaskScreenResult>>
+  onPreviewSend(groupId: string): Promise<SendPreview>
+  onSend(req: SendRequest): Promise<SendResult>
+  /** What a send starts sessions with: Home's new-session choice and its remembered permission. */
+  sendChoice: AgentChoice
+  readPermission(): Promise<PermissionProfile>
+  /** Home's prompt box's remembered folder, the send dialog's default after the group's own and its tasks' folders. */
+  readFolder(): Promise<string | null>
+  /** Recent working folders and the native folder dialog, as Home's prompt box has them. */
+  folders(): Promise<string[]>
+  chooseFolder(): Promise<string | null>
+  /** The title of a run a task was sent to, while Orbit lists it; null otherwise. */
+  runTitle(runId: string): string | null
+  /** Opens a run's thread. */
+  onOpenRun(runId: string): void
+  /** Switches to Home with this Home group's card in view. */
+  onOpenOnHome(boardGroupId: string): void
 }
 
 /**
- * The Tasks tab: a paused session's one line, quick add, then Due (due today or overdue, oldest first), Open (newest
- * first), Suggested (only while Tasks has proposals waiting) and Done this week (collapsed; reopen from there), and
- * Tell Tasks at the bottom. Which section a follow-up sits in follows the local day, which turns at midnight
- * without a new list. After a delete, one line at the top of the list names it with Undo for DELETED_MS.
+ * The Tasks tab, at the window's full width: its head (the screen pass rate and Group similar), a paused session's one
+ * line, quick add, the task groups as cards in a grid (a group shows while it has open tasks), then the tasks in no
+ * group: Due (due today or overdue, oldest first), Open (newest first), Suggested (only while Tasks has proposals
+ * waiting) and Done this week (collapsed; reopen from there), and Tell Tasks at the bottom. Which section a follow-up
+ * sits in follows the local day, which turns at midnight without a new list. After a delete, Group similar or a dissolve,
+ * one line at the top of the list names what happened, with Undo when it can be reversed, for NOTICE_MS; a newer one
+ * replaces it.
  */
 export function ForYou({
   todos,
@@ -63,25 +114,61 @@ export function ForYou({
   paused,
   onTell,
   onResume,
+  taskGroups,
+  passRate,
+  onCreateGroup,
+  onRenameGroup,
+  onSetGroupFolder,
+  onDissolveGroup,
+  onMove,
+  onGroupSimilar,
+  onUndoBatch,
+  onScreen,
+  onPreviewSend,
+  onSend,
+  sendChoice,
+  readPermission,
+  readFolder,
+  folders,
+  chooseFolder,
+  runTitle,
+  onOpenRun,
+  onOpenOnHome,
 }: ForYouProps) {
   const [doneOpen, setDoneOpen] = useState(false)
-  const { due, open: rest, done } = useMemo(() => sectionTodos(todos, today), [todos, today])
+  // A group with no open task is out of sight: no card, and not offered by Move to.
+  const liveGroups = useMemo(() => taskGroups.filter((g) => g.openCount > 0), [taskGroups])
+  // Tasks in a group show only in its card; the sections list the rest (Done this week keeps every closed one). A task
+  // whose group has no card here (the groups not loaded yet, or read before it) lists as ungrouped, so it never vanishes.
+  const ungrouped = useMemo(() => {
+    const carded = new Set(liveGroups.map((g) => g.id))
+    return todos.filter((t) => t.groupId === null || !carded.has(t.groupId) || t.state !== 'open')
+  }, [todos, liveGroups])
+  const { due, open: rest, done } = useMemo(() => sectionTodos(ungrouped, today), [ungrouped, today])
+  const cards = useMemo(
+    () => liveGroups.map((group) => ({ group, open: todos.filter((t) => t.groupId === group.id && t.state === 'open') })),
+    [liveGroups, todos],
+  )
+  const [sending, setSending] = useState<string | null>(null)
+  const sendingGroup = taskGroups.find((g) => g.id === sending)
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals])
   const waiting = suggestions.filter((s) => s.state === 'pending')
   const quickRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
-  const [deleted, setDeleted] = useState<{ text: string; eventId: string } | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const noticeKey = useRef(0)
+  const say = (text: string, onUndo?: () => Promise<unknown>) => setNotice({ key: ++noticeKey.current, text, onUndo })
 
-  // The deleted line lasts DELETED_MS; a newer delete replaces it and starts its own wait.
+  // The line lasts NOTICE_MS; a newer one replaces it and starts its own wait.
   useEffect(() => {
-    if (!deleted) return
-    const timer = setTimeout(() => setDeleted(null), DELETED_MS)
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS)
     return () => clearTimeout(timer)
-  }, [deleted])
+  }, [notice])
 
   const deleteTodo = async (t: Todo) => {
     const eventId = await onDeleteTodo(t.id)
-    setDeleted({ text: t.text, eventId })
+    say(`Deleted "${t.text}".`, () => onUndo(eventId))
   }
 
   // Arriving here (the tab click left focus on the tab) the page takes focus, so typing starts a todo at once. Never
@@ -101,10 +188,21 @@ export function ForYou({
     if (target === e.currentTarget || (target.tagName === 'LI' && !target.isContentEditable)) quickRef.current?.focus()
   }
 
-  const row = (t: Todo) => (
+  const dissolve = async (group: TaskGroup) => {
+    const batchId = await onDissolveGroup(group.id)
+    say(`Dissolved "${group.name}".`, () => onUndoBatch(batchId))
+  }
+
+  const row = (t: Todo, compact = false) => (
     <TodoRow
       key={t.id}
       todo={t}
+      compact={compact}
+      groups={liveGroups}
+      onMove={onMove}
+      onNewGroup={(id, name) => onCreateGroup(name, [id])}
+      runTitle={runTitle}
+      onOpenRun={onOpenRun}
       goal={t.goalId ? goalsById.get(t.goalId) : undefined}
       today={today}
       onUpdate={onUpdate}
@@ -121,20 +219,68 @@ export function ForYou({
     // The page takes focus on arrival or when clicked (tabIndex -1, never in the tab order) so its typing reaches
     // typeToAdd.
     <div ref={pageRef} className={styles.page} tabIndex={-1} onKeyDown={typeToAdd}>
-      <Text variant="heading-h3" as="h1">
-        Tasks
-      </Text>
+      <div className={styles.head}>
+        <Text variant="heading-h3" as="h1">
+          Tasks
+        </Text>
+        {passRate.screened > 0 && (
+          <Text variant="body-sm" tone="tertiary" as="span" className={styles.passRate}>
+            Screened this week: {passRate.ready} of {passRate.screened} ready
+          </Text>
+        )}
+        <GroupSimilar
+          onGroupSimilar={onGroupSimilar}
+          onDone={(result) => {
+            const { batchId } = result
+            say(groupedText(result), batchId ? () => onUndoBatch(batchId) : undefined)
+          }}
+        />
+      </div>
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
       <QuickAdd goals={goals} onCreate={onCreate} inputRef={quickRef} />
-      {deleted && <DeletedLine key={deleted.eventId} text={deleted.text} onUndo={() => onUndo(deleted.eventId)} onDone={() => setDeleted(null)} />}
+      {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
+      {cards.length > 0 && (
+        <ul className={styles.groups} aria-label="Task groups">
+          {cards.map((c) => (
+            <TaskGroupCard
+              key={c.group.id}
+              group={c.group}
+              open={c.open}
+              row={(t) => row(t, true)}
+              onRename={onRenameGroup}
+              onDissolve={dissolve}
+              onScreenAndSend={(g) => setSending(g.id)}
+              onOpenOnHome={onOpenOnHome}
+            />
+          ))}
+        </ul>
+      )}
+      {sendingGroup && (
+        <SendDialog
+          key={sendingGroup.id}
+          group={sendingGroup}
+          todos={unsentInGroup(todos, sendingGroup.id)}
+          choice={sendChoice}
+          readPermission={readPermission}
+          readFolder={readFolder}
+          onScreen={onScreen}
+          onPreview={onPreviewSend}
+          onSend={onSend}
+          onUpdate={onUpdate}
+          onSetFolder={onSetGroupFolder}
+          folders={folders}
+          chooseFolder={chooseFolder}
+          onClose={() => setSending(null)}
+        />
+      )}
       {due.length > 0 && (
         <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>
-          {due.map(row)}
+          {due.map((t) => row(t))}
         </Section>
       )}
       <Section label="Open" icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
         {rest.length > 0 ? (
-          rest.map(row)
+          rest.map((t) => row(t))
         ) : (
           <li className={styles.empty}>
             <Text variant="body-sm" tone="tertiary">
@@ -165,7 +311,7 @@ export function ForYou({
             onToggle={() => setDoneOpen(!doneOpen)}
             className={styles.disclosure}
           />
-          {doneOpen && <ul className={styles.rows}>{done.map(row)}</ul>}
+          {doneOpen && <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
         </section>
       )}
       <TellBox onTell={onTell} />
@@ -173,20 +319,33 @@ export function ForYou({
   )
 }
 
-/** How long the line after a delete stays, with its Undo. */
-const DELETED_MS = 8000
+/** How long the line after a change stays, with its Undo. */
+const NOTICE_MS = 8000
 
-/** The quiet line after a delete: what went, and Undo, which restores it and ends the line (a failure shows here). */
-function DeletedLine({ text, onUndo, onDone }: { text: string; onUndo(): Promise<unknown>; onDone(): void }) {
+/** The line after a change: what happened, and how to reverse it when it can be. */
+interface Notice {
+  /** New for each change, so a newer line replaces the last one whole. */
+  key: number
+  text: string
+  onUndo: (() => Promise<unknown>) | undefined
+}
+
+/**
+ * A quiet line after a change: what happened, and Undo, which reverses it and ends the line (a failure shows here).
+ * Without onUndo (nothing to reverse) it is the words alone.
+ */
+function UndoLine({ text, onUndo, onDone }: { text: string; onUndo?: (() => Promise<unknown>) | undefined; onDone(): void }) {
   const { run, error } = useAction()
   return (
-    <div role="status" className={styles.deleted}>
+    <div role="status" className={styles.notice}>
       <Text variant="body-sm" tone="secondary" as="span">
-        Deleted "{text}".
+        {text}
       </Text>
-      <Button hierarchy="ghost" size="xs" onClick={() => void run(onUndo).then((ok) => ok && onDone())}>
-        Undo
-      </Button>
+      {onUndo && (
+        <Button hierarchy="ghost" size="xs" onClick={() => void run(onUndo).then((ok) => ok && onDone())}>
+          Undo
+        </Button>
+      )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" as="span" role="alert">
           {error}
@@ -266,5 +425,29 @@ function SuggestionRow({
         </Text>
       )}
     </li>
+  )
+}
+
+/** What Group similar did, in words, and how many it looked at when it could not look at every task. */
+function groupedText({ batchId, created, joined, considered, total }: GroupSimilarResult): string {
+  const made = created > 0 ? `Made ${plural(created, 'group', 'groups')}, added` : 'Added'
+  const did = batchId ? `${made} ${plural(joined, 'task', 'tasks')}.` : 'Nothing to group.'
+  return total > considered ? `${did} Looked at the ${considered} newest.` : did
+}
+
+/** The head's Group similar: "Grouping..." while it runs, and why it failed beside it (housekeeping off, say). */
+function GroupSimilar({ onGroupSimilar, onDone }: { onGroupSimilar(): Promise<GroupSimilarResult>; onDone(result: GroupSimilarResult): void }) {
+  const { run, busy, error } = useAction()
+  return (
+    <div className={styles.groupSimilar}>
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" as="span" role="alert">
+          {error}
+        </Text>
+      )}
+      <Button hierarchy="secondary" size="sm" onClick={() => void run(async () => onDone(await onGroupSimilar()))}>
+        {busy ? 'Grouping...' : 'Group similar'}
+      </Button>
+    </div>
   )
 }

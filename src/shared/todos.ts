@@ -10,7 +10,19 @@ export const CLOSED_VISIBLE_DAYS = 7
  */
 export const CLOSED_LIST_MS = (CLOSED_VISIBLE_DAYS + 1) * 24 * 60 * 60 * 1000
 
+/** Group similar with housekeeping off. */
+export const GROUP_NEEDS_HOUSEKEEPING = 'Group similar needs housekeeping (Settings > General)'
+/** A task's screen with housekeeping off. */
+export const NOT_SCREENED_OFF = 'Not screened: housekeeping is off'
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/** Whether a todo counts as not sent: never sent, or its session failed (a stopped one stays sent). */
+export const isUnsent = (t: Pick<Todo, 'sent'>): boolean => t.sent === null || t.sent.failed
+
+/** The open todos in task group `groupId` not yet sent (isUnsent): what its dialog screens and sends. */
+export const unsentInGroup = (todos: Todo[], groupId: string): Todo[] =>
+  todos.filter((t) => t.state === 'open' && t.groupId === groupId && isUnsent(t))
 
 /** Text folded for the duplicate check (Tasks may not add what is already open): lower case, runs of spacing as one space, trimmed. */
 export const foldText = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ').trim()

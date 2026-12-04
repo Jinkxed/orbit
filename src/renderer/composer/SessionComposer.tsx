@@ -599,7 +599,8 @@ function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof u
 
 const readFolder = (settings: Settings) => settings.get(FOLDER_KEY)
 const noFolder = async () => null
-const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
+/** The remembered composer permission, else Auto. The Tasks page's sends start sessions with it too. */
+export const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
   const stored = await settings.get(PERMISSION_KEY)
   return isPermissionProfile(stored) ? stored : 'auto'
 }

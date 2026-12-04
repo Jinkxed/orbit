@@ -1,9 +1,10 @@
-import { Button, HoverTooltip, Input, Text, useDropdown } from '@orbit/design-system'
+import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
 import { CalendarPlus, Circle, CircleCheck, MoreHorizontal } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
+import { GROUP_LABEL_MAX } from '../../shared/board'
 import { dueLabel } from '../../shared/dates'
-import type { Goal, Todo, TodoPatch } from '../../shared/types'
+import type { Goal, TaskGroup, Todo, TodoPatch } from '../../shared/types'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
 import { PROVIDER_LABEL } from '../composer/send'
@@ -15,6 +16,7 @@ import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { TabMenu } from '../tabs/TabMenu'
 import styles from './ForYou.module.css'
+import { OriginTag, VerdictTag } from './tags'
 
 export interface TodoRowProps {
   todo: Todo
@@ -30,26 +32,78 @@ export interface TodoRowProps {
   onDismiss(id: string): Promise<unknown>
   /** Deletes it (soft); the tab offers Undo. */
   onDelete(id: string): Promise<unknown>
+  /** The live task groups, which Move to offers. */
+  groups: TaskGroup[]
+  /** Moves it into a live group, or out of any with null. */
+  onMove(id: string, groupId: string | null): Promise<unknown>
+  /** Makes a group of that name and moves it there. */
+  onNewGroup(id: string, name: string): Promise<unknown>
+  /** The title of the session it was sent to, while Orbit still lists it; null otherwise. */
+  runTitle(runId: string): string | null
+  /** Opens the thread of the session it was sent to. */
+  onOpenRun(runId: string): void
+  /** In a group card: its tags take a line of their own under the text, and its source is left out for room. */
+  compact?: boolean
 }
 
 /**
  * One follow-up on one line: a check that closes it (or reopens it from Done this week), its text (click to edit in
  * place: Enter or leaving the field saves, Escape cancels), then its due day (click to set, change or clear it), where it
  * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, and
- * a More menu (Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a right-click.
+ * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
+ * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
+ * follow the text: Auto or Manual, an Auto task's current screen verdict, and Sent with the session it went to.
  */
-export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo, onOpenSource, onDismiss, onDelete }: TodoRowProps) {
+export function TodoRow({
+  todo,
+  goal,
+  today,
+  onUpdate,
+  onClose,
+  onReopen,
+  onUndo,
+  onOpenSource,
+  onDismiss,
+  onDelete,
+  groups,
+  onMove,
+  onNewGroup,
+  runTitle,
+  onOpenRun,
+  compact = false,
+}: TodoRowProps) {
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
+  const naming = useInlineEdit('', (name) => void run(() => onNewGroup(todo.id, name)))
   const [pointerMenu, setPointerMenu] = useState<{ x: number; y: number } | null>(null)
+  const more = useDropdown<HTMLButtonElement>()
+  // The menu shows Move to's choices once it is picked, until the menu closes.
+  const [moving, setMoving] = useState(false)
   const open = todo.state === 'open'
   const overdue = open && todo.dueOn !== null && todo.dueOn < today
 
-  const actions: MenuItem[] = [
-    ...(open ? [{ label: 'Dismiss', onSelect: () => void run(() => onDismiss(todo.id)) }] : []),
-    { label: 'Delete', onSelect: () => void run(() => onDelete(todo.id)) },
-  ]
-  const menuLabel = `Actions for ${todo.text}`
+  const actions: MenuItem[] = moving
+    ? [
+        ...groups.map((g) => ({ label: g.name, selected: todo.groupId === g.id, onSelect: () => void run(() => onMove(todo.id, g.id)) })),
+        { label: 'New group...', selected: false, onSelect: naming.begin },
+        { label: 'No group', selected: todo.groupId === null, onSelect: () => void run(() => onMove(todo.id, null)) },
+      ]
+    : [
+        // Picking Move to closes the menu (MenuList closes before it runs the item), so it opens again on the groups.
+        ...(open ? [{ label: 'Move to', onSelect: () => reopenMoving() }] : []),
+        ...(open ? [{ label: 'Dismiss', onSelect: () => void run(() => onDismiss(todo.id)) }] : []),
+        { label: 'Delete', onSelect: () => void run(() => onDelete(todo.id)) },
+      ]
+  const menuLabel = moving ? `Move ${todo.text} to` : `Actions for ${todo.text}`
+  const reopenMoving = () => {
+    setMoving(true)
+    if (pointerMenu) setPointerMenu({ ...pointerMenu })
+    else more.setOpen(true)
+  }
+  // However the menu closes (a pick, Escape, a click outside), the next open starts on the actions again.
+  useEffect(() => {
+    if (!more.open && !pointerMenu) setMoving(false)
+  }, [more.open, pointerMenu])
 
   // A right-click opens the row's menu at the pointer (under the row's start, from the keyboard's menu key); the text
   // editor keeps the native menu for copy and paste.
@@ -75,7 +129,8 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
         />
         {!edit.editing ? (
           <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
-            <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
+            {/* In a group card the text takes Home's member-row size, under the card's title. */}
+            <Text variant={compact ? 'body-sm' : 'body-md'} as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
               {todo.text}
             </Text>
           </button>
@@ -83,6 +138,7 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
           <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps} />
         )}
         <div className={styles.meta}>
+          {!compact && <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />}
           {todo.state === 'dismissed' && (
             <Text variant="body-xs" tone="tertiary" as="span">
               dismissed
@@ -97,7 +153,7 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
               </Text>
             )
           )}
-          <Source todo={todo} onOpen={() => void run(() => onOpenSource(todo.id))} />
+          {!compact && <Source todo={todo} onOpen={() => void run(() => onOpenSource(todo.id))} />}
           {goal && (
             <span role="img" aria-label={`Goal: ${goal.title}`} title={goal.title} className={styles.goal}>
               <GoalGlyph icon={goal.icon} color={goal.color} size={14} />
@@ -113,10 +169,27 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
               </Button>
             </span>
           )}
-          <MoreMenu text={todo.text} label={menuLabel} items={actions} />
+          <MoreMenu text={todo.text} label={menuLabel} items={actions} dropdown={more} className={styles.more} />
         </div>
       </div>
-      {pointerMenu && <TabMenu x={pointerMenu.x} y={pointerMenu.y} label={menuLabel} items={actions} onClose={() => setPointerMenu(null)} />}
+      {compact && (
+        <div className={styles.under}>
+          <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />
+        </div>
+      )}
+      {naming.editing && (
+        <Input
+          size="sm"
+          className={styles.under}
+          aria-label="New group name"
+          placeholder="New group name"
+          maxLength={GROUP_LABEL_MAX}
+          {...naming.inputProps}
+        />
+      )}
+      {pointerMenu && (
+        <TabMenu key={menuLabel} x={pointerMenu.x} y={pointerMenu.y} label={menuLabel} items={actions} onClose={() => setPointerMenu(null)} />
+      )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.rowError}>
           {error}
@@ -127,13 +200,25 @@ export function TodoRow({ todo, goal, today, onUpdate, onClose, onReopen, onUndo
 }
 
 /**
- * The row's quiet "..." button and its menu. It shows on the row's hover or focus (and while its menu is open), but it
- * is always in the tab order and the accessibility tree.
+ * A quiet "..." button and its menu, named for `text`; a pick or a click outside closes it. A row passes styles.more so
+ * it shows on the row's hover or focus (and while its menu is open), always in the tab order and the accessibility tree.
  */
-function MoreMenu({ text, label, items }: { text: string; label: string; items: MenuItem[] }) {
-  const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
+export function MoreMenu({
+  text,
+  label,
+  items,
+  dropdown,
+  className,
+}: {
+  text: string
+  label: string
+  items: MenuItem[]
+  dropdown: ReturnType<typeof useDropdown<HTMLButtonElement>>
+  className?: string
+}) {
+  const { open, setOpen, close, rootRef, triggerRef } = dropdown
   return (
-    <div ref={rootRef} className={`${dialogStyles.menuRoot} ${styles.more}`} data-open={open || undefined}>
+    <div ref={rootRef} className={className ? `${dialogStyles.menuRoot} ${className}` : dialogStyles.menuRoot} data-open={open || undefined}>
       {/* The button names itself to keyboard and screen-reader users; the tooltip is for the pointer. */}
       <HoverTooltip content="More" focusable={false}>
         <Button
@@ -149,7 +234,8 @@ function MoreMenu({ text, label, items }: { text: string; label: string; items: 
           onClick={() => setOpen(!open)}
         />
       </HoverTooltip>
-      {open && <MenuList label={label} items={items} onClose={close} className={styles.menu} />}
+      {/* Keyed by its label, so Move to's choices mount as a new menu that takes focus. */}
+      {open && <MenuList key={label} label={label} items={items} onClose={close} className={styles.menu} />}
     </div>
   )
 }
@@ -238,6 +324,34 @@ function Source({ todo, onOpen }: { todo: Todo; onOpen(): void }) {
   ) : (
     <span className={styles.source} title={title}>
       {body}
+    </span>
+  )
+}
+
+/**
+ * A task's tags: Auto or Manual; an Auto task's verdict while its screen is current (the reason on hover); and, once
+ * sent, Sent (Failed, in the needs-you tint, when that session failed) with the title of the session it went to, which
+ * opens that session's thread.
+ */
+function Tags({ todo, runTitle, onOpenRun }: { todo: Todo; runTitle(runId: string): string | null; onOpenRun(runId: string): void }) {
+  const { sent } = todo
+  const title = sent ? (runTitle(sent.runId) ?? 'Its session') : null
+  return (
+    <span className={styles.tags}>
+      <OriginTag todo={todo} />
+      {todo.origin === 'session' && todo.screen && <VerdictTag screen={todo.screen} />}
+      {sent && (
+        <>
+          <Tag color={sent.failed ? 'warning' : 'default'} className={styles.tag}>
+            {sent.failed ? 'Failed' : 'Sent'}
+          </Tag>
+          <button type="button" className={`${styles.source} ${styles.sourceLink}`} aria-label={`Open ${title}`} title={title ?? undefined} onClick={() => onOpenRun(sent.runId)}>
+            <Text variant="body-sm" tone="inherit" as="span" className={styles.sourceTitle}>
+              {title}
+            </Text>
+          </button>
+        </>
+      )}
     </span>
   )
 }

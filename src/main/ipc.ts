@@ -1,4 +1,5 @@
 import { homedir } from 'node:os'
+import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
@@ -8,7 +9,7 @@ import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
-import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
@@ -55,6 +56,8 @@ import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
+import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
+import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupFolder, undoBatch } from './store/taskGroups'
 import type { RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { UsageService } from './usage/service'
@@ -90,11 +93,60 @@ const optional = <T>(v: unknown, ok: (v: unknown) => v is T, what: string): T | 
 }
 const isString = (v: unknown): v is string => typeof v === 'string'
 
-/** A todo patch from the renderer, shape only: text a string, due date and goal a string or null, each optional. The store checks the values. */
+/**
+ * A todo patch from the renderer, shape only: text a string, due date and goal a string or null, each optional. The
+ * store checks the values. A task moves between groups only through orbit:tasks:move.
+ */
 function parseTodoPatch(v: unknown): TodoPatch {
   const p = (v ?? {}) as { text?: unknown; dueOn?: unknown; goalId?: unknown }
   if (p.text !== undefined && !isString(p.text)) throw new Error('Invalid todo text')
   return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date'), goalId: optional(p.goalId, isString, 'goal') }
+}
+
+/** A folder from the renderer: an absolute path, or null for none. */
+function parseFolder(v: unknown): string | null {
+  if (v === null) return null
+  if (typeof v !== 'string' || !isAbsolute(v)) throw new Error('Invalid folder')
+  return v
+}
+
+/** A list of ids from the renderer: non-empty strings. */
+function parseIds(v: unknown, what: string): string[] {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && x !== '')) throw new Error(`Invalid ${what}`)
+  return v as string[]
+}
+
+/** The screens the send dialog showed, by task id: string ids only, kept in a map with no prototype. */
+function parseScreens(v: unknown): Record<string, string> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('Invalid screens')
+  const out: Record<string, string> = Object.create(null)
+  for (const [todoId, screenId] of Object.entries(v)) {
+    if (typeof screenId !== 'string') throw new Error('Invalid screens')
+    out[todoId] = screenId
+  }
+  return out
+}
+
+/**
+ * Screen and send's request from the renderer, shape only. The choice keeps just the agent fields (nothing else a new
+ * session takes, such as a parent, rides along); sendGroup checks the provider, model, effort, speed and permission
+ * profile (parseNewSession) before anything starts.
+ */
+function parseSendRequest(v: unknown): SendRequest {
+  const r = (v ?? {}) as Record<string, unknown>
+  if (typeof r['groupId'] !== 'string' || !r['groupId']) throw new Error('Invalid task group')
+  const c = r['choice']
+  if (typeof c !== 'object' || c === null) throw new Error('Invalid agent choice')
+  const { provider, model, effort, fast } = c as Record<string, unknown>
+  return {
+    groupId: r['groupId'],
+    todoIds: parseIds(r['todoIds'], 'tasks'),
+    held: parseIds(r['held'], 'held tasks'),
+    folder: parseFolder(r['folder']),
+    screens: parseScreens(r['screens']),
+    choice: { provider, model, effort, fast } as SendRequest['choice'],
+    permissionProfile: r['permissionProfile'] as SendRequest['permissionProfile'],
+  }
 }
 
 /**
@@ -158,7 +210,7 @@ export interface IpcOptions {
 export function registerIpc(
   db: DatabaseSync,
   supervisor: RunSupervisor,
-  jobs: Pick<HousekeeperJobs, 'artifactsSettled'>,
+  jobs: Pick<HousekeeperJobs, 'artifactsSettled' | 'housekeeper' | 'limited'>,
   {
     agents,
     env = Promise.resolve(),
@@ -661,10 +713,10 @@ export function registerIpc(
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
   // Follow-ups: every change here is Chad's (Tasks' own changes come from its session in main). A change tells the
-  // tab to refresh; one that changed nothing (a no-op edit, closing a closed todo) tells nothing.
+  // tab to refresh once it is done; one that changed nothing (a no-op edit, closing a closed todo) tells nothing.
   const todoMutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) =>
-    handle(channel, (_e, ...args) => {
-      const result = fn(...(args as unknown as A))
+    handle(channel, async (_e, ...args) => {
+      const result = await fn(...(args as unknown as A))
       if (result !== false) notifyTodos()
       return result
     })
@@ -683,6 +735,56 @@ export function registerIpc(
   // Accepting applies Tasks' proposed change (or marks it stale when it no longer applies); dismissing drops it.
   todoMutate('orbit:todos:suggestions:accept', (suggestionId: unknown) => acceptSuggestion(db, id(suggestionId, 'suggestion')))
   todoMutate('orbit:todos:suggestions:dismiss', (suggestionId: unknown) => dismissSuggestion(db, id(suggestionId, 'suggestion')))
+  // Task groups. Every change is Chad's and tells the tab, as a todo change does; a send also tells the board (its Home
+  // group) and the sessions (the runs it started).
+  // Group similar and the screen run on housekeeping (none once Orbit is quitting), in its shared model-call slots.
+  const taskDeps: TaskGroupsDeps = {
+    db,
+    housekeeper: () => jobs.housekeeper(),
+    limit: (fn) => jobs.limited(fn),
+    sessions,
+    // A screen's verdicts show on the tasks themselves: the tab reads the list again as each call's verdicts land.
+    screened: notifyTodos,
+    log: (m) => console.error(m),
+  }
+  early('orbit:tasks:groups', () => ({ groups: listTaskGroups(db), passRate: passRate(db, Date.now()) }))
+  todoMutate('orbit:tasks:createGroup', (name: unknown, todoIds: unknown) =>
+    createTaskGroup(db, { name: checkGroupLabel(name), by: 'chad', todoIds: todoIds === undefined ? [] : parseIds(todoIds, 'tasks') }),
+  )
+  handle('orbit:tasks:renameGroup', (_e, groupId: unknown, name: unknown) => {
+    const taskGroupId = id(groupId, 'task group')
+    renameTaskGroup(db, taskGroupId, checkGroupLabel(name))
+    notifyTodos()
+    // Its live Home group took the name too.
+    if (getTaskGroup(db, taskGroupId).boardGroupId) broadcast(board)
+  })
+  todoMutate('orbit:tasks:setGroupFolder', (groupId: unknown, folder: unknown) => {
+    setTaskGroupFolder(db, id(groupId, 'task group'), parseFolder(folder))
+  })
+  todoMutate('orbit:tasks:dissolveGroup', (groupId: unknown) => dissolveTaskGroup(db, id(groupId, 'task group'), 'chad'))
+  todoMutate('orbit:tasks:move', (todoId: unknown, groupId: unknown) =>
+    moveTodo(db, id(todoId, 'todo'), groupId === null ? null : id(groupId, 'task group'), 'chad'),
+  )
+  todoMutate('orbit:tasks:undoBatch', (batchId: unknown) => undoBatch(db, id(batchId, 'batch')))
+  // Group similar tells the tab only when it placed something (a batch to undo).
+  handle('orbit:tasks:groupSimilar', async () => {
+    const result = await groupSimilar(taskDeps)
+    if (result.batchId !== null) notifyTodos()
+    return result
+  })
+  // Tells the tab as each call's verdicts are stored (taskDeps.screened), not once at the end.
+  handle('orbit:tasks:screen', (_e, groupId: unknown) => screenGroup(taskDeps, id(groupId, 'task group')))
+  handle('orbit:tasks:sendPreview', (_e, groupId: unknown) => sendPreview(taskDeps, id(groupId, 'task group')))
+  // One user action, however many sessions it starts: they share one read of the skills.
+  handle('orbit:tasks:send', async (_e, req: unknown) => {
+    const result = await oneDiscoveryPerAction(() => sendGroup(taskDeps, parseSendRequest(req)))
+    notifyTodos()
+    if (result.started.length) {
+      broadcast(board)
+      broadcast({ kind: 'sessions' })
+    }
+    return result
+  })
   // Like orbit:outside:open, the link is built in main from the stored ids; unlike it, nothing is marked seen.
   handle('orbit:todos:openSource', async (_e, todoId: unknown) => {
     const source = todoSource(db, id(todoId, 'todo'))

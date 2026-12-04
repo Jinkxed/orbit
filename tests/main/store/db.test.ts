@@ -120,6 +120,24 @@ describe('store', () => {
     openDb(dbPath()).close()
   })
 
+  it('migrate adds group_id, run_id and sent_at to a todos table made before task groups, and the group index', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { mkdirSync } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    mkdirSync(dirname(dbPath()), { recursive: true })
+    const old = new DatabaseSync(dbPath())
+    old.exec(`CREATE TABLE todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, due_on TEXT, goal_id TEXT, origin TEXT NOT NULL,
+      source_provider TEXT, source_ref TEXT, source_turn TEXT, state TEXT NOT NULL DEFAULT 'open', created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL, closed_at INTEGER, closed_by TEXT, deleted_at INTEGER)`)
+    old.exec("INSERT INTO todos (id, text, origin, created_by, created_at) VALUES ('t1', 'Old task', 'manual', 'chad', 1)")
+    old.close()
+    const db = openDb(dbPath())
+    expect(db.prepare('SELECT id, group_id, run_id, sent_at FROM todos').get()).toEqual({ id: 't1', group_id: null, run_id: null, sent_at: null })
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todos_group'").get()).toEqual({ name: 'idx_todos_group' })
+    db.close()
+    openDb(dbPath()).close()
+  })
+
   it('migrate makes goal_id nullable on an old database, keeping every row, rowid and reference', async () => {
     const { DatabaseSync } = await import('node:sqlite')
     const { mkdirSync } = await import('node:fs')

@@ -30,11 +30,12 @@ export function safeBlock(text: string, max: number): string {
 /** A housekeeping prompt sees at most this much of an agent's message: its end, where conclusions and questions sit. */
 export const AGENT_MESSAGE_CHARS = 4000
 
+/** The last `max` characters of `text`, cut by code points so the end never starts inside a surrogate pair. */
+export const endOf = (text: string, max: number): string => Array.from(text).slice(-max).join('')
+
 /** The end of an agent's message (AGENT_MESSAGE_CHARS at most) fenced in <agent_message> as data, through safeBlock. */
 export function agentMessageBlock(text: string): string {
-  // Cut by code points, so the end never starts inside a surrogate pair.
-  const end = Array.from(text).slice(-AGENT_MESSAGE_CHARS).join('')
-  return `<agent_message>\n${safeBlock(end, AGENT_MESSAGE_CHARS)}\n</agent_message>`
+  return `<agent_message>\n${safeBlock(endOf(text, AGENT_MESSAGE_CHARS), AGENT_MESSAGE_CHARS)}\n</agent_message>`
 }
 
 const neutralize = (text: string): string => text.replace(/</g, '\u2039').replace(/>/g, '\u203a')

@@ -12,7 +12,7 @@ const CLAUDE_WORKTREE = /^(.*\/\.claude\/worktrees\/([^/]+))(?:\/|$)/
  * A worktree in a layout the agents use, read from the path alone so one removed after its merge still shows: Claude
  * Code's `<repo>/.claude/worktrees/<name>` and the Codex app's `<codex home>/worktrees/<name>/<repo>`.
  */
-function byConvention(folder: string): Worktree | null {
+export function worktreeByConvention(folder: string): Worktree | null {
   const m = CLAUDE_WORKTREE.exec(folder)
   if (m) return { name: m[2]!, path: m[1]! }
   const codex = `${join(codexHome(), 'worktrees')}/`
@@ -37,7 +37,7 @@ function byConvention(folder: string): Worktree | null {
  * one kept: the next call after the environment is in names it by its path.
  */
 export function worktreeOf(folder: string, access: Access): { tree: Worktree | null; reached: boolean; unchecked?: true } {
-  const known = byConvention(folder)
+  const known = worktreeByConvention(folder)
   if (known) return { tree: known, reached: false }
   if (!mayTouch(access, folder)) return { tree: null, reached: false, unchecked: true }
   const read = gitPointerOf(folder)

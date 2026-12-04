@@ -30,7 +30,8 @@ import { useToday } from './state/useToday'
 import { GoalTabs } from './tabs/GoalTabs'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
-import { SessionComposer } from './composer/SessionComposer'
+import { newSessionChoice } from './composer/send'
+import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
 import { familyPanelProps } from './thread/FamilyTabs'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
@@ -171,6 +172,16 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
 
   // A pinned group with nobody waiting opens the board on its card; a new focus object flashes it again.
   const [boardFocus, setBoardFocus] = useState<BoardFocus | null>(null)
+  // A send starts sessions with the permission Home's prompt box last used, read when the dialog opens.
+  const readSendPermission = useCallback(() => readPermission(bridge.settings), [bridge.settings])
+  // Its default folder falls back to the one Home's prompt box remembers.
+  const readSendFolder = useCallback(() => bridge.settings.get(FOLDER_KEY), [bridge.settings])
+  // The title of each run Orbit lists, for the Tasks page's Sent tags.
+  const runTitles = useMemo(
+    () => new Map(orbit.sessionRows.flatMap((r) => (r.kind === 'run' ? [[r.id, rowTitle(r)] as const] : []))),
+    [orbit.sessionRows],
+  )
+  const runTitle = useCallback((runId: string) => runTitles.get(runId) ?? null, [runTitles])
   const openPinned = (key: string) => {
     setSettingsOpen(false)
     const pin = pins.find((p) => p.card.key === key)
@@ -328,6 +339,29 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       paused={orbit.forYouPaused}
                       onTell={orbit.tellForYou}
                       onResume={orbit.resumeForYou}
+                      taskGroups={orbit.taskGroups}
+                      passRate={orbit.passRate}
+                      onCreateGroup={orbit.createTaskGroup}
+                      onRenameGroup={orbit.renameTaskGroup}
+                      onSetGroupFolder={orbit.setTaskGroupFolder}
+                      onDissolveGroup={orbit.dissolveTaskGroup}
+                      onMove={orbit.moveTodo}
+                      onGroupSimilar={orbit.groupSimilar}
+                      onUndoBatch={orbit.undoTaskBatch}
+                      onScreen={orbit.screenTaskGroup}
+                      onPreviewSend={orbit.previewTaskSend}
+                      onSend={orbit.sendTaskGroup}
+                      sendChoice={newSessionChoice(agents.preferred)}
+                      readPermission={readSendPermission}
+                      readFolder={readSendFolder}
+                      folders={bridge.sessions.folders}
+                      chooseFolder={bridge.sessions.chooseFolder}
+                      runTitle={runTitle}
+                      onOpenRun={(runId) => void orbit.viewSession({ type: 'run', id: runId })}
+                      onOpenOnHome={(boardGroupId) => {
+                        setBoardFocus({ cardKey: groupCardKey(boardGroupId) })
+                        void orbit.select(BOARD)
+                      }}
                     />
                   ) : view.kind === 'agents' ? (
                     <Agents

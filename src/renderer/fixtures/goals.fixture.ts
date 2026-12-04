@@ -2,7 +2,7 @@
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
-import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
+import { checkGroupLabel, GROUP_KEYS_MAX, GROUP_LABEL_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
@@ -20,16 +20,18 @@ import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/statu
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
-import { HOUSEKEEPING_KEY } from '../../shared/housekeeping'
+import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, installedAgents, parseHidden, setupState, withHidden } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
 import type { UsageSnapshot } from '../../shared/usage'
 import type { WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
+import { CLOSED_LIST_MS, checkDate, checkText, foldText, GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, stateForClose, undoKind, unsentInGroup } from '../../shared/todos'
+import { trimmedText } from '../../shared/guards'
+import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, GoalRunJobs, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
-import { CLOSED_LIST_MS, checkDate, checkText, foldText, stateForClose, undoKind } from '../../shared/todos'
 import type {
   AgentChoice,
   ArtifactVersion,
@@ -50,6 +52,12 @@ import type {
   Run,
   RunEvent,
   SearchHit,
+  SendPreviewRow,
+  SendResult,
+  TaskGroup,
+  TaskPassRate,
+  TaskScreen,
+  TaskScreenResult,
   Todo,
   TodoActor,
   TodoEventKind,
@@ -88,6 +96,9 @@ export type FixtureBridge = OrbitBridge & {
   setUsage(snapshot: UsageSnapshot): void
 }
 
+/** A task group as a seed gives it: its open and sent counts are read from the todos. */
+export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount'>
+
 /** The running Orbit's version in the fixture. */
 export const FIXTURE_VERSION = '0.1.0'
 
@@ -107,6 +118,8 @@ export interface FixtureSeed {
   /** Follow-ups, as todos.list returns them; each one's lastEvent becomes an event undo can reverse. */
   todos?: Todo[]
   suggestions?: TodoSuggestion[]
+  /** Live task groups, as tasks.groups lists them but for their counts (read from the todos); a seeded todo's groupId names one. */
+  taskGroups?: SeedTaskGroup[]
   /** Why the Tasks session is paused; absent or null while it runs. */
   forYouPaused?: string | null
   /** Outside sessions' threads, by outside id; a session without one reads as unreadable. */
@@ -184,12 +197,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const todos = clone(seed.todos ?? [])
   const suggestions = clone(seed.suggestions ?? [])
   /** What undo restores: the todo's fields before and after each change (a seeded lastEvent has no before: it was an add). */
-  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'goalId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
-  const todoFields = (t: Todo, deleted = false): TodoFields => ({ text: t.text, dueOn: t.dueOn, goalId: t.goalId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted })
-  const todoEvents = new Map<string, { todoId: string; before: TodoFields | null; after: TodoFields }>(
-    todos.flatMap((t) => (t.lastEvent ? [[t.lastEvent.id, { todoId: t.id, before: null, after: todoFields(t) }] as const] : [])),
+  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'goalId' | 'groupId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
+  const todoFields = (t: Todo, deleted = false): TodoFields => ({
+    text: t.text, dueOn: t.dueOn, goalId: t.goalId, groupId: t.groupId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted,
+  })
+  /** Each change's fields before and after, and the batch it was made in (undoBatch reverses a batch's changes). */
+  const todoEvents = new Map<string, { todoId: string; before: TodoFields | null; after: TodoFields; batchId: string | null }>(
+    todos.flatMap((t) => (t.lastEvent ? [[t.lastEvent.id, { todoId: t.id, before: null, after: todoFields(t), batchId: null }] as const] : [])),
   )
   const removedTodos = new Set<string>()
+  /** Task groups as main keeps them: soft deleted, each with the batch that made it and the one that dissolved it. */
+  const taskGroups = clone(seed.taskGroups ?? []).map((group) => ({ group, batchId: null as string | null, dissolvedBatch: null as string | null, deleted: false }))
+  /** Every screen, oldest first (the seeded todos' current ones included), for the pass rate's first screen per task. */
+  const screens = todos.flatMap((t) => (t.screen ? [{ todoId: t.id, verdict: t.screen.verdict, at: t.screen.at }] : []))
   let forYouPaused = seed.forYouPaused ?? null
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
@@ -270,17 +290,91 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   }
 
   /**
-   * Applies a change to a todo like main does: the fields change, an event records them, the list is told (unless
-   * `tell` is false, for a caller that tells once). Returns the event's id.
+   * Applies a change to a todo like main does: the fields change, an event records them (in `batchId`, when given), the
+   * list is told (unless `tell` is false, for a caller that tells once). A new text drops its screen, which only holds
+   * for the text it judged. Returns the event's id.
    */
-  const changeTodo = (t: Todo, kind: TodoEventKind, by: TodoActor, change: (t: Todo) => void, tell = true): string => {
+  const changeTodo = (t: Todo, kind: TodoEventKind, by: TodoActor, change: (t: Todo) => void, tell = true, batchId: string | null = null): string => {
     const before = kind === 'added' ? null : todoFields(t, removedTodos.has(t.id))
     change(t)
+    if (before && t.text !== before.text) t.screen = null
     const id = nextId('todo-event')
-    todoEvents.set(id, { todoId: t.id, before, after: todoFields(t, removedTodos.has(t.id)) })
+    todoEvents.set(id, { todoId: t.id, before, after: todoFields(t, removedTodos.has(t.id)), batchId })
     t.lastEvent = { id, by, kind }
     if (tell) emit({ kind: 'todos' })
     return id
+  }
+
+  /**
+   * Reverses one change like main's undoEvent: each field it changed goes back (an add, with no before, is removed from
+   * the list), recorded as Chad's change. Returns whether anything changed; one already reverted records nothing.
+   */
+  const undoTodoEvent = (eventId: string, tell = true): boolean => {
+    const e = todoEvents.get(eventId)
+    if (!e) throw new Error(`Unknown todo event ${eventId}`)
+    const t = todos.find((x) => x.id === e.todoId)!
+    const now = todoFields(t, removedTodos.has(t.id))
+    const target: TodoFields = { ...now }
+    if (!e.before) target.deleted = true
+    else for (const key of Object.keys(e.before) as (keyof TodoFields)[]) if (e.before[key] !== e.after[key]) Object.assign(target, { [key]: e.before[key] })
+    if ((Object.keys(now) as (keyof TodoFields)[]).every((key) => target[key] === now[key])) return false
+    changeTodo(
+      t,
+      undoKind(now, target),
+      'chad',
+      (x) => {
+        const { deleted, ...fields } = target
+        Object.assign(x, fields)
+        if (deleted) removedTodos.add(x.id)
+        else removedTodos.delete(x.id)
+      },
+      tell,
+    )
+    return true
+  }
+
+  /** A live task group's record, or a thrown error naming it, as main's. */
+  const liveTaskGroup = (id: string) => {
+    const g = taskGroups.find((x) => x.group.id === id && !x.deleted)
+    if (!g) throw new Error(`Unknown task group ${id}`)
+    return g
+  }
+  /** A todo as main lists it: its send reads failed while the run it went to has failed. */
+  const listedTodo = (t: Todo): Todo => (t.sent ? { ...t, sent: { ...t.sent, failed: runs.find((r) => r.id === t.sent!.runId)?.status === 'failed' } } : t)
+  /**
+   * A task group as tasks.groups lists it, like main's listTaskGroups: its Home group only while that is live, its open
+   * tasks counted, and its tasks ever sent (open or closed, not removed) less those whose session failed.
+   */
+  const shownGroup = (group: SeedTaskGroup): TaskGroup => {
+    const members = todos.filter((t) => t.groupId === group.id && !removedTodos.has(t.id)).map(listedTodo)
+    return {
+      ...group,
+      boardGroupId: group.boardGroupId !== null && boardGroups.some((b) => b.id === group.boardGroupId) ? group.boardGroupId : null,
+      openCount: members.filter((t) => t.state === 'open').length,
+      sentCount: members.filter((t) => !isUnsent(t)).length,
+    }
+  }
+  const liveTaskGroups = () => taskGroups.filter((g) => !g.deleted).map((g) => shownGroup(g.group))
+  /** Adds a task group (name checked like main's); `batchId` lets undoBatch remove it. */
+  const addTaskGroup = (name: string, by: TaskGroup['createdBy'], batchId: string | null = null): SeedTaskGroup => {
+    const group: SeedTaskGroup = { id: nextId('task-group'), name: checkGroupLabel(name), folder: null, createdBy: by, createdAt: new Date().toISOString(), boardGroupId: null }
+    taskGroups.push({ group, batchId, dissolvedBatch: null, deleted: false })
+    return group
+  }
+  /** Housekeeping is off in the fixture only when the setting says so (main also reads detection). */
+  const housekeepingOff = () => settings.get(HOUSEKEEPING_KEY) === HOUSEKEEPING_OFF
+  /** The group's open tasks not yet sent: what its dialog screens and sends. */
+  const unsentIn = (groupId: string) => {
+    // Judged as listed (a failed send is unsent), returning the stored todos so a screen lands on them.
+    const ids = new Set(unsentInGroup(todos.filter((t) => !removedTodos.has(t.id)).map(listedTodo), groupId).map((t) => t.id))
+    return todos.filter((t) => ids.has(t.id))
+  }
+  /** Like main's passRate: of the tasks first screened in the last 7 days, how many were first judged ready. */
+  const fixturePassRate = (): TaskPassRate => {
+    const first = new Map<string, { verdict: string; at: string }>()
+    for (const s of screens) if (!first.has(s.todoId)) first.set(s.todoId, s)
+    const recent = [...first.values()].filter((s) => Date.parse(s.at) >= Date.now() - 7 * 86_400_000)
+    return { ready: recent.filter((s) => s.verdict === 'ready').length, screened: recent.length }
   }
 
   const isOpenTodo = (id: string) => todos.some((t) => t.id === id && !removedTodos.has(t.id) && t.state === 'open')
@@ -306,6 +400,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const t: Todo = {
           id: nextId('todo'), text: checkText(op.text), dueOn: checkDate(op.due), goalId: op.goal, origin: 'session', source: null,
           state: 'open', createdBy: by, createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+          groupId: null, sent: null, screen: null,
         }
         todos.unshift(t)
         changeTodo(t, 'added', by, () => {}, false)
@@ -815,12 +910,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const shown = todos
           .filter((t) => !removedTodos.has(t.id) && (t.state === 'open' || Date.parse(t.closedAt ?? '') >= cutoff))
           .sort((a, b) => Number(a.state !== 'open') - Number(b.state !== 'open') || (b.closedAt ?? b.createdAt).localeCompare(a.closedAt ?? a.createdAt))
-        return clone({ todos: shown, suggestions: suggestions.filter((s) => s.state === 'pending') })
+        return clone({ todos: shown.map(listedTodo), suggestions: suggestions.filter((s) => s.state === 'pending') })
       },
       create: async (input) => {
         const t: Todo = {
           id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? goal(input.goalId).id : null, origin: 'manual', source: null,
           state: 'open', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+          groupId: null, sent: null, screen: null,
         }
         todos.unshift(t)
         changeTodo(t, 'added', 'chad', () => {})
@@ -857,22 +953,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         })
       },
       undo: async (eventId) => {
-        const e = todoEvents.get(eventId)
-        if (!e) throw new Error(`Unknown todo event ${eventId}`)
-        const t = todos.find((x) => x.id === e.todoId)!
-        // Main's rule: write back each field the event changed (an add, with no before, is removed from the list).
-        const now = todoFields(t, removedTodos.has(t.id))
-        const target: TodoFields = { ...now }
-        if (!e.before) target.deleted = true
-        else for (const key of Object.keys(e.before) as (keyof TodoFields)[]) if (e.before[key] !== e.after[key]) Object.assign(target, { [key]: e.before[key] })
-        // Like main, an undo that would change nothing (already reverted) records nothing.
-        if ((Object.keys(now) as (keyof TodoFields)[]).every((key) => target[key] === now[key])) return
-        changeTodo(t, undoKind(now, target), 'chad', (x) => {
-          const { deleted, ...fields } = target
-          Object.assign(x, fields)
-          if (deleted) removedTodos.add(x.id)
-          else removedTodos.delete(x.id)
-        })
+        undoTodoEvent(eventId)
       },
       // Like main: resolves to the id of the event that records the delete.
       remove: async (id) => changeTodo(todo(id), 'dismissed', 'chad', (x) => void removedTodos.add(x.id)),
@@ -895,6 +976,178 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (s.state !== 'pending') return
         s.state = 'dismissed'
         emit({ kind: 'todos' })
+      },
+    },
+    // Task groups in memory, by main's rules. Group similar and the screen stand in for housekeeping: tasks group by
+    // the session they came from (Manual ones together), and a screen reads ready for an even-length text, needs detail
+    // otherwise, so the preview shows each state. A send starts fixture sessions.
+    tasks: {
+      groups: async () => clone({ groups: liveTaskGroups(), passRate: fixturePassRate() }),
+      // Like main: the todos move into the new group in the same change; an unknown one refuses it all.
+      createGroup: async (name, todoIds = []) => {
+        const moving = todoIds.map(todo)
+        const g = addTaskGroup(name, 'chad')
+        for (const t of moving) if (t.groupId !== g.id) changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = g.id), false)
+        emit({ kind: 'todos' })
+        return clone(shownGroup(g))
+      },
+      renameGroup: async (id, name) => {
+        const { group } = liveTaskGroup(id)
+        group.name = checkGroupLabel(name)
+        const home = boardGroups.find((b) => b.id === shownGroup(group).boardGroupId)
+        if (home) home.label = group.name
+        emit({ kind: 'todos' })
+        if (home) emit({ kind: 'board' })
+      },
+      setGroupFolder: async (id, folder) => {
+        if (folder !== null && !folder.startsWith('/')) throw new Error('Invalid folder')
+        liveTaskGroup(id).group.folder = trimmedText(folder)
+        emit({ kind: 'todos' })
+      },
+      dissolveGroup: async (id) => {
+        const g = liveTaskGroup(id)
+        const batchId = nextId('batch')
+        for (const t of todos.filter((x) => x.groupId === id && !removedTodos.has(x.id))) changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = null), false, batchId)
+        g.deleted = true
+        g.dissolvedBatch = batchId
+        emit({ kind: 'todos' })
+        return batchId
+      },
+      move: async (todoId, groupId) => {
+        const t = todo(todoId)
+        const next = groupId === null ? null : liveTaskGroup(groupId).group.id
+        if (t.groupId === next) return
+        changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = next))
+      },
+      groupSimilar: async () => {
+        if (housekeepingOff()) throw new Error(GROUP_NEEDS_HOUSEKEEPING)
+        // Like main: the GROUP_SIMILAR_MAX newest open tasks in no group, and only groups with open tasks to join.
+        const all = todos
+          .filter((x) => isOpenTodo(x.id) && x.groupId === null)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((x) => x.id)
+        const ungrouped = all.slice(0, GROUP_SIMILAR_MAX)
+        const counts = { considered: ungrouped.length, total: all.length }
+        const buckets = new Map<string, string[]>()
+        for (const id of ungrouped) {
+          const name = todo(id).source?.title?.slice(0, GROUP_LABEL_MAX) ?? 'Manual tasks'
+          buckets.set(name, [...(buckets.get(name) ?? []), id])
+        }
+        // The buckets stand in for the housekeeping answer, applied by main's own rules.
+        const targets = liveTaskGroups().filter((g) => g.openCount > 0)
+        const plan = planGrouping({ groups: [...buckets].map(([name, ids]) => ({ name, ids, existing: null })) }, new Set(ungrouped), targets)
+        if (!plan.create.length && !plan.join.length) return { batchId: null, created: 0, joined: 0, ...counts }
+        const batchId = nextId('batch')
+        const placements = [...plan.create.map((c) => ({ groupId: addTaskGroup(c.name, 'housekeeping', batchId).id, ids: c.ids })), ...plan.join]
+        for (const p of placements) for (const id of p.ids) changeTodo(todo(id), 'edited', 'chad', (x) => void (x.groupId = p.groupId), false, batchId)
+        emit({ kind: 'todos' })
+        return { batchId, created: plan.create.length, joined: placements.reduce((n, p) => n + p.ids.length, 0), ...counts }
+      },
+      undoBatch: async (batchId) => {
+        let changed = false
+        for (const g of taskGroups) {
+          if (g.deleted && g.dissolvedBatch === batchId) {
+            g.deleted = false
+            g.dissolvedBatch = null
+            changed = true
+          }
+        }
+        // Like main: a move is reversed only while its todo is still where the batch put it.
+        const movedSince = (e: { todoId: string; before: TodoFields | null; after: TodoFields }) =>
+          e.before !== null && e.before.groupId !== e.after.groupId && todo(e.todoId).groupId !== e.after.groupId
+        const batch = [...todoEvents].filter(([, e]) => e.batchId === batchId && !movedSince(e)).map(([id]) => id)
+        for (const id of batch.reverse()) if (undoTodoEvent(id, false)) changed = true
+        // Like main: a group the batch made goes only once no task is left in it (one Chad moved in since keeps it).
+        for (const g of taskGroups) {
+          if (!g.deleted && g.batchId === batchId && !todos.some((t) => t.groupId === g.group.id && !removedTodos.has(t.id))) {
+            g.deleted = true
+            changed = true
+          }
+        }
+        if (changed) emit({ kind: 'todos' })
+      },
+      screen: async (groupId) => {
+        liveTaskGroup(groupId)
+        const out: Record<string, TaskScreenResult> = {}
+        // Like main, the list is told as each call of SCREEN_CHUNK lands, not once at the end.
+        let recorded = 0
+        for (const t of unsentIn(groupId).filter((x) => x.origin === 'session')) {
+          if (t.screen) out[t.id] = clone(t.screen)
+          else if (housekeepingOff()) out[t.id] = { error: NOT_SCREENED_OFF }
+          else {
+            const ready = t.text.length % 2 === 0
+            const screen: TaskScreen = {
+              id: nextId('screen'),
+              verdict: ready ? 'ready' : 'needs_detail',
+              reason: ready ? 'An agent can do this in its folder now.' : 'It does not say where the change goes.',
+              rewrite: ready ? null : `${t.text} (in src/)`,
+              at: new Date().toISOString(),
+            }
+            t.screen = screen
+            screens.push({ todoId: t.id, verdict: screen.verdict, at: screen.at })
+            out[t.id] = clone(screen)
+            if (++recorded % SCREEN_CHUNK === 0) emit({ kind: 'todos' })
+          }
+        }
+        if (recorded % SCREEN_CHUNK) emit({ kind: 'todos' })
+        return out
+      },
+      // The fixture's todos carry no source folder, so each task runs in the group's folder when it has one.
+      sendPreview: async (groupId) => {
+        // Its folders all exist, so no row has an error and the group's folder is never gone.
+        const { folder } = liveTaskGroup(groupId).group
+        const rows = unsentIn(groupId).map((t): SendPreviewRow => ({ todoId: t.id, folder, folderState: folder ? 'group' : 'none', sourceGone: false, error: null }))
+        return { rows, groupFolderGone: false }
+      },
+      send: async (req) => {
+        const { group } = liveTaskGroup(req.groupId)
+        const { provider, model } = req.choice
+        if (findModel(model)?.provider !== provider) throw new Error(`Unknown ${provider} model ${model}`)
+        const folder = req.folder ?? group.folder
+        const out: SendResult = { started: [], failed: [], boardGroupId: null }
+        for (const todoId of new Set(req.todoIds)) {
+          const t = isOpenTodo(todoId) ? todo(todoId) : null
+          if (!t) {
+            out.failed.push({ todoId, error: 'It is no longer open' })
+            continue
+          }
+          if (t.groupId !== group.id) {
+            out.failed.push({ todoId, error: 'It is no longer in this group' })
+            continue
+          }
+          if (!isUnsent(listedTodo(t))) {
+            out.failed.push({ todoId, error: 'It was already sent' })
+            continue
+          }
+          if (folder === null) {
+            out.failed.push({ todoId, error: 'It has no folder: choose a folder for the group' })
+            continue
+          }
+          const r = startLoose({ ...req.choice, folder, permissionProfile: req.permissionProfile, text: `${t.text}\n\nWhen done, say so plainly in your final message.` })
+          t.sent = { runId: r.id, at: new Date().toISOString(), failed: false }
+          out.started.push({ todoId, runId: r.id })
+        }
+        // Like main's gatherOnHome: join the live Home group, else group this send's new sessions alone.
+        const cardOf = (runId: string) => {
+          const r = runs.find((x) => x.id === runId)
+          return r ? sessionCardKey(r.provider, r.nativeRef, r.id) : null
+        }
+        const fresh = out.started.map((s) => cardOf(s.runId)).filter((k): k is string => k !== null)
+        const live = shownGroup(group).boardGroupId
+        if (live) {
+          for (const key of fresh) if (sizeOf(live) < GROUP_KEYS_MAX) groupOf.set(key, live)
+          out.boardGroupId = live
+        } else if (fresh.length) {
+          const keys = [...new Set(fresh)].slice(0, GROUP_KEYS_MAX)
+          out.boardGroupId = keys.length >= 2 ? (await bridge.board.group(keys, group.name)).id : null
+          group.boardGroupId = out.boardGroupId
+        }
+        emit({ kind: 'todos' })
+        if (out.started.length) {
+          emit({ kind: 'board' })
+          emit({ kind: 'sessions' })
+        }
+        return clone(out)
       },
     },
     // Voice in the fixture: turn by turn everywhere, no live voices, and no transcription (no main process here).
@@ -1529,6 +1782,79 @@ export function withAgentPreview(seed: FixtureSeed, name: string | null): Fixtur
 }
 
 /**
+ * Task groups in every state, over the sample (`?tasks=groups` in the fixture preview): "Retry and release" sent
+ * (two of its tasks went to sessions gathered in a live Home group, one waits with Needs detail), "iOS checks" with a
+ * Manual task and one Only you, and "Docs cleanup" with one Not needed and one not screened yet; beside the sample's
+ * Due and Open tasks, one more Manual task in no group. Kept out of sampleSeed, whose tests pin its two todos.
+ */
+export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name !== 'groups') return seed
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
+  const source = (nativeRef: string, title: string): Todo['source'] => ({ provider: 'claude', nativeRef, title, opens: true })
+  const task = (id: string, text: string, over: Partial<Todo>): Todo => ({
+    id, text, dueOn: null, goalId: null, origin: 'session', source: null, state: 'open', createdBy: 'for_you', createdAt: ago(240),
+    closedAt: null, closedBy: null, lastEvent: null, groupId: null, sent: null, screen: null, ...over,
+  })
+  const manual = { origin: 'manual' as const, createdBy: 'chad' as const }
+  const sentRun = (id: string, title: string, generatedTitle: string): Run => ({
+    id, stepId: `step-${id}`, goalId: null, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
+    permissionProfile: 'auto', folder: '~/work/orbit', nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
+    endedAt: null, hasOutput: true, outputSeenAt: null, title, generatedTitle, sessionTitle: null, sessionSync: null, updateLine: null, filesTruncated: false,
+    waitsOnYou: false, handedOffFrom: null, stepAction: null, outside: null,
+  })
+  const runs = [
+    sentRun('ts1', 'Separate PR for the retry logic', 'Retry logic split into its own PR'),
+    sentRun('ts2', 'Retry the pricing sync on a 429', 'Pricing sync backs off on 429'),
+  ]
+  const group = (id: string, name: string, createdBy: TaskGroup['createdBy'], over: Partial<SeedTaskGroup> = {}): SeedTaskGroup => ({
+    id, name, folder: null, createdBy, createdAt: ago(300), boardGroupId: null, ...over,
+  })
+  const board = seed.board ?? { groups: [], groupOf: {}, pinned: [] }
+  return {
+    ...seed,
+    runs: [...(seed.runs ?? []), ...runs],
+    board: {
+      ...board,
+      groups: [...board.groups, { id: 'group-release', label: 'Retry and release' }],
+      groupOf: { ...board.groupOf, ...Object.fromEntries(runs.map((r) => [sessionCardKey(r.provider, r.nativeRef, r.id), 'group-release'])) },
+    },
+    taskGroups: [
+      group('tg-release', 'Retry and release', 'housekeeping', { folder: '/Users/chad/work/orbit', boardGroupId: 'group-release' }),
+      group('tg-ios', 'iOS checks', 'chad'),
+      group('tg-docs', 'Docs cleanup', 'housekeeping'),
+    ],
+    todos: [
+      ...(seed.todos ?? []),
+      task('g1', 'Separate PR for the retry logic', {
+        groupId: 'tg-release', source: source('fixture-retry', 'Retry logic for the pricing sync'),
+        screen: screen('sc1', 'ready', 'The retry code and its tests are in the pricing sync folder.'), sent: { runId: 'ts1', at: ago(45), failed: false },
+      }),
+      task('g2', 'Retry the pricing sync on a 429', {
+        groupId: 'tg-release', source: source('fixture-retry', 'Retry logic for the pricing sync'),
+        screen: screen('sc2', 'ready', 'Clear and self-contained: one handler in the sync client.'), sent: { runId: 'ts2', at: ago(45), failed: false },
+      }),
+      task('g3', 'Tidy the bakeoff output', {
+        groupId: 'tg-release', source: source('fixture-bakeoff', 'Bakeoff across the three models'),
+        screen: screen('sc3', 'needs_detail', 'It does not say which output or what tidy means.', 'Sort the bakeoff summary table by score in scripts/bakeoff.mjs'),
+      }),
+      task('g4', 'Check the push copy on an iPhone', { ...manual, groupId: 'tg-ios' }),
+      task('g5', 'Confirm the widget renders on iOS 26', {
+        groupId: 'tg-ios', source: source('fixture-widget', 'Home screen widget'),
+        screen: screen('sc5', 'human_only', 'It needs a device check only you can do.'),
+      }),
+      task('g6', 'Check the flaky watcher test', {
+        groupId: 'tg-docs', source: source('fixture-watcher', 'Watcher test timing'),
+        screen: screen('sc6', 'not_needed', 'The source turn shows it fixed in TOOL-66.'),
+      }),
+      task('g7', 'Remove the old goals section from the README', { groupId: 'tg-docs', source: source('fixture-docs', 'Docs pass after goals') }),
+      task('g8', 'Ask Jack about the docs queue', { ...manual, groupId: 'tg-docs' }),
+      task('g9', 'Book the security review for the release', { ...manual, createdAt: ago(30) }),
+    ],
+  }
+}
+
+/**
  * The sample's standing agents, in main's order (needs you, then failed, then next run), one of each kind the Agents tab
  * shows: a Claude desktop weekday task whose latest run waits on Chad, a Claude cloud routine known as of 2h ago whose
  * last run failed, a paused Codex automation, Codex Cloud tasks (one running), and a source that could not be read.
@@ -1848,11 +2174,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       {
         id: 't1', text: 'Follow up with Elvex', dueOn: day, goalId: null, origin: 'manual', source: null, state: 'open',
         createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
+        groupId: null, sent: null, screen: null,
       },
       {
         id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: 'pricing', origin: 'session',
         source: { provider: 'claude', nativeRef: 'fixture-session-1', title: 'Retry logic for the pricing sync', opens: true },
         state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
+        groupId: null, sent: null, screen: null,
       },
     ],
     suggestions: [

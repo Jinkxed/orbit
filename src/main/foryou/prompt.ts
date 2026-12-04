@@ -1,5 +1,6 @@
 import type { Todo } from '../../shared/types'
 import type { TodoInputRow } from '../store/followups'
+import type { ScreenedOut } from '../store/taskGroups'
 import { MAX_OPS, MAX_TEXT } from './ops'
 
 /** The reply shape, verbatim from the spec (section 7, Output contract). */
@@ -35,6 +36,9 @@ Rules Orbit enforces; an op that breaks one is dropped:
 - Close a todo only when a turn ending shows it was done, and say why in "why" (1 to ${MAX_TEXT} characters). Merge todos that say the same thing.
 - When nothing needs to change, reply with no ops.
 
+"screenedOut" lists recent tasks an independent check judged not worth sending, with why; do not add tasks like these.
+A turn ending with "forTasks" comes from a session sent to do those todos; close the ones it shows done (propose for manual ones).
+
 Reply with exactly one JSON object, optionally in a json code fence, and nothing else:
 
 \`\`\`json
@@ -59,8 +63,16 @@ function summaryOf(stored: string | null): unknown {
   }
 }
 
-/** A batch message: the open list and the queued turn endings, as JSON. */
-export function batchMessage(openList: Todo[], inputs: TodoInputRow[]): string {
+/** What a batch message carries besides the open list and the turn endings. */
+export interface BatchExtra {
+  /** Recent tasks a screen judged not worth sending, newest first (recentScreenedOut caps how many). */
+  screenedOut: ScreenedOut[]
+  /** By turn ending id, the open todos its session was sent to do; turn endings from other sessions have no entry. */
+  forTasks: Record<string, string[]>
+}
+
+/** A batch message: the open list, the queued turn endings (each from a sent session with its todos) and the screened-out tasks, as JSON. */
+export function batchMessage(openList: Todo[], inputs: TodoInputRow[], extra: BatchExtra): string {
   return JSON.stringify({
     open: openEntries(openList),
     turnEndings: inputs.map((i) => ({
@@ -72,7 +84,9 @@ export function batchMessage(openList: Todo[], inputs: TodoInputRow[]): string {
       finalText: i.final_text,
       appSummary: summaryOf(i.app_summary),
       wrapUp: i.wrap_up,
+      ...(extra.forTasks[i.id]?.length ? { forTasks: extra.forTasks[i.id] } : {}),
     })),
+    screenedOut: extra.screenedOut,
   })
 }
 

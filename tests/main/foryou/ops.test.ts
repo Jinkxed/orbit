@@ -10,6 +10,7 @@ import { FOR_YOU_SYSTEM_PROMPT, batchMessage, tellMessage } from '../../../src/m
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { createGoal } from '../../../src/main/store/goals'
+import { createTaskGroup, dissolveTaskGroup, moveTodo, recordSend } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, listTodos } from '../../../src/main/store/todos'
 import type { ForYouOp } from '../../../src/shared/types'
 
@@ -68,6 +69,27 @@ const opsOf = (valid: DecidedOp[]) => valid.map((v) => v.op)
 const suggested = (op: ForYouOp): DecidedOp => ({ op, disposition: 'suggest' })
 const state = (id: string) => (db.prepare('SELECT state FROM todos WHERE id = ?').get(id) as { state: string }).state
 const events = () => db.prepare('SELECT todo_id, kind, "by", batch_id FROM todo_events ORDER BY rowid').all() as { todo_id: string; kind: string; by: string; batch_id: string | null }[]
+/** A batch message's extras when nothing was screened out and no turn ending is from a sent session. */
+const NO_EXTRA = { screenedOut: [], forTasks: {} }
+const groupOf = (id: string) => (db.prepare('SELECT group_id FROM todos WHERE id = ?').get(id) as { group_id: string | null }).group_id
+
+let runs = 0
+/** Files an Orbit run of `provider` on session `nativeRef` (a loose run, no goal) and returns its id. */
+function run(provider: string, nativeRef: string): string {
+  const id = `run-${++runs}`
+  db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES (?, NULL, 'Placeholder', 1)").run(`step-${id}`)
+  db.prepare("INSERT INTO runs (id, step_id, provider, native_ref, status, started_at) VALUES (?, ?, ?, ?, 'idle', 1)").run(id, `step-${id}`, provider, nativeRef)
+  return id
+}
+/** A session todo in a new task group, sent as a session on `nativeRef`; returns the todo's and the group's ids. */
+function sentInGroup(text: string, nativeRef: string, provider = 'codex') {
+  const todo = fromSession(text)
+  const group = createTaskGroup(db, { name: 'Release', by: 'chad' }).id
+  moveTodo(db, todo, group, 'chad')
+  recordSend(db, todo, 'sent', run(provider, nativeRef), null)
+  return { todo, group }
+}
+
 const suggestionRows = () => db.prepare('SELECT op, target_id, batch_id, state FROM todo_suggestions ORDER BY rowid').all() as { op: string; target_id: string | null; batch_id: string; state: string }[]
 
 describe('parseReply', () => {
@@ -307,6 +329,57 @@ describe('applyBatch', () => {
   })
 })
 
+describe('follow-ups from a sent session', () => {
+  const SENT_REF = '019a0000-0000-7000-8000-00000000cc09'
+
+  it("an add taken from a sent session's turn lands in the group its task was sent from", () => {
+    const { group } = sentInGroup('Fix the retry', SENT_REF)
+    const input = queueInput({ native_ref: SENT_REF })
+    const { valid } = validateOps(db, [add('Check the retry on iOS', { from: input.id })], { fromChad: false, mode: 'edits' })
+    expect(applyBatch(db, valid, ctx(false, [input]))).toEqual({ applied: 1, suggested: 0 })
+    const added = listTodos(db, Date.now(), []).todos.find((t) => t.text === 'Check the retry on iOS')!
+    expect(added.groupId).toBe(group)
+  })
+
+  it('an add from an unrelated turn, or with no turn, is in no group', () => {
+    sentInGroup('Fix the retry', SENT_REF)
+    const other = queueInput()
+    const { valid } = validateOps(db, [add('From elsewhere', { from: other.id }), add('From nowhere')], { fromChad: false, mode: 'edits' })
+    applyBatch(db, valid, ctx(false, [other]))
+    const todos = listTodos(db, Date.now(), []).todos
+    expect(todos.find((t) => t.text === 'From elsewhere')!.groupId).toBeNull()
+    expect(todos.find((t) => t.text === 'From nowhere')!.groupId).toBeNull()
+  })
+
+  it('the same session ref under another provider is not the sent session', () => {
+    sentInGroup('Fix the retry', SENT_REF, 'claude')
+    const input = queueInput({ native_ref: SENT_REF })
+    const { valid } = validateOps(db, [add('Codex follow-up', { from: input.id })], { fromChad: false, mode: 'edits' })
+    applyBatch(db, valid, ctx(false, [input]))
+    expect(listTodos(db, Date.now(), []).todos.find((t) => t.text === 'Codex follow-up')!.groupId).toBeNull()
+  })
+
+  it('a dissolved group is not inherited', () => {
+    const { group } = sentInGroup('Fix the retry', SENT_REF)
+    dissolveTaskGroup(db, group, 'chad')
+    const input = queueInput({ native_ref: SENT_REF })
+    const { valid } = validateOps(db, [add('After the dissolve', { from: input.id })], { fromChad: false, mode: 'edits' })
+    applyBatch(db, valid, ctx(false, [input]))
+    expect(listTodos(db, Date.now(), []).todos.find((t) => t.text === 'After the dissolve')!.groupId).toBeNull()
+  })
+
+  it('an accepted suggested add lands in the group too', () => {
+    const { group } = sentInGroup('Fix the retry', SENT_REF)
+    const input = queueInput({ native_ref: SENT_REF })
+    const { valid } = validateOps(db, [add('Suggested follow-up', { from: input.id })], { fromChad: false, mode: 'suggests' })
+    applyBatch(db, valid, ctx(false, [input]))
+    const [row] = db.prepare('SELECT id FROM todo_suggestions').all() as { id: string }[]
+    expect(acceptSuggestion(db, row!.id)).toBe(true)
+    const added = (db.prepare("SELECT id FROM todos WHERE text = 'Suggested follow-up'").get() as { id: string }).id
+    expect(groupOf(added)).toBe(group)
+  })
+})
+
 describe('suggestions', () => {
   const pendingId = () => (db.prepare(`SELECT id FROM todo_suggestions WHERE state = 'pending' ORDER BY rowid DESC`).get() as { id: string }).id
   const suggestionState = (id: string) => (db.prepare('SELECT state FROM todo_suggestions WHERE id = ?').get(id) as { state: string }).state
@@ -385,7 +458,7 @@ describe('the prompt', () => {
     const list = listTodos(db, Date.now(), []).todos
     const input = queueInput({ app_summary: JSON.stringify({ headline: 'Placeholder' }), wrap_up: 'Placeholder wrap-up' })
 
-    const batch = JSON.parse(batchMessage(list, [input])) as { open: { id: string; origin: string }[]; turnEndings: Record<string, unknown>[] }
+    const batch = JSON.parse(batchMessage(list, [input], NO_EXTRA)) as { open: { id: string; origin: string }[]; turnEndings: Record<string, unknown>[] }
     expect(batch.open.map((t) => t.id).sort()).toEqual([mine, theirs].sort())
     expect(batch.open.find((t) => t.id === mine)).toEqual({ id: mine, text: 'Call the vendor', due: null, origin: 'manual', source: null })
     expect(batch.turnEndings).toEqual([
@@ -397,9 +470,36 @@ describe('the prompt', () => {
 
     // A stored summary that does not parse is left out rather than failing the batch.
     const broken = queueInput({ app_summary: '{ not json' })
-    expect((JSON.parse(batchMessage(list, [broken])) as { turnEndings: { appSummary: unknown }[] }).turnEndings[0]!.appSummary).toBeNull()
+    expect((JSON.parse(batchMessage(list, [broken], NO_EXTRA)) as { turnEndings: { appSummary: unknown }[] }).turnEndings[0]!.appSummary).toBeNull()
+
+    expect(batch).toMatchObject({ screenedOut: [] })
+    expect(batch.turnEndings[0]).not.toHaveProperty('forTasks')
 
     const tell = JSON.parse(tellMessage(list, 'Close the vendor one, I called them')) as Record<string, unknown>
     expect(tell).toEqual({ fromChad: 'Close the vendor one, I called them', open: batch.open })
+  })
+
+  it('tells the session about screened-out tasks and turn endings from sent sessions', () => {
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain(
+      '"screenedOut" lists recent tasks an independent check judged not worth sending, with why; do not add tasks like these.',
+    )
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain(
+      'A turn ending with "forTasks" comes from a session sent to do those todos; close the ones it shows done (propose for manual ones).',
+    )
+  })
+
+  it('a batch carries the screened-out tasks it is given, in order, and forTasks only on turn endings from a sent session', () => {
+    const list = listTodos(db, Date.now(), []).todos
+    const sent = queueInput()
+    const other = queueInput()
+    const screenedOut = Array.from({ length: 3 }, (_, i) => ({ text: `Vague ${i}`, verdict: 'needs_detail' as const, reason: `Too vague ${i}` }))
+    const batch = JSON.parse(batchMessage(list, [sent, other], { screenedOut, forTasks: { [sent.id]: ['t1'] } })) as {
+      screenedOut: unknown[]
+      turnEndings: Record<string, unknown>[]
+    }
+    expect(batch.screenedOut).toEqual(screenedOut)
+    expect(batch.turnEndings[0]).toMatchObject({ id: sent.id, forTasks: ['t1'] })
+    expect(batch.turnEndings[1]!.id).toBe(other.id)
+    expect(batch.turnEndings[1]).not.toHaveProperty('forTasks')
   })
 })

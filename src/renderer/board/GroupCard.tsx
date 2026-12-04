@@ -89,23 +89,7 @@ export function GroupCard({
     >
       <div className={styles.band}>
         <CardIcon column={card.column} unseen={card.unseen} background={card.background} jobs={card.jobs} />
-        <Layers size={14} aria-hidden className={groupStyles.mark} />
-        {!edit.editing ? (
-          <button type="button" className={`${styles.open} ${styles.bandOpen}`} aria-label={`Rename ${label}`} disabled={busy} onClick={edit.begin}>
-            <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={label}>
-              {label}
-            </Text>
-          </button>
-        ) : (
-          <Input
-            size="sm"
-            className={groupStyles.label}
-            aria-label="Group name"
-            maxLength={GROUP_LABEL_MAX}
-            onFocus={(e) => e.target.select()}
-            {...edit.inputProps}
-          />
-        )}
+        <GroupLabel name={label} edit={edit} busy={busy} />
       </div>
       {/* The session that needs Chad opens from here (sessionToOpen); the label above stays the rename control. */}
       {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
@@ -154,6 +138,26 @@ export function GroupCard({
   )
 }
 
+/**
+ * A group's mark and name in a card's band. Clicking the name renames it in place (`edit`, a useInlineEdit on the name):
+ * the field takes the band's width with the name selected. Home's group cards and the Tasks page's share it.
+ */
+export function GroupLabel({ name, edit, busy }: { name: string; edit: ReturnType<typeof useInlineEdit>; busy: boolean }) {
+  return (
+    <>
+      <Layers size={14} aria-hidden className={groupStyles.mark} />
+      {!edit.editing ? (
+        <button type="button" className={`${styles.open} ${styles.bandOpen}`} aria-label={`Rename ${name}`} disabled={busy} onClick={edit.begin}>
+          <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={name}>
+            {name}
+          </Text>
+        </button>
+      ) : (
+        <Input size="sm" className={groupStyles.label} aria-label="Group name" maxLength={GROUP_LABEL_MAX} onFocus={(e) => e.target.select()} {...edit.inputProps} />
+      )}
+    </>
+  )
+}
 /**
  * One member of a group: a session row whose title opens what the member's card would (familyOpens), with its done
  * check and Remove from group. When it has side sessions, "+N" beside its title unfolds them under it as rows, folded

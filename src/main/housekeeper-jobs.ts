@@ -260,8 +260,8 @@ export class HousekeeperJobs implements RunHooks {
     })
   }
 
-  /** The housekeeper now, or null when housekeeping is off or Orbit is quitting. */
-  private housekeeper(): Housekeeper | null {
+  /** The housekeeper now, or null when housekeeping is off or Orbit is quitting (other housekeeping callers use this too). */
+  housekeeper(): Housekeeper | null {
     return this.disposed ? null : this.getHousekeeper()
   }
 

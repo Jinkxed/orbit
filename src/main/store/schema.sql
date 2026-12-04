@@ -438,7 +438,11 @@ CREATE TABLE IF NOT EXISTS todos (
   created_at INTEGER NOT NULL,
   closed_at INTEGER,
   closed_by TEXT CHECK (closed_by IN ('chad', 'for_you')),
-  deleted_at INTEGER
+  deleted_at INTEGER,
+  -- The task group it is in (task_groups), and the run it was last sent to and when; null when none.
+  group_id TEXT REFERENCES task_groups(id),
+  run_id TEXT,
+  sent_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_todos_state ON todos(state, closed_at);
 CREATE INDEX IF NOT EXISTS idx_todos_source ON todos(source_provider, source_ref);
@@ -496,6 +500,63 @@ CREATE TABLE IF NOT EXISTS todo_inputs (
   UNIQUE (native_ref, turn_key)
 );
 CREATE INDEX IF NOT EXISTS idx_todo_inputs_pending ON todo_inputs(consumed_at, queued_at);
+
+-- Tasks gathered to screen and send together (the Tasks page's group cards). name is 1 to 60 characters; folder is
+-- where its tasks with no usable source folder run. board_group_id is the Home group of its latest send. A group is
+-- soft deleted (dissolved): batch_id is the batch that created it and dissolved_batch_id the one that dissolved it,
+-- so undoing either batch reverses it.
+CREATE TABLE IF NOT EXISTS task_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  folder TEXT,
+  created_by TEXT NOT NULL CHECK (created_by IN ('chad', 'housekeeping')),
+  created_at INTEGER NOT NULL,
+  board_group_id TEXT REFERENCES board_groups(id),
+  batch_id TEXT,
+  dissolved_batch_id TEXT,
+  deleted_at INTEGER
+);
+
+-- Each screen of a task by housekeeping, append-only: could an agent working alone do it now? text is the task's text
+-- it judged (a screen is the task's current one while that is still its text); rewrite is a clearer text, only for
+-- needs_detail. The pass rate reads each task's first screen.
+CREATE TABLE IF NOT EXISTS task_screens (
+  id TEXT PRIMARY KEY,
+  todo_id TEXT NOT NULL REFERENCES todos(id),
+  text TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('ready', 'needs_detail', 'human_only', 'not_needed')),
+  reason TEXT NOT NULL,
+  rewrite TEXT,
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_screens_todo ON task_screens(todo_id, at);
+CREATE INDEX IF NOT EXISTS idx_task_screens_at ON task_screens(at);
+CREATE TRIGGER IF NOT EXISTS task_screens_no_update BEFORE UPDATE ON task_screens BEGIN
+  SELECT RAISE(ABORT, 'task_screens is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS task_screens_no_delete BEFORE DELETE ON task_screens BEGIN
+  SELECT RAISE(ABORT, 'task_screens is append-only');
+END;
+
+-- Each send decision for a task, append-only: sent (with the run it started) or held back by Chad, and the screen
+-- he saw when he decided (null when it had none).
+CREATE TABLE IF NOT EXISTS task_sends (
+  id TEXT PRIMARY KEY,
+  todo_id TEXT NOT NULL REFERENCES todos(id),
+  screen_id TEXT REFERENCES task_screens(id),
+  decision TEXT NOT NULL CHECK (decision IN ('sent', 'held')),
+  run_id TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_sends_todo ON task_sends(todo_id);
+CREATE TRIGGER IF NOT EXISTS task_sends_no_update BEFORE UPDATE ON task_sends BEGIN
+  SELECT RAISE(ABORT, 'task_sends is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS task_sends_no_delete BEFORE DELETE ON task_sends BEGIN
+  SELECT RAISE(ABORT, 'task_sends is append-only');
+END;
 
 -- Saved attachments known to be named, by id (the uuid a file is saved under): those of a reply sent into a live
 -- session, noted as it goes since no event records it, and those the retention sweep found a stored message event to

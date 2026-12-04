@@ -12,9 +12,10 @@ import { stmt, transaction } from '../store/db'
 import { getSetting } from '../store/settings'
 import { consumeInput, pendingInputs, type TodoInputRow } from '../store/followups'
 import { withDeadline } from '../timeout'
+import { recentScreenedOut, tasksForRef } from '../store/taskGroups'
 import { listTodos } from '../store/todos'
 import { applyBatch, parseReply, validateOps } from './ops'
-import { batchMessage, type RecentEvent, seedMessage, tellMessage } from './prompt'
+import { type BatchExtra, batchMessage, type RecentEvent, seedMessage, tellMessage } from './prompt'
 import { type ForYouSettings, pinForYouProvider, readForYouMode, readForYouSettings } from './settings'
 
 /** A batch goes out as soon as this many turn endings are queued. */
@@ -294,7 +295,7 @@ export class ForYouRunner {
     if (settings.mode === 'off' || items.length === 0 || this.disposed || this.awaitingSetup()) return false
     this.lastBatchAt = this.now()
     try {
-      const raw = await this.exchange(settings, batchMessage(this.openList(), items))
+      const raw = await this.exchange(settings, batchMessage(this.openList(), items, this.batchExtra(items)))
       this.apply(raw, { mode: settings.mode, fromChad: false, inputs: new Map(items.map((i) => [i.id, i])) })
       this.failures = 0
       return true
@@ -327,6 +328,22 @@ export class ForYouRunner {
     })
     if (applied + suggested > 0) this.deps.onChange()
     return parsed.reply
+  }
+
+  /**
+   * A batch's extras: the recent screened-out tasks, and for each turn ending from a sent session, the todos it was
+   * sent for (read once per session, however many of its turn endings the batch holds).
+   */
+  private batchExtra(items: TodoInputRow[]): BatchExtra {
+    const bySession = new Map<string, string[]>()
+    const forTasks: Record<string, string[]> = {}
+    for (const i of items) {
+      const session = `${i.provider}:${i.native_ref}`
+      let ids = bySession.get(session)
+      if (!ids) bySession.set(session, (ids = tasksForRef(this.db, i.provider, i.native_ref)))
+      if (ids.length) forTasks[i.id] = ids
+    }
+    return { screenedOut: recentScreenedOut(this.db, this.now()), forTasks }
   }
 
   /** The follow-ups, as the session's open list is built from them. */

@@ -4,9 +4,12 @@ import { ForYou } from '../../src/renderer/foryou/ForYou'
 import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
 import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
-import type { TodoSuggestion } from '../../src/shared/types'
+import { newSessionChoice } from '../../src/renderer/composer/send'
+import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
+import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
 import { goal, todo } from './helpers'
 import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
+import { tooltipOf } from './tooltip'
 
 const originalTz = process.env.TZ
 
@@ -23,6 +26,16 @@ afterEach(() => {
   vi.useRealTimers()
   if (originalTz === undefined) delete process.env.TZ
   else process.env.TZ = originalTz
+})
+
+const taskGroup = (over: Partial<TaskGroup> & Pick<TaskGroup, 'id' | 'name'>): TaskGroup => ({
+  folder: null,
+  createdBy: 'chad',
+  createdAt: '2026-11-30T10:00:00.000Z',
+  boardGroupId: null,
+  openCount: 1,
+  sentCount: 0,
+  ...over,
 })
 
 const goals = [goal({ id: 'vale', title: 'Vale development', icon: 'chart-line' })]
@@ -47,11 +60,33 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     paused: null,
     onTell: vi.fn(async () => ({ reply: null })),
     onResume: vi.fn(async () => undefined),
+    taskGroups: [],
+    passRate: { ready: 0, screened: 0 },
+    onCreateGroup: vi.fn(async (name: string) => taskGroup({ id: 'g-new', name })),
+    onRenameGroup: vi.fn(async () => undefined),
+    onSetGroupFolder: vi.fn(async () => undefined),
+    onDissolveGroup: vi.fn(async () => 'batch-dissolve'),
+    onMove: vi.fn(async () => undefined),
+    onGroupSimilar: vi.fn(async () => ({ batchId: null, created: 0, joined: 0, considered: 0, total: 0 })),
+    onUndoBatch: vi.fn(async () => undefined),
+    onScreen: vi.fn(async () => ({})),
+    onPreviewSend: vi.fn(async () => ({ rows: [], groupFolderGone: false })),
+    onSend: vi.fn(async () => ({ started: [], failed: [], boardGroupId: null })),
+    sendChoice: newSessionChoice('claude'),
+    readPermission: vi.fn(async () => 'auto' as const),
+    readFolder: vi.fn(async () => null),
+    folders: vi.fn(async () => ['/Users/chad/github/orbit']),
+    chooseFolder: vi.fn(async () => null),
+    runTitle: vi.fn(() => null),
+    onOpenRun: vi.fn(),
+    onOpenOnHome: vi.fn(),
     ...over,
   }
 }
 
 const regions = () => screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))
+/** The page itself: the element around the title that takes focus (tabIndex -1). */
+const tasksPage = () => screen.getByRole('heading', { name: 'Tasks' }).closest<HTMLElement>('[tabindex="-1"]')!
 const section = (name: string) => within(screen.getByRole('region', { name }))
 
 const dueToday = todo({ id: 'due', text: 'Follow up with Elvex', dueOn: '2026-11-30' })
@@ -166,7 +201,7 @@ describe('ForYou', () => {
   it('typing on the tab goes to quick add', () => {
     // Keys reach the page once it has focus (a click on its blank space focuses it).
     render(<ForYou {...props({ todos: [openOne] })} />)
-    const page = screen.getByRole('heading', { name: 'Tasks' }).parentElement!
+    const page = tasksPage()
     page.focus()
     fireEvent.keyDown(page, { key: 'f' })
     expect(screen.getByRole('textbox', { name: 'New todo' })).toHaveFocus()
@@ -174,7 +209,7 @@ describe('ForYou', () => {
 
   it('on arrival the page takes focus, but not from a field being typed in or an open menu', () => {
     const view = render(<ForYou {...props()} />)
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Tasks' }).parentElement)
+    expect(document.activeElement).toBe(tasksPage())
     view.unmount()
 
     const field = document.createElement('input')
@@ -206,7 +241,7 @@ describe('ForYou', () => {
     edit.focus()
     fireEvent.keyDown(edit, { key: 'f' })
     expect(edit).toHaveFocus()
-    const page = screen.getByRole('heading', { name: 'Tasks' }).parentElement!
+    const page = tasksPage()
     page.focus()
     fireEvent.keyDown(page, { key: 'k', metaKey: true })
     fireEvent.keyDown(page, { key: 'Enter' })
@@ -381,7 +416,7 @@ describe('ForYou', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close Separate PR for the retry logic' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The store is locked')
   })
-  it('the More menu on an open row lists Dismiss and Delete; Dismiss calls onDismissTodo(id)', async () => {
+  it('the More menu on an open row lists Move to, Dismiss and Delete; Dismiss calls onDismissTodo(id)', async () => {
     const p = props({ todos: [openOne] })
     render(<ForYou {...p} />)
     const more = screen.getByRole('button', { name: 'More actions for Separate PR for the retry logic' })
@@ -391,7 +426,7 @@ describe('ForYou', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('More')
     fireEvent.click(more)
     const menu = screen.getByRole('menu', { name: 'Actions for Separate PR for the retry logic' })
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Dismiss', 'Delete'])
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Dismiss', 'Delete'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Dismiss' }))
     expect(p.onDismissTodo).toHaveBeenCalledWith('open')
     expect(p.onDeleteTodo).not.toHaveBeenCalled()
@@ -422,7 +457,7 @@ describe('ForYou', () => {
     render(<ForYou {...p} />)
     fireEvent.contextMenu(screen.getByRole('listitem', { name: 'Separate PR for the retry logic' }), { clientX: 120, clientY: 80 })
     const menu = screen.getByRole('menu', { name: 'Actions for Separate PR for the retry logic' })
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Dismiss', 'Delete'])
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Dismiss', 'Delete'])
     // The positioned anchor around the menu sits at the pointer.
     let anchor: HTMLElement | null = menu
     while (anchor && !anchor.style.left) anchor = anchor.parentElement
@@ -556,5 +591,252 @@ describe('ForYou', () => {
     rerender(<ForYou {...p} paused={null} />)
     expect(screen.queryByText(/Tasks is paused/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+})
+
+describe('ForYou task groups', () => {
+  const release = taskGroup({ id: 'g1', name: 'Retry and release' })
+  const auto = todo({
+    id: 'a1',
+    text: 'Check the flaky watcher test',
+    origin: 'session',
+    createdBy: 'for_you',
+    source: { provider: 'claude', nativeRef: 'n1', title: 'Watcher work', opens: true },
+  })
+  const manual = todo({ id: 'm1', text: 'Ask Jack about the queue' })
+  const cards = () => within(screen.getByRole('list', { name: 'Task groups' }))
+  const card = (name: string) => within(cards().getByRole('listitem', { name }))
+
+  it('an Auto row is tagged Auto and a Manual one Manual', () => {
+    render(<ForYou {...props({ todos: [auto, manual] })} />)
+    expect(within(screen.getByRole('listitem', { name: auto.text })).getByText('Auto')).toBeInTheDocument()
+    expect(within(screen.getByRole('listitem', { name: auto.text })).queryByText('Manual')).toBeNull()
+    expect(within(screen.getByRole('listitem', { name: manual.text })).getByText('Manual')).toBeInTheDocument()
+  })
+
+  it('an Auto task with a current screen shows its verdict, the reason on hover; a Manual one never does', () => {
+    const screened = { ...auto, screen: { id: 's1', verdict: 'not_needed' as const, reason: 'Fixed in TOOL-66.', rewrite: null, at: '2026-11-30T10:00:00.000Z' } }
+    // A Manual task carrying a screen (it was Auto when screened) shows none.
+    const manualScreened = { ...manual, screen: { ...screened.screen, verdict: 'ready' as const } }
+    render(<ForYou {...props({ todos: [screened, manualScreened] })} />)
+    const verdict = within(screen.getByRole('listitem', { name: auto.text })).getByRole('note', { name: 'Not needed: Fixed in TOOL-66.' })
+    expect(verdict).toHaveTextContent('Not needed')
+    expect(tooltipOf(verdict)).toBe('Fixed in TOOL-66.')
+    expect(within(screen.getByRole('listitem', { name: manual.text })).queryByText('Ready')).toBeNull()
+  })
+
+  it('a sent task shows Sent and the session title, which opens its thread', () => {
+    const sent = { ...manual, sent: { runId: 'run-9', at: '2026-11-30T12:00:00.000Z', failed: false } }
+    const p = props({ todos: [sent], runTitle: vi.fn((id: string) => (id === 'run-9' ? 'Queue question for Jack' : null)) })
+    render(<ForYou {...p} />)
+    const row = within(screen.getByRole('listitem', { name: manual.text }))
+    expect(row.getByText('Sent')).toBeInTheDocument()
+    fireEvent.click(row.getByRole('button', { name: 'Open Queue question for Jack' }))
+    expect(p.onOpenRun).toHaveBeenCalledWith('run-9')
+  })
+
+  it('a task whose session failed shows Failed in the needs-you tint, still opening that session, and its card offers Screen and send', () => {
+    const failed = { ...auto, groupId: 'g1', sent: { runId: 'run-9', at: '2026-11-30T12:00:00.000Z', failed: true } }
+    const p = props({ todos: [failed], taskGroups: [{ ...release, openCount: 1, sentCount: 0 }], runTitle: vi.fn(() => 'Retry PR') })
+    render(<ForYou {...p} />)
+    const tag = card('Retry and release').getByText('Failed')
+    expect(tag.closest('[data-color]')).toHaveAttribute('data-color', 'warning')
+    expect(card('Retry and release').queryByText('Sent')).toBeNull()
+    fireEvent.click(card('Retry and release').getByRole('button', { name: 'Open Retry PR' }))
+    expect(p.onOpenRun).toHaveBeenCalledWith('run-9')
+    expect(card('Retry and release').getByRole('button', { name: 'Screen and send' })).toBeInTheDocument()
+  })
+
+  it('a task whose group is not in the loaded list shows under Open as ungrouped, never vanishing', () => {
+    const orphan = { ...auto, groupId: 'g-unloaded' }
+    render(<ForYou {...props({ todos: [orphan, manual], taskGroups: [release] })} />)
+    expect(section('Open').getByText(auto.text)).toBeInTheDocument()
+    expect(section('Open').getByText(manual.text)).toBeInTheDocument()
+  })
+
+  it('a grouped task shows in its card and not under Open; Due and Open list only tasks in no group', () => {
+    const grouped = { ...auto, groupId: 'g1' }
+    const groupedDue = todo({ id: 'd1', text: 'Due but grouped', dueOn: '2026-11-30', groupId: 'g1' })
+    render(<ForYou {...props({ todos: [grouped, groupedDue, manual], taskGroups: [release] })} />)
+    expect(card('Retry and release').getByText(auto.text)).toBeInTheDocument()
+    expect(card('Retry and release').getByText('Due but grouped')).toBeInTheDocument()
+    expect(section('Open').queryByText(auto.text)).toBeNull()
+    expect(section('Open').getByText(manual.text)).toBeInTheDocument()
+    expect(regions()).not.toContain('Due')
+  })
+
+  it('a group with no open tasks leaves the grid; its closed tasks stay in Done this week', () => {
+    const closed = todo({ id: 'c1', text: 'Shipped it', state: 'done', closedAt: '2026-11-30T18:00:00.000Z', closedBy: 'chad', groupId: 'g1' })
+    render(<ForYou {...props({ todos: [closed], taskGroups: [{ ...release, openCount: 0, sentCount: 1 }] })} />)
+    expect(screen.queryByRole('list', { name: 'Task groups' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
+    expect(section('Done this week').getByText('Shipped it')).toBeInTheDocument()
+  })
+
+  it('Move to lists the groups, New group... and No group; picking a group calls onMove', async () => {
+    const p = props({ todos: [manual], taskGroups: [release] })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: `More actions for ${manual.text}` }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    const menu = screen.getByRole('menu', { name: `Move ${manual.text} to` })
+    expect(within(menu).getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['Retry and release', 'New group...', 'No group'])
+    expect(within(menu).getByRole('menuitemradio', { name: 'No group' })).toHaveAttribute('aria-checked', 'true')
+    await act(async () => fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Retry and release' })))
+    expect(p.onMove).toHaveBeenCalledWith('m1', 'g1')
+    // The next open starts on the actions again.
+    fireEvent.click(screen.getByRole('button', { name: `More actions for ${manual.text}` }))
+    expect(screen.getByRole('menu', { name: `Actions for ${manual.text}` })).toBeInTheDocument()
+  })
+
+  it('Move to > New group... asks a name, then creates the group with the task in it in one call', async () => {
+    const p = props({ todos: [manual] })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: `More actions for ${manual.text}` }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'New group...' }))
+    const name = screen.getByRole('textbox', { name: 'New group name' })
+    fireEvent.change(name, { target: { value: '  iOS checks ' } })
+    await act(async () => fireEvent.keyDown(name, { key: 'Enter' }))
+    expect(p.onCreateGroup).toHaveBeenCalledWith('iOS checks', ['m1'])
+    expect(p.onMove).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox', { name: 'New group name' })).toBeNull()
+  })
+
+  it('Group similar calls the bridge, names what it did, and Undo calls onUndoBatch with its batch', async () => {
+    let finish!: (r: GroupSimilarResult) => void
+    const p = props({ onGroupSimilar: vi.fn(() => new Promise<GroupSimilarResult>((r) => (finish = r))) })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Group similar' }))
+    expect(p.onGroupSimilar).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Grouping...' })).toBeInTheDocument()
+    await act(async () => finish({ batchId: 'batch-7', created: 2, joined: 5, considered: 12, total: 12 }))
+    expect(screen.getByRole('status')).toHaveTextContent('Made 2 groups, added 5 tasks.')
+    // It looked at every task, so it says nothing of how many.
+    expect(screen.getByRole('status')).not.toHaveTextContent('Looked at')
+    await act(async () => fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' })))
+    expect(p.onUndoBatch).toHaveBeenCalledWith('batch-7')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('Group similar that placed nothing says so with no Undo', async () => {
+    render(<ForYou {...props()} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(screen.getByRole('status')).toHaveTextContent('Nothing to group.')
+    expect(within(screen.getByRole('status')).queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('Group similar with housekeeping off shows the exact reason inline', async () => {
+    render(<ForYou {...props({ onGroupSimilar: vi.fn(async () => Promise.reject(new Error(GROUP_NEEDS_HOUSEKEEPING))) })} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(screen.getByRole('alert')).toHaveTextContent('Group similar needs housekeeping (Settings > General)')
+  })
+
+  it('the header shows the week pass rate, and nothing when no task was screened', () => {
+    const { rerender } = render(<ForYou {...props({ passRate: { ready: 18, screened: 25 } })} />)
+    expect(screen.getByText('Screened this week: 18 of 25 ready')).toBeInTheDocument()
+    rerender(<ForYou {...props({ passRate: { ready: 0, screened: 0 } })} />)
+    expect(screen.queryByText(/Screened this week/)).toBeNull()
+  })
+
+  it('a card shows Screen and send while it has open unsent tasks; Sent: N and Open on Home once sent to a live Home group', () => {
+    const sent = { ...auto, groupId: 'g1', sent: { runId: 'r1', at: '2026-11-30T12:00:00.000Z', failed: false } }
+    const p = props({ todos: [sent, { ...manual, groupId: 'g1' }], taskGroups: [{ ...release, boardGroupId: 'bg-1', openCount: 2, sentCount: 1 }] })
+    const { rerender } = render(<ForYou {...p} />)
+    expect(card('Retry and release').getByText('Sent: 1')).toBeInTheDocument()
+    expect(card('Retry and release').getByRole('button', { name: 'Screen and send' })).toBeInTheDocument()
+    fireEvent.click(card('Retry and release').getByRole('button', { name: 'Open on Home' }))
+    expect(p.onOpenOnHome).toHaveBeenCalledWith('bg-1')
+
+    // Every open task sent: no Screen and send. Its Home group gone: no Open on Home, Sent: N stays.
+    rerender(<ForYou {...props({ todos: [sent], taskGroups: [{ ...release, sentCount: 1 }] })} />)
+    expect(card('Retry and release').queryByRole('button', { name: 'Screen and send' })).toBeNull()
+    expect(card('Retry and release').queryByRole('button', { name: 'Open on Home' })).toBeNull()
+    expect(card('Retry and release').getByText('Sent: 1')).toBeInTheDocument()
+  })
+
+  it('a card renames in place and its menu dissolves it, with Undo of the dissolve', async () => {
+    const p = props({ todos: [{ ...manual, groupId: 'g1' }], taskGroups: [release] })
+    render(<ForYou {...p} />)
+    fireEvent.click(card('Retry and release').getByRole('button', { name: 'Rename Retry and release' }))
+    const field = screen.getByRole('textbox', { name: 'Group name' })
+    fireEvent.change(field, { target: { value: 'Release work' } })
+    await act(async () => fireEvent.keyDown(field, { key: 'Enter' }))
+    expect(p.onRenameGroup).toHaveBeenCalledWith('g1', 'Release work')
+
+    fireEvent.click(card('Retry and release').getByRole('button', { name: 'More actions for Retry and release' }))
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve' })))
+    expect(p.onDissolveGroup).toHaveBeenCalledWith('g1')
+    expect(screen.getByRole('status')).toHaveTextContent('Dissolved "Retry and release".')
+    await act(async () => fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' })))
+    expect(p.onUndoBatch).toHaveBeenCalledWith('batch-dissolve')
+  })
+
+  it('Screen and send opens the dialog for that group', async () => {
+    const p = props({ todos: [{ ...auto, groupId: 'g1' }, { ...manual, groupId: 'g1' }], taskGroups: [{ ...release, openCount: 2 }] })
+    render(<ForYou {...p} />)
+    await act(async () => fireEvent.click(card('Retry and release').getByRole('button', { name: 'Screen and send' })))
+    expect(screen.getByRole('dialog', { name: 'Send "Retry and release"' })).toBeInTheDocument()
+    expect(p.onScreen).toHaveBeenCalledWith('g1')
+    expect(p.onPreviewSend).toHaveBeenCalledWith('g1')
+  })
+
+  it("a card's Sent: N is the group's count from the store, not the tasks loaded here", async () => {
+    // Its sent tasks closed long ago are not in the list; the store still counts them.
+    render(<ForYou {...props({ todos: [{ ...manual, groupId: 'g1' }], taskGroups: [{ ...release, sentCount: 4 }] })} />)
+    expect(card('Retry and release').getByText('Sent: 4')).toBeInTheDocument()
+  })
+
+  it('a group with no open task is in no card and not offered by Move to', async () => {
+    const shipped = taskGroup({ id: 'g2', name: 'Shipped work', openCount: 0, sentCount: 3 })
+    render(<ForYou {...props({ todos: [manual, { ...auto, groupId: 'g1' }], taskGroups: [release, shipped] })} />)
+    expect(card('Retry and release').getByText(auto.text)).toBeInTheDocument()
+    expect(cards().queryByRole('listitem', { name: 'Shipped work' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: `More actions for ${manual.text}` }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    const menu = screen.getByRole('menu', { name: `Move ${manual.text} to` })
+    expect(within(menu).getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['Retry and release', 'New group...', 'No group'])
+  })
+
+  it('Group similar that looked at only the newest tasks says how many', async () => {
+    const p = props({ onGroupSimilar: vi.fn(async () => ({ batchId: 'batch-8', created: 1, joined: 3, considered: 80, total: 112 })) })
+    render(<ForYou {...p} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(screen.getByRole('status')).toHaveTextContent('Made 1 group, added 3 tasks. Looked at the 80 newest.')
+  })
+
+  it('Group similar that placed nothing among the newest says both', async () => {
+    render(<ForYou {...props({ onGroupSimilar: vi.fn(async () => ({ batchId: null, created: 0, joined: 0, considered: 80, total: 95 })) })} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(screen.getByRole('status')).toHaveTextContent('Nothing to group. Looked at the 80 newest.')
+  })
+
+  it('Group similar and a dissolve leave one line, which replaces the last and goes away after 8 seconds', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    const p = props({
+      todos: [openOne, { ...manual, groupId: 'g1' }],
+      taskGroups: [release],
+      onGroupSimilar: vi.fn(async () => ({ batchId: 'batch-7', created: 1, joined: 2, considered: 2, total: 2 })),
+    })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Separate PR for the retry logic' }))
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' })))
+    act(() => vi.advanceTimersByTime(5000))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+    expect(screen.getByRole('status')).toHaveTextContent('Made 1 group, added 2 tasks.')
+    act(() => vi.advanceTimersByTime(7999))
+    expect(screen.getByRole('status')).toHaveTextContent('Made 1 group, added 2 tasks.')
+    act(() => vi.advanceTimersByTime(1))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    fireEvent.click(card('Retry and release').getByRole('button', { name: 'More actions for Retry and release' }))
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve' })))
+    expect(screen.getByRole('status')).toHaveTextContent('Dissolved "Retry and release".')
+    act(() => vi.advanceTimersByTime(8000))
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(p.onUndo).not.toHaveBeenCalled()
+    expect(p.onUndoBatch).not.toHaveBeenCalled()
   })
 })
