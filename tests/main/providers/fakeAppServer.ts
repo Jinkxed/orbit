@@ -18,6 +18,12 @@ export function loadFixture(name: string): Json[] {
     .map((l) => JSON.parse(l) as Json)
 }
 
+/**
+ * An injector for an adapter's injectSkills (Codex, Claude) that injects nothing: tests never read the developer's
+ * skills or write Orbit's data root. The fakes take any folder.
+ */
+export const noSkills = async (): Promise<{ dir: string; skills: [] }> => ({ dir: '/orbit-test/no-skills', skills: [] })
+
 /** A handler returning HOLD never answers the request, to simulate an app-server that stops responding. */
 export const HOLD = Symbol('hold')
 /** A handler's reply that answers the request with a JSON-RPC error carrying this message. */
@@ -60,6 +66,9 @@ export class FakeAppServer extends EventEmitter implements ChildLike {
   ) {
     super()
     createInterface({ input: this.stdin }).on('line', (line) => this.onClientLine(JSON.parse(line) as Json))
+    // Every normal turn sets its folder's skill roots first; a test that cares replaces these.
+    this.handlers.set('skills/extraRoots/set', () => ({}))
+    this.handlers.set('skills/list', () => ({ data: [] }))
   }
 
   sent(method: string): Json[] {

@@ -5,7 +5,7 @@ import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { mergeRateLimits } from '../../../src/main/providers/codex/rateLimits'
 import type { GetAccountRateLimitsResponse } from '../../../src/main/providers/codex/protocol/v2/GetAccountRateLimitsResponse'
 import type { RateLimitSnapshot } from '../../../src/main/providers/codex/protocol/v2/RateLimitSnapshot'
-import { FakeAppServer, HOLD, Reject, loadFixture } from './fakeAppServer'
+import { FakeAppServer, HOLD, Reject, loadFixture, noSkills } from './fakeAppServer'
 
 const read = (): GetAccountRateLimitsResponse =>
   JSON.parse(readFileSync(join(__dirname, '../../fixtures/usage/codex.json'), 'utf8')) as GetAccountRateLimitsResponse
@@ -55,6 +55,7 @@ describe('CodexAdapter rate limits', () => {
   function setup(handler: (params: Record<string, unknown>, id: unknown) => unknown = () => read(), callTimeoutMs?: number) {
     const servers: FakeAppServer[] = []
     const adapter = new CodexAdapter({
+      injectSkills: noSkills,
       binPath: '/fake/codex',
       env: {},
       callTimeoutMs,

@@ -19,7 +19,7 @@ import { LIVE_VOICE_END_INSTRUCTIONS, liveVoiceInstructions } from '../../../src
 import type { Provider, RunStatus } from '../../../src/shared/types'
 import { VOICE_LIVE_KEY, VOICE_STYLE_KEY, type VoiceEvent } from '../../../src/shared/voice'
 import { deferred } from '../../deferred'
-import { FakeAppServer, loadFixture, Reject } from '../providers/fakeAppServer'
+import { FakeAppServer, loadFixture, noSkills, Reject } from '../providers/fakeAppServer'
 
 type Json = Record<string, unknown>
 
@@ -54,7 +54,7 @@ function setup(
   configure?: (s: FakeAppServer) => void,
   opts: { sdpTimeoutMs?: number; runs?: (supervisor: RunSupervisor) => Runs } = {},
 ): void {
-  codex = new CodexAdapter({
+  codex = new CodexAdapter({ injectSkills: noSkills,
     binPath: '/fake/codex',
     env: {},
     spawn: () => {

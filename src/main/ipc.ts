@@ -16,7 +16,7 @@ import { acceptMessage, sendOrDiscard } from './attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import type { ApprovalServer } from './approvals/server'
 import { parseHandoffRequest } from './handoffRequest'
-import { WriterHeldError } from './providers/types'
+import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import { createGoal, listGoals, markDone, reopen, reorderTabs, setTabOpen, updateGoal } from './store/goals'
 import { isValidAnswer } from '../shared/answer'
 import { fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
@@ -39,7 +39,9 @@ import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outs
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
-import { childDefaults, parseSessionRef, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession } from './sessions'
+import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
+import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
+import { oneDiscoveryPerAction } from './skills/discover'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
@@ -119,6 +121,8 @@ export interface IpcOptions {
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
   pushRename?: PushRename
   shells?: ShellRuns
+  /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
+  commands?: Pick<CommandCatalog, 'list' | 'call'>
   /**
    * Records the guarded folder a path is in as granted (FolderGrants.grant), once Chad's own action got into it: a root
    * the thread view's folder check opened, a folder marking a card done read. Without it, none is.
@@ -153,6 +157,7 @@ export function registerIpc(
     approvals = null,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
+    commands,
     grantFolder = () => {},
     folderChecks = macOSBlocks(),
     onSetting,
@@ -174,6 +179,15 @@ export function registerIpc(
       return result
     })
   const board: ChangeEvent = { kind: 'board' }
+  // Where Chad's typed text enters main, it is classified once, against the list the composer's `/` menu showed for the
+  // same target; no later layer looks it up again. Messages Orbit builds itself are never marked.
+  // A message whose command a menu row completed (`picked`) and that no longer calls it (gone since) is refused, never
+  // sent as text; words typed without the menu are classified alone.
+  const typed: TypedMessage = async (target, message, picked) => {
+    const command = commands ? await commands.call(target, message.text) : null
+    if (picked !== undefined && command?.name !== picked) throw new Error(`The command /${picked} is no longer available here`)
+    return command ? { ...message, command } : message
+  }
 
   handle('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }))
   mutate('orbit:goals:create', (input: NewGoal) => createGoal(db, input))
@@ -192,24 +206,31 @@ export function registerIpc(
 
   // The supervisor broadcasts its own changes; folder and defaults are decided in main. The message is accepted (its
   // images saved once) after the other checks, and a send refused before the run records it removes those images.
-  handle('orbit:runs:start', async (_e, goalId: string, provider: Provider, instruction: unknown, opts: StartRunOptions) => {
+  // Each send and each menu list is one action for skill discovery (oneDiscoveryPerAction): the menu's lookup and the
+  // injection the send refreshes read the skills once.
+  handle('orbit:runs:start', (_e, goalId: string, provider: Provider, instruction: unknown, opts: StartRunOptions) => oneDiscoveryPerAction(async () => {
     const model = findModel(opts?.model)
     if (!model || model.provider !== provider) throw new Error(`Unknown ${provider} model ${String(opts?.model)}`)
     if (typeof opts.fast !== 'boolean') throw new Error('Invalid fast mode')
     if (opts.effort != null && typeof opts.effort !== 'string') throw new Error('Invalid effort')
     assertEffort(model.id, opts.effort)
     const handoff = opts.handoff === undefined ? undefined : parseHandoffRequest(opts.handoff)
+    const picked = pickedCommand(opts.command)
     const message = await acceptMessage(instruction, opts.images)
-    return sendOrDiscard(message, () => supervisor.startRun(goalId, provider, message, { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }))
-  })
+    // A handoff's first message is the instruction with its context packet: Orbit's, never a command.
+    return sendOrDiscard(message, async () =>
+      supervisor.startRun(goalId, provider, handoff ? message : await typed({ goalId, provider }, message, picked), { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }),
+    )
+  }))
   handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
     previewHandoff(db, goalId, fromRunId, jobs),
   )
-  // A writer-held refusal comes after the run recorded the message, so its images stay with that record.
-  handle('orbit:runs:continue', async (_e, runId: string, text: unknown, images: unknown) => {
+  // A writer-held refusal, and a Stop's once the run recorded the message, come after the record, so its images stay with it.
+  handle('orbit:runs:continue', (_e, runId: string, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
+    const picked = pickedCommand(command)
     const message = await acceptMessage(text, images)
-    return sendOrDiscard(message, () => supervisor.continueRun(runId, message), (err) => err instanceof WriterHeldError)
-  })
+    return sendOrDiscard(message, async () => supervisor.continueRun(runId, await typed({ runId }, message, picked)), (err) => err instanceof WriterHeldError || err instanceof StoppedBeforeSendError)
+  }))
   handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
   handle('orbit:runs:setFast', (_e, runId: unknown, fast: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
@@ -480,11 +501,12 @@ export function registerIpc(
     ...(held ? { held } : {}),
     ...(approvals ? { approvals } : {}),
     ...(shells ? { shells } : {}),
+    waitingFor: (runId) => supervisor.heldFor(runId),
     ...outside.replies,
   }
   held?.bind(sessions)
   handle('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }))
-  handle('orbit:sessions:start', (_e, input: unknown) => startSession(sessions, input))
+  handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
     sessionThread(sessions, parseSessionRef(ref), { opened: (opts as { opened?: unknown } | null)?.opened === true }),
@@ -496,25 +518,45 @@ export function registerIpc(
   })
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
-  // his words.
-  handle('orbit:sessions:reply', async (_e, ref: unknown, text: unknown, images: unknown) => {
+  // his words. A slash command carries none: they wait for the next message that is not one.
+  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
     const from = parseSessionRef(ref)
     try {
       refuseReplyEarly(sessions, from)
+      const picked = pickedCommand(command)
       const message = await acceptMessage(text, images)
       const recorded = (err: unknown) => err instanceof RecordedReplyError
-      const send = (carried: ShellRun[]) => sendOrDiscard(message, () => replyToSession(sessions, from, { ...message, shells: carried }), recorded)
-      return await (shells ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
+      return await sendOrDiscard(
+        message,
+        async () => {
+          const reply = await typed({ session: from }, message, picked)
+          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried })
+          return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
+        },
+        recorded,
+      )
     } finally {
       if (from.type === 'outside') broadcast({ kind: 'outside' })
       broadcast({ kind: 'sessions' })
     }
+  }))
+  // The `/` menu's commands for a run, a session, a goal's next run or a new session's provider and folder.
+  handle('orbit:commands:list', (_e, target: unknown) => {
+    const parsed = parseCommandTarget(target)
+    if (!commands) throw new Error('Slash commands are not available')
+    return oneDiscoveryPerAction(() => commands.list(parsed))
   })
   handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown) => {
     if (!shells) throw new Error('Shell commands are not available')
     if (typeof command !== 'string' || !command.trim()) throw new Error(EMPTY_COMMAND)
     const from = parseSessionRef(ref)
     shells.start(shellKey(sessions, from), sessionFolder(sessions, from), command.trim())
+  })
+  // Send again on a failed held reply, from the session's thread view (the reply waits for its session's outside row).
+  handle('orbit:sessions:retryHeld', (_e, ref: unknown) => {
+    const resolved = resolveSession(db, parseSessionRef(ref))
+    const own = ownOutsideSession(db, resolved)
+    if (own) held?.retry(own.id)
   })
   // A `!` typed in a composer: the terminal's environment is read now, so the command does not wait on the shell profile.
   // A failure is reported by the command that needs it.

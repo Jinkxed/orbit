@@ -1,8 +1,10 @@
 import { Button, HStack, Text, Textarea, VStack } from '@orbit/design-system'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import type { Attachment } from '../../shared/attachments'
+import { ORBIT_COMMANDS } from '../../shared/commands'
 import { continueBlock, OUTSIDE_QUIET_MS, UNKNOWN_MODEL, type ContinueBlock } from '../../shared/outside'
-import { isActive } from '../../shared/status'
+import { STOPPING } from '../../shared/runs'
+import { isActive, stopOwed } from '../../shared/status'
 import type { AgentChoice, HandoffPacket, HandoffRequest, Run } from '../../shared/types'
 import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { HandoffPreview } from './HandoffPreview'
@@ -14,15 +16,22 @@ import { useAgents } from '../state/useAgents'
 import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
 import { RunSettings, type RunAgent } from './RunSettings'
+import { SlashMenu } from './SlashMenu'
+import { CommandList, useSlashMenu } from './useSlashMenu'
 
 export interface ComposerProps {
+  /** The goal a new run starts in: its `/` menu lists that provider's commands for the goal's folder. */
+  goalId: string
   /** The run "Continue" goes to: the goal's most recent run. */
   lastRun: Run | null
   /** A run in this goal is starting or running; no new run may start until it stops. */
   busy: boolean
-  /** Resolves once delivered, with any attached files (empty when none); a rejection keeps both and shows the error. */
-  onSend(action: SendAction, text: string, images: Attachment[]): Promise<void>
-  /** Shown while the last run is working. */
+  /**
+   * Resolves once delivered, with any attached files (empty when none); a rejection keeps both and shows the error.
+   * `command` names the command a `/` menu row completed, when the text still calls it (main refuses it if it has gone).
+   */
+  onSend(action: SendAction, text: string, images: Attachment[], command?: string): Promise<void>
+  /** Shown while the last run is working, or has a loop scheduled. */
   onStop?(): void
   /** What a handoff from this run would carry; fetched when Chad sends a new run on the other provider. */
   onPreviewHandoff(fromRunId: string): Promise<HandoffPacket>
@@ -41,8 +50,11 @@ export interface ComposerProps {
  * first, and the run starts only from the preview's Send, with exactly the packet shown.
  *
  * Files of any type attach by paste, drop or the paperclip and go with the message; a message may be files alone.
+ *
+ * Typing `/` opens the menu of commands for the run it continues, or for the provider a new run starts on; on a new
+ * run, `/model` opens the model picker.
  */
-export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agent }: ComposerProps) {
+export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHandoff, agent }: ComposerProps) {
   const [text, setText] = useState('')
   const [newRun, setNewRun] = useState(lastRun === null)
   // With no run yet, a new run starts on the preferred agent, following it until a model is picked here. A new run
@@ -58,25 +70,44 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agen
   const starting = newRun || lastRun === null
   const shown = starting || !lastRun ? choice : continueChoice(lastRun)
   const working = lastRun !== null && isActive(lastRun.status)
+  // Stop ends a turn running, and a loop scheduled between turns too; it stays offered for what a Stop could not stop.
+  const stoppable = working || (lastRun !== null && stopOwed(lastRun, Date.now()))
   // An outside session Orbit only observes: continue waits until it is idle where it runs. (GoalView gives no Stop
   // for it: Orbit holds no process for it.)
   const blocked = useContinueBlock(starting ? null : lastRun)
-  const canSend = attachments.canSend(text) && !sending && !(starting && busy) && !blocked
+  // Nothing goes into the run while its Stop is under way (main refuses it too).
+  const stopping = !starting && lastRun?.stopping === true
+  const canSend = attachments.canSend(text) && !sending && !(starting && busy) && !blocked && !stopping
   const handoffFrom = starting && lastRun && choice.provider !== lastRun.provider ? lastRun : null
+
+  // `/model` is offered only while the model picker is live: on a new run. It opens the picker.
+  const [modelRequest, setModelRequest] = useState(0)
+  const slash = useSlashMenu({
+    text,
+    setText,
+    // A handoff's first message is the instruction with its context packet, never a command: no menu there.
+    target: handoffFrom ? null : starting || !lastRun ? { goalId, provider: choice.provider } : { runId: lastRun.id },
+    orbit: starting ? [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }] : [],
+    canSend,
+    list: useContext(CommandList),
+  })
 
   const send = () => {
     if (!canSend) return
-    if (handoffFrom) {
-      void run(async () => setPreview(await onPreviewHandoff(handoffFrom.id)))
-      return
-    }
-    const action: SendAction =
-      starting || !lastRun ? { kind: 'start', ...choice } : { kind: 'continue', runId: lastRun.id }
-    const { images, done } = attachments.take()
-    void run(async () => {
-      await onSend(action, text.trim(), images)
-      setText('')
-      done()
+    slash.sendOrRun(text, () => {
+      if (handoffFrom) {
+        void run(async () => setPreview(await onPreviewHandoff(handoffFrom.id)))
+        return
+      }
+      const action: SendAction =
+        starting || !lastRun ? { kind: 'start', ...choice } : { kind: 'continue', runId: lastRun.id }
+      const { images, done } = attachments.take()
+      void run(async () => {
+        const picked = slash.pickedFor(text)
+        await (picked === undefined ? onSend(action, text.trim(), images) : onSend(action, text.trim(), images, picked))
+        setText('')
+        done()
+      })
     })
   }
 
@@ -95,14 +126,19 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agen
   return (
     <VStack gap="gap-lg" {...attachments.surfaceProps(styles.composer)}>
       <AttachmentStrip attachments={attachments} disabled={sending} />
+      <SlashMenu menu={slash} />
       <Textarea
+        {...slash.comboboxProps}
         aria-label="Message"
         rows={3}
         className={styles.input}
         placeholder={starting ? `New ${who} run` : `Message ${who}`}
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onBlur={slash.close}
         onKeyDown={(e) => {
+          // While the `/` menu is open, its keys are its own: Enter and Tab complete.
+          if (slash.onKeyDown(e)) return
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault()
             send()
@@ -115,9 +151,9 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agen
         </Text>
       )}
       <AttachmentProblem attachments={attachments} />
-      {blocked && (
+      {(blocked || stopping) && (
         <Text variant="body-sm" tone="secondary">
-          {blocked.message}
+          {blocked ? blocked.message : STOPPING}
         </Text>
       )}
       <HStack gap="gap-lg" align="center" justify="between">
@@ -131,6 +167,7 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agen
               choice={shown}
               onChange={setPicked}
               disabled={!starting || sending}
+              openRequest={modelRequest}
               note={!starting && lastRun?.model === UNKNOWN_MODEL ? '(session model unknown)' : undefined}
             />
           )}
@@ -155,10 +192,18 @@ export function Composer({ lastRun, busy, onSend, onStop, onPreviewHandoff, agen
             ))}
         </HStack>
         <HStack gap="gap-lg" align="center">
-          {working && onStop && (
-            <Button hierarchy="ghost" size="sm" onClick={onStop}>
-              Stop
+          {stopping ? (
+            // Stop is under way (a Claude run waits for the turn that cancels its loops): said, not offered again.
+            <Button hierarchy="ghost" size="sm" disabled>
+              {STOPPING}
             </Button>
+          ) : (
+            stoppable &&
+            onStop && (
+              <Button hierarchy="ghost" size="sm" onClick={onStop}>
+                Stop
+              </Button>
+            )
           )}
           <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={send}>
             {handoffFrom ? `Hand off to ${who}` : starting ? `Start with ${who}` : `Continue with ${who}`}

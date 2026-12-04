@@ -283,14 +283,14 @@ describe('Settings page', () => {
 
   it('an unsent draft in the board composer is still there after a trip to Settings', async () => {
     await start()
-    const box = await screen.findByRole('textbox', { name: 'Message' })
+    const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: 'Summarize the RFP before I forget' } })
     await openSettings()
-    expect(screen.queryByRole('textbox', { name: 'Message' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Message' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await backOn(/^Home$/)
     // The same element, not a fresh composer: the view under Settings stayed mounted.
-    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+    expect(screen.getByRole('combobox', { name: 'Message' })).toBe(box)
     expect(box).toHaveValue('Summarize the RFP before I forget')
   })
 

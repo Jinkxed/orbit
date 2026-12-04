@@ -1,16 +1,17 @@
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { isFile, withFileLines, type UserMessage } from '../../../shared/attachments'
+import type { ReportedCommand } from '../../../shared/commands'
 import { GEMINI_PERMISSION_METHOD } from '../../../shared/pendingPrompt'
 import { acpEditPath } from '../../../shared/toolTarget'
 import { loadAttachments } from '../../attachments'
 import { withDeadline } from '../../timeout'
-import { collectStderr, EventHub, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
-import { RequestGoneError } from '../types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
+import { RequestGoneError, skillsFolder } from '../types'
+import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
 import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkdown, ToollessGuard, writeAgent } from './agentDef'
@@ -34,6 +35,8 @@ export interface GeminiAdapterOptions {
   toollessHome?: string
   /** How long a new tool-less session may go without reporting its commands; defaults to AGENT_CHECK_MS. */
   agentCheckMs?: number
+  /** Brings a folder's injection folder up to date; required, so none skips the built-ins (skillInjector). */
+  injectSkills: InjectSkills
 }
 
 /** `agy acp` speaks the Agent Client Protocol on stdio; telemetry stays off (Orbit's privacy floor). */
@@ -83,7 +86,7 @@ export interface SessionUpdate {
   kind?: string
   title?: string
   locations?: { path?: string }[]
-  availableCommands?: { name?: unknown }[]
+  availableCommands?: { name?: unknown; description?: unknown }[]
 }
 
 /** ACP content blocks Orbit sends in a prompt. */
@@ -151,6 +154,8 @@ interface Connection {
   stderrTail: string[]
   /** Tool-less child only: each session's guard, made on first use, since a commands report can beat session/new's answer. */
   guards: Map<string, ToollessGuard>
+  /** Each session's last reported commands, by ACP session id: a report can beat session/new's answer too. */
+  commands: Map<string, ReportedCommand[]>
 }
 
 const providerRequestIdFor = (conn: Connection, id: RequestId): string => `g${conn.tag}:${String(id)}`
@@ -235,7 +240,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private env: NodeJS.ProcessEnv
   private instanceId: string
 
-  constructor(private opts: GeminiAdapterOptions = {}) {
+  constructor(private opts: GeminiAdapterOptions) {
     this.env = opts.env ?? process.env
     this.instanceId = opts.instanceId ?? randomUUID().slice(0, 8)
   }
@@ -254,7 +259,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (cfg.forkFrom) throw new Error('The Antigravity CLI cannot fork a session')
     const mark = this.generationOf(cfg.runId)
     const conn = await this.connect(kindOf(cfg))
-    const res = (await this.call(conn, 'session/new', { cwd: cfg.folder, mcpServers: [] })) as { sessionId: string; configOptions?: ConfigOption[] }
+    const res = (await this.call(conn, 'session/new', await this.sessionParams(cfg))) as { sessionId: string; configOptions?: ConfigOption[] }
     await this.prepare(conn, res.sessionId, res.configOptions, cfg)
     const session = this.addSession(conn, cfg, res.sessionId, res.configOptions)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
@@ -293,7 +298,7 @@ export class GeminiAdapter implements ProviderAdapter {
       conn.guards.get(cfg.nativeRef)?.assert()
       conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
     }
-    const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, cwd: cfg.folder, mcpServers: [] })) as {
+    const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, ...(await this.sessionParams(cfg)) })) as {
       configOptions?: ConfigOption[] | null
     }
     const options = res.configOptions ?? undefined
@@ -301,6 +306,22 @@ export class GeminiAdapter implements ProviderAdapter {
     await this.prepare(conn, cfg.nativeRef, options, cfg)
     // A session that went live meanwhile (a start on the run) is never replaced.
     if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef, options)
+  }
+
+  /**
+   * Where a new or resumed session runs. A run with tools also loads its folder's foreign skills: agy reads
+   * `<dir>/.agents/skills` from each additional directory. A tool-less run gets none.
+   */
+  private async sessionParams(cfg: RunConfig) {
+    const params = { cwd: cfg.folder, mcpServers: [] }
+    const folder = skillsFolder(cfg)
+    return folder === null ? params : { ...params, additionalDirectories: [(await this.opts.injectSkills(folder)).dir] }
+  }
+
+  /** The session's last reported commands; null with no live session for the run, or before agy has reported any. */
+  async commands(runId: string): Promise<ReportedCommand[] | null> {
+    const session = this.sessions.get(runId)
+    return session?.conn.commands.get(session.sessionId) ?? null
   }
 
   /**
@@ -368,6 +389,7 @@ export class GeminiAdapter implements ProviderAdapter {
     this.sessions.delete(runId)
     this.sessionToRun.delete(session.sessionId)
     session.conn.guards.delete(session.sessionId)
+    session.conn.commands.delete(session.sessionId)
     this.hub.forget(runId)
   }
 
@@ -464,6 +486,9 @@ export class GeminiAdapter implements ProviderAdapter {
   private prompt(session: Session, message: UserMessage, mark: number): Promise<void> {
     return this.inOrder(session, async () => {
       const prompt = await promptBlocks(message)
+      // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
+      const folder = skillsFolder(session.cfg)
+      if (folder !== null) await this.opts.injectSkills(folder)
       const drained = session.draining ? await settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
       // Stopped while it waited: dropped, whatever else held it up.
       if (this.generationOf(session.runId) !== mark) return
@@ -623,6 +648,7 @@ export class GeminiAdapter implements ProviderAdapter {
       end,
       stderrTail: collectStderr(child.stderr),
       guards: new Map(),
+      commands: new Map(),
     }
     child.on('error', (err) => this.onChildGone(conn, `agy acp at ${bin} failed: ${err.message}`))
     // 'close' (not 'exit') fires after stderr drained, so the tail holds the crash output.
@@ -658,6 +684,7 @@ export class GeminiAdapter implements ProviderAdapter {
   /** Forgets the sessions, guards and requests of a child that is gone. */
   private clearSessions(conn: Connection): void {
     conn.guards.clear()
+    conn.commands.clear()
     for (const s of [...this.sessions.values()]) {
       if (s.conn !== conn) continue
       if (s.turn) s.turn.over = true
@@ -686,6 +713,9 @@ export class GeminiAdapter implements ProviderAdapter {
     const p = params as { sessionId?: unknown; update?: SessionUpdate }
     const update = p.update
     const at = this.live(p.sessionId)
+    if (update?.sessionUpdate === 'available_commands_update' && typeof p.sessionId === 'string') {
+      conn.commands.set(p.sessionId, reportedCommands(update.availableCommands) ?? [])
+    }
     // A tool-less session's commands are checked whenever reported; its tool calls (or progress on one) while a turn runs.
     if (conn.kind === 'none' && update && typeof p.sessionId === 'string' && (at || update.sessionUpdate === 'available_commands_update')) {
       const err = this.guard(conn, p.sessionId).onUpdate(update)
@@ -758,17 +788,19 @@ export class GeminiAdapter implements ProviderAdapter {
 
   /**
    * Configures a new or resumed session. A tool-less one is configured only after agy confirms its agent; when either
-   * step fails the session is never added, so its guard goes with it.
+   * step fails the session is never added, so its guard and reported commands go with it.
    */
   private async prepare(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig): Promise<void> {
-    if (conn.kind !== 'none') return this.configure(conn, sessionId, options, cfg)
-    const guard = this.guard(conn, sessionId)
+    const guard = conn.kind === 'none' ? this.guard(conn, sessionId) : null
     try {
-      await guard.confirmed(this.opts.agentCheckMs ?? AGENT_CHECK_MS, conn.ended)
+      await guard?.confirmed(this.opts.agentCheckMs ?? AGENT_CHECK_MS, conn.ended)
       await this.configure(conn, sessionId, options, cfg)
     } catch (err) {
-      // Kept while a live session (another run's) uses it, so its failure still holds that session closed.
-      if (conn.guards.get(sessionId) === guard && !this.added(sessionId)) conn.guards.delete(sessionId)
+      // Kept while a live session (another run's) uses them, so a guard's failure still holds that session closed.
+      if (!this.added(sessionId)) {
+        conn.commands.delete(sessionId)
+        if (guard && conn.guards.get(sessionId) === guard) conn.guards.delete(sessionId)
+      }
       throw err
     }
   }

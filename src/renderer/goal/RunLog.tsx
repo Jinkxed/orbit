@@ -92,6 +92,7 @@ const EventLine = memo(function EventLine({ e, imageUrl, folder }: { e: RunEvent
       return <RequestLine kind={e.kind} prompt={e.prompt} />
     case 'run.failed':
     case 'speed.standard':
+    case 'notice':
       return (
         <Text variant="body-sm" tone={e.type === 'run.failed' ? 'system-destructive' : 'secondary'} className={styles.prose}>
           {e.message}

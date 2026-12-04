@@ -58,7 +58,7 @@ function toGoal(
  * seen) adds nothing. The summary uses the plain title: a generated title only ever appears beside its Generated tag.
  */
 const STATUS_RUNS_SELECT = `
-  SELECT r.id, r.goal_id, r.title, r.status, r.last_event_at, r.ended_at, r.has_output, r.output_seen_at,
+  SELECT r.id, r.goal_id, r.title, r.status, r.last_event_at, r.ended_at, r.has_output, r.output_seen_at, r.stopping_at,
     ${RUN_WAITS_ON_YOU_SQL} AS waits_on_you,
     ${observedSessionSql('es')} AS observed, CASE WHEN ${recordReadSql('es', 'r')} THEN es.background_job_list END AS background_job_list,
     es.desktop_running, es.record_activity_at, es.driven_at
@@ -69,6 +69,7 @@ const STATUS_RUNS_SQL = `${STATUS_RUNS_SELECT}
   WHERE r.status IN (${sqlList([...ACTIVE_STATUSES, 'failed'])})
      OR (r.has_output = 1 AND r.output_seen_at IS NULL)
      OR r.id IN (SELECT run_id FROM pending_requests WHERE state = 'open')
+     OR r.stopping_at IS NOT NULL
      OR ${RUN_WAITS_ON_YOU_SQL}
      OR (es.background_job_list IS NOT NULL AND ${recordReadSql('es', 'r')})
   ORDER BY r.started_at, r.rowid`
@@ -106,6 +107,7 @@ export function listGoals(db: DatabaseSync, { waitingSessions = [] }: { waitingS
     ended_at: number | null
     has_output: number
     output_seen_at: number | null
+    stopping_at: number | null
     waits_on_you: number
     observed: number | null
     background_job_list: string | null
@@ -145,6 +147,7 @@ export function listGoals(db: DatabaseSync, { waitingSessions = [] }: { waitingS
         hasOutput: r.has_output === 1,
         outputSeenAt: iso(r.output_seen_at),
         waitsOnYou: r.waits_on_you === 1,
+        ...(r.stopping_at !== null ? { stopping: true } : {}),
         ...(r.observed ? { staleAfterMs: OUTSIDE_STALE_AFTER_MS } : {}),
         // Its record as last read while it is read (recordReadSql): the jobs it showed still running.
         ...(r.background_job_list !== null

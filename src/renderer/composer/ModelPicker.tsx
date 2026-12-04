@@ -28,12 +28,15 @@ export function ModelPicker({
   onChange,
   disabled,
   note,
+  openRequest,
 }: {
   choice: AgentChoice
   onChange(next: AgentChoice): void
   disabled?: boolean
   /** Said after the model's name, such as "(session model unknown)". */
   note?: string
+  /** A new value opens the menu (the composer's `/model`); the value it mounts with does not. */
+  openRequest?: number
 }) {
   const { model: value, effort, fast } = choice
   const shown = note ? `${agentLabel(value, fast, effort)} ${note}` : agentLabel(value, fast, effort)
@@ -74,6 +77,13 @@ export function ModelPicker({
   useEffect(() => {
     if (fast && fastBlocked && !disabled) onChange({ ...choice, fast: false })
   }, [fast, fastBlocked, disabled, choice, onChange])
+
+  const asked = useRef(openRequest)
+  useEffect(() => {
+    if (openRequest === asked.current) return
+    asked.current = openRequest
+    if (!disabled) setOpen(true)
+  }, [openRequest, disabled, setOpen])
 
   useEffect(() => {
     if (!open) return

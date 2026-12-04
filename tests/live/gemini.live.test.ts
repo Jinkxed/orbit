@@ -6,13 +6,16 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { forgetConversation } from '../../src/main/housekeeping/gemini'
 import { GeminiAdapter } from '../../src/main/providers/gemini/adapter'
 import { resolveGeminiBin } from '../../src/main/providers/gemini/binary'
+import { skillInjector } from '../../src/main/skills/catalog'
+import { openDb } from '../../src/main/store/db'
 import type { NormalizedEvent } from '../../src/main/providers/types'
 import { FOR_YOU_DEFAULTS } from '../../src/shared/foryou'
 import { msg } from '../main/helpers'
 
 // Runs against the real `agy acp`, signed in. Never touches real projects: each run lives in a fresh temp folder, the
 // tool-less child's agent home is a temp folder too, and the conversations it saves (record and brain folder) and the
-// temp folders are removed at the end.
+// temp folders are removed at the end. Its data root is a temp one (tests/live/setup.ts), and skills would be
+// discovered from an empty temp home, never the developer's (tool-less runs inject none, but a run with tools would).
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (live)', () => {
   const temp = (prefix: string) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
@@ -20,7 +23,11 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (l
     return dir
   }
   const folders: string[] = []
-  const adapter = new GeminiAdapter({ toollessHome: temp('orbit-live-gemini-home-') })
+  const skillHome = temp('orbit-live-gemini-skills-home-')
+  const adapter = new GeminiAdapter({
+    toollessHome: temp('orbit-live-gemini-home-'),
+    injectSkills: skillInjector(openDb(':memory:'), 'gemini', skillHome),
+  })
   const sessions: string[] = []
 
   afterAll(async () => {

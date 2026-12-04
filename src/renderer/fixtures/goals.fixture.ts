@@ -589,7 +589,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         opensIn: row.opensIn,
         resumeCommand: row.resumeCommand,
         reply: { mode: 'continue', message: null },
-        held: null,
+        held: [],
         shells: [],
         shellsKey: sessionKey(ref),
         queued: [],
@@ -636,7 +636,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         : working
           ? { mode: 'hold', message: `Still working in ${placeOf(o)}: your reply sends when it is quiet` }
           : { mode: 'continue', message: null },
-      held: clone(heldReplies.get(o.id) ?? null),
+      held: heldReplies.has(o.id) ? [clone(heldReplies.get(o.id)!)] : [],
       shells: [],
       shellsKey: sessionKey(ref),
       queued: [],
@@ -783,6 +783,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         emit({ kind: 'outside' })
       },
       scan: async () => {},
+    },
+    commands: {
+      // One or two from each source, so the composers' `/` menus show in the preview.
+      list: async () => ({
+        commands: [
+          { name: 'review', description: 'Review uncommitted changes, or what you describe', source: 'codex' },
+          { name: 'simplify', description: 'Review the changed code for reuse, simplification and efficiency, then fix it', source: 'claude' },
+          { name: 'release-notes', description: "Draft release notes from the commits since the last tag", source: 'repo' },
+          { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+          { name: 'context', description: 'Show what fills the context window', source: 'builtin' },
+        ],
+        heldElsewhere: false,
+      }),
     },
     todos: {
       list: async () => {
@@ -1326,6 +1339,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       stopShell: async () => {},
       warmShell: async () => {},
+      retryHeld: async () => {},
       reply: async (ref, text, images) => {
         if (ref.type === 'run') {
           await bridge.runs.continue(looseRun(ref.id).id, text, images)

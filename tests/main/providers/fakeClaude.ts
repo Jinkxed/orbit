@@ -42,10 +42,12 @@ export class FakeClaude extends EventEmitter implements ChildLike {
   killed = false
   /** When false the fake never acknowledges interrupt requests. */
   ackInterrupts = true
+  /** How the fake answers reload_skills: success, an error, or never. */
+  reloads: 'ack' | 'refuse' | 'ignore' = 'ack'
   private cursor = 0
   private queue: Json[] = []
-  /** User messages written mid-turn that start a turn each once it ends (queueMidTurn). */
-  private queuedUsers = 0
+  /** User messages written mid-turn that start a turn each once it ends (queueMidTurn): each one's uuid, if it had one. */
+  private queuedUsers: (string | undefined)[] = []
   private waitingFor: string | undefined = undefined
   private held = false
   private pumping = false
@@ -108,9 +110,14 @@ export class FakeClaude extends EventEmitter implements ChildLike {
     })
   }
 
-  kill(): boolean {
+  /** Signals the fake survives, as a process that does not exit on them; every signal it was sent, in order. */
+  readonly ignores = new Set<NodeJS.Signals>()
+  readonly signals: NodeJS.Signals[] = []
+
+  kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     this.killed = true
-    this.die(0)
+    this.signals.push(signal)
+    if (!this.ignores.has(signal)) this.die(0)
     return true
   }
 
@@ -130,6 +137,12 @@ export class FakeClaude extends EventEmitter implements ChildLike {
         const first = this.fixture.findIndex(isInit)
         this.cursor = first === -1 ? this.fixture.length : first
         this.queue.push(...this.fixture.slice(0, this.cursor))
+      } else if (request['subtype'] === 'reload_skills' && this.reloads !== 'ignore') {
+        const id = m['request_id']
+        this.emitLine({
+          type: 'control_response',
+          response: this.reloads === 'ack' ? { subtype: 'success', request_id: id, response: { skills: [] } } : { subtype: 'error', request_id: id, error: 'reload_skills failed' },
+        })
       } else if (request['subtype'] === 'interrupt' && this.ackInterrupts) {
         // The CLI acknowledges at once, even while the turn's output is still streaming.
         this.emitLine({
@@ -140,16 +153,21 @@ export class FakeClaude extends EventEmitter implements ChildLike {
       void this.pump()
       return
     }
+    const uuid = typeof m['uuid'] === 'string' ? m['uuid'] : undefined
     if (m['type'] === 'user' && this.turnActive && this.opts.queueMidTurn) {
-      this.queuedUsers++
+      this.queuedUsers.push(uuid)
       return
     }
-    if (m['type'] === 'user' && !this.turnActive) this.nextTurn()
+    if (m['type'] === 'user' && !this.turnActive) this.nextTurn(uuid)
   }
 
-  /** Queues the next recorded turn, if any is left. */
-  private nextTurn(): void {
+  /**
+   * Queues the next recorded turn, if any is left. A message sent with a uuid starts it as the CLI does: a
+   * command_lifecycle `started` naming that uuid comes first.
+   */
+  private nextTurn(uuid?: string): void {
     if (this.cursor < this.fixture.length) {
+      if (uuid) this.queue.push({ type: 'command_lifecycle', command_uuid: uuid, state: 'started', session_id: 'fake' })
       const result = this.fixture.findIndex((l, i) => i >= this.cursor && isResult(l))
       let end = this.fixture.findIndex((l, i) => i > result && isInit(l))
       if (result === -1 || end === -1) end = this.fixture.length
@@ -169,16 +187,14 @@ export class FakeClaude extends EventEmitter implements ChildLike {
         if (isCanUseTool(next)) this.waitingFor = String(next['request_id'])
         if (this.opts.holdAfter?.(next)) {
           this.held = true
-          this.opts = {}
+          // Holds once; a message written mid-turn still queues as the real CLI queues it.
+          this.opts = { queueMidTurn: this.opts.queueMidTurn }
         }
         await new Promise((r) => setImmediate(r))
       }
     } finally {
       this.pumping = false
     }
-    if (this.queuedUsers > 0 && !this.turnActive) {
-      this.queuedUsers--
-      this.nextTurn()
-    }
+    if (this.queuedUsers.length > 0 && !this.turnActive) this.nextTurn(this.queuedUsers.shift())
   }
 }

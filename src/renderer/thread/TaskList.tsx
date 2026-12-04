@@ -1,5 +1,5 @@
-import { Text, VisuallyHidden } from '@orbit/design-system'
-import { ChevronRight } from 'lucide-react'
+import { Icon, Text, VisuallyHidden } from '@orbit/design-system'
+import { ChevronRight, Repeat } from 'lucide-react'
 import { useState } from 'react'
 import { formatElapsed, jobLabel } from '../../shared/jobs'
 import { taskListLine, taskProgress, tasksSettled, type TaskStatus } from '../../shared/taskList'
@@ -24,14 +24,29 @@ const jobsLine = (n: number): string => `${plural(n, 'job', 'jobs')} running in 
 /** How often the jobs' elapsed times move on. */
 const ELAPSED_TICK_MS = 5_000
 
+/** The word a screen reader says for each kind of job. */
+const KIND_LABEL: Record<BackgroundJob['kind'], string> = { agent: 'Agent', shell: 'Command', loop: 'Loop' }
+
+/** What a job is, as its row shows it: an icon, and the word a screen reader says for it. */
+const JobKind = ({ kind }: { kind: BackgroundJob['kind'] }) => (
+  <>
+    {kind === 'loop' ? (
+      <Icon icon={<Repeat />} size="xs" className={styles.loopIcon} />
+    ) : (
+      <ToolKindIcon kind={kind === 'agent' ? 'agent' : 'command'} size="xs" />
+    )}
+    <VisuallyHidden>{KIND_LABEL[kind]}</VisuallyHidden>
+  </>
+)
+
 /** A running agent's latest step in a thread's own words: its last tool call (icon, tool and target) or its last line. */
 const JobActivity = ({ activity }: { activity: BackgroundJob['activity'] }) => (
   <StepLine provider="claude" step={activity} className={styles.activity} lineClassName={styles.line} />
 )
 
 /**
- * The background jobs a session runs, one row each: what it is (an agent or a command), its name, how long it has run,
- * and under it a running agent's latest step. The list is named by its count for screen readers.
+ * The background jobs a session runs, one row each: what it is (an agent, a command or a loop), its name, how long it
+ * has run, and under it a running agent's latest step. The list is named by its count for screen readers.
  */
 function JobList({ jobs }: { jobs: BackgroundJob[] }) {
   const now = useNow(ELAPSED_TICK_MS)
@@ -43,8 +58,7 @@ function JobList({ jobs }: { jobs: BackgroundJob[] }) {
         return (
           <li key={job.id} className={styles.job} data-kind={job.kind}>
             <span className={styles.jobHead}>
-              <ToolKindIcon kind={job.kind === 'agent' ? 'agent' : 'command'} size="xs" />
-              <VisuallyHidden>{job.kind === 'agent' ? 'Agent' : 'Command'}</VisuallyHidden>
+              <JobKind kind={job.kind} />
               <Text variant="body-xs" tone="secondary" as="span" className={styles.line} title={name}>
                 {name}
               </Text>

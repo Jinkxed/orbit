@@ -70,6 +70,42 @@ describe('buildClaudeArgs values', () => {
 })
 
 
+describe('buildClaudeArgs skills folder', () => {
+  const DIR = '/abs/skills/claude/k'
+
+  it.each([false, true])('adds --add-dir for a run with a skills folder, before the session flags (resume %s)', (resume) => {
+    const args = buildClaudeArgs(cfg(), { resume, skillsDir: DIR }, {})
+    const i = args.indexOf('--add-dir')
+    expect(args.slice(i, i + 2)).toEqual(['--add-dir', DIR])
+    expect(args.filter((a) => a === '--add-dir')).toHaveLength(1)
+    expect(i).toBeLessThan(args.indexOf(resume ? '--resume' : '--session-id'))
+  })
+
+  it('denies edits under the skills folder in the launch settings, so its skills change only at their own paths', () => {
+    const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1]!) as unknown
+    for (const resume of [false, true]) {
+      expect(settingsOf(buildClaudeArgs(cfg({ fast: true }), { resume, skillsDir: DIR }, {}))).toEqual({ fastMode: true, permissions: { deny: [`Edit(/${DIR}/**)`] } })
+    }
+    expect(settingsOf(buildClaudeArgs(cfg({ tools: 'none' }), { resume: false, skillsDir: DIR }, {}))).toEqual({ fastMode: false })
+    expect(settingsOf(buildClaudeArgs(cfg(), { resume: false }, {}))).toEqual({ fastMode: false })
+  })
+
+  it('no --add-dir for a tool-less run, or a run with no skills folder', () => {
+    expect(buildClaudeArgs(cfg({ tools: 'none' }), { resume: false, skillsDir: DIR }, {})).not.toContain('--add-dir')
+    expect(buildClaudeArgs(cfg(), { resume: false }, {})).not.toContain('--add-dir')
+  })
+
+  it('refuses a skills folder that is relative or starts with -', () => {
+    // A pattern character would change what the deny rule for the folder matches.
+    const patterns = ['/abs/sk*lls', '/abs/[k]', '/abs/!k', '/abs/k?', '/abs/{k}', '/abs/k}', '/abs/a\\b']
+    // Not as written: its deny rule would name another spelling than the paths Claude asks for.
+    const unnormalized = ['/abs/../k', '/abs/./k', '/abs//k', '/abs/k/', '/']
+    for (const skillsDir of ['skills/claude/k', '-x', '--dangerously-skip-permissions', '', '/abs/two\nlines', ...patterns, ...unnormalized]) {
+      for (const resume of [false, true]) expect(() => buildClaudeArgs(cfg(), { resume, skillsDir }, {}), skillsDir).toThrow(/skills folder/)
+    }
+  })
+})
+
 describe('claudeChildEnv', () => {
   it("drops the session ties Orbit inherits from a Claude session that launched it, and keeps everything else", () => {
     const inherited = Object.fromEntries(INHERITED_SESSION_VARS.map((name) => [name, 'placeholder']))

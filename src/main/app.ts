@@ -53,6 +53,8 @@ import { SessionWatcher } from './outside/watcher'
 import { setBackgroundAccess } from './backgroundAccess'
 import { approvalSocketPath, claudeSignalsDir, dbPath, themesDir } from './paths'
 import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
+import { commandCatalog, endsWithOrbitCount } from './wiring'
+import { skillInjector } from './skills/catalog'
 import { adoptTerminalEnv, ShellRuns } from './shell'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
@@ -170,7 +172,7 @@ let endingWithOrbit: Provider[] = []
 const quitGuard = new QuitGuard({
   // Until the launch check settles last time's runs, none is live: a run left running by a crash is not a turn.
   activeTurns: () =>
-    (runsSettled ? drivenActiveCount(db, endingWithOrbit) : 0) + (forYouRunner?.activeCount() ?? 0) + (shellRuns?.activeCount() ?? 0),
+    endsWithOrbitCount({ turns: runsSettled ? drivenActiveCount(db, endingWithOrbit) : 0, forYou: forYouRunner, shells: shellRuns, supervisor: runSupervisor }),
   ask: async (n) => {
     const win = BrowserWindow.getFocusedWindow()
     const { response } = await (win ? dialog.showMessageBox(win, quitDialog(n)) : dialog.showMessageBox(quitDialog(n)))
@@ -320,10 +322,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // history (Codex through Orbit's app-server), so a launch with no run to reconcile (and smoke) starts no CLI. Each
   // kept Claude run's turn state is stored with the events of the line it follows, so a reattach handles each line
   // once; a Codex reattach reads the item ids Orbit already stored for the run, so each item lands once.
+  // Each injects the skills only other providers read, less any named like one of its built-in commands (skillInjector).
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
-    new ClaudeAdapter({ keeperState: keeperStateStore(db) }),
-    new CodexAdapter({ storedItemIds: (runId) => storedItemIds(db, runId), lastUserTurn: (runId) => lastUserTurn(db, runId) }),
-    new GeminiAdapter(),
+    new ClaudeAdapter({ keeperState: keeperStateStore(db), injectSkills: skillInjector(db, 'claude') }),
+    new CodexAdapter({ storedItemIds: (runId) => storedItemIds(db, runId), lastUserTurn: (runId) => lastUserTurn(db, runId), injectSkills: skillInjector(db, 'codex') }),
+    new GeminiAdapter({ injectSkills: skillInjector(db, 'gemini') }),
   ]
   claude = claudeAdapter
   codex = codexAdapter
@@ -402,9 +405,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
     log: (message) => console.error(message),
   })
+  // The composer's `/` menu (the supervisor is made next; the catalog asks it only once a menu opens).
+  const commands = commandCatalog(db, { claude, codex, gemini }, () => supervisor)
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
-  const supervisor = new RunSupervisor(
+  const supervisor: RunSupervisor = new RunSupervisor(
     db,
     { claude, codex, gemini },
     broadcastGoal,
@@ -419,6 +424,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       // not granted yet is Orbit's only once its root's check opens it.
       onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
     }),
+    // Messages waiting behind a slash command end with Orbit: a quit waiting for idle looks again as they go.
+    { heldChanged: () => quitGuard.turnEnded() },
   )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
@@ -491,6 +498,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     approvals: approvals ?? null,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
+    commands,
     grantFolder: (root) => folderGrants.grant(root),
     folderChecks,
     // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once.
@@ -605,6 +613,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         // A session Orbit drives is read for what happens there only while no process of Orbit's holds it.
         orbitHold: (runId) => supervisor.orbitHold(runId),
         releaseWhenIdle: (runId) => supervisor.releaseWhenIdle(runId),
+        continuedElsewhere: (runId) => supervisor.continuedElsewhere(runId),
         hasWindow: () => BrowserWindow.getAllWindows().length > 0,
       })
       watcher.start()

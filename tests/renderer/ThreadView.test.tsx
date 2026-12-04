@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
+import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { ThreadView } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
@@ -45,7 +46,7 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
     opensIn: null,
     resumeCommand: 'claude --resume 1234',
     reply: { mode: 'continue', message: null },
-    held: null,
+    held: [],
     shells: [],
     shellsKey: 'run:r1',
     queued: [],
@@ -66,6 +67,7 @@ function fakeBridge(first: SessionThread) {
       shell: vi.fn(async () => {}),
       stopShell: vi.fn(async () => {}),
       warmShell: vi.fn(async () => {}),
+      retryHeld: vi.fn(async (_ref: SessionRef) => {}),
       rename: vi.fn(async (_ref: SessionRef, _title: string) => ({ orbitOnly: false })),
     },
     pending: { answer: vi.fn(async () => ({ ok: true as const })) },
@@ -183,8 +185,8 @@ describe('ThreadView', () => {
     fake.runs.setFast.mockRejectedValueOnce(new Error('Fast mode is not available on claude-opus-5-5'))
     fireEvent.click(await screen.findByRole('button', { name: 'Fast mode' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Fast mode is not available on claude-opus-5-5')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go on' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Go on' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
     await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalled())
   })
 
@@ -472,7 +474,7 @@ describe('ThreadView', () => {
       thread({
         thread: { items: [{ kind: 'user', id: 'u', text: 'This screen', at: null, images: ['data:image/png;base64,AAAA'] }] },
         reply: { mode: 'hold', message: 'Still working in Claude: your reply sends when this turn ends' },
-        held: { text: 'Then fix the reply box', images: [], shells: [], error: null },
+        held: [{ text: 'Then fix the reply box', images: [], shells: [], error: null }],
       }),
     )
     expect(await screen.findByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', 'data:image/png;base64,AAAA')
@@ -480,8 +482,49 @@ describe('ThreadView', () => {
     expect(within(held).getByText('Then fix the reply box')).toBeInTheDocument()
     expect(within(held).getByText('Still working in Claude: your reply sends when this turn ends')).toBeInTheDocument()
     // Holding is not blocking: the box still sends.
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'And this' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'And this' } })
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('shows each held entry on its own, in order, with a failed one saying why on that entry only', async () => {
+    show(
+      thread({
+        reply: { mode: 'hold', message: 'Still working in Claude: your reply sends when this turn ends' },
+        held: [
+          { text: '/compact', images: [], shells: [], error: 'Spawn failed' },
+          { text: 'Then summarize', images: [], shells: [], error: null },
+        ],
+      }),
+    )
+    const held = await screen.findAllByRole('region', { name: 'Held reply' })
+    expect(held.map((h) => within(h).getByText(/compact|summarize/).textContent)).toEqual(['/compact', 'Then summarize'])
+    expect(within(held[0]!).getByText('Not sent: Spawn failed')).toBeInTheDocument()
+    expect(within(held[1]!).queryByText(/Not sent/)).toBeNull()
+    // Behind a failed one, an entry waits for it, never shown as on its way (B2).
+    expect(within(held[1]!).getByText('Waits for the failed reply above')).toBeInTheDocument()
+  })
+
+  it('Send again on a failed held reply sends it, then those behind it (B2)', async () => {
+    const { fake } = show(
+      thread({
+        reply: { mode: 'continue', message: null },
+        held: [
+          { text: 'First', images: [], shells: [], error: 'Spawn failed' },
+          { text: 'Second', images: [], shells: [], error: null },
+        ],
+      }),
+    )
+    const held = await screen.findAllByRole('region', { name: 'Held reply' })
+    expect(within(held[1]!).queryByRole('button', { name: 'Send again' })).toBeNull()
+    fireEvent.click(within(held[0]!).getByRole('button', { name: 'Send again' }))
+    await waitFor(() => expect(fake.sessions.retryHeld).toHaveBeenCalledWith(RUN_REF))
+  })
+
+  it("shows what waits behind a slash command in Orbit's run as waiting for the turn before it", async () => {
+    show(thread({ held: [{ text: '/compact', images: [], shells: [], error: null }] }))
+    const held = await screen.findByRole('region', { name: 'Held reply' })
+    expect(within(held).getByText('/compact')).toBeInTheDocument()
+    expect(within(held).getByText('Waits for the turn before it to end')).toBeInTheDocument()
   })
 
   it('shows a message queued into the running turn after the thread, marked queued, until the turn takes it', async () => {
@@ -500,7 +543,7 @@ describe('ThreadView', () => {
   })
 
   it('moves to where a held reply went once it is sent', async () => {
-    const { emit, onShow } = show(thread({ ref: OUTSIDE_REF, held: { text: 'x', images: [], shells: [], error: null } }), OUTSIDE_REF)
+    const { emit, onShow } = show(thread({ ref: OUTSIDE_REF, held: [{ text: 'x', images: [], shells: [], error: null }] }), OUTSIDE_REF)
     await screen.findByRole('region', { name: 'Held reply' })
     act(() => emit({ kind: 'thread', key: 'outside:o1', movedTo: { type: 'run', id: 'fork1' } }))
     expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'fork1' })
@@ -554,8 +597,8 @@ describe('ThreadView', () => {
     )
     fake.sessions.reply.mockResolvedValueOnce(forked)
     expect(await screen.findByText('Sends into the session open in Claude')).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go on' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Go on' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
     await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Go on', []))
     await waitFor(() => expect(onShow).toHaveBeenCalledWith(forked))
   })
@@ -563,7 +606,7 @@ describe('ThreadView', () => {
   it('a blocked reply says why; a working run offers Stop', async () => {
     show(thread({ reply: { mode: 'blocked', message: 'Open in the Codex app to reply' } }))
     expect(await screen.findByText('Open in the Codex app to reply')).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Hello' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Hello' } })
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
 
     const { fake } = show(thread({ title: 'Busy one', working: true, status: { text: 'Working', tone: 'tertiary' } }))
@@ -572,9 +615,37 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
   })
 
+  it('a run with a loop scheduled offers Stop between its turns, and Stop goes to the run', async () => {
+    const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
+    const outside = { startedIn: 'claude' as const, driven: true, lastTurn: 'completed' as const, recordActivityAt: new Date().toISOString(), sessionStartedAt: null, jobs: [loop] }
+    const { fake } = show(thread({ title: 'Looping one', run: run({ id: 'r1', goalId: null, provider: 'claude', status: 'idle', outside }) }))
+    await screen.findByRole('heading', { name: 'Looping one' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
+  })
+
+  it('a run whose last Stop left something running (a goal still active) offers Stop again, to the run (R4)', async () => {
+    const { fake } = show(thread({ title: 'Goal one', run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'interrupted', stopUnfinished: true }) }))
+    await screen.findByRole('heading', { name: 'Goal one' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
+  })
+
+  it('while a Stop is under way the composer shows Stopping, disabled', async () => {
+    // Main says so in the reply mode (blocked: Stopping) while the run reads stopping.
+    show(thread({ title: 'Stopping one', working: true, reply: { mode: 'blocked', message: 'Stopping' }, run: run({ id: 'r1', goalId: null, provider: 'claude', status: 'running', stopping: true }) }))
+    await screen.findByRole('heading', { name: 'Stopping one' })
+    expect(screen.getByRole('button', { name: 'Stopping' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    // Nothing goes into the run meanwhile: Send is off, and the box says why.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'One more thing' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.getByText('Stopping')).toBeInTheDocument()
+  })
+
   it('`!cmd` runs the command in the session instead of replying, and it shows in the thread', async () => {
     const { fake, emit } = show(thread())
-    const box = await screen.findByRole('textbox', { name: 'Message' })
+    const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: '! curl -fsSL https://example/install.sh | bash' } })
     expect(screen.getByText("Runs as a shell command in this session's folder; your next message carries its output")).toBeInTheDocument()
     // Typing a `!` gets the shell ready, once.
@@ -609,7 +680,7 @@ describe('ThreadView', () => {
 
   it("a filed outside session's view shows the commands kept under its run, and ignores other sessions'", async () => {
     const { emit } = show(thread(), OUTSIDE_REF)
-    await screen.findByRole('textbox', { name: 'Message' })
+    await screen.findByRole('combobox', { name: 'Message' })
     const run = (id: string, command: string) => ({ id, command, stdout: 'ok', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false })
     act(() => emit({ kind: 'shells', key: 'run:other', shells: [run('s0', 'not this one')] }))
     act(() => emit({ kind: 'shells', key: 'run:r1', shells: [run('s1', 'git status')] }))
@@ -683,7 +754,7 @@ describe('ThreadView', () => {
     const output = await screen.findByRole('region', { name: 'Command output' })
     expect(output).toHaveTextContent('zsh:1: command not found: nope Exit code 127')
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: '!' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: '!' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Type a command after !')
     expect(fake.sessions.shell).not.toHaveBeenCalled()
@@ -694,12 +765,14 @@ describe('ThreadView', () => {
       thread({
         thread: { items: [{ kind: 'shell', id: 'u1:sh0', at: null, command: 'git status', stdout: 'On branch main', stderr: '' }] },
         reply: { mode: 'hold', message: 'Still working' },
-        held: {
-          text: 'Which is new?',
-          images: [],
-          shells: [{ id: 's1', command: 'ls', stdout: 'a.ts\n', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }],
-          error: null,
-        },
+        held: [
+          {
+            text: 'Which is new?',
+            images: [],
+            shells: [{ id: 's1', command: 'ls', stdout: 'a.ts\n', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }],
+            error: null,
+          },
+        ],
       }),
     )
     expect(await screen.findByText('! git status')).toBeInTheDocument()
@@ -756,7 +829,7 @@ describe('ThreadView', () => {
     expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['DoneRead the script', 'In progressFix the tag check', 'To doRun the tests'])
     // Pinned above the composer, outside the scrolling thread.
     const region = screen.getByRole('region', { name: 'Tasks' })
-    expect(region.compareDocumentPosition(screen.getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(region.compareDocumentPosition(screen.getByRole('combobox', { name: 'Message' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(region.closest('ol[aria-label="Thread"]')).toBeNull()
   })
 
@@ -766,7 +839,7 @@ describe('ThreadView', () => {
     const region = await screen.findByRole('region', { name: 'Background jobs' })
     expect(region).toHaveTextContent('Running in background')
     expect(within(region).getByRole('list', { name: '1 job running in background' })).toHaveTextContent('Build approval boxRead src/a.ts')
-    expect(region.compareDocumentPosition(screen.getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(region.compareDocumentPosition(screen.getByRole('combobox', { name: 'Message' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows no task list for a session without one', async () => {
@@ -981,7 +1054,11 @@ describe('ThreadView: a new session in this card', () => {
     Object.assign(f.fake.sessions, extra)
     Object.assign(f.fake, { settings: { get: vi.fn(async () => null), set: vi.fn(async () => {}) } })
     const onShow = vi.fn()
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} />)
+    render(
+      <CommandList.Provider value={async () => ({ commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], heldElsewhere: false })}>
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} />
+      </CommandList.Provider>,
+    )
     return { ...f, extra, onShow }
   }
 
@@ -1004,7 +1081,7 @@ describe('ThreadView: a new session in this card', () => {
     showWithParent(TOP, { tasks: { steps, turnOpen: true, jobs: [] } })
     expect(await screen.findByRole('region', { name: 'Tasks' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Start a new child session in this card'))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Start a new child session in this card'))
     expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
   })
 
@@ -1015,7 +1092,7 @@ describe('ThreadView: a new session in this card', () => {
     expect(extra.childDefaults).toHaveBeenCalledWith(TOP)
     expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Fix the flaky test' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Fix the flaky test' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
       expect(extra.start).toHaveBeenCalledWith(
@@ -1026,12 +1103,37 @@ describe('ThreadView: a new session in this card', () => {
     await waitFor(() => expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'child-1' }))
   })
 
+  it('/clear opens a Fresh new child session in this card; on no card it is not offered', async () => {
+    const { extra, fake } = showWithParent()
+    await screen.findByRole('button', { name: 'New child session' })
+    const box = () => screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box(), { target: { value: '/' } })
+    await screen.findByRole('listbox', { name: 'Commands' })
+    fireEvent.change(box(), { target: { value: '/clear' } })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await screen.findByText('New child session in this card')
+    expect(extra.childDefaults).toHaveBeenCalledWith(TOP)
+    expect(screen.getByRole('radio', { name: 'Fresh' })).toHaveAttribute('aria-checked', 'true')
+    expect(box()).toHaveValue('')
+    expect(fake.sessions.reply).not.toHaveBeenCalled()
+  })
+
+  it('/clear on a session on no card goes as text', async () => {
+    const { fake } = showWithParent(null)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: '/clear' } })
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(RUN_REF, '/clear', []))
+  })
+
   it('Cancel goes back to replying; a failed load says why', async () => {
     const { extra } = showWithParent()
     fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
     extra.childDefaults.mockRejectedValueOnce(new Error('Unknown outside session top'))
     fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Unknown outside session top')
@@ -1064,7 +1166,7 @@ describe('ThreadView: a new session in this card', () => {
       expect(within(box).getByRole('button', { name: 'Always allow' })).toBeInTheDocument()
       expect(within(box).getByRole('button', { name: 'Deny' })).toBeInTheDocument()
       // Above the composer: in the dock, before the reply box.
-      const composer = screen.getByRole('textbox')
+      const composer = screen.getByRole('combobox', { name: 'Message' })
       expect(box.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 

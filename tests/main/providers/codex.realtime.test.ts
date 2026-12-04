@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter, timeoutMessage, type RealtimeEvent } from '../../../src/main/providers/codex/adapter'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture, Reject } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 
 type Json = Record<string, unknown>
 
@@ -20,7 +20,7 @@ const cfg = (over: Partial<RunConfig> = {}): RunConfig & { nativeRef: string } =
 
 function setup(configure?: (s: FakeAppServer) => void, opts: { callTimeoutMs?: number } = {}) {
   const servers: FakeAppServer[] = []
-  const adapter = new CodexAdapter({
+  const adapter = new CodexAdapter({ injectSkills: noSkills,
     binPath: '/fake/codex',
     env: {},
     ...opts,

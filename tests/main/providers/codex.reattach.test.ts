@@ -7,6 +7,7 @@ import { CODEX_INITIALIZE, codexServerSocket, ensureCodexServer, readCodexServer
 import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
+import { noSkills } from './fakeAppServer'
 import { killAll, shortOrbitHome } from '../../processes'
 
 const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
@@ -87,7 +88,7 @@ const lastUser = (events: readonly NormalizedEvent[]): string | null =>
  * message was stored from `sentAt` (ISO; none given: unknown).
  */
 function launch(stored: Record<string, NormalizedEvent[]> = {}, sentAt: Record<string, string> = {}) {
-  const adapter = new CodexAdapter({
+  const adapter = new CodexAdapter({ injectSkills: noSkills,
     binPath: FAKE,
     env: ENV,
     serverSteps: KEEP_SERVER,
@@ -242,7 +243,7 @@ describe('CodexAdapter.reattach', () => {
   })
 
   it('needs the stored item ids to know what Orbit has: without a reader it refuses rather than replay blind', async () => {
-    const adapter = new CodexAdapter({ binPath: FAKE, env: ENV, serverSteps: KEEP_SERVER })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: ENV, serverSteps: KEEP_SERVER })
     adapters.push(adapter)
     await expect(adapter.reattach(cfg('run-6', 't-any'))).rejects.toThrow(/stored item ids/)
     expect(readCodexServerRecord()).not.toBeNull()

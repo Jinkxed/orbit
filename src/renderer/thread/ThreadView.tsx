@@ -3,7 +3,8 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { runAgent } from '../composer/RunSettings'
-import { outsideLine } from '../../shared/outside'
+import { isObserved, outsideLine } from '../../shared/outside'
+import { stopOwed } from '../../shared/status'
 import type { ShellRun } from '../../shared/shell'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
@@ -190,10 +191,15 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
   const [child, setChild] = useState<ChildDefaults | null>(null)
   const newSession = useAction()
+  // Starts as Fresh; `/clear` in the composer opens it too.
+  const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
   const setDone = useAction()
   const barError = newSession.error ?? setDone.error
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
+  // A run Orbit drives with a loop scheduled: Stop ends it, between its turns too.
+  // Or one whose last Stop could not stop everything (a goal still active): Stop stays offered, to try again.
+  const stopBetweenTurns = !!data?.run && !isObserved(data.run) && stopOwed(data.run, Date.now())
   // Stable, so the memoized command blocks keep their render while output streams.
   const stopShell = useCallback((runId?: string) => void bridge.sessions.stopShell(sessionRef, runId).catch(() => {}), [bridge, key]) // eslint-disable-line react-hooks/exhaustive-deps
   // `!cmd` from the composer and Run on an agent's shell block: the command runs in the session's folder and shows at
@@ -236,8 +242,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             model: data.run?.model ?? null,
             provider: data.provider,
             folder: data.folder,
-            onReply: async (text, images) => {
-              const next = await bridge.sessions.reply(sessionRef, text, images)
+            onReply: async (text, images, command) => {
+              const next = await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
               atBottom.current = true
               // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
               if (sessionKey(next) !== key) moveTo(next)
@@ -250,16 +256,20 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             session: sessionRef,
             answer,
           },
-          // Stop interrupts the agent's turn while one runs; otherwise it stops the shell commands running here.
-          working: data.working || shellRunning,
+          // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
+          // otherwise it stops the shell commands running here.
+          working: data.working || stopBetweenTurns || shellRunning,
+          stopping: !!data.run?.stopping,
           onStop:
-            data.working && data.run
+            (data.working || stopBetweenTurns || data.run?.stopping) && data.run
               ? () => void bridge.runs.interrupt(data.run!.id).catch(() => {})
               : shellRunning
                 ? () => stopShell()
                 : undefined,
+          // Blocked too while the run's Stop is under way (its reply mode says Stopping; main refuses a send then).
           blocked: data.reply.mode === 'blocked' ? data.reply.message : null,
           note: data.reply.mode !== 'blocked' ? data.reply.message : null,
+          ...(parent ? { onClear: () => openChild(parent) } : {}),
         }
 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
@@ -309,7 +319,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                   aria-label="New child session"
                   className={ACCENT_ICON}
                   disabled={newSession.busy || child !== null}
-                  onClick={() => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(parent)))}
+                  onClick={() => openChild(parent)}
                 />
               </HoverTooltip>
             )}
@@ -379,22 +389,36 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               </section>
             )
           })}
-          {data?.held && (
-            <section aria-label="Held reply" className={styles.replySection}>
-              {data.held.shells.map((r) => (
+          {data?.held.map((held, i) => (
+            <section key={i} aria-label="Held reply" className={styles.replySection}>
+              {held.shells.map((r) => (
                 <RunBlock key={r.id} run={r} />
               ))}
               <div className={styles.user}>
                 <div className={styles.userMessage}>
-                  {data.held.images.length > 0 && <SentAttachments images={data.held.images} url={bridge.attachments.url} className={styles.endImages} />}
-                  <UserText text={data.held.text} />
-                  <Text variant="body-xs" tone={data.held.error ? 'system-destructive' : 'tertiary'} as="p" className={styles.replyNote}>
-                    {data.held.error ? `Not sent: ${data.held.error}` : data.reply.mode === 'hold' ? data.reply.message : 'Sending'}
+                  {held.images.length > 0 && <SentAttachments images={held.images} url={bridge.attachments.url} className={styles.endImages} />}
+                  <UserText text={held.text} />
+                  <Text variant="body-xs" tone={held.error ? 'system-destructive' : 'tertiary'} as="p" className={styles.replyNote}>
+                    {held.error
+                      ? `Not sent: ${held.error}`
+                      : // Behind one that failed, an entry goes only once that one does (Send again).
+                        data.held[0]?.error
+                        ? 'Waits for the failed reply above'
+                        : data.reply.mode === 'hold'
+                          ? data.reply.message
+                          : data.run
+                            ? 'Waits for the turn before it to end'
+                            : 'Sending'}
                   </Text>
+                  {held.error && i === 0 && (
+                    <Button hierarchy="ghost" size="xs" onClick={() => void bridge.sessions.retryHeld(sessionRef).catch(() => {})}>
+                      Send again
+                    </Button>
+                  )}
                 </div>
               </div>
             </section>
-          )}
+          ))}
           {linkError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {linkError}

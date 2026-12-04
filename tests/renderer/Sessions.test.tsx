@@ -15,7 +15,7 @@ describe('Board sessions on the fixture bridge', () => {
   }
   /** Sends from the board's composer once its folder has loaded. */
   const sendFromBoard = async (text: string) => {
-    const box = await screen.findByRole('textbox', { name: 'Message' })
+    const box = await screen.findByRole('combobox', { name: 'Message' })
     await screen.findByRole('button', { name: /^Folder: (?!Choose)/ })
     fireEvent.change(box, { target: { value: text } })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -27,7 +27,7 @@ describe('Board sessions on the fixture bridge', () => {
     const needsYou = await screen.findByRole('region', { name: 'Needs you' })
     expect(await within(needsYou).findByRole('listitem', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
     expect(await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Ask Claude, Codex or Gemini to do anything')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Ask Claude, Codex or Gemini to do anything')
   })
 
   it("clicking a run's card opens its thread with tools folded and its approval", async () => {
@@ -62,7 +62,7 @@ describe('Board sessions on the fixture bridge', () => {
     await sendFromBoard('Write the changelog for 2.4')
     expect(await screen.findByText(/locked/)).toBeInTheDocument()
     expect(start).not.toHaveBeenCalled()
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Write the changelog for 2.4')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('Write the changelog for 2.4')
   })
 
   describe('with New sessions set to Run in background', () => {
@@ -78,7 +78,7 @@ describe('Board sessions on the fixture bridge', () => {
       expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
       expect(await bridge.settings.get('ui.selected')).not.toMatch(/^session:/)
       // The composer is ready for the next one.
-      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+      expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('')
     })
 
     it("New Child Session starts one under the card and stays on the card's thread, back to replying; the child joins the tabs", async () => {
@@ -87,7 +87,7 @@ describe('Board sessions on the fixture bridge', () => {
       await screen.findByRole('heading', { name: 'Docs site dark mode toggle' })
       fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
       await screen.findByRole('button', { name: 'Folder: docs-site' })
-      const box = screen.getByRole('textbox', { name: 'Message' })
+      const box = screen.getByRole('combobox', { name: 'Message' })
       fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
       fireEvent.keyDown(box, { key: 'Enter' })
       const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
@@ -95,9 +95,9 @@ describe('Board sessions on the fixture bridge', () => {
       expect(within(tabs).getByRole('tab', { name: /Docs site dark mode toggle/ })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('heading', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
       expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
-      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
+      expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
       // The prompt went to the new session; the reply box starts empty, so Enter cannot send it again as a reply.
-      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(''))
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue(''))
       expect((await bridge.sessions.list()).find((r) => r.firstMessage === 'Add a contrast check for the toggle')).toBeDefined()
     })
   })
@@ -113,7 +113,7 @@ describe('Board sessions on the fixture bridge', () => {
     // A Codex session forks natively into Codex: the fork carries its history, then the prompt.
     await screen.findByRole('button', { name: 'Folder: docs-site' })
     fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
@@ -159,7 +159,7 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
     fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
     await screen.findByRole('button', { name: 'Folder: docs-site' })
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
@@ -181,7 +181,7 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Summarize three competitor onboarding flows' }))
     expect(await screen.findByText('Add the time to first value for each.')).toBeInTheDocument()
     expect(screen.getByText(/Sends into the session open in Claude/)).toBeInTheDocument()
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: 'Also note which ones need a card' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     // The same session, never a copy: the reply lands in its thread after its history.

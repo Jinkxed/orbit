@@ -1,9 +1,12 @@
 import { Button, HStack, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
 import { ArrowUp, Mic, MicOff, PhoneOff, Square, VolumeX } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { findModel, modelLabel } from '../../shared/models'
+import { STOPPING } from '../../shared/runs'
 import { withImages } from '../../shared/attachments'
+import { ORBIT_COMMANDS } from '../../shared/commands'
+import type { CommandTarget } from '../../shared/commands'
 import type { Attachment } from '../../shared/attachments'
 import { EMPTY_COMMAND, shellCommand } from '../../shared/shell'
 import { FORK_CONTEXT_AS_OF } from '../../shared/thread'
@@ -27,7 +30,9 @@ import { PermissionPicker } from './PermissionPicker'
 import { RunSettings, type RunAgent } from './RunSettings'
 import { choiceForModel, newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
 import styles from './SessionComposer.module.css'
+import { SlashMenu } from './SlashMenu'
 import { useAttachments } from './useAttachments'
+import { CommandList, useSlashMenu, type OrbitCommand } from './useSlashMenu'
 
 export const FOLDER_KEY = 'composer.folder'
 /** What a `!` message does, under the box while one is typed. */
@@ -67,8 +72,8 @@ export type ComposerMode =
       provider: Provider
       /** Home-relative or absolute; null when unknown. */
       folder: string | null
-      /** Sends the reply with any attached files (empty when none). */
-      onReply(text: string, images: Attachment[]): Promise<unknown>
+      /** Sends the reply with any attached files (empty when none), naming the `/` menu command it completed, if any. */
+      onReply(text: string, images: Attachment[], command?: string): Promise<unknown>
       /**
        * Runs a `!` message's command in the session's folder, starting no turn; the next reply carries it and its
        * output. Without it, a `!` message is sent as typed.
@@ -94,18 +99,22 @@ export interface SessionComposerProps {
   /** The session works right now: an empty box offers Stop instead of Send. */
   working?: boolean
   onStop?(): void
+  /** Chad's Stop is under way: an empty box shows it, disabled, until it is done. */
+  stopping?: boolean
   /** Why it may not send now; shown under the box, and Send stays off. */
   blocked?: string | null
   /** A quiet line under the box, such as how a reply will be sent. */
   note?: string | null
   /** Voice through the mic button beside Send; no button without it. */
   voice?: Pick<OrbitBridge, 'voice' | 'settings'>
+  /** Replying: `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
+  onClear?(): void
 }
 
 type StartComposerMode = Extract<ComposerMode, { kind: 'start' }>
 type ReplyComposerMode = Extract<ComposerMode, { kind: 'reply' }>
 type Settings = OrbitBridge['settings']
-type ShellProps = Omit<SessionComposerProps, 'mode'>
+type ShellProps = Omit<SessionComposerProps, 'mode' | 'onClear'>
 
 /** Spoken words after what is already there: one space between, nothing before them when it is empty. */
 const joinWords = (before: string, words: string): string => (before.trim() ? `${before.trimEnd()} ${words}` : words)
@@ -117,8 +126,8 @@ const joinWords = (before: string, words: string): string => (before.trim() ? `$
  * composing never sends. Files of any type attach by paste, drop or the paperclip, and a message may be files
  * alone. One send at a time; a rejection keeps the text and the files and shows why.
  */
-export function SessionComposer({ mode, ...shell }: SessionComposerProps) {
-  return mode.kind === 'start' ? <StartComposer mode={mode} {...shell} /> : <ReplyComposer mode={mode} {...shell} />
+export function SessionComposer({ mode, onClear, ...shell }: SessionComposerProps) {
+  return mode.kind === 'start' ? <StartComposer mode={mode} {...shell} /> : <ReplyComposer mode={mode} onClear={onClear} {...shell} />
 }
 
 type StartHow = 'fresh' | 'fork'
@@ -131,6 +140,8 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
   useEndSessionVoice()
   const child = mode.child ?? null
   const [how, setHow] = useState<StartHow>('fresh')
+  // Bumped by `/model`, which opens the model picker.
+  const [modelRequest, setModelRequest] = useState(0)
   // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session.
   const forkBlocked = child?.defaults.forkBlocked[picks.choice.provider] ?? null
   const forking = how === 'fork' && !forkBlocked
@@ -141,11 +152,14 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
   useEffect(() => {
     if (forkBlocked) setHow('fresh')
   }, [forkBlocked])
-  const newSession = (text: string, images: Attachment[]): NewSession => ({
+  const newSession = (text: string, images: Attachment[], command?: string): NewSession => ({
     ...picks.choice, folder: picks.folder!, permissionProfile: picks.permission, text,
     ...withImages(images),
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
+    ...(command === undefined ? {} : { command }),
   })
+  // A fork across providers starts with the parent's context around Chad's words, never a command: no menu there.
+  const forkAcross = forking && child !== null && child.defaults.provider !== picks.choice.provider
   return (
     <ComposerShell
       {...shell}
@@ -166,11 +180,15 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
           </HStack>
         )
       }
-      onSend={(text, images) => mode.onStart(newSession(text, images))}
+      commands={{
+        target: picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
+      }}
+      onSend={(text, images, command) => mode.onStart(newSession(text, images, command))}
       onVoiceStart={(text, images) => mode.onStart(newSession(text, images), { said: text })}
       pickers={
         <>
-          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} />
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} />
           <FolderPicker
             value={picks.folder}
             recent={picks.recent}
@@ -202,12 +220,16 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
 }
 
 /** A thread view's composer: the session's model and folder are fixed, so they show as words; sends reply. */
-function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComposerMode }) {
+function ReplyComposer({ mode, onClear, ...shell }: ShellProps & { mode: ReplyComposerMode; onClear?: (() => void) | undefined }) {
   const action = useAction()
   return (
     <ComposerShell
       {...shell}
       action={action}
+      commands={{
+        target: mode.session ? { session: mode.session } : null,
+        orbit: onClear ? [{ command: ORBIT_COMMANDS.clear, run: onClear }] : [],
+      }}
       onSend={mode.onReply}
       onShell={mode.onShell}
       warmShell={mode.warmShell}
@@ -221,10 +243,15 @@ function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComposerMod
 interface ComposerShellProps extends ShellProps {
   action: ReturnType<typeof useAction>
   pickers: ReactNode
+  /** The `/` menu's: whose commands it lists (null: no menu), and Orbit's own this composer runs. */
+  commands: { target: CommandTarget | null; orbit: OrbitCommand[] }
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
-  /** Sends the trimmed text and the attached files (empty when none); a rejection keeps both. */
-  onSend(text: string, images: Attachment[]): Promise<unknown>
+  /**
+   * Sends the trimmed text and the attached files (empty when none); a rejection keeps both. `command` names the
+   * command a `/` menu row completed, when the text still calls it.
+   */
+  onSend(text: string, images: Attachment[], command?: string): Promise<unknown>
   /** Runs a `!` message's command instead of sending it (replying); the attached files stay for the next send. */
   onShell?: ((command: string) => Promise<unknown>) | undefined
   warmShell?: (() => void) | undefined
@@ -242,6 +269,7 @@ interface ComposerShellProps extends ShellProps {
 function ComposerShell({
   action,
   pickers,
+  commands,
   lead = null,
   onSend,
   onShell,
@@ -251,6 +279,7 @@ function ComposerShell({
   placeholder = 'Reply',
   working = false,
   onStop,
+  stopping = false,
   blocked = null,
   note = null,
   voice: voiceBridge,
@@ -263,10 +292,11 @@ function ComposerShell({
   const { run, busy: sending, error } = action
   const empty = text.trim().length === 0 && attachments.files.length === 0
   const canSend = attachments.canSend(text) && !sending && !blocked && modeReady
-  const showStop = working && !!onStop && empty
+  const showStop = (stopping || working) && !!onStop && empty
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
+  const slash = useSlashMenu({ text, setText, target: commands.target, orbit: commands.orbit, canSend, list: useContext(CommandList) })
 
   /**
    * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
@@ -320,19 +350,24 @@ function ComposerShell({
 
   const send = () => {
     if (!canSend) return
-    const message = text.trim()
-    if (command !== null) {
-      void run(async () => {
-        if (!command) throw new Error(EMPTY_COMMAND)
-        await onShell!(command)
-        setText('')
-      })
-      return
-    }
-    void submit(message, onSend)
+    slash.sendOrRun(text, () => {
+      const message = text.trim()
+      if (command !== null) {
+        void run(async () => {
+          if (!command) throw new Error(EMPTY_COMMAND)
+          await onShell!(command)
+          setText('')
+        })
+        return
+      }
+      const picked = slash.pickedFor(text)
+      void submit(message, (m, images) => (picked === undefined ? onSend(m, images) : onSend(m, images, picked)))
+    })
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While the `/` menu is open, its keys are its own: Enter and Tab complete, not send.
+    if (slash.onKeyDown(e)) return
     if (e.key !== 'Enter' || e.shiftKey) return
     // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -345,7 +380,9 @@ function ComposerShell({
       {lead}
       <div {...attachments.surfaceProps(styles.surface)}>
         <AttachmentStrip attachments={attachments} disabled={sending} />
+        <SlashMenu menu={slash} />
         <textarea
+          {...slash.comboboxProps}
           aria-label="Message"
           rows={1}
           className={styles.input}
@@ -353,6 +390,7 @@ function ComposerShell({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
+          onBlur={slash.close}
         />
         <div className={styles.row}>
           <HStack gap="gap-xs" align="center" className={styles.pickers}>
@@ -363,8 +401,17 @@ function ComposerShell({
           <HStack gap="gap-xs" align="center" className={styles.actions}>
             {voice.available && <VoiceControls voice={voice} />}
             {showStop ? (
-              <HoverTooltip inline focusable={false} content="Stop the session's turn">
-                <Button hierarchy="primary" size="sm" iconOnly startIcon={<Square />} aria-label="Stop" className={styles.round} onClick={onStop} />
+              <HoverTooltip inline focusable={false} content={stopping ? STOPPING : "Stop the session's turn"}>
+                <Button
+                  hierarchy="primary"
+                  size="sm"
+                  iconOnly
+                  startIcon={<Square />}
+                  aria-label={stopping ? STOPPING : 'Stop'}
+                  className={styles.round}
+                  disabled={stopping}
+                  onClick={onStop}
+                />
               </HoverTooltip>
             ) : (
               <Button

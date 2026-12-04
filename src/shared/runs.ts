@@ -58,8 +58,13 @@ export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string): st
   return PLAIN_REF.test(nativeRef) ? RESUME[run.provider](nativeRef) : null
 }
 
+/** What a run says while Chad's Stop is under way: its state, the composer's button, and the note under its box. */
+export const STOPPING = 'Stopping'
+
 /** What a run is doing, in a few words, and whether that reads as a failure. A silent running run is never shown as finished. */
 export function runState(run: Run, now: number): { text: string; tone: 'tertiary' | 'system-destructive' } {
+  // Chad's Stop is under way (a Claude run cancelling its loops can take a turn).
+  if (run.stopping) return { text: STOPPING, tone: 'tertiary' }
   // Its turn ended but jobs it started still run (its record as last read): working in background, like its card.
   if (!isActive(run.status) && run.outside && liveBackgroundJobs(run.outside.jobs, run.outside.recordActivityAt, now).length) {
     return { text: 'Working in background', tone: 'tertiary' }

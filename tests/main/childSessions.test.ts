@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { boardRowsByRef, dismissOutsideSession, fileOutsideSession, looseRunRows, outsideRows } from '../../src/main/outside/file'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
@@ -19,6 +19,7 @@ import { DEFAULT_MODEL } from '../../src/shared/models'
 import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, PARENT_NOT_STARTED } from '../../src/shared/thread'
 import type { ThreadItem } from '../../src/shared/thread'
 import type { Provider } from '../../src/shared/types'
+import type { UserMessage } from '../../src/shared/attachments'
 import { fakeSource } from './outside/fakeSources'
 
 let root: string
@@ -227,6 +228,20 @@ describe('a forked child session', () => {
     await expect(
       startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'outside', id: busy }, fork: true } })),
     ).rejects.toThrow(FORK_MID_TURN)
+  })
+
+  it('marks a typed command against the new session’s provider and folder, but never a first message carrying a fork’s context', async () => {
+    const parent = await parentRun('claude')
+    setThread(parent.nativeRef!, PARENT_THREAD)
+    const typed = vi.fn(async (_target: unknown, m: UserMessage) => ({ ...m, command: { name: 'compact', args: '' } }))
+    await startSession(deps, input({ text: '/compact' }), typed)
+    // No menu row named a command for it (typed): nothing picked.
+    expect(typed).toHaveBeenCalledWith({ provider: 'claude', folder }, expect.objectContaining({ text: '/compact' }), undefined)
+    expect(claude.callsOf('start').at(-1)).toMatchObject({ firstMessage: '/compact', command: { name: 'compact', args: '' } })
+    typed.mockClear()
+    await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, text: '/compact', parent: { ref: { type: 'run', id: parent.id }, fork: true } }), typed)
+    expect(typed).not.toHaveBeenCalled()
+    expect('command' in codex.callsOf('start').at(-1)!).toBe(false)
   })
 
   it('across providers, carries the parent’s title, folder, first message and last answer after Chad’s prompt', async () => {

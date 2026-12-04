@@ -3,6 +3,8 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
+import { skillInjector } from '../../src/main/skills/catalog'
+import { openDb } from '../../src/main/store/db'
 import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
 import { shortOrbitHome } from '../processes'
 import { msg } from '../main/helpers'
@@ -11,7 +13,7 @@ import { msg } from '../main/helpers'
 // each run lives in a fresh temp folder, and its keeper under a temp ORBIT_HOME (short, for the keeper sockets).
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () => {
   process.env['ORBIT_HOME'] = shortOrbitHome()
-  const adapter = new ClaudeAdapter()
+  const adapter = new ClaudeAdapter({ injectSkills: skillInjector(openDb(':memory:'), 'claude') })
   const events = new Map<string, NormalizedEvent[]>()
   adapter.onEvent((runId, e) => {
     if (!events.has(runId)) events.set(runId, [])
@@ -34,7 +36,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
   })
 
   // --permission-mode default (ORBIT_FORCE_PROMPTS) so the first Write asks.
-  const prompting = new ClaudeAdapter({ env: { ...process.env, ORBIT_FORCE_PROMPTS: '1' } })
+  const prompting = new ClaudeAdapter({ injectSkills: skillInjector(openDb(':memory:'), 'claude'), env: { ...process.env, ORBIT_FORCE_PROMPTS: '1' } })
   const promptEvents: { runId: string; e: NormalizedEvent }[] = []
   prompting.onEvent((runId, e) => promptEvents.push({ runId, e }))
 

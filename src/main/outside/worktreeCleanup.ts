@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
 import { git, squashMerged } from '../git/cli'
+import { isInside } from '../paths'
 import { ps } from './liveness'
 
 const execFileAsync = promisify(execFile)
@@ -90,7 +90,7 @@ async function processesIn(path: string): Promise<number> {
     if (line.startsWith('p')) pid = Number(line.slice(1))
     else if (line.startsWith('n') && !ours.has(pid)) {
       const cwd = line.slice(1)
-      if (cwd === path || cwd.startsWith(path + sep)) found.add(pid)
+      if (isInside(path, cwd)) found.add(pid)
     }
   }
   return found.size

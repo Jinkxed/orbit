@@ -9,6 +9,7 @@ import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCa
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { AgentDetection } from './agents'
+import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
 import type { WeekHours } from './schedule'
 
@@ -157,19 +158,27 @@ export interface SessionStep {
 }
 
 /**
- * One background job a session started and has not seen end: a subagent or a shell. `name` is the agent's description,
- * else the shell call's description, else its command on one line; null while nothing names it (jobLabel shows a
- * placeholder, never stored, so a later read can still name it). `activity` is a running agent's latest step, read
- * from the tail of its own transcript: its last tool call (as a thread shows one) or a short line of its text, and when
- * that transcript was last written; null for a shell, or an agent that has written nothing yet.
+ * One background job a session started and has not seen end: a subagent, a shell, or a loop (a prompt the session
+ * scheduled to run again, as /loop does, run by its process between turns: a CronCreate job, or the next wakeup of a
+ * loop that paces itself with ScheduleWakeup). `name` is the agent's description, else
+ * the shell call's description, else its command on one line, or the loop's prompt on one line; null while nothing
+ * names it (jobLabel shows a placeholder, never stored, so a later read can still name it). `activity` is a running
+ * agent's latest step, read from the tail of its own transcript: its last tool call (as a thread shows one) or a short
+ * line of its text, and when that transcript was last written; null for a shell, a loop, or an agent that has written
+ * nothing yet.
  */
 export interface BackgroundJob {
   id: string
-  kind: 'agent' | 'shell'
+  kind: 'agent' | 'shell' | 'loop'
   name: string | null
   /** ISO time it started; null when its start was not in what was read. */
   startedAt: string | null
   activity: (SessionStep & { at: string }) | null
+  /**
+   * A loop's end when nothing more is recorded (ISO): a one-shot CronCreate job's due time, or a pending
+   * ScheduleWakeup's wake time (each with a short grace for it to fire), else a CronCreate job's expiry.
+   */
+  until?: string
 }
 
 /**
@@ -302,6 +311,9 @@ export interface SearchHit {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  commands: {
+    list(target: CommandTarget): Promise<CommandListing>
+  }
   goals: {
     list(): Promise<Goal[]>
     create(input: NewGoal): Promise<Goal>
@@ -320,7 +332,8 @@ export interface OrbitBridge {
     /** Starts a new step and run. Main picks the folder: the goal's most recent run folder, else its home. */
     start(goalId: string, provider: Provider, instruction: string, opts: StartRunOptions): Promise<Run>
     /** Sends to an existing run, with any attached images; mid-turn messages steer or queue on the same process. */
-    continue(runId: string, text: string, images?: Attachment[]): Promise<void>
+    /** `command`: the `/` menu command the text calls, when a row completed it; main refuses it if it has gone since. */
+    continue(runId: string, text: string, images?: Attachment[], command?: string): Promise<void>
     interrupt(runId: string): Promise<void>
     /** Turns fast mode on or off for the run's next messages (an Orbit run on a model that offers it). */
     setFast(runId: string, fast: boolean): Promise<void>
@@ -485,7 +498,7 @@ export interface OrbitBridge {
      * Sends from the thread view: continues the session in place, or into the live process that holds it. Resolves to the
      * ref the view shows next (a run ref once Orbit drives it); rejects with the reason when it may not reply now.
      */
-    reply(ref: SessionRef, text: string, images?: Attachment[]): Promise<SessionRef>
+    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string): Promise<SessionRef>
     /**
      * Runs a shell command (`!cmd`) in the session's folder through Chad's login shell; starts no turn. It shows in the
      * thread as it runs, and his next reply carries it and its output to the agent. Rejects when the folder is unknown.
@@ -495,6 +508,8 @@ export interface OrbitBridge {
     stopShell(ref: SessionRef, runId?: string): Promise<void>
     /** Starts reading the terminal environment shell commands run with (a `!` was typed), so the first one does not wait. */
     warmShell(): Promise<void>
+    /** Send again on the session's failed held reply: it goes once the session may be replied to, then those behind it. */
+    retryHeld(ref: SessionRef): Promise<void>
     /**
      * Renames the session (trimmed, 1 to 200 characters) and sends the name on to its provider app. `orbitOnly`: the
      * app has no copy of it to rename (a Claude session with no desktop id), so the name stays in Orbit. Rejects an
@@ -630,6 +645,13 @@ export interface Run {
   sessionSync: SessionSync
   /** What the run's latest turn did, as one generated line; null until housekeeping wrote one. */
   updateLine: string | null
+  /** Chad's Stop is under way (a Claude run waits for the turn that cancels its loops): it reads Stopping. */
+  stopping?: true
+  /**
+   * The run's last Stop left something running it could not stop (a Codex goal whose pause was refused, so Codex may
+   * start its next turn toward it): Stop stays offered, to try again, until a Stop confirms it.
+   */
+  stopUnfinished?: true
   /** The changed-files scan for this run hit its file cap, so its recorded artifacts may be incomplete. */
   filesTruncated: boolean
   /**
@@ -720,6 +742,8 @@ export interface StartRunOptions {
   handoff?: HandoffRequest
   /** Images attached to the first message. */
   images?: Attachment[]
+  /** The `/` menu command the first message calls, when a row completed it; main refuses it if it has gone since. */
+  command?: string
 }
 
 /**
@@ -769,6 +793,8 @@ export type NormalizedEvent = (
       historical?: true
       /** A user message Orbit sent while a turn ran: steered or queued into it, so it began no turn of its own. */
       steer?: true
+      /** The slash command a user message called, as Chad typed it (Send again sends it the same way). */
+      command?: SlashCall
     }
   /**
    * paths: the files a Write/Edit/MultiEdit/NotebookEdit call or a Codex fileChange item changes, absolute as the CLI
@@ -800,7 +826,14 @@ export type NormalizedEvent = (
    * only for now (a rate-limit cooldown, credits run out); the run stays fast and the CLI goes back to fast by itself.
    */
   | { type: 'speed.standard'; message: string; temporary?: true }
+  /** A line Orbit says on the run's thread about what it did with the run (a skills wait, a reload it could not make). */
+  | { type: 'notice'; message: string }
   | { type: 'heartbeat' }
+  /**
+   * What a Stop could not stop (Run.stopUnfinished: a goal whose pause was refused) ended by other means (the goal
+   * paused, cleared or completed): Stop is no longer owed for it. Never stored.
+   */
+  | { type: 'stop.settled' }
   /**
    * After a restart: Orbit cannot confirm the provider received this user message; nothing is resent by itself.
    * resend says how "Send again" sends it: absent, by resuming the session; 'fresh', by starting the run anew (it

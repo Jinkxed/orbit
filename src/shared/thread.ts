@@ -83,7 +83,7 @@ export function sessionStep(tool: ThreadToolCall | null | undefined, text: unkno
 }
 
 /** The events a run's thread shows as Orbit's own lines, beside the agent's record (each carries a message). */
-export const NOTICE_EVENT_TYPES = ['speed.standard'] as const
+export const NOTICE_EVENT_TYPES = ['speed.standard', 'notice'] as const
 
 /**
  * The thread with Orbit's notices placed by time: each goes before the first timed item later than it (items with no
@@ -254,8 +254,11 @@ export interface SessionThread {
   opensIn: Provider | null
   resumeCommand: string | null
   reply: ReplyMode
-  /** A reply held for this session, shown under its thread; null when none. */
-  held: HeldReply | null
+  /**
+   * What waits for this session, shown under its thread in the order it goes, each entry its own (a failed one with
+   * why): replies held until it is quiet where it runs, or messages waiting behind a slash command in Orbit's run.
+   */
+  held: HeldReply[]
   /** Shell commands Chad ran here (`!cmd`) that his next message has not carried yet, oldest first; running ones included. */
   shells: ShellRun[]
   /** The key its shell commands are kept and announced under (a `shells` change event's). */
@@ -285,6 +288,8 @@ export interface NewSession extends AgentChoice {
    * that session. Absent for a session of its own.
    */
   parent?: { ref: SessionRef; fork: boolean }
+  /** The `/` menu command the first message calls, when a row completed it; main refuses it if it has gone since. */
+  command?: string
 }
 
 /** Why Fork waits: forking mid-turn would copy a half-written turn. */

@@ -1,10 +1,9 @@
-import { stat } from 'node:fs/promises'
 import { LEADING_COMMAND_TAG, outsideLine } from '../../../shared/outside'
 import { isRecord } from '../../../shared/guards'
 import { withImages } from '../../../shared/attachments'
 import { readSteps, type TaskCall, type TaskUpdate } from '../../../shared/taskList'
 import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type ParsedThread, type ThreadItem, type WaitingMessage } from '../../../shared/thread'
-import { isMissing } from '../../fsErrors'
+import { exists } from '../../fsErrors'
 import {
   blocks,
   claudeProjectsDir,
@@ -17,7 +16,7 @@ import {
   orbitReplyParts,
   pdfDocumentName,
   peerMessages,
-  RenameTurn,
+  OrbitTurns,
   replyHash,
   textOf,
   typedParts,
@@ -44,17 +43,6 @@ export async function claudeTranscriptPath(nativeRef: string, env: NodeJS.Proces
   const path = await findTranscript(dir, nativeRef)
   if (path) transcripts.set(key, path)
   return path
-}
-
-/** Whether a file is still there. */
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path)
-    return true
-  } catch (err) {
-    if (isMissing(err)) return false
-    throw err
-  }
 }
 
 /** The task-list tools: the desktop app's plan and wrap-up, the CLI's todo list. */
@@ -162,8 +150,8 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
   /** The message id of the last assistant item, so the next text line of the same message joins it. */
   let lastMessageId: unknown = null
   const queue: Queued[] = []
-  /** The turn a rename request Orbit posted starts: exactly its expected lines are hidden. */
-  const renaming = new RenameTurn()
+  /** The turn a rename request Orbit posted starts: exactly its expected lines are hidden (Stop's loop turn shows). */
+  const renaming = new OrbitTurns(['rename'])
   for (const line of lines) {
     const read = parseJsonObject<Entry>(line.text)
     if (!read || read.isSidechain) continue

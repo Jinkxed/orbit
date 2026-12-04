@@ -18,7 +18,7 @@ import { createGoal, listGoals } from '../../src/main/store/goals'
 import { appendEvent, getPending, getRun, keeperStateStore, lastUserTurn, listEventsForGoal, listPendingForGoal, openPending, storedItemIds } from '../../src/main/store/runs'
 import { QUITTING, RunSupervisor } from '../../src/main/supervisor'
 import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
-import { FakeAppServer, HOLD, loadFixture } from './providers/fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills } from './providers/fakeAppServer'
 import { FakeClaude, loadClaudeFixture } from './providers/fakeClaude'
 import { msg } from './helpers'
 
@@ -52,7 +52,7 @@ const turn2 = { turn: { id: 'turn-2', status: 'inProgress', items: [], error: nu
 
 function codexWith(fixture: string, configure?: (s: FakeAppServer, index: number) => void) {
   const servers: FakeAppServer[] = []
-  const adapter = new CodexAdapter({
+  const adapter = new CodexAdapter({ injectSkills: noSkills,
     binPath: '/fake/codex',
     env: {},
     // As Orbit wires it, so a launch check runs the real reattach.
@@ -87,6 +87,7 @@ function approvalOnNextTurn(s: FakeAppServer): void {
 function claudeWith(fixture: string) {
   const children: FakeClaude[] = []
   const adapter = new ClaudeAdapter({
+    injectSkills: noSkills,
     binPath: '/fake/claude',
     env: {},
     newSessionId: () => '11111111-2222-4333-8444-555555555555',
@@ -552,6 +553,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   it('claude: a fresh start uses a new --session-id, never --resume', async () => {
     const args: string[][] = []
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       binPath: '/fake/claude',
       env: {},
       newSessionId: () => '99999999-2222-4333-8444-555555555555',

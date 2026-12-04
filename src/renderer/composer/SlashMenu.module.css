@@ -1,0 +1,5 @@
+/* As wide as the box it completes; the placement hook still caps its height to the room above it. */
+.menu.menu {
+  right: 0;
+  max-height: min(360px, 50vh);
+}

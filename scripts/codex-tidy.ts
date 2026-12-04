@@ -11,7 +11,13 @@ const GIVE_UP_MS = 90_000
 
 // Its own app-server child, which ends with the script: never Orbit's long-lived server, which this would otherwise
 // start (and leave running) when Orbit is closed, or restart under a running Orbit after a codex update.
-const codex = new CodexAdapter({ spawn: (bin, args) => spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] }) })
+// Tidying starts no turn, so it injects no skills: a call would be a bug, said rather than served.
+const codex = new CodexAdapter({
+  spawn: (bin, args) => spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] }),
+  injectSkills: async (folder) => {
+    throw new Error(`codex tidy injects no skills (asked for ${folder})`)
+  },
+})
 const giveUp = setTimeout(() => {
   console.error(`codex tidy: no answer from codex within ${GIVE_UP_MS / 1000} s, giving up`)
   codex.dispose()

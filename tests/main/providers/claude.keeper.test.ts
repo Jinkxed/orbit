@@ -7,14 +7,15 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, KeptChild, markReleased, releasedAs, sourceKeeperLaunch } from '../../../src/main/keeper/client'
-import { startClaudeKeeper } from '../../../src/main/keeper/keeper'
-import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
+import { keptClaudeArgs, startClaudeKeeper } from '../../../src/main/keeper/keeper'
+import { buildClaudeArgs, isKeptClaudeChild, keptChildOf, keptChildRefusal, type KeptClaudeChild } from '../../../src/main/providers/claude/args'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperExit, type KeeperMeta } from '../../../src/main/keeper/protocol'
-import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
+import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, SKILLS_STALE, SKILLS_WAIT, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
 import { ProcessAwayError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
 import { fakeJobs } from '../../fakeJobs'
 import { alive, killAll, shortOrbitHome } from '../../processes'
+import { noSkills } from './fakeAppServer'
 import { msg } from '../helpers'
 
 const ROOT = resolve(__dirname, '../../..')
@@ -99,6 +100,7 @@ const childOf = (args: string[]): KeptClaudeChild => ({
   ...(args.includes('--effort') ? { effort: args[args.indexOf('--effort') + 1]! } : {}),
   fast: (JSON.parse(args[args.indexOf('--settings') + 1]!) as { fastMode: boolean }).fastMode,
   permissionProfile: 'auto',
+  ...(args.includes('--add-dir') ? { skillsDir: args[args.indexOf('--add-dir') + 1]! } : {}),
   resume: args.includes('--resume'),
 })
 
@@ -161,6 +163,7 @@ function rig(opts: { dropAcksFrom?: number; connectDelayMs?: number; makeFolder?
   }
   const make = (extra: Partial<ClaudeAdapterOptions> = {}) => {
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       binPath: '/fake/claude',
       env: {},
       spawn,
@@ -186,6 +189,17 @@ function keptOf(adapter: ClaudeAdapter, runId: string): KeptChild {
   return sessions.get(runId)!.proc!.child
 }
 const fakeLine = (m: Json) => `${JSON.stringify({ type: 'fake', ...m })}\n`
+/** The skills folder oneSkill injects, the same for every run (as a folder's is). */
+const ONE_SKILL_DIR = '/orbit-test/no-skills'
+/** One skill injected: a child must load it (at launch, or by a reload), unlike noSkills' empty set. */
+const oneSkill = async (): Promise<{ dir: string; skills: { name: string; dir: string }[] }> => ({ dir: ONE_SKILL_DIR, skills: [{ name: 'probe-alpha', dir: '/orbit-test/skills/probe-alpha' }] })
+/** Every line written to a kept child's stdin from now on. */
+function recordWrites(child: KeptChild): string[] {
+  const written: string[] = []
+  const write = child.stdin.write.bind(child.stdin)
+  child.stdin.write = ((chunk: string, ...rest: never[]) => (written.push(String(chunk)), write(chunk, ...rest))) as typeof child.stdin.write
+  return written
+}
 
 describe('claude adapter through a keeper', () => {
   it('detaches mid-turn, the turn goes on, and the next Orbit receives the rest exactly once with its held text', async () => {
@@ -217,6 +231,310 @@ describe('claude adapter through a keeper', () => {
     expect(r.spawned).toHaveLength(1)
     // Everything B handled is acked.
     await waitFor(() => expect(bufferNs(run.runId)).toEqual([]))
+  })
+
+  it('a child taken back asks for its commands again, which the first Orbit had acked', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await vi.waitFor(async () => expect(await a.commands(run.runId)).toEqual([{ name: 'fake-skill', description: 'A fake skill', scope: 'project' }]))
+    await waitFor(() => expect(bufferNs(run.runId)).toEqual([]))
+    await a.dispose()
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    await vi.waitFor(async () => expect(await b.commands(run.runId)).toEqual([{ name: 'fake-skill', description: 'A fake skill', scope: 'project' }]), { timeout: 3000 })
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toEqual(['message', 'turn.completed']))
+  })
+
+  it('a child taken back reloads its skills on its first send, its loaded set unknown, then only when the set changes', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    const b = r.make({ injectSkills: oneSkill })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written: string[] = []
+    const stdin = keptOf(b, run.runId).stdin
+    const write = stdin.write.bind(stdin)
+    stdin.write = ((chunk: string, ...rest: never[]) => (written.push(String(chunk)), write(chunk, ...rest))) as typeof stdin.write
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const reloads = () => written.filter((l) => l.includes('"reload_skills"')).length
+    await b.send(run.runId, msg('next'))
+    expect(reloads()).toBe(1)
+    await waitFor(() => expect(kinds(r.events[1]!).filter((k) => k === 'turn.completed')).toHaveLength(2))
+    await b.send(run.runId, msg('again'))
+    expect(reloads()).toBe(1)
+    expect(r.spawned).toHaveLength(1)
+  })
+
+  it('a reload refused for a child taken back fails the send, saying the set was unknown and naming the CLI', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    const b = r.make({ cliVersion: async () => '9.9.9', injectSkills: oneSkill })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'refuse-reloads' }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await expect(b.send(run.runId, msg('next'))).rejects.toThrow(
+      `Claude Code 9.9.9 could not reload the skills of ${run.folder} for a session taken back from its keeper: no reload`,
+    )
+  })
+
+  it('a reload a child taken back never acknowledges fails the send, naming the CLI, sending nothing (D: reattached unacknowledged reload)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    const b = r.make({ cliVersion: async () => '9.9.9', controlTimeoutMs: 500, injectSkills: oneSkill })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'ignore-reloads' }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const turns = kinds(r.events[1]!).filter((k) => k === 'turn.started').length
+    await expect(b.send(run.runId, msg('next'))).rejects.toThrow(
+      `Claude Code 9.9.9 could not reload the skills of ${run.folder} for a session taken back from its keeper: claude did not acknowledge reload_skills within 500ms`,
+    )
+    expect(kinds(r.events[1]!).filter((k) => k === 'turn.started')).toHaveLength(turns)
+  })
+
+  it('a child taken back that was launched with the skills folder reloads even when nothing is injected now: skills removed meanwhile go (M2)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make({ injectSkills: oneSkill })
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    // The skill was removed while Orbit was closed: the child still holds it until it reloads.
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('next'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toHaveLength(1)
+    await waitFor(() => expect(kinds(r.events[1]!).filter((k) => k === 'turn.completed')).toHaveLength(2))
+    await b.send(run.runId, msg('again'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toHaveLength(1)
+    expect(r.spawned).toHaveLength(1)
+  })
+
+  it.each([
+    ['refuses', 'refuse-reloads', {}],
+    ['never answers', 'ignore-reloads', { controlTimeoutMs: 300 }],
+  ] as const)('with nothing injected, a reload the child taken back %s does not fail the send: the run says once that removed skills may still be listed (N1)', async (_what, does, extra) => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make({ injectSkills: oneSkill })
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+
+    const b = r.make(extra)
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: does }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('next'))
+    await waitFor(() => expect(kinds(r.events[1]!).filter((k) => k === 'turn.completed')).toHaveLength(2))
+    await b.send(run.runId, msg('again'))
+    expect(written.filter((l) => l.includes('"next"') || l.includes('"again"'))).toHaveLength(2)
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toHaveLength(1)
+    expect(r.events[1]!.filter((x) => x.e.type === 'notice').map((x) => x.e)).toEqual([{ type: 'notice', message: SKILLS_STALE }])
+  })
+
+  it('a child taken back whose kept config does not read is not reloaded while nothing is injected (N1)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+    writeFileSync(join(dirOf(run.runId), KEEPER_FILES.child), '{not json')
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'refuse-reloads' }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('next'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toEqual([])
+    expect(written.filter((l) => l.includes('"next"'))).toHaveLength(1)
+    expect(r.events[1]!.filter((x) => x.e.type === 'notice')).toEqual([])
+  })
+
+  it('a child taken back that never had the skills folder needs no reload while no skill is injected: a CLI that refuses reloads still takes the send (K1)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+    // As an Orbit from before skills wrote it: no skills folder, so its child never loaded an injected skill.
+    const childFile = join(dirOf(run.runId), KEEPER_FILES.child)
+    const { skillsDir: _dropped, ...older } = JSON.parse(readFileSync(childFile, 'utf8')) as KeptClaudeChild
+    writeFileSync(childFile, JSON.stringify(older))
+
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'refuse-reloads' }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('next'))
+    await b.send(run.runId, msg('again'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toEqual([])
+    expect(written.filter((l) => l.includes('"next"') || l.includes('"again"'))).toHaveLength(2)
+    expect(r.spawned).toHaveLength(1)
+  })
+
+  it('a child taken back that an older Orbit launched without the skills folder is relaunched with it on the next send, not reloaded (K1)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+    // As an Orbit from before skills wrote it: no skills folder, so its child was launched without --add-dir.
+    const childFile = join(dirOf(run.runId), KEEPER_FILES.child)
+    const { skillsDir: _dropped, ...older } = JSON.parse(readFileSync(childFile, 'utf8')) as KeptClaudeChild
+    writeFileSync(childFile, JSON.stringify(older))
+
+    const b = r.make({ injectSkills: oneSkill })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'refuse-reloads' }))
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('next'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toEqual([])
+    expect(r.spawned).toHaveLength(2)
+    expect(r.spawned[1]!.args).toEqual(expect.arrayContaining(['--add-dir', ONE_SKILL_DIR, '--resume', nativeRef]))
+    // The new child loaded the set at launch: a send with the set unchanged reloads nothing.
+    const relaunched = recordWrites(keptOf(b, run.runId))
+    await b.send(run.runId, msg('again'))
+    expect(relaunched.filter((l) => l.includes('"reload_skills"'))).toEqual([])
+    expect(r.spawned).toHaveLength(2)
+  })
+
+  it('a send while that older child runs a turn goes into the turn without a reload, and the child is relaunched once the turn ends (K1)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+    const childFile = join(dirOf(run.runId), KEEPER_FILES.child)
+    const { skillsDir: _dropped, ...older } = JSON.parse(readFileSync(childFile, 'utf8')) as KeptClaudeChild
+    writeFileSync(childFile, JSON.stringify(older))
+
+    const b = r.make({ injectSkills: oneSkill, staleGraceMs: 50 })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    const order: string[] = []
+    const stdin = keptOf(b, run.runId).stdin
+    const write = stdin.write.bind(stdin)
+    stdin.write = ((chunk: string, ...rest: never[]) => (String(chunk).includes('"more"') && order.push('written'), write(chunk, ...rest))) as typeof stdin.write
+    b.onEvent((_runId, e) => void (e.type === 'notice' && order.push('notice')))
+    // Mid-turn: the message joins it, as any send does; the child is not stopped under it.
+    await b.send(run.runId, msg('more'))
+    expect(written.filter((l) => l.includes('"reload_skills"'))).toEqual([])
+    expect(written.filter((l) => l.includes('"more"'))).toHaveLength(1)
+    // Not silently: once the message is written, the run says the skills wait for the turn (M3, N4).
+    expect(r.events[1]!.filter((x) => x.e.type === 'notice').map((x) => x.e)).toEqual([{ type: 'notice', message: SKILLS_WAIT.turn }])
+    expect(order).toEqual(['written', 'notice'])
+    expect(r.spawned).toHaveLength(1)
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    // Stopped once the turn is over, so the next send resumes the session in a child that loads the folder.
+    await waitFor(() => expect(b.hold(run.runId).live).toBe(false))
+    await b.send(run.runId, msg('next'))
+    expect(r.spawned).toHaveLength(2)
+    expect(r.spawned[1]!.args).toEqual(expect.arrayContaining(['--add-dir', ONE_SKILL_DIR]))
+  })
+
+  it('a send to that older child while its background jobs run says the skills wait for them, each time, and it is relaunched once they end (M3)', async () => {
+    const r = rig()
+    r.jobs.keeper = 1
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hi'))
+    r.jobs.adapter.set(nativeRef, 1)
+    await waitFor(() => expect(kinds(r.events[0]!)).toContain('turn.completed'))
+    await a.dispose()
+    const childFile = join(dirOf(run.runId), KEEPER_FILES.child)
+    const { skillsDir: _dropped, ...older } = JSON.parse(readFileSync(childFile, 'utf8')) as KeptClaudeChild
+    writeFileSync(childFile, JSON.stringify(older))
+
+    const b = r.make({ injectSkills: oneSkill, staleGraceMs: 50, jobsCheckMs: 50 })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const notices = () => r.events[1]!.filter((x) => x.e.type === 'notice')
+    // A job runs: stopping the child would end it, so the message goes to the child as it is, and the run says so.
+    await b.send(run.runId, msg('again'))
+    expect(notices().map((x) => x.e)).toEqual([{ type: 'notice', message: SKILLS_WAIT.jobs }])
+    await waitFor(() => expect(kinds(r.events[1]!).filter((k) => k === 'turn.completed')).toHaveLength(1))
+    await b.send(run.runId, msg('more'))
+    expect(notices()).toHaveLength(2)
+    await waitFor(() => expect(kinds(r.events[1]!).filter((k) => k === 'turn.completed')).toHaveLength(2))
+    expect(r.spawned).toHaveLength(1)
+    // The job ends: the child is stopped, and the next send resumes the session in one that loads the folder.
+    r.jobs.adapter.set(nativeRef, 0)
+    await waitFor(() => expect(b.hold(run.runId).live).toBe(false))
+    await b.send(run.runId, msg('last'))
+    expect(r.spawned).toHaveLength(2)
+    expect(r.spawned[1]!.args).toEqual(expect.arrayContaining(['--add-dir', ONE_SKILL_DIR]))
+    expect(notices()).toHaveLength(2)
+  })
+
+  it('a send to that older child when its record cannot be read says the skills wait for the quiet, and it is relaunched then (N4)', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitFor(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await sleep(100)
+    await a.dispose()
+    const childFile = join(dirOf(run.runId), KEEPER_FILES.child)
+    const { skillsDir: _dropped, ...older } = JSON.parse(readFileSync(childFile, 'utf8')) as KeptClaudeChild
+    writeFileSync(childFile, JSON.stringify(older))
+
+    const b = r.make({ injectSkills: oneSkill, staleGraceMs: 50, pendingJobs: async () => { throw new Error('record unreadable') } })
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitFor(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    await b.send(run.runId, msg('again'))
+    expect(r.events[1]!.filter((x) => x.e.type === 'notice').map((x) => x.e)).toEqual([{ type: 'notice', message: SKILLS_WAIT.quiet }])
+    expect(r.spawned).toHaveLength(1)
+    await waitFor(() => expect(b.hold(run.runId).live).toBe(false))
+    await b.send(run.runId, msg('next'))
+    expect(r.spawned[1]!.args).toEqual(expect.arrayContaining(['--add-dir', ONE_SKILL_DIR]))
   })
 
   it('completes a reattached turn with the text held before the detach when the result has none', async () => {
@@ -514,8 +832,8 @@ describe('claude adapter through a keeper', () => {
     await waitFor(() => expect(alive(childPid)).toBe(false))
     await b.send(run.runId, msg('again'))
     await waitFor(() => expect(r.spawned).toHaveLength(2))
-    expect(r.spawned[0]!.args).toContain(JSON.stringify({ fastMode: false }))
-    expect(r.spawned[1]!.args).toContain(JSON.stringify({ fastMode: true }))
+    expect(childOf(r.spawned[0]!.args).fast).toBe(false)
+    expect(childOf(r.spawned[1]!.args).fast).toBe(true)
   }, 20_000)
 
   it('a reattached child keeps the effort it launched at: an effort change pending at the quit relaunches it once its turn ends', async () => {
@@ -614,6 +932,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     const run = newRun()
     let gen = ''
     const a = new ClaudeAdapter({
+      injectSkills: noSkills,
       binPath: '/fake/claude',
       env: {},
       keeperState: store,
@@ -630,7 +949,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     // Bounded by the deadline it was given, less its margin, and never silent.
     expect(Date.now() - at).toBeLessThan(800)
     expect(releasedAs(run.runId, gen)).toBe('undelivered')
-    const next = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
+    const next = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
     expect(await next.reattach({ ...run, nativeRef })).toBe('none')
     expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
   })
@@ -669,6 +988,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     let gen = ''
     // Orbit crashes with the start still queued: its keeper never answers this Orbit.
     const crashed = new ClaudeAdapter({
+      injectSkills: noSkills,
       binPath: '/fake/claude',
       env: {},
       keeperState: store,
@@ -686,7 +1006,7 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     writeFileSync(join(dir, KEEPER_FILES.buffer), '')
     writeFileSync(join(dir, KEEPER_FILES.exit), JSON.stringify({ code: 0, signal: null, at: new Date().toISOString() }))
 
-    const next = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
+    const next = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
     const events: NormalizedEvent[] = []
     next.onEvent((_runId, e) => events.push(e))
     expect(await next.reattach({ ...run, nativeRef })).toBe('replayed')
@@ -900,7 +1220,7 @@ describe('claude adapter: a run held by another Orbit', () => {
       },
     }
     const seen: NormalizedEvent[] = []
-    const c = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, keeperState: crashing })
+    const c = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, keeperState: crashing })
     c.onEvent((_runId, e) => seen.push(e))
     await expect(c.reattach({ ...run, nativeRef })).rejects.toThrow('crashed')
     expect(seen.filter((e) => e.type === 'message')).toHaveLength(1)
@@ -1116,7 +1436,7 @@ describe('claude adapter: a reattach that waits for its open requests', () => {
   it('the wait for the open requests is the requestsBackMs option when no deadline is given', async () => {
     const run = newRun()
     const k = await waitingKeeper(run.runId, ['req-1'])
-    const b = new ClaudeAdapter({ binPath: '/fake/claude', env: {}, requestsBackMs: 100 })
+    const b = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, requestsBackMs: 100 })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       let result: string | null = null
@@ -1139,6 +1459,7 @@ describe('claude adapter default spawn', () => {
     // A stand-in for the claude binary: the fake, whatever arguments it is given.
     const bin = FAKE_BIN
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       binPath: bin,
       env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') },
       keeperLaunch: LAUNCH,
@@ -1161,7 +1482,7 @@ describe('claude adapter default spawn', () => {
     const childPath = join(dirOf(run.runId), KEEPER_FILES.child)
     expect(statSync(childPath).mode & 0o777).toBe(0o600)
     expect(statSync(dirOf(run.runId)).mode & 0o777).toBe(0o700)
-    expect(JSON.parse(readFileSync(childPath, 'utf8'))).toEqual({ model: run.model, fast: false, permissionProfile: 'auto', resume: false })
+    expect(JSON.parse(readFileSync(childPath, 'utf8'))).toEqual({ model: run.model, fast: false, permissionProfile: 'auto', skillsDir: '/orbit-test/no-skills', resume: false })
     for (const f of readdirSync(dirOf(run.runId)).filter((n) => statSync(join(dirOf(run.runId), n)).isFile())) {
       expect(readFileSync(join(dirOf(run.runId), f), 'utf8'), f).not.toContain(TITLE)
     }
@@ -1178,7 +1499,7 @@ describe('claude adapter default spawn', () => {
   }, 30_000)
 
   it('a run the keeper would refuse fails at its start, with the reason, before any keeper starts', async () => {
-    const adapter = (binPath = FAKE_BIN) => new ClaudeAdapter({ binPath, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const adapter = (binPath = FAKE_BIN, injectSkills: ClaudeAdapterOptions['injectSkills'] = noSkills) => new ClaudeAdapter({ binPath, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [], injectSkills })
     for (const [run, binPath, reason] of [
       [{ ...newRun(), model: 'claude\nopus' }, FAKE_BIN, /Claude model "claude\\nopus" is not one argument/],
       [{ ...newRun(), model: '--dangerously-skip-permissions' }, FAKE_BIN, /starts with "-"/],
@@ -1190,6 +1511,10 @@ describe('claude adapter default spawn', () => {
       await expect(adapter(binPath).start(run, msg('hi'))).rejects.toThrow(reason)
       expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
     }
+    // A skills folder that is not an absolute path is refused the same way.
+    const run = newRun()
+    await expect(adapter(FAKE_BIN, async () => ({ dir: 'relative/skills', skills: [] })).start(run, msg('hi'))).rejects.toThrow(/skills folder "relative\/skills"/)
+    expect(existsSync(join(home, 'keepers', run.runId))).toBe(false)
     // ORBIT_CLAUDE_BIN is held to the same rule as it is looked up: an absolute executable, whatever its name.
     await expect(resolveClaudeBin({ ORBIT_CLAUDE_BIN: 'claude' })).rejects.toThrow(/by absolute path/)
     await expect(resolveClaudeBin({ ORBIT_CLAUDE_BIN: '/bin/sh' })).resolves.toBe('/bin/sh')
@@ -1197,7 +1522,7 @@ describe('claude adapter default spawn', () => {
   })
 
   it('forks a session whose id is not a UUID under a keeper, as a plain child does; a long title is cut, not refused', async () => {
-    const adapter = new ClaudeAdapter({ binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
     const run = { ...newRun(), forkFrom: 'sess-abc', title: 'T'.repeat(100_000) }
     await adapter.start(run, msg('hi'))
     expect(JSON.parse(readFileSync(join(dirOf(run.runId), KEEPER_FILES.child), 'utf8'))).toMatchObject({ forkFrom: 'sess-abc', resume: false })
@@ -1207,7 +1532,7 @@ describe('claude adapter default spawn', () => {
 
   it('runs a run that ends with Orbit (Tasks) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {
     const bin = FAKE_BIN
-    const adapter = new ClaudeAdapter({ binPath: bin, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: bin, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
     const events: NormalizedEvent[] = []
     adapter.onEvent((_runId, e) => events.push(e))
     // Tasks' run ids are not plain ids, which no keeper folder could take.
@@ -1228,4 +1553,36 @@ describe('claude adapter default spawn', () => {
     await adapter.dispose()
     await waitFor(() => expect(alive(again!)).toBe(false))
   }, 30_000)
+})
+
+describe('a kept child\'s skills folder', () => {
+  const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const SKILLS = '/abs/skills/claude/k'
+
+  it.each([false, true])('a kept child carries its skills folder and the keeper builds the same args (resume %s)', (resume) => {
+    const run: RunConfig = { ...newRun(), nativeRef: SESSION }
+    const child = keptChildOf(run, { resume, skillsDir: SKILLS })
+    expect(child.skillsDir).toBe(SKILLS)
+    expect(keptChildRefusal(SESSION, child)).toBeNull()
+    const config = { runId: run.runId, gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: run.folder, jobsCheckMs: 60_000, child }
+    const args = keptClaudeArgs(config)
+    expect(args).toEqual(buildClaudeArgs(run, { resume, skillsDir: SKILLS }))
+    expect(args.slice(args.indexOf('--add-dir'), args.indexOf('--add-dir') + 2)).toEqual(['--add-dir', SKILLS])
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toEqual({ fastMode: false, permissions: { deny: [`Edit(/${SKILLS}/**)`] } })
+    // A run with no skills folder keeps none.
+    expect(keptChildOf(run, { resume })).not.toHaveProperty('skillsDir')
+  })
+
+  it('isKeptClaudeChild rejects a non-string skills folder, and the keeper\'s rule refuses one that is not an absolute path', () => {
+    const child = keptChildOf({ ...newRun(), nativeRef: SESSION }, { resume: false, skillsDir: SKILLS })
+    expect(isKeptClaudeChild(child)).toBe(true)
+    for (const skillsDir of [5, null, ['/abs'], { dir: '/abs' }]) {
+      expect(isKeptClaudeChild({ ...child, skillsDir }), JSON.stringify(skillsDir)).toBe(false)
+      expect(keptChildRefusal(SESSION, { ...child, skillsDir })).toMatch(/kept Claude child/)
+    }
+    for (const skillsDir of ['relative/skills', '-x', '--dangerously-skip-permissions', '', '/abs/sk*lls', '/abs/{k}', '/abs/a\\b', '/abs/../k', '/abs/k/']) {
+      expect(isKeptClaudeChild({ ...child, skillsDir })).toBe(true)
+      expect(keptChildRefusal(SESSION, { ...child, skillsDir }), skillsDir).toMatch(/skills folder/)
+    }
+  })
 })

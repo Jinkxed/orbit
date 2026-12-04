@@ -9,7 +9,7 @@ export { Dropdown } from './Dropdown'
 export type { DropdownHierarchy, DropdownProps, DropdownSize } from './Dropdown'
 
 export { DropdownMenu, DropdownMenuFooter, DropdownMenuList, MenuOption, useDropdown } from './Menu'
-export type { DropdownMenuProps, DropdownMenuSectionProps, MenuOptionProps } from './Menu'
+export type { DropdownMenuProps, DropdownMenuSectionProps, DropdownPlacement, MenuOptionProps } from './Menu'
 
 export { DropdownSelect } from './DropdownSelect'
 export type { DropdownSelectOption, DropdownSelectProps } from './DropdownSelect'

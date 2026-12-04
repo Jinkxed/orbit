@@ -82,6 +82,12 @@
   min-width: 0;
 }
 
+/* A loop's mark: no tool kind draws it, so it takes the quiet color an icon without a hue takes. */
+.loopIcon {
+  align-self: center;
+  color: var(--fg-tertiary);
+}
+
 .activity {
   padding-left: calc(var(--size-height-contained-xs) + var(--gap-sm));
 }

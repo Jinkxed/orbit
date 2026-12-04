@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -10,6 +10,8 @@ import { RELEASE_SLACK_MS } from '../../../src/main/outside/observe'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
 import { dbPath } from '../../../src/main/paths'
+import { readClaudeHistory } from '../../../src/main/providers/claude/history'
+import { STOP_LOOP_TAG, stopLoopText } from '../../../src/main/providers/claude/stopLoop'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
@@ -21,7 +23,7 @@ import {
 import { markQuit, RunSupervisor } from '../../../src/main/supervisor'
 import { goalPlacement, isObserved, RECENT_MS, sessionPlacement } from '../../../src/shared/outside'
 import { runState } from '../../../src/shared/runs'
-import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
+import { BACKGROUND_STALE_AFTER_MS, runLooping } from '../../../src/shared/status'
 import type { BackgroundJob } from '../../../src/shared/types'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
 
@@ -78,6 +80,7 @@ function watcher(supervisor: RunSupervisor = sup): SessionWatcher {
       onChange: () => {},
       orbitHold: (runId) => supervisor.orbitHold(runId),
       releaseWhenIdle: (runId) => supervisor.releaseWhenIdle(runId),
+      continuedElsewhere: (runId) => supervisor.continuedElsewhere(runId),
       log: () => {},
     }),
   )
@@ -127,6 +130,17 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(goalPlacement(goal(), Date.now()).column).toBe('working')
     // Orbit's own turn is not imported again.
     expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'assistant')).toHaveLength(1)
+  })
+
+  it('tells the supervisor a session it drove was continued elsewhere, once, as the run becomes observed (K8)', async () => {
+    const id = await orbitRun(
+      { turns: [turn(), turn({ userText: 'Asked in Claude', status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: iso(Date.now() - 1_000) },
+      { releasedAgo: 20 * MIN },
+    )
+    const told = vi.spyOn(sup, 'continuedElsewhere')
+    await watcher().scan()
+    expect(isObserved(getRun(db, id)!)).toBe(true)
+    expect(told.mock.calls).toEqual([[id]])
   })
 
   it('a goal-less run continued elsewhere sits in Working on the board and imports the turn that finished there', async () => {
@@ -226,6 +240,101 @@ describe('sessions Orbit started, read between its turns', () => {
     )
     await watcher().scan()
     expect(getRun(db, id)).toMatchObject({ status: 'idle', outside: { driven: true } })
+  })
+
+  /** Claude's lines in the turn Stop starts, however it words or ends that turn. */
+  const assistant = (id: string, content: object[], stop: string | null = null) => ({ type: 'assistant', message: { id, role: 'assistant', content, stop_reason: stop } })
+  const deleteCall = { type: 'tool_use', id: 'd1', name: 'CronDelete', input: { id: '2ba80af3' } }
+  const deleteDone = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'd1', content: 'Cancelled job 2ba80af3.' }] }, toolUseResult: { id: '2ba80af3' } }
+  const STOP_TURNS: [string, object[]][] = [
+    ['as asked', [assistant('m1', [deleteCall]), deleteDone, assistant('m2', [{ type: 'text', text: 'Loop stopped.' }], 'end_turn')]],
+    [
+      'with a note before the call',
+      [assistant('m1', [{ type: 'text', text: 'Cancelling the scheduled job now.' }]), assistant('m1', [deleteCall]), deleteDone, assistant('m2', [{ type: 'text', text: 'Loop stopped.' }], 'end_turn')],
+    ],
+    ['with the answer reworded', [assistant('m1', [deleteCall]), deleteDone, assistant('m2', [{ type: 'text', text: 'Loops stopped. Cancelled 2ba80af3.' }], 'end_turn')]],
+    ['interrupted', [assistant('m1', [deleteCall]), deleteDone, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }]],
+  ]
+
+  it.each(STOP_TURNS)("Stop on a looping run (the turn it starts ending %s) leaves the run driven, with no extra turn, and no user event holds its message", async (_, lines) => {
+    // The record as claude writes it: Chad's /loop turn, then, after Orbit's last word, the turn Stop started.
+    const projects = join(root, 'claude-projects')
+    const sessionId = 'dddddddd-0000-4000-8000-000000000042'
+    mkdirSync(join(projects, '-work'), { recursive: true })
+    const text = stopLoopText([{ id: '2ba80af3' }])
+    const at = (ago: number, o: object) => JSON.stringify({ timestamp: iso(Date.now() - ago), ...o }) + '\n'
+    writeFileSync(
+      join(projects, '-work', `${sessionId}.jsonl`),
+      at(31 * MIN, { type: 'user', promptSource: 'sdk', message: { role: 'user', content: '/loop 5m check the deploy' } }) +
+        at(30 * MIN, assistant('m0', [{ type: 'text', text: 'Placeholder answer' }], 'end_turn')) +
+        at(5 * MIN, { type: 'user', promptSource: 'sdk', uuid: 'eeeeeeee-0000-4000-8000-000000000001', message: { role: 'user', content: text } }) +
+        at(5 * MIN, { type: 'last-prompt', lastPrompt: text }) +
+        lines.map((l) => at(5 * MIN, l)).join(''),
+    )
+    const history = (await readClaudeHistory(sessionId, { CLAUDE_PROJECTS_DIR: projects }))!
+    expect(history.turns).toHaveLength(1)
+    // Orbit stopped its child once that turn ended.
+    const id = await orbitRun(history, { releasedAgo: 5 * MIN - RELEASE_SLACK_MS })
+    await sup.interrupt(id)
+    await watcher().scan()
+    const run = getRun(db, id)!
+    expect(isObserved(run)).toBe(false)
+    expect(run.status).toBe('interrupted')
+    expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'user' && e.text.includes(STOP_LOOP_TAG))).toEqual([])
+  })
+
+  const LOOP_JOB: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+
+  /** The run's record moves on: `history` is what it shows now, listed as written `ago` ms ago. */
+  const recordMoves = (id: string, history: Omit<ProviderHistory, 'precision'>) => {
+    const nativeRef = getRun(db, id)!.nativeRef!
+    claude.history.set(nativeRef, history)
+    listed.find((l) => l.nativeRef === nativeRef)!.lastActivityAt = Date.parse(history.lastActivityAt!)
+  }
+
+  it("a loop tick Stop's restricted child ran is Orbit's: the run stays driven while the Stop runs and after it (F2)", async () => {
+    const id = await orbitRun({ turns: [turn()], lastActivityAt: iso(Date.now() - 30 * MIN), jobs: [LOOP_JOB] })
+    const w = watcher()
+    await w.scan()
+    expect(runLooping(getRun(db, id)!, Date.now())).toBe(true)
+    // While Stop runs, its restricted child (Orbit's: it holds the session) resumes it, and a tick fires there before
+    // the cancelling turn, which the record hides. A scan reads the record meanwhile.
+    claude.beforeInterruptResolves = async () => {
+      recordMoves(id, { turns: [turn(), turn({ userText: 'say LOOP-TICK', assistantFinal: 'LOOP-TICK', endedAt: iso(Date.now() - MIN) })], lastActivityAt: iso(Date.now() - 10_000), jobs: [] })
+      await w.scan()
+      expect(isObserved(getRun(db, id)!)).toBe(false)
+      claude.live.delete(id)
+      claude.goneAt.set(id, Date.now())
+    }
+    await sup.interrupt(id)
+    await w.scan()
+    const run = getRun(db, id)!
+    expect(isObserved(run)).toBe(false)
+    expect(run.outside).toMatchObject({ driven: true })
+    // Read again after the Stop: what it shows now is stored (no loop left).
+    expect(runLooping(run, Date.now())).toBe(false)
+  })
+
+  it('a Stop that could not confirm the loop cancelled keeps it on the run with no process of Orbit\'s holding it, and the next Stop retries it (F3)', async () => {
+    const id = await orbitRun({ turns: [turn()], lastActivityAt: iso(Date.now() - 30 * MIN), jobs: [LOOP_JOB] })
+    const nativeRef = getRun(db, id)!.nativeRef!
+    await watcher().scan()
+    claude.interruptOutcome = { shortfall: 'The loop may still be scheduled: Claude did not cancel it.', unfinished: true }
+    claude.onInterrupt = () => {
+      claude.live.delete(id)
+      claude.goneAt.set(id, Date.now())
+    }
+    await sup.interrupt(id)
+    expect(getRun(db, id)!.stopUnfinished).toBe(true)
+    // The next scan: no process of Orbit's holds it, and the loop its record still shows stays on the run.
+    recordMoves(id, { turns: [turn()], lastActivityAt: iso(Date.now() - 1_000), jobs: [LOOP_JOB] })
+    await watcher().scan()
+    expect(runLooping(getRun(db, id)!, Date.now())).toBe(true)
+    // A retry has the adapter cancel it again; a Stop that confirms it settles the run.
+    claude.interruptOutcome = { unfinished: false }
+    await sup.interrupt(id)
+    expect(claude.callsOf('interrupt').at(-1)!.loopCfg).toMatchObject({ runId: id, nativeRef })
+    expect(getRun(db, id)!.stopUnfinished).toBeUndefined()
   })
 
   it('only exit lines after Orbit let it go (no new turn) leave it Orbit\'s', async () => {

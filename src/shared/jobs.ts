@@ -1,11 +1,18 @@
 import { plural } from './text'
 import type { BackgroundJob } from './types'
 
-/** The names of these jobs that have one (a card names only those; an unnamed job only counts). */
-export const knownNames = (jobs: readonly Pick<BackgroundJob, 'name'>[]): string[] => jobs.flatMap((j) => (j.name ? [j.name] : []))
+/** What a card calls a loop: it says it is looping, with its prompt when known. */
+const loopName = (name: string | null): string => (name ? `Looping: ${name}` : 'Looping')
+
+/** The names of these jobs that have one, as a card says them (a loop always: loopName; an unnamed job only counts). */
+export const knownNames = (jobs: readonly Pick<BackgroundJob, 'kind' | 'name'>[]): string[] =>
+  jobs.flatMap((j) => (j.kind === 'loop' ? [loopName(j.name)] : j.name ? [j.name] : []))
+
+/** What each kind of job is called while nothing names it (yet). */
+const UNNAMED: Record<BackgroundJob['kind'], string> = { agent: 'Background agent', shell: 'Background command', loop: 'Scheduled loop' }
 
 /** A job as shown: its name, else what it is, for a job nothing names (yet). */
-export const jobLabel = (job: Pick<BackgroundJob, 'kind' | 'name'>): string => job.name ?? (job.kind === 'agent' ? 'Background agent' : 'Background command')
+export const jobLabel = (job: Pick<BackgroundJob, 'kind' | 'name'>): string => job.name ?? UNNAMED[job.kind]
 
 /**
  * Background jobs named for a card: the one job's name ("Build approval box"), or the count and every name known

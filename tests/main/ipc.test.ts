@@ -28,11 +28,14 @@ type IpcOptions = import('../../src/main/ipc').IpcOptions
 const { dbPath } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
 const { createGoal } = await import('../../src/main/store/goals')
-const { RunSupervisor } = await import('../../src/main/supervisor')
+const { RunSupervisor, STOP_UNDER_WAY } = await import('../../src/main/supervisor')
 const { FakeAdapter } = await import('../../src/main/providers/fake')
 const { WriterHeldError } = await import('../../src/main/providers/types')
 const { getRun, listEventsForRun } = await import('../../src/main/store/runs')
 const { ShellRuns } = await import('../../src/main/shell')
+const { commandCall } = await import('../../src/shared/commands')
+const { buildPacket } = await import('../../src/main/context/packet')
+const { DEFAULT_MODEL } = await import('../../src/shared/models')
 
 let root: string
 let db: DatabaseSync
@@ -484,6 +487,121 @@ describe('session channels', () => {
     expect(sent().at(-1)).toBe('And now?')
     shells.dispose()
   }, 30_000)
+
+  it('a command reply goes alone and leaves the `!` output for the next message', async () => {
+    const claude = new FakeAdapter('claude')
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sh = (command: string, cwd: string) => spawn('/bin/sh', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] as const })
+    const shells = new ShellRuns(() => {}, sh)
+    const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
+    const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, shells, commands })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
+    const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
+    const ref = { type: 'run', id: run.id }
+    claude.emit(run.id, { type: 'turn.completed' })
+    await call('orbit:sessions:shell', ref, 'echo hi')
+    await vi.waitFor(async () => {
+      const t = (await call('orbit:sessions:thread', ref)) as { shells: { running: boolean }[] }
+      expect(t.shells[0]?.running).toBe(false)
+    }, { timeout: 10_000 })
+
+    await call('orbit:sessions:reply', ref, '/compact')
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ text: '/compact', command: { name: 'compact', args: '' } })
+    expect(((await call('orbit:sessions:thread', ref)) as { shells: unknown[] }).shells).toHaveLength(1)
+    claude.emit(run.id, { type: 'turn.completed' })
+    await call('orbit:sessions:reply', ref, 'What did it print?')
+    expect(claude.callsOf('send').at(-1)!.text).toMatch(/^<bash-input>echo hi<\/bash-input><bash-stdout>hi<\/bash-stdout>[\s\S]*\n\nWhat did it print\?$/)
+    expect(((await call('orbit:sessions:thread', ref)) as { shells: unknown[] }).shells).toEqual([])
+    shells.dispose()
+  }, 30_000)
+
+  it("classifies Chad's typed text once where it enters, against the target the `/` menu listed for", async () => {
+    const goalId = createGoal(db, { title: 'Typed', icon: 'rocket', color: 'blue' }).id
+    const claude = new FakeAdapter('claude')
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
+    const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, commands })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
+    const marked = { command: { name: 'compact', args: '' } }
+
+    const run = (await call('orbit:runs:start', goalId, 'claude', '/compact', { model: 'claude-opus-5-5', fast: false })) as { id: string }
+    expect(commands.call).toHaveBeenLastCalledWith({ goalId, provider: 'claude' }, '/compact')
+    expect(claude.callsOf('start').at(-1)).toMatchObject({ firstMessage: '/compact', ...marked })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await call('orbit:runs:continue', run.id, '/compact')
+    expect(commands.call).toHaveBeenLastCalledWith({ runId: run.id }, '/compact')
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ text: '/compact', ...marked })
+
+    const session = (await call('orbit:sessions:start', { ...VALID(root), text: '/compact' })) as { id: string }
+    expect(commands.call).toHaveBeenLastCalledWith({ provider: 'claude', folder: root }, '/compact')
+    expect(claude.callsOf('start').at(-1)).toMatchObject({ firstMessage: '/compact', ...marked })
+    claude.emit(session.id, { type: 'turn.completed' })
+    await call('orbit:sessions:reply', { type: 'run', id: session.id }, '/compact')
+    expect(commands.call).toHaveBeenLastCalledWith({ session: { type: 'run', id: session.id } }, '/compact')
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ text: '/compact', ...marked })
+
+    // Text is text: looked up once, and sent unmarked.
+    claude.emit(session.id, { type: 'turn.completed' })
+    const lookups = commands.call.mock.calls.length
+    await call('orbit:sessions:reply', { type: 'run', id: session.id }, '/nope, plain words')
+    expect(commands.call.mock.calls.length).toBe(lookups + 1)
+    expect('command' in claude.callsOf('send').at(-1)!).toBe(false)
+  })
+
+  it('a command a menu row completed that has gone since is refused, not sent as text, on every path (C5)', async () => {
+    const goalId = createGoal(db, { title: 'Gone', icon: 'rocket', color: 'blue' }).id
+    const claude = new FakeAdapter('claude')
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
+    const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, commands })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
+    const gone = 'The command /deploy is no longer available here'
+    await expect(call('orbit:runs:start', goalId, 'claude', '/deploy now', { model: 'claude-opus-5-5', fast: false, command: 'deploy' })).rejects.toThrow(gone)
+    expect(claude.callsOf('start')).toHaveLength(0)
+    const run = (await call('orbit:runs:start', goalId, 'claude', '/compact', { model: 'claude-opus-5-5', fast: false, command: 'compact' })) as { id: string }
+    expect(claude.callsOf('start').at(-1)).toMatchObject({ command: { name: 'compact', args: '' } })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await expect(call('orbit:runs:continue', run.id, '/deploy now', [], 'deploy')).rejects.toThrow(gone)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    await expect(call('orbit:sessions:start', { ...VALID(root), text: '/deploy now', command: 'deploy' })).rejects.toThrow(gone)
+    await expect(call('orbit:sessions:reply', { type: 'run', id: run.id }, '/deploy now', [], 'deploy')).rejects.toThrow(gone)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    // The same words typed without the menu are text, as ever.
+    await call('orbit:runs:continue', run.id, '/deploy now')
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ text: '/deploy now' })
+    // A command named that is not a string is refused outright.
+    await expect(call('orbit:runs:continue', run.id, '/compact', [], 42)).rejects.toThrow('Invalid command')
+  })
+
+  it("a handoff's first message is never classified: the instruction goes with Orbit's context packet", async () => {
+    const goalId = createGoal(db, { title: 'Handoff', icon: 'rocket', color: 'blue' }).id
+    const claude = new FakeAdapter('claude')
+    const codex = new FakeAdapter('codex')
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
+    const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, commands })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
+    const source = (await call('orbit:runs:start', goalId, 'claude', 'Draft the tiers', { model: 'claude-opus-5-5', fast: false })) as { id: string }
+    claude.emit(source.id, { type: 'turn.completed' })
+    const preview = await buildPacket(db, goalId, source.id)
+    const handoff = {
+      fromRunId: source.id,
+      removed: { decisionIds: [], versionIds: [] },
+      decisions: preview.decisions.map((d) => ({ id: d.id, text: d.text, madeBy: d.madeBy })),
+      questionIds: preview.openQuestions.map((q) => q.id),
+      files: preview.files.map((f) => ({ versionId: f.versionId, sha256: f.sha256, changedSince: f.changedSince })),
+    }
+    commands.call.mockClear()
+    await call('orbit:runs:start', goalId, 'codex', '/compact', { model: DEFAULT_MODEL.codex.model, fast: false, handoff })
+    expect(commands.call).not.toHaveBeenCalled()
+    const first = codex.callsOf('start').at(-1)!
+    expect(first.firstMessage.startsWith('/compact\n\n<orbit_context>')).toBe(true)
+    expect('command' in first).toBe(false)
+  })
 
   it('childDefaults reads a validated ref; a child start folds under its parent in the list', async () => {
     const { call } = setup()
@@ -1062,7 +1180,7 @@ describe('image attachment channels', () => {
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
     registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {} } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
-    return { call, claude, codex }
+    return { call, claude, codex, sup }
   }
   const savedPng = () => ({ path: expect.stringMatching(new RegExp(`^${join(root, 'attachments')}/[0-9a-f-]{36}\\.png$`)), mediaType: 'image/png' })
   /** The saved images on disk now. */
@@ -1136,6 +1254,24 @@ describe('image attachment channels', () => {
     expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').at(-1)).toMatchObject({ text: 'Look', images: [savedPng()] })
   })
 
+  it("a Stop's refusal after the run recorded the message keeps its image, for Send again (C4)", async () => {
+    const { call, claude, sup } = setup()
+    const goalId = createGoal(db, { title: 'Stopped', icon: 'rocket', color: 'blue' }).id
+    const run = (await call('orbit:runs:start', goalId, 'claude', 'Start', { model: 'claude-opus-5-5', fast: false })) as { id: string }
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
+    await claude.stop(run.id)
+    // Stop comes while the session is resumed for the message: the run recorded it, then refused it.
+    claude.beforeResume = () => sup.interrupt(run.id)
+    await expect(call('orbit:runs:continue', run.id, 'Look', [png])).rejects.toThrow(STOP_UNDER_WAY)
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').at(-1)).toMatchObject({ text: 'Look', images: [savedPng()] })
+    expect(savedFiles()).toHaveLength(1)
+    // And through a reply.
+    claude.beforeResume = () => sup.interrupt(run.id)
+    await expect(call('orbit:sessions:reply', { type: 'run', id: run.id }, 'Again', [png])).rejects.toThrow(STOP_UNDER_WAY)
+    expect(savedFiles()).toHaveLength(2)
+  })
+
   it('sessions:start and sessions:reply take images', async () => {
     const { call, claude } = setup()
     await expect(call('orbit:sessions:start', VALID(root))).rejects.toThrow(EMPTY_MESSAGE)
@@ -1207,5 +1343,48 @@ describe('registerUpdateIpc', () => {
     load({ state: () => ({ ready: null, downloading: null, failed: null }), checkNow, install: vi.fn() })
     expect(await answer).toEqual({ ready: null, downloading: null, failed: null })
     expect(checkNow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('held reply channel', () => {
+  it('orbit:sessions:retryHeld sends again the failed held reply of the session the view shows (B2)', async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { HeldReplies } = await import('../../src/main/sessions')
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const held = new HeldReplies(() => {}, 60_000)
+    const retry = vi.spyOn(held, 'retry').mockImplementation(() => {})
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, held })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000f7', folder: root, title: null, firstMessage: 'x', lastActivityAt: Date.now() })
+    await call('orbit:sessions:retryHeld', { type: 'outside', id })
+    expect(retry).toHaveBeenCalledWith(id)
+    await expect(call('orbit:sessions:retryHeld', { type: 'run' })).rejects.toThrow('Invalid session')
+    held.dispose()
+  })
+})
+
+describe('command channel', () => {
+  it('orbit:commands:list validates the target', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
+    const list = vi.fn(async () => ({ commands: [compact], heldElsewhere: false }))
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, commands: { list, call: vi.fn(async () => null) } })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    for (const bad of [{}, null, 'run-1', { runId: '' }, { provider: 'claude', folder: 42 }, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder: root }, { goalId: 7, provider: 'codex' }]) {
+      await expect(call('orbit:commands:list', bad)).rejects.toThrow('Invalid command target')
+    }
+    await expect(call('orbit:commands:list', { session: { type: 'run' } })).rejects.toThrow('Invalid session')
+    expect(list).not.toHaveBeenCalled()
+
+    expect(await call('orbit:commands:list', { runId: 'run-1', extra: true })).toEqual({ commands: [compact], heldElsewhere: false })
+    await call('orbit:commands:list', { session: { type: 'outside', id: 'o-1' } })
+    await call('orbit:commands:list', { goalId: 'g-1', provider: 'gemini' })
+    await call('orbit:commands:list', { provider: 'codex', folder: root })
+    expect(list.mock.calls).toEqual([
+      [{ runId: 'run-1' }],
+      [{ session: { type: 'outside', id: 'o-1' } }],
+      [{ goalId: 'g-1', provider: 'gemini' }],
+      [{ provider: 'codex', folder: root }],
+    ])
   })
 })

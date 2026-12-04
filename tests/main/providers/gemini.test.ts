@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AGY_ACP_ARGS, GeminiAdapter, NOT_SIGNED_IN, type GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import { agentPath, TOOLLESS_AGENT, TOOLLESS_AGENT_COMMANDS } from '../../../src/main/providers/gemini/agentDef'
@@ -9,6 +9,7 @@ import { resolveGeminiBin } from '../../../src/main/providers/gemini/binary'
 import { RequestGoneError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
+import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 
 type Json = Record<string, unknown>
@@ -22,6 +23,9 @@ const SESSION = fixtureSessionId(loadAcpFixture(WRITE_AND_RUN))
  * auto that write is outside the folder and still asks, as the approval tests need.
  */
 const WS = mkdtempSync(join(tmpdir(), 'orbit-gemini-ws-'))
+
+/** Where the fake injection puts a folder's foreign skills: one folder per working folder, as refreshInjection keys them. */
+const skillsFor = (folder: string) => join('/orbit/skills/gemini', basename(folder))
 
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',
@@ -39,10 +43,16 @@ function setup(
 ) {
   const agents: FakeAcpAgent[] = []
   const spawned: { bin: string; args: string[]; cwd?: string }[] = []
+  /** The folders whose injection folder was refreshed, in order. */
+  const injected: string[] = []
   const adapter = new GeminiAdapter({
     binPath: '/fake/agy',
     env: {},
     instanceId: 'i',
+    injectSkills: async (folder) => {
+      injected.push(folder)
+      return { dir: skillsFor(folder), skills: [] }
+    },
     ...over,
     spawn: (bin, args, cwd) => {
       spawned.push({ bin, args, ...(cwd ? { cwd } : {}) })
@@ -57,7 +67,7 @@ function setup(
   const types = () => events.map((x) => x.e.type).filter((t) => t !== 'heartbeat')
   const of = <T extends NormalizedEvent['type']>(t: T) => events.filter((x) => x.e.type === t).map((x) => x.e as Extract<NormalizedEvent, { type: T }>)
   const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
-  return { adapter, agents, agent: () => agents[0]!, spawned, events, types, of, waitFor }
+  return { adapter, agents, agent: () => agents[0]!, spawned, injected, events, types, of, waitFor }
 }
 
 const configCalls = (a: FakeAcpAgent) => a.sent('session/set_config_option').map((m) => {
@@ -111,7 +121,7 @@ describe('GeminiAdapter', () => {
     const init = agent().sent('initialize')[0]!['params'] as Json
     expect(init['clientCapabilities']).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false })
     expect((init['clientInfo'] as Json)['name']).toBe('orbit')
-    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
+    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
     // Model, then effort, then agy's default mode, before the prompt goes out: only in it does agy ask before every
     // edit and command (its accept-edits or auto mode would let them through past Orbit's own checks).
     expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default']])
@@ -164,7 +174,12 @@ describe('GeminiAdapter', () => {
     // Each launch's agy numbers its requests from 1 again; the same id after a relaunch was taken for the old answered
     // request (pending_requests is unique per run and id), so its approval never showed and the turn hung.
     const firstIds = async () => {
-      const adapter = new GeminiAdapter({ binPath: '/fake/agy', env: {}, spawn: () => new FakeAcpAgent(loadAcpFixture(WRITE_AND_RUN)) })
+      const adapter = new GeminiAdapter({
+        binPath: '/fake/agy',
+        env: {},
+        injectSkills: async (folder) => ({ dir: skillsFor(folder), skills: [] }),
+        spawn: () => new FakeAcpAgent(loadAcpFixture(WRITE_AND_RUN)),
+      })
       const opened: string[] = []
       adapter.onEvent((_, e) => {
         if (e.type === 'request.opened') opened.push(e.providerRequestId)
@@ -889,7 +904,7 @@ describe('GeminiAdapter', () => {
     await Promise.all([adapter.resume(rc), adapter.resume(rc)])
     await adapter.resume(rc)
     expect(agent().sent('session/resume')).toHaveLength(1)
-    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
     // A resumed session comes back in whatever mode it was left in (a terminal may have changed it): default again.
     expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'medium'], ['mode', 'default']])
   })
@@ -947,6 +962,142 @@ describe('GeminiAdapter', () => {
     expect(agent().killed).toBe(true)
     await new Promise((r) => setTimeout(r, 30))
     expect(types()).not.toContain('run.failed')
+  })
+
+  it('session/new and session/resume carry the injection folder', async () => {
+    const other = tempDir('orbit-gemini-other-')
+    const { adapter, agent, injected } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
+    // A resume (agy loads the folder's skills on session/resume too, probed live) carries its own run's folder.
+    await adapter.resume({ ...cfg({ runId: 'run-2', folder: other }), nativeRef: SESSION })
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({
+      sessionId: SESSION,
+      cwd: other,
+      mcpServers: [],
+      additionalDirectories: [skillsFor(other)],
+    })
+    expect(injected[0]).toBe(WS)
+    expect(injected.at(-1)).toBe(other)
+  })
+
+  it('an injection that fails fails the start and the resume loudly, with no session left and nothing sent (D1)', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN, {}, undefined, {
+      injectSkills: async () => {
+        throw new Error('skills folder unwritable')
+      },
+    })
+    await expect(adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))).rejects.toThrow('skills folder unwritable')
+    expect(agent().sent('session/new')).toHaveLength(0)
+    expect(agent().sent('session/prompt')).toHaveLength(0)
+    await expect(adapter.resume({ ...cfg({ runId: 'run-2' }), nativeRef: SESSION })).rejects.toThrow('skills folder unwritable')
+    expect(agent().sent('session/resume')).toHaveLength(0)
+    await expect(adapter.send('run-2', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it('each prompt refreshes the injection folder first', async () => {
+    // How many prompts had gone out when each refresh began; a refresh is held while `gate` is set, failed by `fail`.
+    const atRefresh: number[] = []
+    let gate: ReturnType<typeof deferred<string>> | null = null
+    let fail: Error | null = null
+    const t = setup(WRITE_AND_RUN, {}, undefined, {
+      injectSkills: (folder) => {
+        atRefresh.push(t.agents[0]?.sent('session/prompt').length ?? 0)
+        if (fail) return Promise.reject(fail)
+        return (gate ? gate.promise : Promise.resolve(skillsFor(folder))).then((dir) => ({ dir, skills: [] }))
+      },
+    })
+    await t.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await t.waitFor(() => t.types().includes('turn.completed'))
+    // One for session/new, then one before the first prompt.
+    expect(atRefresh).toEqual([0, 0])
+    expect(t.agent().sent('session/prompt')).toHaveLength(1)
+
+    t.agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    gate = deferred<string>()
+    const sent = t.adapter.send('run-1', msg('again'))
+    await t.waitFor(() => atRefresh.length === 3)
+    // The refresh is held (its gate never opens here), so no wait could let the prompt out before it.
+    await new Promise((r) => setImmediate(r))
+    // Held behind the refresh: the prompt goes out only once the folder is current.
+    expect(t.agent().sent('session/prompt')).toHaveLength(1)
+    gate.resolve(skillsFor(WS))
+    await sent
+    await t.waitFor(() => t.agent().sent('session/prompt').length === 2)
+    expect(atRefresh).toEqual([0, 0, 1])
+
+    // A refresh that fails fails the send, and nothing goes out.
+    fail = new Error('EACCES: permission denied, mkdir skills')
+    await expect(t.adapter.send('run-1', msg('third'))).rejects.toThrow('EACCES: permission denied, mkdir skills')
+    await new Promise((r) => setImmediate(r))
+    expect(t.agent().sent('session/prompt')).toHaveLength(2)
+  })
+
+  /** The write-and-run turn with agy's commands report moved before its session/new answer, while no run holds the session. */
+  function commandsBeforeSessionNew() {
+    const isCommands = (m: Json) => ((m['params'] as Json | undefined)?.['update'] as Json | undefined)?.['sessionUpdate'] === 'available_commands_update'
+    const fixture = loadAcpFixture(WRITE_AND_RUN)
+    const [recorded] = fixture.splice(fixture.findIndex(isCommands), 1)
+    fixture.splice(fixture.findIndex((m) => (m['result'] as Json | undefined)?.['sessionId'] !== undefined), 0, recorded!)
+    return { fixture, reported: ((recorded!['params'] as Json)['update'] as Json)['availableCommands'] as Json[] }
+  }
+
+  it("commands are the session's last available_commands_update, one that arrives before session/new answers included", async () => {
+    const report = (sessionId: string, availableCommands: unknown[]) => ({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands } },
+    })
+    const { fixture, reported } = commandsBeforeSessionNew()
+    const t = setup(fixture)
+    expect(await t.adapter.commands('run-1')).toBeNull()
+
+    await t.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    const early = await t.adapter.commands('run-1')
+    expect(early).toHaveLength(reported.length)
+    expect(early).toContainEqual({ name: 'goal', description: 'Run until the specified goal is completely finished.' })
+    expect(early).toContainEqual({ name: 'compact', description: 'Compact the conversation now (summarize history to free up the context window).' })
+
+    // A later report replaces it; an entry with no description gets an empty one, one with no name is dropped.
+    t.agent().emitLine(report(SESSION, [{ name: 'probe-beta', description: 'Beta skill' }, { name: 'bare' }, { description: 'nameless' }]))
+    await vi.waitFor(async () =>
+      expect(await t.adapter.commands('run-1')).toEqual([
+        { name: 'probe-beta', description: 'Beta skill' },
+        { name: 'bare', description: '' },
+      ]),
+    )
+    // Another session's report is kept apart: once one of this session's written after it is read, it was read too.
+    t.agent().emitLine(report('someone-else', [{ name: 'other', description: 'x' }]))
+    t.agent().emitLine(report(SESSION, [{ name: 'probe-beta', description: 'Beta skill' }, { name: 'bare' }, { name: 'marker' }]))
+    await vi.waitFor(async () => expect((await t.adapter.commands('run-1'))?.map((c) => c.name)).toContain('marker'))
+    expect(await t.adapter.commands('run-1')).toEqual([
+      { name: 'probe-beta', description: 'Beta skill' },
+      { name: 'bare', description: '' },
+      { name: 'marker', description: '' },
+    ])
+
+    await t.adapter.stop('run-1')
+    expect(await t.adapter.commands('run-1')).toBeNull()
+  })
+
+  it('a start that fails after agy reported its commands keeps none of them', async () => {
+    const { adapter } = setup(commandsBeforeSessionNew().fixture)
+    await expect(adapter.start(cfg({ model: 'gemini-4-carbon' }), msg('hi'))).rejects.toThrow(/not available on this account/)
+    const conns = Object.values((adapter as unknown as { conns: Record<string, { commands: Map<string, unknown> }> }).conns)
+    expect(conns).toHaveLength(1)
+    expect([...conns[0]!.commands.keys()]).toEqual([])
+  })
+
+  it('commands is null with no live session', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    expect(await adapter.commands('run-1')).toBeNull()
+    await adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(await adapter.commands('run-1')).not.toBeNull()
+    // The child died: its sessions, and their commands, are gone.
+    agent().die(0)
+    await waitFor(() => (adapter as unknown as { sessions: Map<string, unknown> }).sessions.size === 0)
+    expect(await adapter.commands('run-1')).toBeNull()
   })
 
   it('refuses forked starts', async () => {
@@ -1018,6 +1169,16 @@ describe('GeminiAdapter', () => {
       await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })
       expect(t.agents).toHaveLength(2)
       expect(t.agents[1]!.sent('session/resume')).toHaveLength(1)
+    })
+
+    it('a tool-less run gets no injection folder, on session/new, session/resume or a prompt', async () => {
+      const t = setup(toolless(), {}, resumeReports(), { toollessHome: home() })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
+      await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })
+      expect(t.agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
+      expect(t.agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
+      expect(t.agent().sent('session/prompt')).toHaveLength(1)
+      expect(t.injected).toEqual([])
     })
 
     it("a resume of a session already live in the child is judged on its own report, not the earlier one", async () => {
@@ -1294,7 +1455,7 @@ describe('GeminiAdapter', () => {
 
   it('readHistory delegates to the record reader', async () => {
     const history = { turns: [], lastActivityAt: null, precision: 's' as const }
-    const adapter = new GeminiAdapter({ readHistory: async (ref) => (ref === SESSION ? history : null) })
+    const adapter = new GeminiAdapter({ injectSkills: async () => ({ dir: '/orbit-test/no-skills', skills: [] }), readHistory: async (ref) => (ref === SESSION ? history : null) })
     await expect(adapter.readHistory(SESSION)).resolves.toBe(history)
     await expect(adapter.readHistory('other')).resolves.toBeNull()
   })

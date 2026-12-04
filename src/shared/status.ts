@@ -26,13 +26,27 @@ export function jobsActiveAt(jobs: readonly BackgroundJob[], recordActivityAt: s
 /**
  * The one rule for whether a session's background jobs still count: those its record showed running, while it or one
  * of its agents was written within BACKGROUND_STALE_AFTER_MS of `now` (a long subagent that keeps writing keeps them
- * live); none otherwise. Every reader (board, hover, tabs, goals, thread view, the watcher's refresh) goes through it.
+ * live). Its loops never go stale that way (a loop may fire hours apart, and ends with its process, which the callers
+ * that know it rule on: liveJobs, observeOwnRuns); one counts until its `until`, when it has one. Every reader (board,
+ * hover, tabs, goals, thread view, the watcher's refresh) goes through it.
  */
 export function liveBackgroundJobs(jobs: readonly BackgroundJob[] | undefined, recordActivityAt: string | null, now: number): BackgroundJob[] {
   if (!jobs?.length) return []
   const at = jobsActiveAt(jobs, recordActivityAt)
-  return at !== null && now - at < BACKGROUND_STALE_AFTER_MS ? [...jobs] : []
+  const fresh = at !== null && now - at < BACKGROUND_STALE_AFTER_MS
+  return jobs.filter((j) => (j.kind === 'loop' ? j.until === undefined || now < Date.parse(j.until) : fresh))
 }
+
+/** Whether a run's session has a loop scheduled that still counts (liveBackgroundJobs): Stop is offered for it. */
+export const runLooping = (r: { outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null }, now: number): boolean =>
+  !!r.outside && liveBackgroundJobs(r.outside.jobs, r.outside.recordActivityAt, now).some((j) => j.kind === 'loop')
+
+/**
+ * Whether Stop is owed between turns: a loop scheduled (runLooping), or what the run's last Stop could not stop
+ * (Run.stopUnfinished), offered to try again.
+ */
+export const stopOwed = (r: { outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null; stopUnfinished?: true }, now: number): boolean =>
+  runLooping(r, now) || r.stopUnfinished === true
 
 export interface StatusInput {
   doneAt: string | null
@@ -50,6 +64,8 @@ export interface StatusInput {
     outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null
     /** Its latest turn ended on a question written as text (Run.waitsOnYou). */
     waitsOnYou: boolean
+    /** Chad's Stop is under way (Run.stopping). */
+    stopping?: boolean
   }>
   pending: Array<{
     runId: string
@@ -145,6 +161,7 @@ function describeRun(
   now: Date,
 ): { rank: number; text: string } | null {
   if (needsYou) return { rank: 2, text: `${r.title} needs you` }
+  if (r.stopping) return { rank: 0, text: `${r.title} stopping` }
   if (r.status === 'running') {
     if (isStale(r.lastEventAt, now, r.staleAfterMs)) return { rank: 1, text: `${r.title} last seen working ${formatTime(new Date(r.lastEventAt!))}` }
     return { rank: 0, text: `${r.title} running` }

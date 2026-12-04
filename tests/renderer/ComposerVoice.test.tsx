@@ -43,7 +43,7 @@ function setup(mode: ComposerMode, props: Partial<SessionComposerProps> = {}) {
 
 const mic = () => screen.getByRole('button', { name: /^(Start voice|End voice)$/ })
 const line = () => screen.getByRole('status')
-const box = () => screen.getByRole('textbox', { name: 'Message' })
+const box = () => screen.getByRole('combobox', { name: 'Message' })
 
 beforeEach(() => {
   FakePeer.made = []

@@ -45,13 +45,13 @@ const EDGE = 16
 const OFFSET = 4
 
 /**
- * Keeps a menu in the window. On opening it takes a side, under its trigger if it fits there and otherwise whichever
- * side has more room, at most as tall as that room (its list scrolls), and slides left if it would cross the right
+ * Keeps a menu in the window. On opening it takes a side: above its trigger when `placement` is `above`, else under it
+ * if it fits there and otherwise whichever side has more room, at most as tall as that room (its list scrolls), and slides left if it would cross the right
  * edge. While open it keeps that side and that left edge, only refitting its height as its content or the controls
  * beside its trigger change size, so picking never makes it jump. Resizing the window places it afresh. All before
  * paint. The trigger's wrapper, the menu's parent, is what it measures from.
  */
-function useStayInWindow(menuRef: RefObject<HTMLElement | null>) {
+function useStayInWindow(menuRef: RefObject<HTMLElement | null>, placement: DropdownPlacement) {
   useLayoutEffect(() => {
     const menu = menuRef.current
     const anchor = menu?.parentElement
@@ -64,7 +64,7 @@ function useStayInWindow(menuRef: RefObject<HTMLElement | null>) {
       const height = menu.getBoundingClientRect().height
       const roomBelow = window.innerHeight - trigger.bottom - OFFSET - EDGE
       const roomAbove = trigger.top - OFFSET - EDGE
-      const above = kept?.above ?? (height > roomBelow && roomAbove > roomBelow)
+      const above = kept?.above ?? (placement === 'above' || (height > roomBelow && roomAbove > roomBelow))
       if (above) Object.assign(menu.style, { top: 'auto', bottom: `calc(100% + ${OFFSET}px)` })
       const room = above ? roomAbove : roomBelow
       if (height > room) menu.style.maxHeight = `${Math.max(0, room)}px`
@@ -93,20 +93,26 @@ function useStayInWindow(menuRef: RefObject<HTMLElement | null>) {
       window.removeEventListener('resize', replace)
       window.removeEventListener('scroll', scrolled, true)
     }
-  }, [menuRef])
+  }, [menuRef, placement])
 }
 
-export type DropdownMenuProps = HTMLAttributes<HTMLDivElement>
+/** Where a menu opens: `auto` under its trigger unless there is more room above; `above` always over it. */
+export type DropdownPlacement = 'auto' | 'above'
+
+export interface DropdownMenuProps extends HTMLAttributes<HTMLDivElement> {
+  placement?: DropdownPlacement
+}
 export type DropdownMenuSectionProps = HTMLAttributes<HTMLDivElement>
 
 /**
  * The raised panel a dropdown opens: render it only while open, inside the trigger's positioned wrapper, which it
- * opens under (or above, near the window's bottom). Fill it with a `DropdownMenuList` of `MenuOption` rows and an
- * optional `DropdownMenuFooter`, or anything else. The caller sets its width.
+ * opens under (or above, near the window's bottom; always above with `placement="above"`). Fill it with a
+ * `DropdownMenuList` of `MenuOption` rows and an optional `DropdownMenuFooter`, or anything else. The caller sets its
+ * width.
  */
-export const DropdownMenu = forwardRef<HTMLDivElement, DropdownMenuProps>(function DropdownMenu({ className, ...props }, ref) {
+export const DropdownMenu = forwardRef<HTMLDivElement, DropdownMenuProps>(function DropdownMenu({ className, placement = 'auto', ...props }, ref) {
   const own = useRef<HTMLDivElement>(null)
-  useStayInWindow(own)
+  useStayInWindow(own, placement)
   return <div ref={useRefs(own, ref)} className={cx(styles.menu, className)} {...props} />
 })
 

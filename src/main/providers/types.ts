@@ -1,6 +1,8 @@
 import type { UserMessage } from '../../shared/attachments'
+import type { ReportedCommand } from '../../shared/commands'
 import type { BackgroundJob, NormalizedEvent, PermissionProfile, Provider, RequestAnswer, SessionStep } from '../../shared/types'
 import { KEEPER_ANSWER_MS } from '../keeper/trust'
+import type { Skill } from '../skills/discover'
 
 export type { NormalizedEvent, Provider, RequestAnswer }
 
@@ -32,6 +34,16 @@ export interface RunConfig {
    */
   endsWithOrbit?: true
 }
+
+/**
+ * Brings the injection folder of a run's working folder up to date (skills/inject.ts refreshInjection): the folder, and
+ * the other providers' skills it now holds. Each adapter takes one; tests pass their own, so they never read the
+ * developer's skills or write Orbit's data root.
+ */
+export type InjectSkills = (folder: string) => Promise<{ dir: string; skills: readonly Pick<Skill, 'name' | 'dir'>[] }>
+
+/** The folder whose skills from the other providers a run loads: its working folder, or null for a tool-less run (none). */
+export const skillsFolder = (cfg: { folder: string; tools?: 'none' | undefined }): string | null => (cfg.tools === 'none' ? null : cfg.folder)
 
 /**
  * What reattaching a run at launch found: its process still running and taken back ('attached'), its process ended
@@ -157,6 +169,16 @@ export interface AdapterHold {
   goneAt: number | null
 }
 
+/**
+ * What a Stop left. `shortfall`: why it fell short of all it does, for the run's error. `unfinished`: whether the run
+ * still has something running that Stop could not stop (a Codex goal whose pause was refused, a Claude loop not
+ * confirmed cancelled), so Stop stays offered; undefined when this Stop could not tell, which leaves it as it was.
+ */
+export interface StopOutcome {
+  shortfall?: string
+  unfinished?: boolean
+}
+
 export interface ProviderAdapter {
   readonly provider: Provider
   /** Starts a session with its first message (its images as saved under Orbit's attachments folder). */
@@ -164,11 +186,22 @@ export interface ProviderAdapter {
   /** Sends a message (its images as saved under Orbit's attachments folder); steers or queues if mid-turn. */
   send(runId: string, message: UserMessage): Promise<void>
   /**
+   * Throws when the message calls a command this provider cannot run as given (a /goal with no objective, a Codex
+   * command with attached files), so it is refused before anything is recorded. Absent: every message can be sent.
+   */
+  checkMessage?(message: UserMessage): void
+  /**
    * Idempotent: an adapter MUST no-op when it already holds a live session for cfg.runId
    * (for example after interrupt(), when the CLI process is still alive).
    */
   resume(cfg: RunConfig & { nativeRef: string }): Promise<void>
-  interrupt(runId: string): Promise<void>
+  /**
+   * Stops the run's turn (Stop). Resolves to what the Stop left (StopOutcome); a bare string is only its shortfall, and
+   * nothing is nothing to say. `loopCfg` is given when the run's record shows a loop scheduled (Claude's /loop), or its
+   * last Stop left something unfinished (Run.stopUnfinished): the adapter ends it whether or not it holds a live process
+   * for the run.
+   */
+  interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void>
   answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void>
   stop(runId: string): Promise<void>
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void
@@ -222,6 +255,10 @@ export interface ProviderAdapter {
    * the provider has no such list to tidy (Claude), and a retired session is then left as is.
    */
   archive?(nativeRef: string): Promise<void>
+  /** The live process's own command list for the run; null when the adapter holds no live process for it. Absent: not reported. */
+  commands?(runId: string): Promise<ReportedCommand[] | null>
+  /** A command list without a live session (Codex only). Absent: only a live process reports commands. */
+  folderCommands?(folder: string): Promise<ReportedCommand[]>
 }
 
 /**
@@ -255,4 +292,17 @@ export const processAwayMessage = (keeperPid?: number | null): string =>
  */
 export class WriterHeldError extends Error {
   override readonly name = 'WriterHeldError'
+}
+
+/** Why a message cannot go to a run while its Stop is under way. */
+export const STOP_UNDER_WAY = 'Stopping: send again once Stop has finished.'
+
+/**
+ * A message a Stop refused after it was handed over (while its session was being prepared, or once the run recorded
+ * it): the supervisor records it as not delivered, and its files stay with that record.
+ */
+export class StoppedBeforeSendError extends Error {
+  constructor() {
+    super(STOP_UNDER_WAY)
+  }
 }

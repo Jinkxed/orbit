@@ -22,12 +22,13 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     const { RunSupervisor } = await import('../../src/main/supervisor')
     const { ClaudeAdapter } = await import('../../src/main/providers/claude/adapter')
     const { CodexAdapter } = await import('../../src/main/providers/codex/adapter')
+    const { skillInjector } = await import('../../src/main/skills/catalog')
 
     const db = openDb(dbPath())
     setSetting(db, 'housekeeping.backend', 'claude')
     const jobs = new HousekeeperJobs(db, housekeeperFromSettings(db, () => null), () => {})
-    const claude = new ClaudeAdapter()
-    const sup = new RunSupervisor(db, { claude, codex: new CodexAdapter() }, () => {}, jobs)
+    const claude = new ClaudeAdapter({ injectSkills: skillInjector(db, 'claude') })
+    const sup = new RunSupervisor(db, { claude, codex: new CodexAdapter({ injectSkills: skillInjector(db, 'codex') }) }, () => {}, jobs)
     const goal = createGoal(db, { title: 'Quarterly report', icon: 'target', color: 'fg-data-blue' })
     const folder = mkdtempSync(join(tmpdir(), 'orbit-needsyou-work-'))
     const opts = { folder, model: 'claude-haiku-5-5' }

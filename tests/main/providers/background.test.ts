@@ -1,10 +1,11 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SCAN_CHUNK_BYTES } from '../../../src/main/providers/claude/background'
+import { LOOP_EXPIRY_MS, OLD_LOOP_EXPIRY_MS, SCAN_CHUNK_BYTES, WAKE_GRACE_MS } from '../../../src/main/providers/claude/background'
 import { CLAUDE_TAIL_BYTES, pendingClaudeJobs, readClaudeHistory } from '../../../src/main/providers/claude/history'
+import { stopLoopText } from '../../../src/main/providers/claude/stopLoop'
 import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
 
 const T = '2026-12-01T10:00:00.000Z'
@@ -44,6 +45,59 @@ const resumed = (id: string) =>
 /** Claude stopping a job itself: no notification follows. */
 const stopped = (id: string) =>
   line({ type: 'assistant', timestamp: T, message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_s_${id}`, name: 'TaskStop', input: { task_id: id } }], stop_reason: 'tool_use' } })
+/** /loop scheduling its prompt (as recorded by claude 2.1.319): Claude's CronCreate call, then its result naming the job. */
+const loopCreated = (id: string, prompt: string, recurring = true, nextFireAt = 1796321885115.9863, version: string | null = '2.1.319') =>
+  line({
+    type: 'assistant',
+    timestamp: T,
+    message: { id: `msg_c_${id}`, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_c_${id}`, name: 'CronCreate', input: { cron: '*/1 * * * *', prompt, recurring } }], stop_reason: 'tool_use' },
+  }) +
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_c_${id}`, content: `Scheduled recurring job ${id} (Every minute). Session-only (not written to disk, dies when Claude exits).` }] },
+    toolUseResult: { id, humanSchedule: 'Every minute', recurring, durable: false, nextFireAt },
+    ...(version ? { version } : {}),
+  })
+/** A scheduled prompt firing (at `at`): the CLI delivers it to the session with no message from Orbit. */
+const loopFired = (prompt: string, at = T) =>
+  line({ type: 'user', timestamp: at, isMeta: true, promptSource: 'system', wakeupSource: 'schedule_wakeup', turnOrigin: 'scheduled', message: { role: 'user', content: prompt } })
+/** A self-paced loop (/loop with no interval) scheduling its next wakeup, as recorded by claude 2.1.319. */
+const wakeScheduled = (n: number, prompt: string, scheduledFor: number) =>
+  line({
+    type: 'assistant',
+    timestamp: T,
+    message: { id: `msg_w_${n}`, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_w_${n}`, name: 'ScheduleWakeup', input: { delaySeconds: 1200, prompt, reason: 'Check again' } }], stop_reason: 'tool_use' },
+  }) +
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_w_${n}`, content: 'Next wakeup scheduled for 15:47:00 (in 1205s).' }] },
+    toolUseResult: { scheduledFor, clampedDelaySeconds: 1200, wasClamped: false },
+  })
+/** A self-paced loop stopped (ScheduleWakeup with stop: true). */
+const wakeStopped = line({
+  type: 'assistant',
+  timestamp: T,
+  message: { id: 'msg_ws', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ws', name: 'ScheduleWakeup', input: { stop: true } }], stop_reason: 'tool_use' },
+}) + line({
+  type: 'user',
+  timestamp: T,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ws', content: 'Loop stopped: cancelled 1 pending wakeup(s).' }] },
+  toolUseResult: { scheduledFor: 0, clampedDelaySeconds: 0, wasClamped: false, stopped: true, cancelledWakeups: 1 },
+})
+/** Claude cancelling a scheduled job. */
+const deleteCalled = (id: string) =>
+  line({ type: 'assistant', timestamp: T, message: { id: `msg_d_${id}`, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_d_${id}`, name: 'CronDelete', input: { id } }], stop_reason: 'tool_use' } })
+/** That call's result: done, or declined (an error result, as the CLI records a denied tool call). */
+const deleteResult = (id: string, declined = false) =>
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_d_${id}`, content: declined ? 'Declined in Orbit' : `Cancelled job ${id}.`, ...(declined ? { is_error: true } : {}) }] },
+    toolUseResult: declined ? 'Error: Declined in Orbit' : { id },
+  })
+const loopDeleted = (id: string) => deleteCalled(id) + deleteResult(id)
 const ended = line({ type: 'assistant', timestamp: T, message: { id: 'msg_end', role: 'assistant', content: [{ type: 'text', text: 'Started the review.' }], stop_reason: 'end_turn' } })
 const prompt = line({ type: 'user', timestamp: T, promptSource: 'sdk', message: { role: 'user', content: 'Run the review' } })
 
@@ -96,6 +150,22 @@ describe('background jobs in a Claude history read', () => {
     expect(await pendingClaudeJobs(session, env(), Date.now())).toEqual([])
     // No transcript: none.
     expect(await pendingClaudeJobs('dddddddd-0000-4000-8000-000000000999', env(), Date.now())).toEqual([])
+  })
+
+  it('a live loop does not hide a running agent whose own transcript is what keeps it live (B5)', async () => {
+    writeFileSync(path, prompt + agentStarted('a1') + loopCreated('2ba80af3', 'say LOOP-TICK') + ended)
+    expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id).sort()).toEqual(['2ba80af3', 'a1'])
+    // The session goes quiet; the agent keeps writing its own transcript.
+    appendFileSync(path, line({ type: 'system', timestamp: T, subtype: 'noop' }))
+    const old = new Date(Date.now() - 2 * BACKGROUND_STALE_AFTER_MS)
+    utimesSync(path, old, old)
+    const agents = join(dir, session, 'subagents')
+    mkdirSync(agents, { recursive: true })
+    writeFileSync(
+      join(agents, 'agent-a1.jsonl'),
+      line({ type: 'assistant', isSidechain: true, agentId: 'a1', timestamp: T, message: { id: 'msg_a', role: 'assistant', content: [{ type: 'text', text: 'Still reviewing' }] } }),
+    )
+    expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id).sort()).toEqual(['2ba80af3', 'a1'])
   })
 
   it('counts background shells and subagents started and not yet reported', async () => {
@@ -228,5 +298,150 @@ describe('background jobs in a Claude history read', () => {
     expect(first?.jobs).toHaveLength(1)
     appendFileSync(path, notified('b1'))
     expect((await readClaudeHistory(session, env()))?.jobs).toBeUndefined()
+  })
+
+  it('a scheduled loop starts a loop job and its delete ends it', async () => {
+    writeFileSync(path, prompt + loopCreated('2ba80af3', 'say LOOP-TICK\nevery time') + ended + loopFired('say LOOP-TICK\nevery time'))
+    // Named by its prompt on one line; it keeps running through its firings.
+    // A recurring job created on claude 2.1.319 expires 7 days after it was created.
+    const until = new Date(Date.parse(T) + OLD_LOOP_EXPIRY_MS).toISOString()
+    expect((await readClaudeHistory(session, env()))?.jobs).toEqual([
+      { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK every time', startedAt: T, until, activity: null },
+    ])
+    // Never stale while it is scheduled: still running long after the record last moved.
+    expect((await pendingClaudeJobs(session, env(), Date.now() + BACKGROUND_STALE_AFTER_MS + 3_600_000)).map((j) => j.kind)).toEqual(['loop'])
+    appendFileSync(path, loopDeleted('2ba80af3'))
+    expect(await jobs()).toBe(0)
+    // The same lines read in one first scan.
+    const other = `cccccccc-0000-4000-a000-${String(n++).padStart(12, '0')}`
+    writeFileSync(join(dir, `${other}.jsonl`), prompt + loopCreated('2ba80af3', 'say LOOP-TICK') + loopDeleted('2ba80af3'))
+    expect(await jobs(other)).toBe(0)
+  })
+
+  it('a CronDelete ends its loop by its result: a declined one leaves it running, read at once or later', async () => {
+    writeFileSync(path, prompt + loopCreated('2ba80af3', 'say LOOP-TICK') + ended + deleteCalled('2ba80af3'))
+    // The call alone ends nothing.
+    expect(await jobs()).toBe(1)
+    appendFileSync(path, deleteResult('2ba80af3', true))
+    expect(await jobs()).toBe(1)
+    const other = `cccccccc-0000-4000-b000-${String(n++).padStart(12, '0')}`
+    writeFileSync(join(dir, `${other}.jsonl`), prompt + loopCreated('2ba80af3', 'say LOOP-TICK') + deleteCalled('2ba80af3') + deleteResult('2ba80af3', true))
+    expect(await jobs(other)).toBe(1)
+  })
+
+  it('a one-shot loop counts until it is due (with the grace); with no due time or start, a loop counts until it would expire', async () => {
+    const due = Date.parse(T) + 3_600_000
+    const noTime = (o: string) => JSON.stringify({ ...JSON.parse(o), timestamp: undefined }) + '\n'
+    const noDue = (o: string) => {
+      const e = JSON.parse(o) as { toolUseResult: Record<string, unknown> }
+      delete e.toolUseResult['nextFireAt']
+      return JSON.stringify(e) + '\n'
+    }
+    const [call, result] = loopCreated('aaaa0003', 'recurring, no time').split('\n')
+    const [oneCall, oneResult] = loopCreated('aaaa0002', 'no due time', false).split('\n')
+    const before = Date.now()
+    writeFileSync(path, prompt + loopCreated('aaaa0001', 'check the deploy', false, due) + oneCall + '\n' + noDue(oneResult!) + call + '\n' + noTime(result!) + ended)
+    const jobsNow = (await readClaudeHistory(session, env()))!.jobs!
+    const until = (id: string) => Date.parse(jobsNow.find((j) => j.id === id)!.until!)
+    expect(until('aaaa0001')).toBe(due + WAKE_GRACE_MS)
+    // No due time: the expiry from the line's time (created on 2.1.319: 7 days).
+    expect(until('aaaa0002')).toBe(Date.parse(T) + OLD_LOOP_EXPIRY_MS)
+    // No readable time: the expiry from when it was read.
+    expect(until('aaaa0003')).toBeGreaterThanOrEqual(before + OLD_LOOP_EXPIRY_MS)
+    expect(until('aaaa0003')).toBeLessThanOrEqual(Date.now() + OLD_LOOP_EXPIRY_MS)
+    // Past its due time and grace with no firing: it no longer counts.
+    expect((await pendingClaudeJobs(session, env(), due + WAKE_GRACE_MS + 1)).map((j) => j.id)).toEqual(['aaaa0002', 'aaaa0003'])
+  })
+
+  it('a one-shot loop ends at the first firing once it is due, whatever that firing says; a recurring one does not', async () => {
+    const due = Date.parse(T) + 3_600_000
+    writeFileSync(path, prompt + loopCreated('aaaa0001', 'check the deploy', false, due) + loopCreated('aaaa0002', 'say LOOP-TICK') + ended)
+    expect(await jobs()).toBe(2)
+    // The recurring loop fires before the one-shot is due: both still run.
+    appendFileSync(path, loopFired('say LOOP-TICK', new Date(due - 60_000).toISOString()))
+    expect(await jobs()).toBe(2)
+    // A firing once it is due, even one whose text is not its prompt (a skill the CLI expanded), ends it.
+    appendFileSync(path, loopFired('/review-pr 1234', new Date(due + 1_000).toISOString()))
+    expect((await readClaudeHistory(session, env()))?.jobs?.map((j) => j.id)).toEqual(['aaaa0002'])
+  })
+
+  it('a self-paced loop runs while a wakeup is pending, moves on with each new one, and a stop ends it', async () => {
+    const first = Date.parse(T) + 20 * 60_000
+    writeFileSync(path, prompt + wakeScheduled(1, 'check CI', first) + ended)
+    const wake = (at: number) => new Date(at + WAKE_GRACE_MS).toISOString()
+    expect((await readClaudeHistory(session, env()))?.jobs).toEqual([
+      { id: 'loop-wakeup', kind: 'loop', name: 'check CI', startedAt: T, until: wake(first), activity: null },
+    ])
+    // Its time passes with no new wakeup: it no longer counts.
+    expect(await pendingClaudeJobs(session, env(), first + WAKE_GRACE_MS + 1)).toEqual([])
+    // A new wakeup moves it on: one loop still, named by the newest prompt, started when the first was scheduled.
+    const second = first + 20 * 60_000
+    appendFileSync(path, wakeScheduled(2, 'check CI again', second))
+    expect((await pendingClaudeJobs(session, env(), first + WAKE_GRACE_MS + 1)).map((j) => [j.id, j.name, j.until])).toEqual([
+      ['loop-wakeup', 'check CI again', wake(second)],
+    ])
+    appendFileSync(path, wakeStopped)
+    expect(await jobs()).toBe(0)
+  })
+
+  it("the turn Stop starts to end the loops is no turn of the record's: its message, calls, results and answer are skipped", async () => {
+    const later = '2026-12-01T10:30:00.000Z'
+    const text = stopLoopText([{ id: '2ba80af3' }])
+    const at = (o: object) => line({ timestamp: later, ...o })
+    const stopTurn =
+      at({ type: 'user', promptSource: 'sdk', message: { role: 'user', content: text } }) +
+      at({ type: 'last-prompt', lastPrompt: text }) +
+      at({ type: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'ts1', name: 'ToolSearch', input: { query: 'select:CronDelete' } }] } }) +
+      at({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ts1', content: 'loaded' }] } }) +
+      at({ type: 'assistant', message: { id: 'm2', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_d_2ba80af3', name: 'CronDelete', input: { id: '2ba80af3' } }] } }) +
+      at({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_d_2ba80af3', content: 'Cancelled job 2ba80af3.' }] }, toolUseResult: { id: '2ba80af3' } }) +
+      at({ type: 'assistant', message: { id: 'm3', role: 'assistant', content: [{ type: 'text', text: 'Loop stopped.' }], stop_reason: 'end_turn' } })
+    writeFileSync(path, prompt + loopCreated('2ba80af3', 'say LOOP-TICK') + ended + stopTurn)
+    const history = await readClaudeHistory(session, env())
+    // One turn, Chad's, whose prompt the stop message's last-prompt line does not take; the job still ended (the job
+    // scan reads every line).
+    expect(history?.turns.map((t) => [t.userText, t.assistantFinal])).toEqual([['Run the review', 'Started the review.']])
+    expect(history?.jobs).toBeUndefined()
+  })
+
+  it('the tag typed by a person stays their prompt: in a terminal, and in the Claude app (sdk, with a human origin)', async () => {
+    const text = stopLoopText([{ id: 'x' }])
+    const terminal = line({ type: 'user', timestamp: T, promptSource: 'user', message: { role: 'user', content: text } })
+    const app = line({ type: 'user', timestamp: T, promptSource: 'sdk', origin: { kind: 'human' }, message: { role: 'user', content: text } })
+    for (const typed of [terminal, app]) {
+      const other = `cccccccc-0000-4000-c000-${String(n++).padStart(12, '0')}`
+      writeFileSync(join(dir, `${other}.jsonl`), prompt + ended + typed)
+      const history = await readClaudeHistory(other, env())
+      expect(history?.turns).toHaveLength(2)
+      expect(history?.turns[1]?.userText).toContain('The user pressed Stop in Orbit')
+      // No personal name in a prompt Orbit ships (K10).
+      expect(history?.turns[1]?.userText).not.toMatch(/Chad/)
+    }
+  })
+
+  it('a loop firing after the turn Stop started is read as a turn of its own', async () => {
+    const stop = line({ type: 'user', timestamp: T, promptSource: 'sdk', message: { role: 'user', content: stopLoopText([{ id: '2ba80af3' }]) } })
+    const deleting = line({ type: 'assistant', timestamp: T, message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'd1', name: 'CronDelete', input: { id: '2ba80af3' } }], stop_reason: 'tool_use' } })
+    const tickAnswer = line({ type: 'assistant', timestamp: T, message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'LOOP-TICK' }], stop_reason: 'end_turn' } })
+    // The stop turn never ended (its child was stopped); the next firing is read as it would be with no stop turn.
+    writeFileSync(path, prompt + ended + stop + deleting + loopFired('say LOOP-TICK') + tickAnswer)
+    const other = `cccccccc-0000-4000-d000-${String(n++).padStart(12, '0')}`
+    writeFileSync(join(dir, `${other}.jsonl`), prompt + ended + loopFired('say LOOP-TICK') + tickAnswer)
+    const turns = (await readClaudeHistory(session, env()))?.turns
+    expect(turns?.at(-1)?.assistantFinal).toBe('LOOP-TICK')
+    expect(turns).toEqual((await readClaudeHistory(other, env()))?.turns)
+  })
+
+  it('a recurring job expires 7 days after it was created on claude before 2.1.330, 30 days from it, and 30 when the version is unknown', async () => {
+    writeFileSync(path, prompt + loopCreated('aaaa0001', 'old', true, 0, '2.1.329') + loopCreated('aaaa0002', 'new', true, 0, '2.1.330') + loopCreated('aaaa0003', 'unknown', true, 0, null))
+    const day = 24 * 3_600_000
+    expect(OLD_LOOP_EXPIRY_MS).toBe(7 * day)
+    expect(LOOP_EXPIRY_MS).toBe(30 * day)
+    const after = (ms: number) => new Date(Date.parse(T) + ms).toISOString()
+    expect((await readClaudeHistory(session, env()))?.jobs?.map((j) => [j.id, j.until])).toEqual([
+      ['aaaa0001', after(7 * day)],
+      ['aaaa0002', after(30 * day)],
+      ['aaaa0003', after(30 * day)],
+    ])
   })
 })

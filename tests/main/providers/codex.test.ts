@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
-import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CodexAdapter, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
-import { RequestGoneError, WriterHeldError } from '../../../src/main/providers/types'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
+import { CODEX_COMMANDS } from '../../../src/shared/commands'
+import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture, Reject } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
 
 type Json = Record<string, unknown>
@@ -39,7 +40,7 @@ function setup(
 ) {
   const servers: FakeAppServer[] = []
   const args: string[][] = []
-  const adapter = new CodexAdapter({
+  const adapter = new CodexAdapter({ injectSkills: noSkills,
     binPath: '/fake/codex',
     env: {},
     ...extra,
@@ -610,12 +611,12 @@ describe('CodexAdapter', () => {
   })
 
   it('missing binary path rejects start with message containing the path', async () => {
-    const adapter = new CodexAdapter({ binPath: '/nonexistent/orbit/codex' })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/nonexistent/orbit/codex' })
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(/codex not found at \/nonexistent\/orbit\/codex/)
   })
 
   it('binary path honors ORBIT_CODEX_BIN', async () => {
-    const adapter = new CodexAdapter({ env: { ORBIT_CODEX_BIN: '/nonexistent/override/codex' } })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, env: { ORBIT_CODEX_BIN: '/nonexistent/override/codex' } })
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(/\/nonexistent\/override\/codex/)
   })
 })
@@ -721,7 +722,7 @@ describe('CodexAdapter final review', () => {
     await waitFor(() => types().includes('turn.started'))
     // No handler: the fake answers turn/interrupt with a JSON-RPC error.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await expect(adapter.interrupt('run-1')).resolves.toBeUndefined()
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
     expect(server().sent('turn/interrupt')).toHaveLength(1)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('turn/interrupt'))
     warn.mockRestore()
@@ -742,6 +743,7 @@ describe('CodexAdapter final review', () => {
   it('a held turn/start response fails with a timeout message naming the method', async () => {
     const { adapter } = setup('simple', {}, (s) => s.handlers.set('turn/start', () => HOLD), {
       callTimeoutMs: 40,
+      landingTimeoutMs: 40,
     })
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(timeoutMessage('turn/start', 40))
     expect(timeoutMessage('turn/start', 40)).toBe('codex app-server did not respond to turn/start within 40ms')
@@ -873,5 +875,726 @@ describe('CodexAdapter images', () => {
     )
     await adapter.queueMessage(id, { text: 'See these', images: images })
     expect((server().sent('thread/queue/add')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'See these', text_elements: [] }])
+  })
+})
+
+describe('CodexAdapter skills and commands', () => {
+  const PROBE = { name: 'probe-beta', description: 'Answers with BETA', path: '/private/x/probe-beta/SKILL.md', scope: 'user', enabled: true, pluginId: null }
+  /** A skill only another provider reads, injected for Codex. */
+  const FOREIGN = { name: 'probe-alpha', description: '', dir: '/x/probe-alpha', source: { dir: '/x', scope: 'global' as const, natives: ['claude' as const] } }
+
+  const COMMAND_METHODS = new Set(['turn/start', 'turn/steer', 'turn/interrupt', 'thread/goal/set', 'thread/goal/clear', 'thread/compact/start', 'review/start'])
+
+  /** An adapter whose app-server starts a thread per thread/start (thr-1, thr-2...) and a turn per turn/start, and lists `skills`. */
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function skillSetup(skills: Json[] = [PROBE], extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) {
+    const injected: string[] = []
+    let threads = 0
+    let turns = 0
+    const t = setup(
+      'simple',
+      {},
+      (s) => {
+        s.handlers.set('thread/start', () => ({ thread: { id: `thr-${++threads}` }, serviceTier: 'default' }))
+        s.handlers.set('turn/start', () => ({ turn: { id: `turn-${++turns}`, status: 'inProgress', items: [], error: null } }))
+        s.handlers.set('turn/steer', (p) => ({ turnId: p['expectedTurnId'] }))
+        s.handlers.set('turn/interrupt', () => ({}))
+        s.handlers.set('skills/extraRoots/set', () => ({}))
+        s.handlers.set('mcpServerStatus/list', () => ({ data: [], nextCursor: null }))
+        s.handlers.set('thread/goal/set', () => ({ goal: { status: 'active' } }))
+        s.handlers.set('skills/list', (p) => ({ data: [{ cwd: (p['cwds'] as string[])[0], skills, errors: [] }] }))
+      },
+      {
+        injectSkills: async (folder: string) => {
+          injected.push(folder)
+          return { dir: `/inject${folder}`, skills: [] }
+        },
+        ...extra,
+      },
+    )
+    /** The calls that set roots, list skills or start or steer a turn, in the order sent, with their roots or thread. */
+    const order = () =>
+      t.server().received.flatMap((m) => {
+        const p = m['params'] as Json
+        if (m['method'] === 'skills/extraRoots/set') return [`set ${(p['extraRoots'] as string[]).join(',') || '[]'}`]
+        if (COMMAND_METHODS.has(String(m['method']))) return [`${String(m['method'])} ${String(p['threadId'])}`]
+        if (m['method'] === 'skills/list') return [`list ${(p['cwds'] as string[]).join(',')}`]
+        return []
+      })
+    /**
+     * Waits until the adapter has handled every line the server wrote so far: a request's answer comes after them on the
+     * same stream (deterministic, unlike a sleep).
+     */
+    const flush = () => t.adapter.call('mcpServerStatus/list', {})
+    return { ...t, injected, order, flush }
+  }
+
+  it("sets the folder's roots before its turns, again only when another folder's changed them, and anew on a new connection", async () => {
+    const { adapter, server, servers, order, injected } = skillSetup()
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    await adapter.send('run-1', msg('also'))
+    // The roots the server has are the folder's already: not set again. The injection is refreshed each time.
+    expect(order()).toEqual(['set /inject/w/a', 'turn/start thr-1', 'turn/steer thr-1'])
+    expect(injected).toEqual(['/w/a', '/w/a'])
+    await adapter.start(cfg({ runId: 'b', folder: '/w/b' }), msg('other'))
+    await adapter.send('run-1', msg('back'))
+    expect(order().slice(3)).toEqual(['set /inject/w/b', 'turn/start thr-2', 'set /inject/w/a', 'turn/steer thr-1'])
+    // A new connection may reach a server whose roots another connection set: set again before the next call.
+    const first = server()
+    const closed = new Promise((r) => first.once('close', r))
+    first.die(1, ['boom'])
+    await closed
+    await adapter.folderCommands('/w/a')
+    expect(servers).toHaveLength(2)
+    expect(servers[1]!.received.filter((m) => m['method'] === 'skills/extraRoots/set').map((m) => (m['params'] as Json)['extraRoots'])).toEqual([['/inject/w/a']])
+  })
+
+  it('a set of the roots that fails or times out is sent again before the next call, even for the roots set before it', async () => {
+    const { adapter, server, order } = skillSetup([PROBE], { callTimeoutMs: 100 })
+    const sets = () => order().filter((o) => o.startsWith('set '))
+    await adapter.folderCommands('/w/x')
+    expect(sets()).toEqual(['set /inject/w/x'])
+    // A set for another folder times out: the server may have applied it, so /w/x's roots are no longer known.
+    server().handlers.set('skills/extraRoots/set', () => HOLD)
+    await expect(adapter.start(cfg({ folder: '/w/a' }), msg('hi'))).rejects.toThrow(/did not respond to skills\/extraRoots\/set/)
+    server().handlers.set('skills/extraRoots/set', () => ({}))
+    await adapter.folderCommands('/w/x')
+    expect(sets()).toEqual(['set /inject/w/x', 'set /inject/w/a', 'set /inject/w/x'])
+    // A refused set likewise (the list it was for fails with it).
+    server().handlers.set('skills/extraRoots/set', () => new Reject('busy'))
+    await expect(adapter.folderCommands('/w/a')).rejects.toThrow('busy')
+    server().handlers.set('skills/extraRoots/set', () => ({}))
+    await adapter.start(cfg({ runId: 'r2', folder: '/w/x' }), msg('again'))
+    expect(sets().slice(-2)).toEqual(['set /inject/w/a', 'set /inject/w/x'])
+    expect(order().at(-1)).toBe('turn/start thr-2')
+  })
+
+  it('concurrent turns in two folders never interleave roots and turn start', async () => {
+    const { adapter, server, order, injected, flush } = skillSetup()
+    await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('one'))
+    await adapter.start(cfg({ runId: 'b', folder: '/w/b' }), msg('two'))
+    await adapter.interrupt('a')
+    await adapter.interrupt('b')
+    const before = order().length
+    // turn/start for a is held: b's roots must wait until it answers.
+    let heldId: unknown
+    server().handlers.set('turn/start', (_p, id) => {
+      if (heldId === undefined) {
+        heldId = id
+        return HOLD
+      }
+      return { turn: { id: 'turn-b', status: 'inProgress', items: [], error: null } }
+    })
+    const sendA = adapter.send('a', msg('again a'))
+    const sendB = adapter.send('b', msg('again b'))
+    await vi.waitFor(() => expect(heldId).toBeDefined())
+    await flush()
+    expect(order().slice(before)).toEqual(['set /inject/w/a', 'turn/start thr-1'])
+    // b's skills were brought up to date meanwhile: only setting its roots and its turn wait for the lock.
+    expect(injected.filter((f) => f === '/w/b')).toHaveLength(2)
+    server().emitLine({ id: heldId, result: { turn: { id: 'turn-a', status: 'inProgress', items: [], error: null } } })
+    await Promise.all([sendA, sendB])
+    expect(order().slice(before)).toEqual(['set /inject/w/a', 'turn/start thr-1', 'set /inject/w/b', 'turn/start thr-2'])
+  })
+
+  it('a failed turn/start releases the lock for the next turn', async () => {
+    const { adapter, server, order } = skillSetup()
+    await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('one'))
+    await adapter.interrupt('a')
+    server().handlers.set('turn/start', () => new Reject('busy'))
+    await expect(adapter.send('a', msg('fails'))).rejects.toThrow(/busy/)
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-9', status: 'inProgress', items: [], error: null } }))
+    await adapter.send('a', msg('works'))
+    // The roots stayed the folder's: both went under them, and the second was not held behind the first.
+    expect(order().slice(-2)).toEqual(['turn/start thr-1', 'turn/start thr-1'])
+    expect(order().filter((o) => o.startsWith('set ')).at(-1)).toBe('set /inject/w/a')
+  })
+
+  it('a turn/start that never answers, nor lands, releases the lock at the landing cap (S4)', async () => {
+    const { adapter, server, order } = skillSetup([PROBE], { callTimeoutMs: 200, landingTimeoutMs: 200 })
+    await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('one'))
+    await adapter.start(cfg({ runId: 'b', folder: '/w/b' }), msg('two'))
+    await adapter.interrupt('a')
+    await adapter.interrupt('b')
+    server().handlers.set('turn/start', (p) => (p['threadId'] === 'thr-1' ? HOLD : { turn: { id: 'turn-b', status: 'inProgress', items: [], error: null } }))
+    const sendA = adapter.send('a', msg('hangs'))
+    const sendB = adapter.send('b', msg('waits'))
+    await expect(sendA).rejects.toThrow(/did not respond to turn\/start/)
+    await sendB
+    expect(order().slice(-2)).toEqual(['set /inject/w/b', 'turn/start thr-2'])
+  })
+
+  it('a skill command becomes a typed skill input', async () => {
+    const { adapter, server, order } = skillSetup()
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    await adapter.interrupt('run-1')
+    await adapter.send('run-1', { text: '/probe-beta hello', images: [], command: { name: 'probe-beta', args: 'hello' } })
+    expect((server().sent('turn/start')[1]!['params'] as Json)['input']).toEqual([
+      { type: 'skill', name: 'probe-beta', path: '/private/x/probe-beta/SKILL.md' },
+      { type: 'text', text: '/probe-beta hello', text_elements: [] },
+    ])
+    // The path is looked up under the folder's roots (set at the start, unchanged since), in the same hold as the turn.
+    expect(order().slice(-2)).toEqual(['list /w/a', 'turn/start thr-1'])
+    expect(order().filter((o) => o.startsWith('set ')).at(-1)).toBe('set /inject/w/a')
+    expect(server().sent('skills/list').at(-1)!['params']).toEqual({ cwds: ['/w/a'], forceReload: true })
+  })
+
+  it('a first message that calls a skill starts the thread with the skill input', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.start(cfg({ folder: '/w/a' }), { text: '/probe-beta', images: [], command: { name: 'probe-beta', args: '' } })
+    expect((server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
+      { type: 'skill', name: 'probe-beta', path: '/private/x/probe-beta/SKILL.md' },
+      { type: 'text', text: '/probe-beta', text_elements: [] },
+    ])
+  })
+
+  it('a skill gone since the menu listed it fails clearly', async () => {
+    const { adapter, server } = skillSetup([])
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    await adapter.interrupt('run-1')
+    await expect(adapter.send('run-1', { text: '/probe-beta hello', images: [], command: { name: 'probe-beta', args: 'hello' } })).rejects.toThrow(
+      'The skill probe-beta is no longer available',
+    )
+    expect(server().sent('turn/start')).toHaveLength(1)
+  })
+
+  it('/goal sets the goal, /goal clear clears it, and a bare /goal asks for an objective', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    server().handlers.set('thread/goal/clear', () => ({ cleared: true }))
+    await adapter.send('run-1', { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+    expect(server().sent('thread/goal/set')[0]!['params']).toEqual({ threadId: 'thr-1', objective: 'ship it', origin: 'user' })
+    await adapter.send('run-1', { text: '/goal clear', images: [], command: { name: 'goal', args: 'clear' } })
+    expect(server().sent('thread/goal/clear')[0]!['params']).toEqual({ threadId: 'thr-1', origin: 'user' })
+    await expect(adapter.send('run-1', { text: '/goal', images: [], command: { name: 'goal', args: '' } })).rejects.toThrow('Type an objective after /goal')
+    expect(server().sent('thread/goal/set')).toHaveLength(1)
+    // Commands are not messages: no steer.
+    expect(server().sent('turn/steer')).toHaveLength(0)
+  })
+
+  it("commands that can start a turn run under the folder's roots; /goal clear does not", async () => {
+    const { adapter, server, order } = skillSetup()
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    await adapter.interrupt('run-1')
+    // Another folder's run takes the roots between the commands, so each command shows whether it sets them back.
+    await adapter.start(cfg({ runId: 'b', folder: '/w/b' }), msg('other'))
+    const other = () => adapter.send('b', msg('more'))
+    server().handlers.set('thread/goal/clear', () => ({ cleared: true }))
+    server().handlers.set('thread/compact/start', () => ({}))
+    server().handlers.set('review/start', () => ({ turn: { id: 'turn-r', status: 'inProgress', items: [], error: null }, reviewThreadId: 'thr-1' }))
+    const before = order().length
+    await adapter.send('run-1', { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+    await other()
+    await adapter.send('run-1', { text: '/goal clear', images: [], command: { name: 'goal', args: 'clear' } })
+    await adapter.send('run-1', { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    await other()
+    await adapter.send('run-1', { text: '/review', images: [], command: { name: 'review', args: '' } })
+    expect(order().slice(before)).toEqual([
+      'set /inject/w/a',
+      'thread/goal/set thr-1',
+      'set /inject/w/b',
+      'turn/steer thr-2',
+      'thread/goal/clear thr-1',
+      'set /inject/w/a',
+      'thread/compact/start thr-1',
+      'set /inject/w/b',
+      'turn/steer thr-2',
+      'set /inject/w/a',
+      'review/start thr-1',
+    ])
+  })
+
+  it('a first message that is a command starts the thread, then runs the command', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.start(cfg(), { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+    expect(server().sent('thread/goal/set')[0]!['params']).toEqual({ threadId: 'thr-1', objective: 'ship it', origin: 'user' })
+    expect(server().sent('turn/start')).toHaveLength(0)
+  })
+
+  it('/compact calls thread/compact/start; /review reviews uncommitted changes, or what the arguments describe', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    await adapter.interrupt('run-1')
+    server().handlers.set('thread/compact/start', () => ({}))
+    server().handlers.set('review/start', () => ({ turn: { id: 'turn-r', status: 'inProgress', items: [], error: null }, reviewThreadId: 'thr-1' }))
+    await adapter.send('run-1', { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    expect(server().sent('thread/compact/start')[0]!['params']).toEqual({ threadId: 'thr-1' })
+    await adapter.send('run-1', { text: '/review', images: [], command: { name: 'review', args: '' } })
+    await adapter.send('run-1', { text: '/review the auth flow', images: [], command: { name: 'review', args: 'the auth flow' } })
+    expect(server().sent('review/start').map((m) => m['params'])).toEqual([
+      { threadId: 'thr-1', target: { type: 'uncommittedChanges' } },
+      { threadId: 'thr-1', target: { type: 'custom', instructions: 'the auth flow' } },
+    ])
+  })
+
+  it('Stop pauses an active goal, even with no turn running; with no active goal, no goal call', async () => {
+    const { adapter, server, flush } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    // No goal: interrupt only.
+    await adapter.interrupt('run-1')
+    expect(server().sent('turn/interrupt')).toHaveLength(1)
+    expect(server().sent('thread/goal/set')).toHaveLength(0)
+
+    const goal = (status: string) => ({ threadId: 'thr-1', objective: 'ship it', status, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 })
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    // Codex starts a turn toward the goal by itself.
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-g', status: 'inProgress', items: [], error: null } } })
+    await vi.waitFor(() => expect(adapter.activeThreads()).toHaveLength(1))
+    await adapter.interrupt('run-1')
+    expect(server().sent('thread/goal/set').map((m) => m['params'])).toEqual([{ threadId: 'thr-1', status: 'paused', origin: 'user' }])
+    expect(server().sent('turn/interrupt').at(-1)!['params']).toEqual({ threadId: 'thr-1', turnId: 'turn-g' })
+
+    // Paused: a second Stop sends no goal call. Active again with no turn running: Stop still pauses it.
+    await adapter.interrupt('run-1')
+    expect(server().sent('thread/goal/set')).toHaveLength(1)
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    await flush()
+    await adapter.interrupt('run-1')
+    await vi.waitFor(() => expect(server().sent('thread/goal/set')).toHaveLength(2))
+    expect(server().sent('turn/interrupt')).toHaveLength(2)
+
+    // A cleared goal is not paused.
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    server().emitLine({ method: 'thread/goal/cleared', params: { threadId: 'thr-1' } })
+    await flush()
+    await adapter.interrupt('run-1')
+    await flush()
+    expect(server().sent('thread/goal/set')).toHaveLength(2)
+  })
+
+  it('Stop sends the goal pause ahead of the interrupt and waits for its answer (C2)', async () => {
+    const { adapter, server, order, flush } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    let answer!: () => void
+    server().handlers.set('thread/goal/set', (_p, id) => {
+      answer = () => server().emitLine({ id, result: { goal: { status: 'paused' } } })
+      return HOLD
+    })
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: { status: 'active' } } })
+    await flush()
+    let done = false
+    const stopping = adapter.interrupt('run-1').then((r) => {
+      done = true
+      return r
+    })
+    await vi.waitFor(() => expect(order().slice(-2)).toEqual(['thread/goal/set thr-1', 'turn/interrupt thr-1']))
+    await flush()
+    expect(done).toBe(false)
+    answer()
+    await expect(stopping).resolves.toEqual({ unfinished: false })
+  })
+
+  it('a goal pause Codex refuses is a Stop shortfall, and the goal stays active so the next Stop tries again (C2)', async () => {
+    const { adapter, server, flush } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    server().handlers.set('thread/goal/set', () => new Reject('goal store locked'))
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: { status: 'active' } } })
+    await flush()
+    // The goal still runs: Stop has something left to stop (R4).
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ shortfall: expect.stringMatching(/could not pause.*goal store locked/), unfinished: true })
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ shortfall: expect.stringMatching(/could not pause/), unfinished: true })
+    expect(server().sent('thread/goal/set')).toHaveLength(2)
+    server().handlers.set('thread/goal/set', () => ({ goal: { status: 'paused' } }))
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+    await adapter.interrupt('run-1')
+    expect(server().sent('thread/goal/set')).toHaveLength(3)
+    warn.mockRestore()
+  })
+
+  it("a Stop retried with no session of the run's (a restart, a lost connection) settles the stored thread's goal; unknown, the retry stays (F4)", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const goals = new Map<string, string | null | Reject>([['thr-a', 'active'], ['thr-p', 'paused'], ['thr-n', null], ['thr-x', new Reject('thread not loaded')]])
+    // No session of any run: the first call connects.
+    const { adapter, server } = setup('simple', {}, (srv) => {
+      srv.handlers.set('thread/goal/get', (p) => {
+        const g = goals.get(String(p['threadId']))
+        return g instanceof Reject ? g : { goal: g ? { threadId: p['threadId'], status: g } : null }
+      })
+      srv.handlers.set('thread/goal/set', () => ({ goal: { status: 'paused' } }))
+    })
+    const retry = (runId: string, thread: string) => adapter.interrupt(runId, { ...cfg({ runId }), nativeRef: thread })
+    // Active: paused, and the Stop is settled.
+    await expect(retry('run-a', 'thr-a')).resolves.toEqual({ unfinished: false })
+    expect(server().sent('thread/goal/set').map((m) => m['params'])).toEqual([{ threadId: 'thr-a', status: 'paused', origin: 'user' }])
+    // Already paused, or no goal: confirmed, nothing set.
+    await expect(retry('run-p', 'thr-p')).resolves.toEqual({ unfinished: false })
+    await expect(retry('run-n', 'thr-n')).resolves.toEqual({ unfinished: false })
+    expect(server().sent('thread/goal/set')).toHaveLength(1)
+    // Unreadable: the state is unknown, so the retry stays offered.
+    await expect(retry('run-x', 'thr-x')).resolves.toEqual({ shortfall: expect.stringMatching(/could not read this thread's goal.*thread not loaded/), unfinished: true })
+    // A refused pause also keeps it.
+    server().handlers.set('thread/goal/set', () => new Reject('goal store locked'))
+    await expect(retry('run-a', 'thr-a')).resolves.toEqual({ shortfall: expect.stringMatching(/could not pause.*goal store locked/), unfinished: true })
+    warn.mockRestore()
+  })
+
+  it('a goal that stops being active by other means (cleared by /goal clear, paused, completed) says Stop is settled (F6)', async () => {
+    const { adapter, server, events, flush } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    const settled = () => events.filter((x) => x.e.type === 'stop.settled').length
+    const goal = (status: string) => ({ threadId: 'thr-1', objective: 'ship it', status, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 })
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    await flush()
+    expect(settled()).toBe(0)
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('complete') } })
+    await flush()
+    expect(settled()).toBe(1)
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    server().emitLine({ method: 'thread/goal/cleared', params: { threadId: 'thr-1' } })
+    await flush()
+    expect(settled()).toBe(2)
+    // /goal clear answered: settled, whether or not Codex says so after.
+    server().emitLine({ method: 'thread/goal/updated', params: { threadId: 'thr-1', turnId: null, goal: goal('active') } })
+    await flush()
+    server().handlers.set('thread/goal/clear', () => ({ cleared: true }))
+    await adapter.send('run-1', { text: '/goal clear', images: [], command: { name: 'goal', args: 'clear' } })
+    expect(settled()).toBe(3)
+    // Nothing left for a Stop to pause.
+    await expect(adapter.interrupt('run-1')).resolves.toEqual({ unfinished: false })
+    expect(server().sent('thread/goal/set')).toHaveLength(0)
+  })
+
+  it('a resumed or reattached thread with an active goal is paused by Stop; a Codex without goals has none', async () => {
+    const goalOf = new Map<string, string | null>([['thr-g', 'active'], ['thr-p', 'paused'], ['thr-n', null]])
+    const { adapter, server, flush } = skillSetup([PROBE], {
+      storedItemIds: () => [],
+      lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }),
+    })
+    await adapter.folderCommands('/w/a') // connects
+    server().handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [{ id: 'turn-x', status: 'inProgress', items: [], error: null }] } }))
+    server().handlers.set('thread/goal/get', (p) => {
+      const status = goalOf.get(String(p['threadId']))
+      return status === undefined ? new Reject('unknown variant `thread/goal/get`', -32601) : { goal: status === null ? null : { status } }
+    })
+    await adapter.resume({ ...cfg({ runId: 'g' }), nativeRef: 'thr-g' })
+    await adapter.resume({ ...cfg({ runId: 'p' }), nativeRef: 'thr-p' })
+    await adapter.resume({ ...cfg({ runId: 'n' }), nativeRef: 'thr-n' })
+    await adapter.resume({ ...cfg({ runId: 'old' }), nativeRef: 'thr-old' })
+    expect(await adapter.reattach({ ...cfg({ runId: 'r' }), nativeRef: 'thr-g' })).toBe('attached')
+    await vi.waitFor(() => expect(server().sent('thread/goal/get')).toHaveLength(5))
+    await flush()
+    for (const run of ['g', 'p', 'n', 'old', 'r']) await adapter.interrupt(run)
+    await flush()
+    expect(server().sent('thread/goal/set').map((m) => (m['params'] as Json)['threadId'])).toEqual(['thr-g', 'thr-g'])
+  })
+
+  it('a steer that times out fails instead of starting a second turn', async () => {
+    const { adapter, server, order } = skillSetup([PROBE], { callTimeoutMs: 100 })
+    await adapter.start(cfg(), msg('hi'))
+    server().handlers.set('turn/steer', () => {
+      // The turn ends while the steer goes unanswered.
+      server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+      return HOLD
+    })
+    await expect(adapter.send('run-1', msg('also'))).rejects.toThrow(/did not respond to turn\/steer/)
+    expect(server().sent('turn/start')).toHaveLength(1)
+    // A refused steer after the turn ended still starts the next turn.
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } } })
+    await vi.waitFor(() => expect(adapter.activeThreads()).toHaveLength(1))
+    server().handlers.set('turn/steer', () => {
+      server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-2', status: 'completed', items: [], error: null } } })
+      return new Reject('no active turn to steer')
+    })
+    await adapter.send('run-1', msg('again'))
+    expect(order().slice(-2)).toEqual(['turn/steer thr-1', 'turn/start thr-1'])
+  })
+
+  it('a Stop while a refused steer is answered keeps the message from starting the next turn (R2)', async () => {
+    const { adapter, server } = skillSetup([PROBE])
+    await adapter.start(cfg(), msg('hi'))
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } } })
+    await vi.waitFor(() => expect(adapter.activeThreads()).toHaveLength(1))
+    server().handlers.set('turn/steer', () => {
+      // The turn ends and Chad presses Stop before Codex answers the steer.
+      server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+      void adapter.interrupt('run-1')
+      return new Reject('no active turn to steer')
+    })
+    await expect(adapter.send('run-1', msg('also'))).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(server().sent('turn/start')).toHaveLength(1)
+  })
+
+  it('an injection that never finishes fails the turn at the call deadline and releases the lock', async () => {
+    let hang = true
+    const { adapter, server, order } = skillSetup([PROBE], {
+      callTimeoutMs: 100,
+      injectSkills: (folder: string) => (hang ? new Promise<never>(() => {}) : Promise.resolve({ dir: `/inject${folder}`, skills: [] })),
+    })
+    await expect(adapter.start(cfg({ folder: '/w/a' }), msg('hi'))).rejects.toThrow('Orbit could not prepare the skills for /w/a within 100 ms')
+    expect(server().sent('turn/start')).toHaveLength(0)
+    hang = false
+    await adapter.send('run-1', msg('again'))
+    expect(order()).toEqual(['set /inject/w/a', 'turn/start thr-1'])
+  })
+
+  it('a Codex without skills/extraRoots/set fails the turn saying it needs a newer Codex', async () => {
+    const { adapter, server } = skillSetup([PROBE], { injectSkills: async (folder: string) => ({ dir: `/inject${folder}`, skills: [FOREIGN] }) })
+    await adapter.folderCommands('/w/a') // connects
+    // Any other failure to set the roots fails the turn as it is.
+    server().handlers.set('skills/extraRoots/set', () => new Reject('disk full'))
+    await expect(adapter.start(cfg({ folder: '/w/b' }), msg('hi'))).rejects.toThrow('disk full')
+    server().handlers.set('skills/extraRoots/set', () => new Reject('unknown variant `skills/extraRoots/set`', -32600))
+    await expect(adapter.start(cfg({ runId: 'r2' }), msg('hi'))).rejects.toThrow(NO_SKILL_ROOTS)
+  })
+
+  it('a Codex without skills/extraRoots/set runs a normal turn that has nothing to inject, and is not asked again (A7)', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.folderCommands('/w/a') // connects
+    server().handlers.set('skills/extraRoots/set', () => new Reject('unknown variant `skills/extraRoots/set`', -32601))
+    await adapter.start(cfg({ folder: '/w/b' }), msg('hi'))
+    expect(server().sent('turn/start')).toHaveLength(1)
+    const sets = server().sent('skills/extraRoots/set').length
+    await adapter.start(cfg({ runId: 'b', folder: '/w/c' }), msg('other'))
+    expect(server().sent('turn/start')).toHaveLength(2)
+    expect(server().sent('skills/extraRoots/set')).toHaveLength(sets)
+  })
+
+  it('a tool-less turn on a Codex without skills/extraRoots/set goes on, with nothing to clear', async () => {
+    const { adapter, server } = skillSetup()
+    await adapter.folderCommands('/w/a') // connects
+    // Any other failure to clear the roots fails the tool-less turn.
+    server().handlers.set('skills/extraRoots/set', () => new Reject('disk full'))
+    await expect(adapter.start(cfg({ runId: 'f', tools: 'none' }), msg('task'))).rejects.toThrow('disk full')
+    server().handlers.set('skills/extraRoots/set', () => new Reject('unknown variant `skills/extraRoots/set`', -32601))
+    await adapter.start(cfg({ tools: 'none' }), msg('task'))
+    await adapter.send('run-1', msg('more'))
+    expect(server().sent('turn/start')).toHaveLength(1)
+    expect(server().sent('turn/steer')).toHaveLength(1)
+  })
+
+  it('a turn/start past its deadline keeps the roots until the turn lands, and the roots are set again after (S4)', async () => {
+    const { adapter, server, order, flush } = skillSetup([PROBE], { callTimeoutMs: 100, landingTimeoutMs: 5000 })
+    await adapter.folderCommands('/w/a') // connects
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    server().handlers.set('turn/start', () => HOLD)
+    const first = adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    const failed = expect(first).rejects.toThrow(/did not respond to turn\/start/)
+    await vi.waitFor(() => expect(server().sent('turn/start')).toHaveLength(1))
+    // Past its deadline, the first turn may still start under /w/a's roots: the other folder's wait.
+    await vi.advanceTimersByTimeAsync(150)
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-b', status: 'inProgress', items: [], error: null } }))
+    const other = adapter.start(cfg({ runId: 'b', folder: '/w/b' }), msg('other'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(order().filter((o) => o.startsWith('set ')).at(-1)).toBe('set /inject/w/a')
+    vi.useRealTimers()
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-late', status: 'inProgress', items: [], error: null } } })
+    await failed
+    await other
+    expect(order().slice(-2)).toEqual(['set /inject/w/b', 'turn/start thr-2'])
+  })
+
+  it('a connection that dies while a timed-out turn/start waits to land releases the roots lock at once (R3)', async () => {
+    const { adapter, server } = skillSetup([PROBE], { callTimeoutMs: 100, landingTimeoutMs: 60_000 })
+    await adapter.folderCommands('/w/a') // connects
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    server().handlers.set('turn/start', () => HOLD)
+    let settled = false
+    const first = adapter.start(cfg({ folder: '/w/a' }), msg('hi')).finally(() => (settled = true))
+    const failed = expect(first).rejects.toThrow(/did not respond to turn\/start/)
+    await vi.waitFor(() => expect(server().sent('turn/start')).toHaveLength(1))
+    // Past its deadline: the call waits for the turn to land, holding the roots lock.
+    await vi.advanceTimersByTimeAsync(150)
+    expect(settled).toBe(false)
+    // The connection dies: no turn can land on it now, so the wait ends without the landing cap.
+    server().die(1, ['boom'])
+    await vi.waitFor(() => expect(settled).toBe(true))
+    vi.useRealTimers()
+    await failed
+  })
+
+  it('a turn/start past its deadline holds the roots at most the landing cap, and leaves them to be set again (S4)', async () => {
+    const { adapter, server, order } = skillSetup([PROBE], { callTimeoutMs: 100, landingTimeoutMs: 200 })
+    await adapter.folderCommands('/w/a') // connects
+    server().handlers.set('turn/start', () => HOLD)
+    await expect(adapter.start(cfg({ folder: '/w/a' }), msg('hi'))).rejects.toThrow(/did not respond to turn\/start/)
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
+    await adapter.start(cfg({ runId: 'b', folder: '/w/a' }), msg('again'))
+    // Same folder, but the roots were forgotten: set again before the turn.
+    expect(order().slice(-2)).toEqual(['set /inject/w/a', 'turn/start thr-2'])
+  })
+
+  it('a Stop while a send waits on its skills or the roots lock keeps it from starting a turn (C1)', async () => {
+    let gate: Promise<void> | null = null
+    const { adapter, server, flush } = skillSetup([PROBE], {
+      injectSkills: async (folder: string) => {
+        if (gate) await gate
+        return { dir: `/inject${folder}`, skills: [] }
+      },
+    })
+    await adapter.start(cfg(), msg('hi'))
+    server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+    await flush()
+    let open!: () => void
+    gate = new Promise<void>((r) => (open = r))
+    const sending = adapter.send('run-1', msg('more'))
+    await flush()
+    await adapter.interrupt('run-1')
+    open()
+    await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    expect(server().sent('turn/start')).toHaveLength(1)
+    // The next send goes as ever.
+    gate = null
+    await adapter.send('run-1', msg('again'))
+    expect(server().sent('turn/start')).toHaveLength(2)
+  })
+
+  it("text sent after a command Codex answers, before the turn it runs for it starts, steers into that turn (A3)", async () => {
+    const { adapter, server, flush } = skillSetup()
+    await adapter.start(cfg(), msg('hi'))
+    server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+    await flush()
+    server().handlers.set('thread/compact/start', () => ({}))
+    await adapter.send('run-1', { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    const sending = adapter.send('run-1', msg('and then this'))
+    await flush()
+    expect(server().sent('turn/start')).toHaveLength(1)
+    server().emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id: 'turn-c', status: 'inProgress', items: [], error: null } } })
+    await sending
+    expect(server().sent('turn/start')).toHaveLength(1)
+    expect(server().sent('turn/steer').map((m) => (m['params'] as Json)['expectedTurnId'])).toEqual(['turn-c'])
+  })
+
+  describe('a command leaves the run idle once it is done', () => {
+    const goal = (status: string) => ({ threadId: 'thr-1', objective: 'ship it', status, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 })
+    /** Codex's own turn after a command's answer (as live: thread/compact/start and an active goal's set answer first, then run one). */
+    const ownTurn = (s: FakeAppServer, id: string) =>
+      setImmediate(() => {
+        s.emitLine({ method: 'turn/started', params: { threadId: 'thr-1', turn: { id, status: 'inProgress', items: [], error: null } } })
+        s.emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id, status: 'completed', items: [], error: null } } })
+      })
+
+    async function idleRun() {
+      const t = skillSetup()
+      await t.adapter.start(cfg(), msg('hi'))
+      t.server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } })
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      t.events.length = 0
+      return t
+    }
+
+    it('/goal clear starts no turn, so the adapter ends the send itself', async () => {
+      const { adapter, server, types, waitFor } = await idleRun()
+      server().handlers.set('thread/goal/clear', () => ({ cleared: true }))
+      await adapter.send('run-1', { text: '/goal clear', images: [], command: { name: 'goal', args: 'clear' } })
+      await waitFor(() => types().includes('turn.completed'))
+      // The goal settled (stop.settled), then the turn the adapter ends itself.
+      expect(types()).toEqual(['stop.settled', 'turn.started', 'turn.completed'])
+      expect(adapter.activeThreads()).toEqual([])
+    })
+
+    it('/goal set on an idle thread: Codex runs the turn, which ends the run once', async () => {
+      const { adapter, server, types, waitFor, flush } = await idleRun()
+      server().handlers.set('thread/goal/set', () => {
+        ownTurn(server(), 'turn-g')
+        return { goal: goal('active') }
+      })
+      await adapter.send('run-1', { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+      await waitFor(() => types().includes('turn.completed'))
+      await flush()
+      expect(types()).toEqual(['turn.started', 'turn.completed'])
+      expect(adapter.activeThreads()).toEqual([])
+    })
+
+    it('/goal set that leaves the goal not active starts no turn, so the adapter ends the send', async () => {
+      const { adapter, server, types, waitFor } = await idleRun()
+      server().handlers.set('thread/goal/set', () => ({ goal: goal('budgetLimited') }))
+      await adapter.send('run-1', { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+      await waitFor(() => types().includes('turn.completed'))
+      expect(types()).toEqual(['turn.started', 'turn.completed'])
+    })
+
+    it('/compact: Codex runs the compaction as a turn, which ends the run once', async () => {
+      const { adapter, server, types, waitFor, flush } = await idleRun()
+      server().handlers.set('thread/compact/start', () => {
+        ownTurn(server(), 'turn-c')
+        return {}
+      })
+      await adapter.send('run-1', { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+      await waitFor(() => types().includes('turn.completed'))
+      await flush()
+      expect(types()).toEqual(['turn.started', 'turn.completed'])
+      expect(adapter.activeThreads()).toEqual([])
+    })
+
+    it("/review: the review's turn ends the run once", async () => {
+      const { adapter, server, types, waitFor, flush } = await idleRun()
+      server().handlers.set('review/start', () => {
+        ownTurn(server(), 'turn-r')
+        return { turn: { id: 'turn-r', status: 'inProgress', items: [], error: null }, reviewThreadId: 'thr-1' }
+      })
+      await adapter.send('run-1', { text: '/review', images: [], command: { name: 'review', args: '' } })
+      await waitFor(() => types().includes('turn.completed'))
+      await flush()
+      expect(types()).toEqual(['turn.started', 'turn.completed'])
+      expect(adapter.activeThreads()).toEqual([])
+    })
+
+    it('/goal clear during a running turn leaves the end to that turn', async () => {
+      const { adapter, server, types } = skillSetup()
+      await adapter.start(cfg(), msg('hi'))
+      server().handlers.set('thread/goal/clear', () => ({ cleared: true }))
+      await adapter.send('run-1', { text: '/goal clear', images: [], command: { name: 'goal', args: 'clear' } })
+      expect(types()).toEqual(['run.started', 'stop.settled'])
+      expect(adapter.activeThreads()).toHaveLength(1)
+    })
+  })
+
+  it('checkMessage refuses a bare /goal and a Codex command with attached files, before anything is sent (B1, C9)', () => {
+    const adapter = new CodexAdapter({ injectSkills: noSkills })
+    const png = [{ path: '/tmp/a.png', mediaType: 'image/png' as const }]
+    expect(() => adapter.checkMessage({ text: '/goal', images: [], command: { name: 'goal', args: '' } })).toThrow('Type an objective after /goal')
+    for (const name of ['goal', 'compact', 'review']) {
+      expect(() => adapter.checkMessage({ text: `/${name} x`, images: png, command: { name, args: 'x' } })).toThrow(`/${name} takes no attached files`)
+    }
+    expect(() => adapter.checkMessage({ text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })).not.toThrow()
+    expect(() => adapter.checkMessage({ text: '/probe-beta look', images: png, command: { name: 'probe-beta', args: 'look' } })).not.toThrow()
+    expect(() => adapter.checkMessage({ text: 'hello', images: png })).not.toThrow()
+  })
+
+  it("commands lists skills/list for the folder plus Orbit's Codex commands", async () => {
+    const off = { ...PROBE, name: 'probe-off', enabled: false }
+    const { adapter, order } = skillSetup([PROBE, off])
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    expect(await adapter.commands('run-1')).toEqual([
+      { name: 'probe-beta', description: 'Answers with BETA' },
+      ...CODEX_COMMANDS,
+    ])
+    // Under the run's roots, set at its start and unchanged since.
+    expect(order().slice(-2)).toEqual(['turn/start thr-1', 'list /w/a'])
+    expect(order().filter((o) => o.startsWith('set ')).at(-1)).toBe('set /inject/w/a')
+    expect(await adapter.commands('nope')).toBeNull()
+  })
+
+  it('folderCommands works with no thread', async () => {
+    const { adapter, server, order } = skillSetup()
+    expect(await adapter.folderCommands('/w/c')).toEqual([{ name: 'probe-beta', description: 'Answers with BETA' }, ...CODEX_COMMANDS])
+    expect(order()).toEqual(['set /inject/w/c', 'list /w/c'])
+    expect(server().sent('thread/start')).toHaveLength(0)
+  })
+
+  it("a failed skills/list fails the list (the catalog falls back to the disk, C6); with no folder known Codex's commands come alone", async () => {
+    const { adapter, server, order } = skillSetup()
+    await adapter.folderCommands('/w/a') // connects
+    server().handlers.set('skills/list', () => new Reject('skills unavailable'))
+    await expect(adapter.folderCommands('/w/c')).rejects.toThrow('skills unavailable')
+    const before = order().length
+    expect(await adapter.folderCommands('')).toEqual(CODEX_COMMANDS)
+    expect(order()).toHaveLength(before)
+  })
+
+  it("a tool-less run's turns and commands list run with no extra roots, after a normal run set its folder's", async () => {
+    const { adapter, order, injected } = skillSetup()
+    await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('hi'))
+    await adapter.start(cfg({ runId: 't', folder: '/w/a', tools: 'none' }), msg('task'))
+    await adapter.send('t', msg('more'))
+    await adapter.commands('t')
+    expect(order()).toEqual(['set /inject/w/a', 'turn/start thr-1', 'set []', 'turn/start thr-2', 'turn/steer thr-2', 'list /w/a'])
+    expect(injected).toEqual(['/w/a'])
   })
 })

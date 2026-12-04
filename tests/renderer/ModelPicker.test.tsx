@@ -56,8 +56,8 @@ describe('ModelPicker with detection', () => {
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
     await act(() => settings.set(HIDDEN_KEY, '["codex"]'))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High'))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Go' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Go' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5' })))
   })
 
@@ -72,6 +72,27 @@ describe('ModelPicker with detection', () => {
     render(<ModelPicker choice={choiceForModel('claude-opus-5-5')} onChange={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
     expect(screen.queryByText('Not installed')).not.toBeInTheDocument()
+  })
+})
+
+describe('ModelPicker openRequest', () => {
+  it('openRequest opens the menu, with focus in its list; a value it had at mount does not', () => {
+    const choice = choiceForModel('claude-opus-5-5')
+    const { rerender } = render(<ModelPicker choice={choice} onChange={() => {}} openRequest={0} />)
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+    rerender(<ModelPicker choice={choice} onChange={() => {}} openRequest={1} />)
+    expect(screen.getByRole('listbox', { name: 'Model' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+    rerender(<ModelPicker choice={choice} onChange={() => {}} openRequest={2} />)
+    expect(screen.getByRole('listbox', { name: 'Model' })).toBeInTheDocument()
+  })
+
+  it('a disabled picker does not open on request', () => {
+    const choice = choiceForModel('claude-opus-5-5')
+    const { rerender } = render(<ModelPicker choice={choice} onChange={() => {}} disabled openRequest={0} />)
+    rerender(<ModelPicker choice={choice} onChange={() => {}} disabled openRequest={1} />)
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
   })
 })
 
@@ -150,7 +171,7 @@ describe('an untouched composer follows the preferred agent; a picked model stay
       <>
         <button onClick={() => void setPreferred('gemini')}>Prefer Gemini</button>
         <output>Preferred: {preferred}</output>
-        <Composer lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => Promise.reject(new Error('none'))} />
+        <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => Promise.reject(new Error('none'))} />
       </>
     )
   }
@@ -158,10 +179,10 @@ describe('an untouched composer follows the preferred agent; a picked model stay
   it('a goal composer with no runs follows the preferred agent until a model is picked', async () => {
     const { unmount } = renderWithAgents(everyAgent('installed'), () => <GoalComposer />, { 'agent.preferred': 'claude' })
     expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'kept draft' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'kept draft' } })
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
     await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High'))
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('kept draft')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('kept draft')
     unmount()
 
     renderWithAgents(everyAgent('installed'), () => <GoalComposer />, { 'agent.preferred': 'claude' })

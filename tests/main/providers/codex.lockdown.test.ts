@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { DISABLED_FEATURES, codexLockdown } from '../../../src/main/providers/codex/lockdown'
 import type { RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture, Reject } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
 
 type Json = Record<string, unknown>
@@ -29,7 +29,7 @@ describe('codex tool-less runs', () => {
       ],
       nextCursor: null,
     }))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
     await adapter.start(cfg({ tools: 'none' }), msg('hello'))
 
@@ -54,7 +54,7 @@ describe('codex tool-less runs', () => {
     const server = new FakeAppServer(loadFixture('simple'))
     server.handlers.set('mcpServerStatus/list', () => ({ data: [{ name: 'mine', pluginId: null }], nextCursor: null }))
     server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
     await adapter.resume({ ...cfg({ tools: 'none', permissionProfile: 'full' }), nativeRef: 'thr-1' })
 
@@ -71,7 +71,7 @@ describe('codex tool-less runs', () => {
   it('a never-answering mcpServerStatus/list fails start and resume within the call deadline', async () => {
     const server = new FakeAppServer(loadFixture('simple'))
     server.handlers.set('mcpServerStatus/list', () => HOLD)
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, callTimeoutMs: 40, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, callTimeoutMs: 40, spawn: () => server })
 
     await expect(adapter.start(cfg({ tools: 'none' }), msg('hello'))).rejects.toThrow(
       'codex app-server did not respond to mcpServerStatus/list within 40ms',
@@ -88,7 +88,7 @@ describe('codex tool-less runs', () => {
       const server = new FakeAppServer(loadFixture('simple'))
       server.handlers.set('mcpServerStatus/list', () => ({ data: [{ name: 'mine', pluginId: null }], nextCursor: null }))
       server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
-      const adapter = new CodexAdapter({ binPath: '/fake/codex', env: { CODEX_HOME: home }, spawn: () => server })
+      const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: { CODEX_HOME: home }, spawn: () => server })
       await adapter.start(cfg({ tools: 'none' }), msg('hello'))
       await adapter.resume({ ...cfg({ runId: 'run-2', tools: 'none' }), nativeRef: 'thr-1' })
       expect(server.sent('mcpServerStatus/list')).toHaveLength(1)
@@ -105,7 +105,7 @@ describe('codex tool-less runs', () => {
 
   it('a normal run still starts with its permission profile', async () => {
     const server = new FakeAppServer(loadFixture('simple'))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
     await adapter.start(cfg(), msg('hello'))
     expect(server.sent('mcpServerStatus/list')).toHaveLength(0)
     expect((server.sent('thread/start')[0]!['params'] as Json)['sandbox']).toBe('workspace-write')
@@ -117,7 +117,7 @@ describe('codex archive', () => {
   it('archives a retired thread through thread/archive', async () => {
     const server = new FakeAppServer(loadFixture('simple'))
     server.handlers.set('thread/archive', () => ({}))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
     await adapter.archive('thr-retired')
 
@@ -128,7 +128,7 @@ describe('codex archive', () => {
   it('a thread already archived (no rollout left, as the bundled app-server answers) counts as archived', async () => {
     const server = new FakeAppServer(loadFixture('simple'))
     server.handlers.set('thread/archive', (p) => new Reject(`no rollout found for thread id ${String(p['threadId'])}`, -32600))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
     await expect(adapter.archive('thr-archived')).resolves.toBeUndefined()
     adapter.dispose()
@@ -137,7 +137,7 @@ describe('codex archive', () => {
   it('any other refusal still fails the archive', async () => {
     const server = new FakeAppServer(loadFixture('simple'))
     server.handlers.set('thread/archive', () => new Reject('invalid session id: invalid character', -32600))
-    const adapter = new CodexAdapter({ binPath: '/fake/codex', env: {}, spawn: () => server })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
     await expect(adapter.archive('not-a-thread')).rejects.toThrow(/invalid session id/)
     adapter.dispose()

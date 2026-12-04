@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
+import { skillInjector } from '../../src/main/skills/catalog'
+import { openDb } from '../../src/main/store/db'
 import { readCodexServerRecord, stopCodexServer } from '../../src/main/providers/codex/server'
 import type { ThreadListResponse } from '../../src/main/providers/codex/protocol/v2/ThreadListResponse'
 import type { NormalizedEvent } from '../../src/main/providers/types'
@@ -12,7 +14,7 @@ import type { NormalizedEvent } from '../../src/main/providers/types'
 // server), stopped at the end. Never touches real projects: the run lives in a fresh temp folder and its thread is
 // archived at the end.
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () => {
-  const adapter = new CodexAdapter()
+  const adapter = new CodexAdapter({ injectSkills: skillInjector(openDb(':memory:'), 'codex') })
   const threads: string[] = []
   const home = `/tmp/ob-${randomBytes(4).toString('hex')}`
   const before = process.env['ORBIT_HOME']

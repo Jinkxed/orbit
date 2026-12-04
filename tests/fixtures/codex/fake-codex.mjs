@@ -134,6 +134,8 @@ const answer = (method, params, ws) => {
       return { thread: { id: params.threadId, status: active.has(params.threadId) ? { type: 'active', activeFlags: [] } : { type: 'idle' }, turns: [] } }
     case 'fake/echo':
       return params
+    case 'skills/extraRoots/set':
+      return {}
     default:
       return undefined
   }

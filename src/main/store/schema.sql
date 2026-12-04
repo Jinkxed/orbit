@@ -66,7 +66,14 @@ CREATE TABLE IF NOT EXISTS runs (
   keeper_state TEXT,
   -- Each keeper generation's last stdout line handled (JSON: gen to line number), written with that line's events, so a
   -- reattach handles each kept line once. Null for other runs.
-  keeper_lines TEXT
+  keeper_lines TEXT,
+  -- When Chad's Stop began, while it is still under way (a Claude run waits for the turn that cancels its loops); null
+  -- otherwise, and cleared at launch: no Stop outlives the Orbit that began it.
+  stopping_at INTEGER,
+  -- What the run's last Stop said it fell short of (the run's error it set), when it left something running it could
+  -- not stop (a Codex goal whose pause was refused): Stop stays offered until a Stop confirms it, and a retry replaces
+  -- or clears that error and no other. Empty when it said nothing; null when no Stop is unfinished.
+  stop_shortfall TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (

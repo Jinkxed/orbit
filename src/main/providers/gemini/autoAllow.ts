@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isRecord } from '../../../shared/guards'
+import { isInside } from '../../paths'
 
 /**
  * The edit tools agy offers over ACP that `auto` may allow in-band, with every raw-input key each one sends and what
@@ -105,8 +106,7 @@ async function realLocation(path: string): Promise<string | null> {
 /** A path relative to the run folder, split into segments; null when it is not inside it. */
 function inside(root: string, path: string): string[] | null {
   const rel = relative(root, path)
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
-  return rel.split(sep)
+  return rel && isInside(root, path) ? rel.split(sep) : null
 }
 
 function isProtected(segments: string[]): boolean {

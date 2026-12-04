@@ -1,7 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { Composer } from '../../src/renderer/composer/Composer'
+import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import type { RunAgent } from '../../src/renderer/composer/RunSettings'
 import { GoalView } from '../../src/renderer/goal/GoalView'
 import { sendMessage } from '../../src/renderer/composer/send'
@@ -28,7 +30,7 @@ function fakeRuns(overrides: Partial<OrbitBridge['runs']> = {}): OrbitBridge['ru
 
 function renderComposer(runs: OrbitBridge['runs'], lastRun: Run | null, busy = false) {
   return render(
-    <Composer
+    <Composer goalId="g1"
       lastRun={lastRun}
       busy={busy}
       onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
@@ -37,7 +39,7 @@ function renderComposer(runs: OrbitBridge['runs'], lastRun: Run | null, busy = f
   )
 }
 
-const type = (text: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } })
+const type = (text: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: text } })
 
 describe('Composer', () => {
   it('composer defaults to last run provider and calls continue', async () => {
@@ -50,7 +52,7 @@ describe('Composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Codex' }))
     await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('r9', 'Tighten the second section', []))
     expect(runs.start).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(''))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue(''))
   })
 
   it('Fast turns on in the model menu, stays open, carries to a model with fast mode, and drops on one without', async () => {
@@ -97,7 +99,7 @@ describe('Composer', () => {
 
   const continuing = (agent: Partial<RunAgent> & Pick<RunAgent, 'effort'>, provider: 'claude' | 'codex' = 'claude') =>
     render(
-      <Composer
+      <Composer goalId="g1"
         lastRun={run({ id: 'r9', goalId: 'g1', provider })}
         busy={false}
         onSend={vi.fn()}
@@ -193,7 +195,7 @@ describe('Composer', () => {
   it('the Fast toggle is greyed, saying which Claude Code it needs, on a model this Mac is too old for', async () => {
     render(
       <ClaudeVersionProvider read={async () => '2.1.319'}>
-        <Composer
+        <Composer goalId="g1"
           lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-fable-5-2' })}
           busy={false}
           onSend={vi.fn()}
@@ -211,7 +213,7 @@ describe('Composer', () => {
     const onChange = vi.fn().mockResolvedValue(undefined)
     render(
       <ClaudeVersionProvider read={async () => '2.1.319'}>
-        <Composer
+        <Composer goalId="g1"
           lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-fable-5-2' })}
           busy={false}
           onSend={vi.fn()}
@@ -274,7 +276,7 @@ describe('Composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New run' }))
     type('Draft it')
     expect(screen.getByRole('button', { name: 'Start with Claude' })).not.toBeDisabled()
-    view.rerender(<Composer lastRun={last} busy onSend={vi.fn()} onPreviewHandoff={vi.fn()} />)
+    view.rerender(<Composer goalId="g1" lastRun={last} busy onSend={vi.fn()} onPreviewHandoff={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeDisabled()
   })
 
@@ -282,7 +284,7 @@ describe('Composer', () => {
     const runs = fakeRuns()
     render(
       <ClaudeVersionProvider read={async () => '2.1.319'}>
-        <Composer
+        <Composer goalId="g1"
           lastRun={null}
           busy={false}
           onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
@@ -311,7 +313,7 @@ describe('Composer', () => {
   it('Fast is offered on Fable 5.2 once Claude Code is new enough', async () => {
     render(
       <ClaudeVersionProvider read={async () => '2.1.321'}>
-        <Composer lastRun={null} busy={false} onSend={vi.fn()} onPreviewHandoff={vi.fn()} />
+        <Composer goalId="g1" lastRun={null} busy={false} onSend={vi.fn()} onPreviewHandoff={vi.fn()} />
       </ClaudeVersionProvider>,
     )
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
@@ -371,7 +373,7 @@ describe('Composer', () => {
     expect(runs.start).not.toHaveBeenCalled()
     await act(async () => release())
     // Delivered: the text clears, and the next message can be sent.
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(''))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue(''))
     type('One more thing')
     expect(send).not.toBeDisabled()
     expect(runs.continue).toHaveBeenCalledTimes(1)
@@ -383,7 +385,7 @@ describe('Composer', () => {
     type('Retry this')
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Codex' }))
     expect(await screen.findByText('codex not found at /x')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Retry this')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('Retry this')
   })
 
   it('send is disabled with an empty message', () => {
@@ -541,7 +543,7 @@ describe('Composer on an outside session', () => {
   it('continue is blocked while the session is working where it started, and says why', () => {
     const runs = fakeRuns()
     render(
-      <Composer
+      <Composer goalId="g1"
         lastRun={outside({ startedIn: 'terminal', lastTurn: 'in_progress' }, { status: 'running' })}
         busy={false}
         onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
@@ -581,9 +583,40 @@ describe('Composer on an outside session', () => {
     await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('x1', 'Pick it up', []))
   })
 
+  it('a run Orbit drives offers Stop between turns while its session has a loop scheduled, and not without one', () => {
+    const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
+    const onStop = vi.fn()
+    const { rerender } = render(
+      <Composer goalId="g1" lastRun={outside({ driven: true, jobs: [loop] }, { status: 'idle', model: 'claude-opus-5-5' })} busy={false} onSend={vi.fn()} onStop={onStop} onPreviewHandoff={vi.fn()} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStop).toHaveBeenCalledTimes(1)
+    rerender(<Composer goalId="g1" lastRun={outside({ driven: true, jobs: [] }, { status: 'idle', model: 'claude-opus-5-5' })} busy={false} onSend={vi.fn()} onStop={onStop} onPreviewHandoff={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+  })
+
+  it('a run whose last Stop left something running (a goal still active) offers Stop again (R4)', () => {
+    const onStop = vi.fn()
+    render(<Composer goalId="g1" lastRun={run({ id: 'r1', goalId: 'g1', status: 'interrupted', provider: 'codex', stopUnfinished: true })} busy={false} onSend={vi.fn()} onStop={onStop} onPreviewHandoff={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('while a Stop is under way it says Stopping, disabled, instead of offering Stop again', () => {
+    render(
+      <Composer goalId="g1" lastRun={outside({ driven: true, lastTurn: 'in_progress' }, { status: 'running', model: 'claude-opus-5-5', stopping: true })} busy onSend={vi.fn()} onStop={vi.fn()} onPreviewHandoff={vi.fn()} />,
+    )
+    expect(screen.getByRole('button', { name: 'Stopping' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    // Nothing goes into the run meanwhile: Send is off, and the box says why.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'One more thing' } })
+    expect(screen.getByRole('button', { name: /^Continue with/ })).toBeDisabled()
+    expect(screen.getAllByText('Stopping')).toHaveLength(2)
+  })
+
   it('once Orbit drives it, it is an ordinary run with Stop while working', () => {
     render(
-      <Composer
+      <Composer goalId="g1"
         lastRun={outside({ driven: true, lastTurn: 'in_progress' }, { status: 'running', model: 'claude-opus-5-5' })}
         busy
         onSend={vi.fn()}
@@ -637,5 +670,91 @@ describe('GoalView with an outside session', () => {
     expect(screen.getByText('Approvals for this session are in Claude')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
     expect(screen.getByText('Still working in Claude')).toBeInTheDocument()
+  })
+})
+
+describe("the goal composer's / menu", () => {
+  const COMMANDS: SlashCommand[] = [{ name: 'review', description: 'Review uncommitted changes, or what you describe', source: 'codex' }]
+  const box = () => screen.getByRole('combobox', { name: 'Message' })
+  const commandMenu = () => screen.findByRole('listbox', { name: 'Commands' })
+  function renderWithList(lastRun: Run | null, runs = fakeRuns()) {
+    const list = vi.fn(async (_target: CommandTarget): Promise<CommandListing> => ({ commands: COMMANDS, heldElsewhere: false }))
+    render(
+      <CommandList.Provider value={list}>
+        <Composer
+          goalId="g1"
+          lastRun={lastRun}
+          busy={false}
+          onSend={(action, text, images, command) => sendMessage(runs, g, action, text, images, command)}
+          onPreviewHandoff={vi.fn()}
+        />
+      </CommandList.Provider>,
+    )
+    return { list, runs }
+  }
+
+  it("continuing lists the run's commands, without /model; Enter completes and Command Enter sends", async () => {
+    const { list, runs } = renderWithList(run({ id: 'r9', goalId: 'g1', provider: 'codex' }))
+    type('/')
+    const options = within(await commandMenu()).getAllByRole('option')
+    expect(list).toHaveBeenCalledWith({ runId: 'r9' })
+    expect(options.map((o) => o.textContent)).toEqual([expect.stringMatching(/^\/review.*Codex$/)])
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('/review ')
+    type('/review the pricing table')
+    fireEvent.keyDown(box(), { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('r9', '/review the pricing table', [], 'review'))
+  })
+
+  it('a handoff to another provider has no menu: its first message is never read as a command (A4)', async () => {
+    const { list } = renderWithList(run({ id: 'r9', goalId: 'g1', provider: 'codex' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }))
+    fireEvent.click(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
+    expect(screen.getByRole('button', { name: 'Hand off to Claude' })).toBeInTheDocument()
+    list.mockClear()
+    type('/')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it("a new run lists the goal's provider's commands and offers /model, which opens the picker", async () => {
+    const { list, runs } = renderWithList(run({ id: 'r9', goalId: 'g1', provider: 'codex' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }))
+    type('/')
+    const options = within(await commandMenu()).getAllByRole('option')
+    expect(list).toHaveBeenLastCalledWith({ goalId: 'g1', provider: 'codex' })
+    expect(options[0]).toHaveTextContent('/modelPick the modelOrbit')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByRole('listbox', { name: 'Model' })).toHaveFocus()
+    expect(box()).toHaveValue('')
+    expect(runs.start).not.toHaveBeenCalled()
+  })
+
+  it("continuing, a provider's own /model is completed and sent as text, not Orbit's picker", async () => {
+    const runs = fakeRuns()
+    const list = vi.fn(async (): Promise<CommandListing> => ({ commands: [{ name: 'model', description: 'Set the model', source: 'builtin' as const }], heldElsewhere: false }))
+    render(
+      <CommandList.Provider value={list}>
+        <Composer goalId="g1" lastRun={run({ id: 'r9', goalId: 'g1', provider: 'claude' })} busy={false} onSend={(action, text, images, command) => sendMessage(runs, g, action, text, images, command)} onPreviewHandoff={vi.fn()} />
+      </CommandList.Provider>,
+    )
+    type('/mo')
+    expect(within(await commandMenu()).getByRole('option')).toHaveTextContent('/modelSet the modelBuilt-in')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('/model ')
+    fireEvent.keyDown(box(), { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('r9', '/model', [], 'model'))
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+  })
+
+  it('a goal with no runs starts on the picked provider, and the target follows the picker', async () => {
+    const { list } = renderWithList(null)
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
+    type('/')
+    await commandMenu()
+    expect(list).toHaveBeenCalledWith({ goalId: 'g1', provider: 'codex' })
   })
 })

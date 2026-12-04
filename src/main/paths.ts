@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -83,4 +83,18 @@ export function goalHome(slug: string): string {
 /** Theme files: `*.json` here are read as themes alongside the built-in ones (data only, never code). */
 export function themesDir(): string {
   return join(orbitHome(), 'themes')
+}
+
+/** Where Orbit keeps per-folder skill injection folders: `skills/<provider>/<key>/`. Never inside a CLI's own folders. */
+export function skillsDir(): string {
+  return join(orbitHome(), 'skills')
+}
+
+/**
+ * Whether `path` is `root` itself or inside it, compared as written (resolve symlinks first where that matters). By the
+ * relative path, so a sibling sharing a prefix (`/a/dst-other` for `/a/dst`) is outside, and `..` never climbs in.
+ */
+export function isInside(root: string, path: string): boolean {
+  const rel = relative(root, path)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }

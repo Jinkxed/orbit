@@ -30,7 +30,7 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     opensIn: null,
     resumeCommand: null,
     reply: { mode: 'continue', message: null },
-    held: null,
+    held: [],
     shells: [],
     shellsKey: 'run:r1',
     queued: [],

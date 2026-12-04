@@ -27,7 +27,7 @@ const sentPdf = (body: string, name: string): Attachment => ({ mediaType: 'appli
 const fileTiles = () =>
   Array.from(screen.queryByRole('list', { name: 'Attached files' })?.querySelectorAll(`.${chipStyles.fileTile}`) ?? []).map((t) => t.textContent)
 
-const box = () => screen.getByRole('textbox', { name: 'Message' })
+const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 const surface = () => box().parentElement!
 const thumbs = () => screen.queryAllByRole('img', { name: /^Attached image \d+$/ })
@@ -354,7 +354,7 @@ describe('sending attached images', () => {
 
   const renderGoalComposer = (runs: OrbitBridge['runs'], lastRun: Run | null) =>
     render(
-      <Composer
+      <Composer goalId="g1"
         lastRun={lastRun}
         busy={false}
         onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
@@ -527,7 +527,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     opensIn: null,
     resumeCommand: null,
     reply: { mode: 'continue', message: null },
-    held: null,
+    held: [],
     shells: [],
     shellsKey: 'run:r1',
     queued: [],
@@ -559,7 +559,7 @@ describe('sent images in a thread', () => {
   it('a reply from the thread view passes its images to sessions.reply', async () => {
     const { fake, bridge } = threadBridge(threadData())
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
-    await screen.findByRole('textbox', { name: 'Message' })
+    await screen.findByRole('combobox', { name: 'Message' })
     await attach([png('thread')])
     type('Same bug here')
     fireEvent.keyDown(box(), { key: 'Enter' })
@@ -571,7 +571,7 @@ describe('sent images in a thread', () => {
   it('a held reply shows its images, loaded from where main saved them', async () => {
     const path = '/Users/you/Library/Application Support/Orbit/Data/attachments/a.png'
     const { fake, bridge } = threadBridge(
-      threadData({ reply: { mode: 'hold', message: 'Your reply sends when it is quiet' }, held: { text: '', images: [{ path, mediaType: 'image/png' }], shells: [], error: null } }),
+      threadData({ reply: { mode: 'hold', message: 'Your reply sends when it is quiet' }, held: [{ text: '', images: [{ path, mediaType: 'image/png' }], shells: [], error: null }] }),
     )
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     const held = await screen.findByRole('region', { name: 'Held reply' })
@@ -626,7 +626,7 @@ describe('sent images in a thread', () => {
     const { fake, bridge } = threadBridge(
       threadData({
         reply: { mode: 'hold', message: 'Your reply sends when it is quiet' },
-        held: { text: 'Here', images: [{ path, mediaType: 'application/pdf', name: 'brief.pdf' }], shells: [], error: null },
+        held: [{ text: 'Here', images: [{ path, mediaType: 'application/pdf', name: 'brief.pdf' }], shells: [], error: null }],
       }),
     )
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)

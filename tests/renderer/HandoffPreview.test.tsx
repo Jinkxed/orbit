@@ -43,7 +43,7 @@ function fakeRuns(): OrbitBridge['runs'] {
 
 function renderComposer(runs: OrbitBridge['runs'], lastRun: Run | null) {
   return render(
-    <Composer
+    <Composer goalId="g1"
       lastRun={lastRun}
       busy={false}
       onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
@@ -52,7 +52,7 @@ function renderComposer(runs: OrbitBridge['runs'], lastRun: Run | null) {
   )
 }
 
-const type = (text: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } })
+const type = (text: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: text } })
 
 /** New run on the other provider than the last (Codex) run. */
 function pickClaude() {
@@ -131,7 +131,7 @@ describe('Hand off to', () => {
       }),
     )
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('')
   })
 
   it('a lookup-found candidate is labeled and starts removed; Chad can include it', async () => {
@@ -195,7 +195,7 @@ describe('Hand off to', () => {
     const dialog = await openPreview(runs)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
     expect(await within(dialog).findByText(/no longer exists/)).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message', hidden: true })).toHaveValue('Finish the tier table')
+    expect(screen.getByRole('combobox', { name: 'Message', hidden: true })).toHaveValue('Finish the tier table')
   })
 
   it('cancel closes the preview and starts nothing', async () => {

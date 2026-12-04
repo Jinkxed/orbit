@@ -48,7 +48,7 @@ export interface GoalViewProps {
   onDismissDecision: DecisionsProps['onDismiss']
   onOpenExternal: DecisionsProps['onOpenExternal']
   onAnswer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult>
-  onSend(action: SendAction, text: string, images: Attachment[]): Promise<void>
+  onSend(action: SendAction, text: string, images: Attachment[], command?: string): Promise<void>
   /** The handoff packet from one of this goal's runs, for the preview. */
   onPreviewHandoff(fromRunId: string): Promise<HandoffPacket>
   /** What a second opinion on runId's answer would carry; never the answer itself. */
@@ -276,6 +276,7 @@ export function GoalView({
         <div className={styles.measure}>
           <Composer
             key={`${goal.id}:${lastRun?.id ?? ''}`}
+            goalId={goal.id}
             lastRun={lastRun}
             busy={busy}
             onSend={onSend}

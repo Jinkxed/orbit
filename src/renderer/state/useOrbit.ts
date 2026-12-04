@@ -501,9 +501,9 @@ export function useOrbit(bridge: OrbitBridge) {
     markDone: (id: string) => act(() => bridge.goals.markDone(id)),
     reopen: (id: string) => act(() => bridge.goals.reopen(id)),
     answer: (pendingId: string, answer: RequestAnswer) => bridge.pending.answer(pendingId, answer),
-    send: async (action: SendAction, text: string, images: Attachment[]) => {
+    send: async (action: SendAction, text: string, images: Attachment[], command?: string) => {
       if (!selected) throw new Error('No goal selected')
-      await sendMessage(bridge.runs, selected, action, text, images)
+      await sendMessage(bridge.runs, selected, action, text, images, command)
     },
     /** Resolves or rejects to the composer, which shows its own error. */
     previewHandoff: (fromRunId: string) => withGoal((goalId) => bridge.runs.previewHandoff(goalId, fromRunId)),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatElapsed, jobNames } from '../../src/shared/jobs'
+import { formatElapsed, jobNames, knownNames } from '../../src/shared/jobs'
 import { continueBlock, familyOf, familyOpens, goalPlacement, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import { BACKGROUND_STALE_AFTER_MS, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { Goal, OutsideRow, Run, RunOutside } from '../../src/shared/types'
@@ -154,6 +154,11 @@ describe('sessionPlacement', () => {
     // 6 h without a write: the process is presumably gone, so the jobs no longer count.
     expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(BACKGROUND_STALE_AFTER_MS) }), NOW)).toMatchObject({ column: 'recent', unseen: true })
     expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(BACKGROUND_STALE_AFTER_MS) }), NOW)).toMatchObject({ background: 0 })
+  })
+
+  it('a session with a loop scheduled is Working in background and says it is looping, with the loop\'s prompt', () => {
+    const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
+    expect(sessionPlacement(row({ jobs: [loop] }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 1, jobs: ['Looping: say LOOP-TICK'] })
   })
 
   it('needs you wins over background jobs, and marked done wins over both', () => {
@@ -396,6 +401,19 @@ describe('liveBackgroundJobs', () => {
       background: 1,
       jobs: ['Long review'],
     })
+  })
+})
+
+describe('knownNames', () => {
+  it('names a loop as looping, with its prompt when known; other jobs by their name only', () => {
+    expect(
+      knownNames([
+        { kind: 'loop', name: 'say LOOP-TICK' },
+        { kind: 'loop', name: null },
+        { kind: 'agent', name: 'Review' },
+        { kind: 'shell', name: null },
+      ]),
+    ).toEqual(['Looping: say LOOP-TICK', 'Looping', 'Review'])
   })
 })
 

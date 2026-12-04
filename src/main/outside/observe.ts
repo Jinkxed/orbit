@@ -181,6 +181,8 @@ export interface ObserveDeps {
   orbitHold?(runId: string): OrbitHold
   /** Another process holds a session Orbit's process still holds: Orbit's is stopped once its own jobs end. */
   releaseWhenIdle?(runId: string): void
+  /** A session Orbit drove was continued in another process: observed from now (the supervisor's continuedElsewhere). */
+  continuedElsewhere?(runId: string): void
   /**
    * Runs whose record is read even when its listed activity has not moved (a launch's first read of a session Orbit
    * drives, so what was written while Orbit was closed is seen); each is taken out of the set once read.
@@ -301,9 +303,13 @@ export function observeOwnRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () 
     (run, history) => {
       const h = hold(run.id)
       const outcome = applyOwnRecord(db, run.id, history, h)
-      // Another process holds it while Orbit's does too: Orbit's stops once its own jobs end, and writes nothing more.
-      if (outcome === 'elsewhere' && h.held) deps.releaseWhenIdle?.(run.id)
-      if (outcome === 'elsewhere' || outcome === 'same') return outcome === 'elsewhere'
+      if (outcome === 'elsewhere') {
+        deps.continuedElsewhere?.(run.id)
+        // Another process holds it while Orbit's does too: Orbit's stops once its own jobs end, and writes nothing more.
+        if (h.held) deps.releaseWhenIdle?.(run.id)
+        return true
+      }
+      if (outcome === 'same') return false
       // A turn that cannot be told yet: its signature is not stored, so the next scan reads it again.
       return outcome.pending ? { changed: outcome.changed, reread: true } : outcome.changed
     },
@@ -363,6 +369,10 @@ export function applyOwnRecord(db: DatabaseSync, runId: string, history: Provide
     const run = getRun(db, runId)
     // No record (missing, or not readable as one) says nothing new: what was read before stands.
     if (!prev || !run || !history || isActive(run.status)) return 'same'
+    // Chad's Stop is under way: what its processes write (a child cancelling a loop, a tick firing there first) is
+    // Orbit's, so nothing is judged until it ends; the record is read again then (the supervisor marks those writes
+    // Orbit's when the Stop ends: markOrbitWrote).
+    if (run.stopping) return { changed: false, pending: true }
     const activity = history.lastActivityAt ? Date.parse(history.lastActivityAt) : null
     if (activity !== null && prev.recordActivityAt !== null && activity < prev.recordActivityAt) return 'same'
     const elsewhere = continuedElsewhere(db, run, history, hold, prev.otherHolder, Date.now())
@@ -378,8 +388,9 @@ export function applyOwnRecord(db: DatabaseSync, runId: string, history: Provide
       return 'elsewhere'
     }
     const lastTurn = watchedLastTurn(history)
-    // With no process of Orbit's holding it and none other, the jobs Orbit's process started died with it.
-    const jobs = hold.held || prev.otherHolder ? jobsText(history.jobs) : null
+    // With no process of Orbit's holding it and none other, the jobs Orbit's process started died with it, except a loop
+    // a Stop could not confirm cancelled (Run.stopUnfinished): a resumed session restores it, so it stays for Stop to retry.
+    const jobs = hold.held || prev.otherHolder ? jobsText(history.jobs) : run.stopUnfinished ? jobsText(history.jobs?.filter((j) => j.kind === 'loop')) : null
     setOwnRecord(db, runId, { lastTurn, recordActivityAt: activity, jobsText: jobs })
     const changed = prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs
     return { changed, pending: elsewhere === 'pending' }

@@ -465,8 +465,8 @@ export function parseClientMessage(line: string): ClientMessage | null {
 
 /** The kept child's command line: the adapter's own builder, on the config's typed fields and this process's env. */
 export function keptClaudeArgs(cfg: ClaudeKeeperConfig): string[] {
-  const { resume, ...run } = cfg.child
-  return buildClaudeArgs({ ...run, runId: cfg.runId, folder: cfg.cwd, nativeRef: cfg.sessionId }, { resume })
+  const { resume, skillsDir, ...run } = cfg.child
+  return buildClaudeArgs({ ...run, runId: cfg.runId, folder: cfg.cwd, nativeRef: cfg.sessionId }, { resume, ...(skillsDir !== undefined ? { skillsDir } : {}) })
 }
 
 const CONFIG_FIELDS = new Set(['runId', 'gen', 'sessionId', 'title', 'bin', 'cwd', 'jobsCheckMs', 'child'])

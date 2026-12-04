@@ -99,6 +99,8 @@ export interface WatcherDeps {
   orbitHold?: (runId: string) => OrbitHold
   /** Another process holds a session Orbit's own idle process still holds: Orbit's is stopped once its jobs end. */
   releaseWhenIdle?: (runId: string) => void
+  /** A session Orbit drove was continued in another process: what waits to go to it through Orbit is dropped. */
+  continuedElsewhere?: (runId: string) => void
   /** Whether any window is open; with none, interval ticks do nothing. Default: always. */
   hasWindow?: () => boolean
   now?: () => number
@@ -445,6 +447,7 @@ export class SessionWatcher {
       appStates,
       ...(this.deps.orbitHold ? { orbitHold: this.deps.orbitHold } : {}),
       ...(this.deps.releaseWhenIdle ? { releaseWhenIdle: this.deps.releaseWhenIdle } : {}),
+      ...(this.deps.continuedElsewhere ? { continuedElsewhere: this.deps.continuedElsewhere } : {}),
       // Logged once per distinct failure per run or session, so an unreadable record does not log every minute.
       log: (id: string, message: string) => this.logOnce(this.lastRunError, id, message),
     }

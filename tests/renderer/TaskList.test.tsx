@@ -96,6 +96,14 @@ describe('TaskList', () => {
     expect(jobRows().map((r) => r.textContent)).toEqual([expect.stringContaining('Background agent'), expect.stringContaining('Background command')])
   })
 
+  it('a loop job shows as Loop, named by its prompt, and one nothing names as a scheduled loop', () => {
+    const loop: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+    render(<TaskList tasks={tasks({ steps: [], turnOpen: false, jobs: [loop, { ...loop, id: 'c3', name: null }] })} />)
+    expect(jobRows().map((r) => r.textContent)).toEqual(['Loopsay LOOP-TICK', 'LoopScheduled loop'])
+    // What it is, said to screen readers as the other rows say Agent or Command.
+    expect(within(jobRows()[0]!).getByText('Loop')).toBeInTheDocument()
+  })
+
   it('with no step in progress, lists the background jobs under the header, folded or open', () => {
     const done = STEPS.map((s) => ({ ...s, status: 'completed' as const }))
     render(<TaskList tasks={tasks({ steps: done, turnOpen: false, jobs: [AGENT, SHELL] })} />)

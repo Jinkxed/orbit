@@ -1,8 +1,11 @@
 import type { FileHandle } from 'node:fs/promises'
+import { versionAtLeast } from '../../../shared/models'
 import { textLine } from '../../../shared/text'
 import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
+import { serialByKey } from '../../serial'
 import { blocks, NEWLINE, textOf, type Entry } from './history'
+import { WAKEUP_JOB_ID } from './stopLoop'
 
 /** A gap of more than this many unread bytes since the last scan is not read: the next read's tail window is scanned instead. */
 export const MAX_GAP_BYTES = 16 * 1024 * 1024
@@ -13,6 +16,31 @@ const SCAN_CACHE_MAX = 500
 
 /** The tools Claude stops a background job with; their input names the job. */
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell'])
+/** The tool Claude schedules a loop with (/loop with an interval, or asked to): its input holds the prompt, its result its id. */
+const LOOP_CREATE = 'CronCreate'
+/** The tool Claude cancels a loop with; its input names the job (`id`). */
+const LOOP_DELETE = 'CronDelete'
+/**
+ * The tool a loop that paces itself (/loop with no interval) schedules its next wakeup with, each firing; its input
+ * holds the prompt, its result the wake time (`scheduledFor`, epoch ms), or `stopped` for a call with `stop: true`.
+ */
+const LOOP_WAKE = 'ScheduleWakeup'
+/** A CronCreate job's prompt firing reaches the session as a user line the CLI writes with this wakeup source. */
+const LOOP_FIRED = 'schedule_wakeup'
+/**
+ * How long after it was created a recurring CronCreate job expires: 30 days for a job created on claude LONG_EXPIRY_SINCE
+ * or later, 7 days before it (as the CLI's docs say, and 2.1.319 tells Claude: "Auto-expires after 7 days"). The
+ * version is the one that recorded the job's result (its line's `version`); a job whose version is unknown gets 30.
+ */
+export const LOOP_EXPIRY_MS = 30 * 24 * 3_600_000
+export const OLD_LOOP_EXPIRY_MS = 7 * 24 * 3_600_000
+export const LONG_EXPIRY_SINCE = '2.1.330'
+
+/** A recurring job's lifetime under the claude version that created it (LOOP_EXPIRY_MS). */
+export const loopExpiryMs = (version: unknown): number =>
+  typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && !versionAtLeast(version, LONG_EXPIRY_SINCE) ? OLD_LOOP_EXPIRY_MS : LOOP_EXPIRY_MS
+/** A pending wakeup counts this long past its wake time, for the CLI to fire it and its turn to schedule the next. */
+export const WAKE_GRACE_MS = 60_000
 /** A finished job's report names it: `<task-id>…</task-id>` inside a `<task-notification>` block. */
 const TASK_ID_RE = /<task-id>([\w-]+)<\/task-id>/g
 
@@ -22,13 +50,31 @@ const TASK_ID_RE = /<task-id>([\w-]+)<\/task-id>/g
  */
 export type JobStart = Omit<BackgroundJob, 'activity'> & { launchId?: string }
 
-/** A transcript's running jobs, by id, in the order they started. */
-export type JobScan = Map<string, JobStart>
+/**
+ * A loop call whose result is not read yet: a CronCreate or ScheduleWakeup, whose prompt names the loop its result
+ * starts, or a CronDelete, whose result ends the job it names unless it is an error.
+ */
+type PendingCall = { tool: 'create' | 'wake'; prompt: string } | { tool: 'delete'; jobId: string }
 
-export const newJobScan = (): JobScan => new Map()
+/** What a scan of a transcript knows: its running jobs, and what it needs to start and end its loops. */
+export interface JobScan {
+  /** The running jobs, by id, in the order they started. */
+  jobs: Map<string, JobStart>
+  /** The loop calls whose result is not read yet, by call (tool use) id. */
+  pendingCalls: Map<string, PendingCall>
+  /** When each one-shot loop not fired yet is due (`nextFireAt`, epoch ms), by job id: the first firing after it ends it. */
+  oneShots: Map<string, number>
+}
 
-/** A transcript line as the background scan reads it: an entry (a queued operation's content among its fields), plus a tool's result. */
-export type ScanEntry = Entry & { toolUseResult?: unknown }
+export const newJobScan = (): JobScan => ({ jobs: new Map(), pendingCalls: new Map(), oneShots: new Map() })
+
+const copyScan = (scan: JobScan): JobScan => ({ jobs: new Map(scan.jobs), pendingCalls: new Map(scan.pendingCalls), oneShots: new Map(scan.oneShots) })
+
+/**
+ * A transcript line as the background scan reads it: an entry (a queued operation's content among its fields), plus a
+ * tool's result, what woke the session for it (a scheduled prompt firing), and the claude version that wrote it.
+ */
+export type ScanEntry = Entry & { toolUseResult?: unknown; wakeupSource?: unknown; version?: unknown }
 
 /**
  * Where a transcript's background-job scan stopped (the byte after its last whole line) and the jobs still running
@@ -37,48 +83,116 @@ export type ScanEntry = Entry & { toolUseResult?: unknown }
  */
 interface ScanState {
   scannedTo: number
-  pending: JobScan
+  scan: JobScan
 }
 
 const scans = new Map<string, ScanState>()
 
 /**
  * Applies one parsed transcript line to the running jobs. A job starts with a tool result carrying `backgroundTaskId`
- * (a background shell) or `isAsync` with `status: async_launched` and an `agentId` (a background subagent); a subagent
- * that reported back starts again when SendMessage resumes it (`resumedAgentId`, also written as `revivedAgentId`). It ends
- * with a `<task-notification>` naming it by `<task-id>` (any status: completed, failed, killed), queued for the session
- * or delivered as a system prompt, or when Claude stops it (TaskStop, KillShell), which writes no notification. Only
- * the session's own lines count: sidechain lines and text quoted inside a tool result never start or end a job. A
- * subagent is named by its description; a shell keeps the id of its launching call, which names it later (./jobs). A
- * job started when its result was written.
+ * (a background shell), `isAsync` with `status: async_launched` and an `agentId` (a background subagent), or a job `id`
+ * with its `humanSchedule` and `recurring` (a loop CronCreate scheduled); a subagent that reported back starts again
+ * when SendMessage resumes it (`resumedAgentId`, also written as `revivedAgentId`). It ends with a `<task-notification>`
+ * naming it by `<task-id>` (any status: completed, failed, killed), queued for the session or delivered as a system
+ * prompt, or when Claude stops it (TaskStop, KillShell; CronDelete once its result is no error), which writes no
+ * notification. A CronCreate job also ends by itself (`until`, loopUntil): a one-shot (`recurring: false`) once due,
+ * and at the first firing (a `schedule_wakeup` line) at or after its `nextFireAt`, since the CLI deletes it then; a
+ * recurring one when it expires. A ScheduleWakeup result starts or moves on the session's self-paced loop (wokeUp).
+ * Only the session's own lines count: sidechain lines and text quoted inside a tool result never start or end a job. A
+ * subagent is named by its description, a loop by the prompt its call scheduled; a shell keeps the id of its launching
+ * call, which names it later (./jobs). A job started when its result was written.
  */
-export function applyEntry(e: ScanEntry, pending: JobScan): void {
+export function applyEntry(e: ScanEntry, scan: JobScan): void {
   if (e.isSidechain) return
   if (e.type === 'user') {
     const result = blocks(e.message?.content).find((b) => b.type === 'tool_result')
     if (result) {
-      const started = startedJob(e.toolUseResult)
-      if (!started || pending.has(started.id)) return
-      const startedAt = typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null
-      const launchId = started.kind === 'shell' && typeof result.tool_use_id === 'string' ? result.tool_use_id : undefined
-      pending.set(started.id, { ...started, startedAt, ...(launchId ? { launchId } : {}) })
+      const callId = typeof result.tool_use_id === 'string' ? result.tool_use_id : undefined
+      const call = callId === undefined ? undefined : scan.pendingCalls.get(callId)
+      if (call) scan.pendingCalls.delete(callId!)
+      // A CronDelete ends its job once it worked: one declined or failed (an error result) leaves the job running.
+      if (call?.tool === 'delete') {
+        if ((result as { is_error?: unknown }).is_error !== true) end(call.jobId, scan)
+        return
+      }
+      const prompt = call?.prompt
+      const startedAt = timeOf(e)
+      if (wokeUp(e.toolUseResult, prompt, startedAt, scan)) return
+      const started = startedJob(e.toolUseResult, prompt)
+      if (!started || scan.jobs.has(started.id)) return
+      const { dueAt, ...job } = started
+      const launchId = job.kind === 'shell' ? callId : undefined
+      const until = job.kind === 'loop' ? loopUntil(dueAt, startedAt, e.version) : undefined
+      scan.jobs.set(job.id, { ...job, startedAt, ...(until ? { until } : {}), ...(launchId ? { launchId } : {}) })
+      if (dueAt !== undefined) scan.oneShots.set(job.id, dueAt)
       return
     }
-    endNotified(textOf(e.message?.content), pending)
+    const firedAt = e.wakeupSource === LOOP_FIRED ? timeOf(e) : null
+    if (firedAt !== null) endFired(Date.parse(firedAt), scan)
+    endNotified(textOf(e.message?.content), scan)
   } else if (e.type === 'queue-operation' && typeof e.content === 'string') {
-    endNotified(e.content, pending)
+    endNotified(e.content, scan)
   } else if (e.type === 'assistant') {
     for (const b of blocks(e.message?.content)) {
-      if (b.type !== 'tool_use' || typeof b.name !== 'string' || !STOP_TOOLS.has(b.name)) continue
-      const input = (b.input ?? {}) as { task_id?: unknown; shell_id?: unknown }
-      const id = typeof input.task_id === 'string' ? input.task_id : typeof input.shell_id === 'string' ? input.shell_id : null
-      if (id) pending.delete(id)
+      if (b.type !== 'tool_use' || typeof b.name !== 'string') continue
+      const input = (b.input ?? {}) as { task_id?: unknown; shell_id?: unknown; id?: unknown; prompt?: unknown }
+      if (b.name === LOOP_CREATE || b.name === LOOP_WAKE) {
+        if (typeof b.id === 'string' && typeof input.prompt === 'string') scan.pendingCalls.set(b.id, { tool: b.name === LOOP_CREATE ? 'create' : 'wake', prompt: input.prompt })
+        continue
+      }
+      if (b.name === LOOP_DELETE) {
+        if (typeof b.id === 'string' && typeof input.id === 'string') scan.pendingCalls.set(b.id, { tool: 'delete', jobId: input.id })
+        continue
+      }
+      const named = STOP_TOOLS.has(b.name) ? (input.task_id ?? input.shell_id) : null
+      if (typeof named === 'string') end(named, scan)
     }
   }
 }
 
-/** The job a tool result starts or resumes in the background, its kind, and the name it gives; or null. */
-function startedJob(result: unknown): { id: string; kind: JobStart['kind']; name: string | null } | null {
+/**
+ * When a CronCreate job ends by itself (BackgroundJob.until): a one-shot WAKE_GRACE_MS after it is due, for the CLI to
+ * fire it; otherwise (recurring, or due when unknown) when it expires, loopExpiryMs (by the claude version that
+ * created it) after it started, or after now when its start does not read.
+ */
+function loopUntil(dueAt: number | undefined, startedAt: string | null, version: unknown): string {
+  if (dueAt !== undefined) return new Date(dueAt + WAKE_GRACE_MS).toISOString()
+  return new Date((startedAt === null ? Date.now() : Date.parse(startedAt)) + loopExpiryMs(version)).toISOString()
+}
+
+/** When a line was written (its ISO timestamp); null when it has none that reads. */
+const timeOf = (e: ScanEntry): string | null => (typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null)
+
+/**
+ * Applies a ScheduleWakeup result, if this is one: a wakeup scheduled (re)starts the session's self-paced loop, named
+ * by its prompt (else the name it had) and counted until its wake time (WAKE_GRACE_MS on); a stop ends it. Returns
+ * whether it was one.
+ */
+function wokeUp(result: unknown, prompt: string | undefined, at: string | null, scan: JobScan): boolean {
+  const r = (result ?? {}) as { scheduledFor?: unknown; clampedDelaySeconds?: unknown; stopped?: unknown }
+  if (typeof r.scheduledFor !== 'number' || typeof r.clampedDelaySeconds !== 'number') return false
+  if (r.stopped === true) {
+    end(WAKEUP_JOB_ID, scan)
+    return true
+  }
+  const known = scan.jobs.get(WAKEUP_JOB_ID)
+  // Deleted and set again, so the loop orders as the newest scheduled.
+  scan.jobs.delete(WAKEUP_JOB_ID)
+  scan.jobs.set(WAKEUP_JOB_ID, {
+    id: WAKEUP_JOB_ID,
+    kind: 'loop',
+    name: textLine(prompt) ?? known?.name ?? null,
+    startedAt: known?.startedAt ?? at,
+    until: new Date(r.scheduledFor + WAKE_GRACE_MS).toISOString(),
+  })
+  return true
+}
+
+/**
+ * The job a tool result starts or resumes in the background, its kind, the name it gives (a loop's, from the prompt
+ * its call scheduled), and for a loop that fires once, when it is due (when its result says); or null.
+ */
+function startedJob(result: unknown, loopPrompt: string | undefined): { id: string; kind: JobStart['kind']; name: string | null; dueAt?: number } | null {
   const r = (result ?? {}) as {
     backgroundTaskId?: unknown
     isAsync?: unknown
@@ -87,18 +201,37 @@ function startedJob(result: unknown): { id: string; kind: JobStart['kind']; name
     description?: unknown
     resumedAgentId?: unknown
     revivedAgentId?: unknown
+    id?: unknown
+    humanSchedule?: unknown
+    recurring?: unknown
+    nextFireAt?: unknown
   }
   const id = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
   const shell = id(r.backgroundTaskId)
   if (shell) return { id: shell, kind: 'shell', name: null }
   if (r.isAsync === true && r.status === 'async_launched' && id(r.agentId)) return { id: id(r.agentId)!, kind: 'agent', name: textLine(r.description) }
+  if (id(r.id) && typeof r.humanSchedule === 'string' && typeof r.recurring === 'boolean') {
+    const when = !r.recurring && typeof r.nextFireAt === 'number' ? { dueAt: r.nextFireAt } : {}
+    return { id: id(r.id)!, kind: 'loop', name: textLine(loopPrompt), ...when }
+  }
   const resumed = id(r.resumedAgentId) ?? id(r.revivedAgentId)
   return resumed ? { id: resumed, kind: 'agent', name: null } : null
 }
 
+/** Ends a job: it no longer runs, nor waits to fire. */
+function end(id: string, scan: JobScan): void {
+  scan.jobs.delete(id)
+  scan.oneShots.delete(id)
+}
+
 /** Ends every job a task-notification in this text names. */
-function endNotified(text: string, pending: JobScan): void {
-  if (text.includes('<task-notification>')) for (const m of text.matchAll(TASK_ID_RE)) pending.delete(m[1]!)
+function endNotified(text: string, scan: JobScan): void {
+  if (text.includes('<task-notification>')) for (const m of text.matchAll(TASK_ID_RE)) end(m[1]!, scan)
+}
+
+/** A scheduled prompt fired at `at` (epoch ms): every one-shot loop due by then has run, and the CLI deleted it. */
+function endFired(at: number, scan: JobScan): void {
+  for (const [id, dueAt] of scan.oneShots) if (dueAt <= at) end(id, scan)
 }
 
 /** Whether a raw line can start or end a job; only those are parsed when a resumed scan reads new bytes. */
@@ -108,39 +241,45 @@ const mayMatter = (line: string): boolean =>
   line.includes('AgentId"') ||
   line.includes('<task-notification>') ||
   line.includes('"TaskStop"') ||
-  line.includes('"KillShell"')
+  line.includes('"KillShell"') ||
+  line.includes(`"name":"${LOOP_CREATE}"`) ||
+  line.includes(`"name":"${LOOP_DELETE}"`) ||
+  line.includes(`"name":"${LOOP_WAKE}"`) ||
+  line.includes('"humanSchedule"') ||
+  line.includes('"scheduledFor"') ||
+  line.includes(`"${LOOP_FIRED}"`)
 
 /** The running jobs of a scan, in the order they started. */
-const running = (scan: JobScan): JobStart[] => [...scan.values()]
+const running = (scan: JobScan): JobStart[] => [...scan.jobs.values()]
 
 /** Keeps a scan's state as the newest, dropping the oldest when the cache is full; returns its running jobs. */
 function keep(path: string, state: ScanState): JobStart[] {
   scans.delete(path)
   scans.set(path, state)
   if (scans.size > SCAN_CACHE_MAX) scans.delete(scans.keys().next().value!)
-  return running(state.pending)
+  return running(state.scan)
 }
 
 /**
  * How this read of a transcript counts its background jobs. Null: the last scan can resume, so `resumeScan` reads only
  * what was written since. Otherwise (never scanned, evicted, replaced by a smaller file, or grown by more than
- * MAX_GAP_BYTES since) a set to fill with `applyEntry` from the tail window the caller already read, then hand to
+ * MAX_GAP_BYTES since) a scan to fill with `applyEntry` from the tail window the caller already read, then hand to
  * `finishTailScan`: empty for a new or replaced file, the jobs known before a gap otherwise.
  */
 export function tailScan(path: string, size: number): JobScan | null {
   const known = scans.get(path)
   if (!known || size < known.scannedTo) return newJobScan()
-  return size - known.scannedTo <= MAX_GAP_BYTES ? null : new Map(known.pending)
+  return size - known.scannedTo <= MAX_GAP_BYTES ? null : copyScan(known.scan)
 }
 
 /**
  * Records a tail-window scan that stopped at `scannedTo` (the byte after its last whole line, or the window's start when
  * it held no whole line, so the line it cuts is not taken as read); returns its running jobs.
  */
-export const finishTailScan = (path: string, scannedTo: number, pending: JobScan): JobStart[] => keep(path, { scannedTo, pending })
+export const finishTailScan = (path: string, scannedTo: number, scan: JobScan): JobStart[] => keep(path, { scannedTo, scan })
 
-/** Each transcript's resumed scan in flight: one at a time per path, so two reads never apply the same bytes at once. */
-const resuming = new Map<string, Promise<unknown>>()
+/** Resumed scans of one transcript, one at a time, so two reads never apply the same bytes at once. */
+const resumingOneAtATime = serialByKey<string>()
 
 /**
  * Read only: resumes the last scan of a transcript (tailScan returned null), reading what was written since in
@@ -149,13 +288,7 @@ const resuming = new Map<string, Promise<unknown>>()
  * it, and a scan never moves it back. Returns the jobs still running.
  */
 export function resumeScan(path: string, handle: FileHandle, size: number): Promise<JobStart[]> {
-  const run = (resuming.get(path) ?? Promise.resolve()).then(() => resume(path, handle, size))
-  const settled = run.catch(() => {})
-  resuming.set(path, settled)
-  void settled.then(() => {
-    if (resuming.get(path) === settled) resuming.delete(path)
-  })
-  return run
+  return resumingOneAtATime(path, () => resume(path, handle, size))
 }
 
 async function resume(path: string, handle: FileHandle, size: number): Promise<JobStart[]> {
@@ -172,13 +305,15 @@ async function resume(path: string, handle: FileHandle, size: number): Promise<J
     const bytes = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead)
     const end = bytes.lastIndexOf(NEWLINE) + 1
     for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) {
-      if (!mayMatter(line)) continue
+      // A loop call's result (a CronDelete's names nothing of its own) is known by its call's id: while one is pending,
+      // every tool result is read.
+      if (!mayMatter(line) && !(state.scan.pendingCalls.size > 0 && line.includes('"tool_result"'))) continue
       const e = parseJsonObject<ScanEntry>(line)
-      if (e) applyEntry(e, state.pending)
+      if (e) applyEntry(e, state.scan)
     }
     carry = Buffer.from(bytes.subarray(end))
   }
   state.scannedTo = at - carry.length
   // A tail scan that replaced this state meanwhile stands; this one only updated the state it read.
-  return scans.get(path) === state ? keep(path, state) : running(state.pending)
+  return scans.get(path) === state ? keep(path, state) : running(state.scan)
 }

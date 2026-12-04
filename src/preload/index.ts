@@ -5,6 +5,9 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  commands: {
+    list: (target) => ipcRenderer.invoke('orbit:commands:list', target),
+  },
   goals: {
     list: () => ipcRenderer.invoke('orbit:goals:list'),
     create: (input) => ipcRenderer.invoke('orbit:goals:create', input),
@@ -20,7 +23,7 @@ const orbit: OrbitBridge = {
   },
   runs: {
     start: (goalId, provider, instruction, opts) => ipcRenderer.invoke('orbit:runs:start', goalId, provider, instruction, opts),
-    continue: (runId, text, images) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images),
+    continue: (runId, text, images, command) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images, command),
     setFast: (runId, fast) => ipcRenderer.invoke('orbit:runs:setFast', runId, fast),
     setEffort: (runId, effort) => ipcRenderer.invoke('orbit:runs:setEffort', runId, effort),
     interrupt: (runId) => ipcRenderer.invoke('orbit:runs:interrupt', runId),
@@ -102,10 +105,11 @@ const orbit: OrbitBridge = {
     childDefaults: (ref) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref),
     watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
     unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),
-    reply: (ref, text, images) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images),
+    reply: (ref, text, images, command) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images, command),
     shell: (ref, command) => ipcRenderer.invoke('orbit:sessions:shell', ref, command),
     stopShell: (ref, runId) => ipcRenderer.invoke('orbit:sessions:stopShell', ref, runId),
     warmShell: () => ipcRenderer.invoke('orbit:sessions:warmShell'),
+    retryHeld: (ref) => ipcRenderer.invoke('orbit:sessions:retryHeld', ref),
     rename: (ref, title) => ipcRenderer.invoke('orbit:sessions:rename', ref, title),
     setDone: (runId, done) => ipcRenderer.invoke('orbit:sessions:setDone', runId, done),
     file: (runId, goalId) => ipcRenderer.invoke('orbit:sessions:file', runId, goalId),

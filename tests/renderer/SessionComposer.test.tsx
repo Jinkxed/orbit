@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
+import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import { FORK_CONTEXT_AS_OF } from '../../src/shared/thread'
 import type { ChildDefaults } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
@@ -25,7 +27,7 @@ function startMode(over: Partial<Extract<ComposerMode, { kind: 'start' }>> = {})
   }
 }
 
-const box = () => screen.getByRole('textbox', { name: 'Message' })
+const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 
 describe('SessionComposer', () => {
@@ -311,5 +313,202 @@ describe('SessionComposer for a new session under a card', () => {
     expect(mode.settings.get).not.toHaveBeenCalledWith('composer.folder')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onCancel).toHaveBeenCalled()
+  })
+})
+
+describe("SessionComposer's / menu", () => {
+  const COMMANDS: SlashCommand[] = [
+    { name: 'simplify', description: 'Review changed code for reuse and simplification', source: 'claude' },
+    { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+  ]
+  const list = (commands = COMMANDS, heldElsewhere = false) => vi.fn(async (_target: CommandTarget): Promise<CommandListing> => ({ commands, heldElsewhere }))
+  const commandMenu = () => screen.findByRole('listbox', { name: 'Commands' })
+  const SESSION = { type: 'run', id: 'r1' } as const
+  const reply = (onReply = vi.fn(async () => {})) =>
+    ({ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply, session: SESSION }) as const
+
+  it("lists the picked provider's commands in the picked folder, and /model opens the model picker", async () => {
+    const fetch = list()
+    const mode = startMode()
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={mode} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('/')
+    const options = within(await commandMenu()).getAllByRole('option')
+    expect(fetch).toHaveBeenCalledWith({ provider: 'claude', folder: '/Users/me/work/vale' })
+    // Orbit's own first.
+    expect(options.map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^\/modelPick the modelOrbit$/),
+      expect.stringContaining('/simplify'),
+      expect.stringContaining('/compact'),
+    ])
+    type('/mo')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByRole('listbox', { name: 'Model' })).toHaveFocus()
+    expect(box()).toHaveValue('')
+    expect(mode.onStart).not.toHaveBeenCalled()
+  })
+
+  it('/model sent as a message opens the picker instead of starting a session', async () => {
+    const mode = startMode()
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={mode} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('/')
+    await commandMenu()
+    type('/model opus')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByRole('listbox', { name: 'Model' })).toBeInTheDocument()
+    expect(mode.onStart).not.toHaveBeenCalled()
+  })
+
+  it('/model is absent in reply mode', async () => {
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={reply()} />
+      </CommandList.Provider>,
+    )
+    type('/m')
+    const options = within(await commandMenu()).getAllByRole('option')
+    expect(options.map((o) => o.textContent)).not.toContainEqual(expect.stringContaining('/model'))
+    expect(screen.queryByRole('button', { name: /^Model: / })).not.toBeInTheDocument()
+  })
+
+  it('/clear calls onClear and clears the box', async () => {
+    const onClear = vi.fn()
+    const onReply = vi.fn(async () => {})
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={reply(onReply)} onClear={onClear} />
+      </CommandList.Provider>,
+    )
+    type('/cl')
+    const option = within(await commandMenu()).getByRole('option')
+    expect(option).toHaveTextContent('/clearStart a fresh session in this cardOrbit')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(box()).toHaveValue('')
+    // Sent as a message too, its arguments ignored, as in Claude Code.
+    type('/clear and start over')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onClear).toHaveBeenCalledTimes(2)
+    expect(box()).toHaveValue('')
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('reply mode with onClear and an empty list nobody else holds offers /clear, which runs (C8)', async () => {
+    const onClear = vi.fn()
+    const onReply = vi.fn(async () => {})
+    const fetch = list([])
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={reply(onReply)} onClear={onClear} />
+      </CommandList.Provider>,
+    )
+    type('/')
+    expect(within(await commandMenu()).getByRole('option')).toHaveTextContent('/clear')
+    type('/clear')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('reply mode on a session another app holds shows no menu, and /clear goes as text (C8)', async () => {
+    const onClear = vi.fn()
+    const onReply = vi.fn(async () => {})
+    const fetch = list([], true)
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={reply(onReply)} onClear={onClear} />
+      </CommandList.Provider>,
+    )
+    type('/')
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    type('/clear')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/clear', []))
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('a child forked across providers has no menu: its first message is never read as a command (A4)', async () => {
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', forkBlocked: { claude: null, codex: 'no', gemini: null }, live: false } as const
+    const fetch = list()
+    const mode = startMode({ child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={mode} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: parent-app' })
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
+    type('/')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalled()
+    // Fresh again: the menu is back.
+    fireEvent.click(screen.getByRole('radio', { name: 'Fresh' }))
+    type('/s')
+    expect(await commandMenu()).toBeInTheDocument()
+  })
+
+  it('/clear does not run while replying is blocked', async () => {
+    const onClear = vi.fn()
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={reply()} onClear={onClear} blocked="Claude holds this session" />
+      </CommandList.Provider>,
+    )
+    type('/')
+    await commandMenu()
+    type('/clear')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('/clear is not offered without onClear, nor in start mode', async () => {
+    const onReply = vi.fn(async () => {})
+    const { unmount } = render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={reply(onReply)} />
+      </CommandList.Provider>,
+    )
+    type('/clear')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/clear', []))
+    unmount()
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={startMode()} onClear={vi.fn()} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('/')
+    const options = within(await commandMenu()).getAllByRole('option')
+    expect(options.map((o) => o.textContent)).not.toContainEqual(expect.stringContaining('/clear'))
+  })
+
+  it('without a folder there is no target, so no menu', async () => {
+    render(
+      <CommandList.Provider value={list()}>
+        <SessionComposer mode={startMode({ folders: vi.fn(async () => []) })} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: Choose folder' })
+    type('/')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
   })
 })

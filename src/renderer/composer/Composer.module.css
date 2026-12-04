@@ -1,6 +1,7 @@
 /* The goal composer takes the board composer's surface (SessionComposer.module.css): one rounded raised box with a
    hairline, the text borderless inside it, the controls in a row under it. */
 .composer {
+  position: relative;
   box-sizing: border-box;
   width: 100%;
   padding: var(--padding-md) var(--padding-md) var(--padding-sm);

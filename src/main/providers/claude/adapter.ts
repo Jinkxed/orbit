@@ -7,7 +7,8 @@ import { firstTargetString, TOOL_SUMMARY_KEYS } from '../../../shared/toolTarget
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
-import { collectStderr, EventHub, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import type { ReportedCommand } from '../../../shared/commands'
+import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
 import { joinParagraphs } from '../../../shared/text'
@@ -33,10 +34,11 @@ import {
 import type { KeeperLaunch } from '../../keeper/mode'
 import type { KeeperExit, KeptLine } from '../../keeper/protocol'
 import { waitAtMost } from '../../timeout'
-import { CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError } from '../types'
-import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig } from '../types'
-import { buildClaudeArgs, keptChildOf } from './args'
+import { CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
+import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from '../types'
+import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { pendingClaudeJobs, readClaudeHistory } from './history'
+import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
 import { claudeChildEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
 import { fastUnavailable, findModel, SPEED_WAITS } from '../../../shared/models'
@@ -87,12 +89,16 @@ export interface ClaudeAdapterOptions {
   pendingJobs?: (nativeRef: string) => Promise<BackgroundJob[]>
   /** How often a quiet child with jobs running (or a released one) is checked again. Default: JOBS_CHECK_MS. */
   jobsCheckMs?: number
+  /** How long Stop waits for the turn that cancels the session's loops before it stops that child. Default: STOP_LOOP_MS. */
+  stopLoopMs?: number
   /**
    * Where each kept run's turn state and handled-line cursor (KeptState) are stored, in the same commit as the events a
    * line produced, so a reattach after any crash handles each line once. Orbit passes its database's
    * (store/runs.ts keeperStateStore); the default keeps them in memory, which a new adapter does not see.
    */
   keeperState?: KeeperStateStore
+  /** Brings the folder's injection folder (the other providers' skills under `.claude/skills`) up to date, for --add-dir. Required, so none skips the built-ins (skillInjector). */
+  injectSkills: InjectSkills
 }
 
 /** Where a kept run's turn state is stored (ClaudeAdapterOptions.keeperState). */
@@ -132,6 +138,22 @@ export const RECENT_PID_MS = 2 * 60_000
 /** While a quiet child's record shows background jobs running, it is checked again this often. */
 export const JOBS_CHECK_MS = 60_000
 
+/** The longest Stop waits for the turn that cancels a session's loops (stopLoopText) before it stops that child. */
+export const STOP_LOOP_MS = 60_000
+
+/** What Stop records as the run's error when the session's record still shows a loop after the cancelling turn. */
+export const LOOP_STILL_SCHEDULED = 'The loop may still be scheduled: Claude did not cancel it.'
+/** Stop's shortfall when the session's record could not be read to see whether a loop is scheduled. */
+export const LOOP_UNVERIFIED = "Stop could not read this session's record, so a loop it scheduled may still be scheduled."
+/** Stop's shortfall when the session's process did not exit, even killed outright: nothing may resume the session beside it. */
+export const LOOP_PROCESS_STUCK = "The loop may still be scheduled: the session's process did not exit, so Orbit could not cancel it. Stop again to retry."
+/**
+ * Stop's shortfall when the session's child still runs a shell or an agent besides its loop: ending the loop takes
+ * stopping that child, which would end them too, so the child and its loop stay.
+ */
+export const LOOP_KEPT_FOR_JOBS =
+  'The loop is still scheduled: a background job (a shell or an agent) still runs in this session, and cancelling the loop would stop it. Stop again once it is done.'
+
 export const NOT_LOGGED_IN = 'claude is not logged in. Run `claude` in a terminal and sign in.'
 export const DECLINED = 'Declined in Orbit'
 const LOGIN_RE = /not logged in|please run \/login/i
@@ -152,24 +174,57 @@ export const FAST_DECLINED =
 /** What a fast run on a model this Claude Code is too old for hears: it runs at standard speed until the CLI updates. */
 export const fastNeedsCli = (needs: string, has: string): string =>
   `Claude Code is running this session at standard speed: fast mode on this model needs Claude Code ${needs} or later, and this Mac has ${has}.`
-/** The launch settings a child runs at for its whole life: fastMode and --effort (null: none passed). */
+/**
+ * The launch settings a child runs at for its whole life: fastMode, --effort (null: none passed) and, when known, the
+ * skills folder it was given (--add-dir; null: none).
+ */
 interface Launch {
   fast: boolean
   effort: string | null
+  skillsDir?: string | null
 }
 const launchOf = (cfg: RunConfig): Launch => ({ fast: cfg.fast === true, effort: cfg.effort ?? null })
-/**
- * The child runs at another speed or effort than its session asks (setFast or setEffort since it launched): it is
- * stopped once that is safe.
- */
-const launchStale = (session: Session, proc: Proc): boolean => {
+/** The child runs at another speed or effort than its session asks (setFast or setEffort since it launched). */
+const speedStale = (session: Session, proc: Proc): boolean => {
   const asked = launchOf(session.cfg)
   return proc.fast !== asked.fast || proc.effort !== asked.effort
 }
+/**
+ * The child must be relaunched (speedStale, or it cannot see the skills it is to load: blind): it is stopped once that
+ * is safe, and the next send resumes the session in a new child.
+ */
+const launchStale = (session: Session, proc: Proc): boolean => proc.blind || speedStale(session, proc)
+/**
+ * Said after each message written to a child that cannot see the skills it is to load (blind), by what keeps it from
+ * being relaunched (M3, N4): its turn (or a request or message it holds), its background jobs, or the quiet wait the
+ * idle path gives it when its record cannot be read.
+ */
+export const SKILLS_WAIT = {
+  turn: "Skills from other providers load once this session's turn ends: this message went to Claude Code without them.",
+  jobs: "Skills from other providers load once this session's background jobs end: this message went to Claude Code without them.",
+  quiet: "Skills from other providers load once this session is quiet (Orbit could not read its background jobs): this message went to Claude Code without them.",
+} as const
+/** Said once per child when a reload with nothing injected is refused or unanswered and the send goes on (N1). */
+export const SKILLS_STALE = 'Claude Code could not reload its skills: skills from other providers removed since this session started may still be listed until it restarts.'
 /** The quiet a child at a stale launch gets after a turn before it is stopped: a message queued in that turn starts within it. */
 export const STALE_GRACE_MS = 3_000
-/** How long a relaunch waits for the old child to exit before resuming the session anyway. */
+/** How long a stopped child gets to exit: a new child of its run waits that long at most, and Stop's loop path then kills it outright (stoppedChild). */
 const RELAUNCH_EXIT_MS = 3_000
+/** How long a child killed outright (SIGKILL) gets to exit before Orbit treats it as still running. */
+const KILL_WAIT_MS = 2_000
+
+/** Resolves once the child closed (its process exited and its stdio drained). */
+const closeOf = (child: ChildLike): Promise<void> => new Promise((resolve) => child.on('close', () => resolve()))
+
+/**
+ * Whether a child already told to stop has exited (`closed`): one still running after RELAUNCH_EXIT_MS is killed
+ * outright (SIGKILL) and given KILL_WAIT_MS more; false if it is running even then.
+ */
+async function stoppedChild(child: ChildLike, closed: Promise<void>): Promise<boolean> {
+  if (await waitAtMost(closed, RELAUNCH_EXIT_MS)) return true
+  child.kill('SIGKILL')
+  return waitAtMost(closed, KILL_WAIT_MS)
+}
 /** Leads a temporary standard-speed notice; fast mode stays on for the run and comes back once the cause clears. */
 export const FAST_PAUSED = 'Claude Code is at standard speed for now:'
 export const FAST_COOLDOWN = `${FAST_PAUSED} fast mode hit its rate limit and turns back on by itself after a cooldown.`
@@ -220,6 +275,19 @@ interface Proc {
    * waits out STALE_GRACE_MS as before.
    */
   unstarted: number
+  /** The commands the CLI last reported (initialize's answer, then commands_changed); null before any. */
+  commands: ReportedCommand[] | null
+  /** The commands its latest system/init lists as working only in the CLI's own terminal; null before the first. */
+  terminalCommands: ReadonlySet<string> | null
+  /** The injected skills it loaded (Injected.loaded); null when unknown (taken back from its keeper) or tool-less. */
+  skills: string | null
+  /**
+   * The skills folder it was launched with (--add-dir): null for none (a kept child an Orbit from before skills
+   * launched), undefined when unknown (a kept child whose config does not read).
+   */
+  skillsDir: string | null | undefined
+  /** It cannot see the skills it is to load (launched without that folder): relaunched once that is safe (launchStale). */
+  blind: boolean
 }
 
 /** A kept run's turn state, as of the last line handled of its keeper `gen`. */
@@ -293,8 +361,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   private sessions = new Map<string, Session>()
   /** When each run's last child ended or was stopped (epoch ms), until a new child starts for it. */
   private released = new Map<string, number>()
-  /** Per run, until its last stopped child exited (at most RELAUNCH_EXIT_MS): a new child for the run waits for it. */
-  private exiting = new Map<string, Promise<void>>()
+  /** Per run, until its last stopped child exited, at most RELAUNCH_EXIT_MS (a restricted child: stoppedChild). A new child for the run waits for it. */
+  private exiting = new Map<string, Promise<unknown>>()
+  /** Per run, the children Orbit stopped that have not closed yet: Stop's loop path kills them outright if they do not exit in time (exitedForStop). */
+  private closing = new Map<string, Set<{ child: ChildLike; closed: Promise<void> }>>()
   /** Pids of children that ended lately, by when (epoch ms): still Orbit's while they finish exiting (ownPids). */
   private recentPids = new Map<number, number>()
   private hub = new EventHub()
@@ -329,8 +399,20 @@ export class ClaudeAdapter implements ProviderAdapter {
    * (keeper/trust.ts), which it fails once Orbit is gone, so a quit waits for them (dispose).
    */
   private unconfirmed = new Set<KeptChild>()
+  /** The child Stop started to cancel each run's loops (cancelLoopsInChild), until it exited: Orbit's, holding the session. */
+  private stopChildren = new Map<string, ChildLike>()
+  /**
+   * Per run, where its Stops stand (interrupt, one at a time per run): odd while one is under way, and one more each
+   * time one begins or ends. No child of the run starts across one (stopMark), so the restricted child never runs
+   * beside another process on the session.
+   */
+  private stopGen = new Map<string, number>()
+  /** Each run's resume on its way (resume), by the config it resumes. */
+  private resuming = new Map<string, RunConfig & { nativeRef: string }>()
+  /** Orbit is quitting (dispose): no restricted child starts any more. */
+  private disposed = false
 
-  constructor(private opts: ClaudeAdapterOptions = {}) {
+  constructor(private opts: ClaudeAdapterOptions) {
     this.env = opts.env ?? process.env
     this.keeperState = opts.keeperState ?? memoryKeeperState()
     this.cliVersion = opts.cliVersion ?? claudeVersionReader({ bin: () => this.bin.get(), run: (bin) => runClaudeVersion(bin, this.env) })
@@ -380,11 +462,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     const fastGap = await this.fastNeeds(cfg)
     // Read before anything spawns: an image that cannot be read refuses the start.
     const { line, byPath } = await this.wireMessage(firstMessage)
+    const skills = await this.inject(cfg)
     // One child per run: a second start would orphan the first child, so it is refused.
     if (this.sessions.has(cfg.runId)) throw new Error(`Claude run ${cfg.runId} already has a session; use send or resume`)
     const nativeRef = (this.opts.newSessionId ?? randomUUID)()
     const session = this.newSession({ ...this.fastSlowed(cfg, fastGap), nativeRef })
-    this.spawnProc(session, false, bin)
+    this.spawnProc(session, false, bin, skills)
     this.sessions.set(cfg.runId, session)
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
     for (const p of byPath) session.sentFiles.add(p)
@@ -396,34 +479,46 @@ export class ClaudeAdapter implements ProviderAdapter {
   async send(runId: string, message: UserMessage): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
+    const mark = this.stopMark(runId)
     // Read before writing: an image that cannot be read refuses the send.
     const { line, byPath } = await this.wireMessage(message)
+    // Brought up to date first, so this turn has the skills made or removed since the child loaded its set: a new child
+    // (respawn) loads them at launch, a live one reloads them (reloadSkills).
+    const skills = await this.inject(session.cfg)
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
+    if (session.proc) this.markBlind(session, session.proc, skills)
     await this.dropStaleIdle(session)
-    if (!session.proc) await this.respawn(session)
-    if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
+    if (!session.proc) await this.respawn(session, skills, mark)
+    else if (!session.proc.blind) await this.reloadSkills(session, session.proc, skills)
+    const proc = session.proc
+    if (this.sessions.get(runId) !== session || !proc) throw new Error(`No live Claude session for run ${runId}`)
+    // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
+    const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0
+    const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
+    if (wait) this.emit(runId, { type: 'notice', message: SKILLS_WAIT[wait] })
   }
 
   /**
-   * A message sent to a child at another speed or effort than its session asks, while nothing holds that child (no
-   * turn, open request, message queued in its last turn, or background job), goes to a new child at the new one: the
-   * child is stopped now rather than after STALE_GRACE_MS, which is only for a message queued in its last turn. With a
-   * job still running, the message goes to the old child and the wait is said (SPEED_WAITS).
+   * A child that must be relaunched (launchStale: another speed or effort than its session asks, or blind to the skills
+   * folder), while nothing holds it (no turn, open request, message queued in its last turn, or background job), takes
+   * the message in a new child: it is stopped now rather than after STALE_GRACE_MS, which is only for a message queued
+   * in its last turn. With a job still running, the message goes to the old child, and a speed or effort change says
+   * the wait (SPEED_WAITS).
    */
   private async dropStaleIdle(session: Session): Promise<void> {
     const proc = session.proc
     const held = () => session.busy || session.dropping || (proc?.requests.size ?? 0) > 0 || (proc?.unstarted ?? 0) > 0
     if (!proc || !launchStale(session, proc) || held()) return
-    const jobs = await this.readJobs(session)
+    const jobs = await this.readJobs(session.cfg)
     // Something moved while the record was read: that path owns the child now.
     if (session.proc !== proc || !launchStale(session, proc) || held()) return
     // Unreadable: the child stays, and the idle path stops it once its quiet wait is over, as before.
     if (jobs === null) return
     if (jobs.length > 0) {
       session.jobsPending = true
-      this.speedNotice(session, SPEED_WAITS)
+      if (speedStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
       return
     }
     if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
@@ -438,24 +533,46 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
     if (this.sessions.get(cfg.runId)?.proc) return // idempotent: the live process stands
-    const gen = cfg.endsWithOrbit ? undefined : await this.newestUnstoppedGen(cfg.runId)
-    if (gen) {
-      await this.reattach(cfg)
-      if (this.sessions.get(cfg.runId)?.proc) return
-      const away = await this.aliveKeeper(cfg.runId, gen)
-      if (away) throw new ProcessAwayError(processAwayMessage(away.keeperPid))
+    // A Stop meanwhile reads the session's record through it (interrupt).
+    this.resuming.set(cfg.runId, cfg)
+    try {
+      await this.resumeSession(cfg)
+    } finally {
+      if (this.resuming.get(cfg.runId) === cfg) this.resuming.delete(cfg.runId)
     }
+  }
+
+  private async resumeSession(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    const mark = this.stopMark(cfg.runId)
+    await this.takeBackKept(cfg)
+    if (this.sessions.get(cfg.runId)?.proc) return
     const existing = this.sessions.get(cfg.runId)
-    if (existing) return this.respawn(existing)
+    if (existing) return this.respawn(existing, undefined, mark)
     await this.exiting.get(cfg.runId)
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
+    const skills = await this.inject(cfg)
     // Synchronous from here: a concurrent resume that got here first stands.
     const raced = this.sessions.get(cfg.runId)
-    if (raced) return raced.proc ? undefined : this.respawn(raced)
+    if (raced) return raced.proc ? undefined : this.respawn(raced, skills, mark)
+    this.assertNoStopSince(cfg.runId, mark)
     const session = this.newSession(this.fastSlowed(cfg, fastGap))
-    this.spawnProc(session, true, bin)
+    this.spawnProc(session, true, bin, skills)
     this.sessions.set(cfg.runId, session)
+  }
+
+  /**
+   * The run's keeper that Orbit did not stop, taken back (reattach) or what it left handled once it ended (resume's
+   * first step): afterwards the run's session has its live child, or no keeper of the run's runs. Rejects with
+   * ProcessAwayError while another client holds a live one.
+   */
+  private async takeBackKept(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    const gen = cfg.endsWithOrbit ? undefined : await this.newestUnstoppedGen(cfg.runId)
+    if (!gen) return
+    await this.reattach(cfg)
+    if (this.sessions.get(cfg.runId)?.proc) return
+    const away = await this.aliveKeeper(cfg.runId, gen)
+    if (away) throw new ProcessAwayError(processAwayMessage(away.keeperPid))
   }
 
   /**
@@ -550,17 +667,23 @@ export class ClaudeAdapter implements ProviderAdapter {
       void child.detach()
       return 'none'
     }
+    // The first Orbit took the answer to its initialize: asked again, so the run's commands are known (commands).
+    if (session.proc === proc) {
+      this.control(proc, { subtype: 'initialize' }).catch((err: unknown) => {
+        if (session.proc === proc) console.warn(`[orbit] claude run ${cfg.runId} taken back did not list its commands: ${errorMessage(err)}`)
+      })
+    }
     return 'attached'
   }
 
-  /** The fastMode and effort keeper `gen`'s child launched with; the run's own when its config cannot say. */
+  /** The fastMode, effort and skills folder keeper `gen`'s child launched with; the run's own speed and effort (its folder unknown) when its config cannot say. */
   private async keptLaunch(cfg: RunConfig, gen: string): Promise<Launch> {
     const child = await readKeptChild(cfg.runId, gen).catch((err: unknown) => {
       console.warn(`[orbit] could not read the config of claude run ${cfg.runId}'s keeper: ${errorMessage(err)}`)
       return null
     })
     if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's speed and effort; taking the run's`)
-    return child ? { fast: child.fast, effort: child.effort ?? null } : launchOf(cfg)
+    return child ? { fast: child.fast, effort: child.effort ?? null, skillsDir: child.skillsDir ?? null } : launchOf(cfg)
   }
 
   /**
@@ -717,25 +840,171 @@ export class ClaudeAdapter implements ProviderAdapter {
   /**
    * A new child for a session whose child is gone (stopped for idle or for a speed or effort change, or exited): it
    * waits for the old child to exit (so two never write the transcript at once), gates its speed like a launch
-   * (fastNeeds), and resumes the session. Concurrent callers share the one spawn: whoever finds a child after the
-   * awaits uses it.
+   * (fastNeeds), and resumes the session with its folder's skills (`skills`, when the caller brought them up to date
+   * already). Concurrent callers share the one spawn: whoever finds a child after the awaits uses it. A Stop that may
+   * cancel a loop since `mark` (the caller's stopMark when it began) refuses it (assertNoStopSince).
    */
-  private async respawn(session: Session): Promise<void> {
+  private async respawn(session: Session, skills?: Injected | null, mark = this.stopMark(session.cfg.runId)): Promise<void> {
     await this.exiting.get(session.cfg.runId)
     const bin = await this.bin.get()
     let asked = session.cfg
     let fastGap = await this.fastNeeds(asked)
     // The speed changed while that was read (setFast): gate the one it asks for now.
     if (session.cfg.fast !== asked.fast) fastGap = await this.fastNeeds((asked = session.cfg))
+    if (skills === undefined) skills = await this.inject(session.cfg)
     if (session.proc || this.sessions.get(session.cfg.runId) !== session) return
+    this.assertNoStopSince(session.cfg.runId, mark)
     session.cfg = this.fastSlowed(session.cfg, session.cfg.fast === asked.fast ? fastGap : null)
-    this.spawnProc(session, true, bin)
+    this.spawnProc(session, true, bin, skills)
   }
 
-  async interrupt(runId: string): Promise<void> {
+  /** Where the run's Stops stand, for assertNoStopSince (stopGen: odd while one is under way). */
+  private stopMark(runId: string): number {
+    return this.stopGen.get(runId) ?? 0
+  }
+
+  /**
+   * Refuses a new child of the run (StoppedBeforeSendError: the message it was for is not delivered) when a Stop that may
+   * cancel a loop was under way at `mark`, is now, or began since, or while the restricted child it started still runs:
+   * that child resumes the session itself, and two processes never hold it at once.
+   */
+  private assertNoStopSince(runId: string, mark: number): void {
+    if (mark % 2 === 1 || this.stopMark(runId) !== mark || this.stopChildren.has(runId)) throw new StoppedBeforeSendError()
+  }
+
+  /**
+   * The run's injection folder, brought up to date (injectSkills), and the set of skills in it now; null for a tool-less
+   * run, which gets none. A failure rejects, so the start or send fails.
+   */
+  private async inject(cfg: RunConfig): Promise<Injected | null> {
+    const folder = skillsFolder(cfg)
+    if (folder === null) return null
+    const { dir, skills } = await this.opts.injectSkills(folder)
+    return { dir, loaded: skills.map((s) => `${s.name}\0${s.dir}`).sort().join('\n') }
+  }
+
+  /**
+   * A live child scans its added folder only at launch, so when the injected set differs from the one it loaded (or
+   * that is unknown: a child taken back from its keeper), it reloads its skills first, with the CLI's own reload_skills
+   * control request (no turn, nothing in the thread), and the turn sent next has them. With nothing injected, a child
+   * whose set is unknown needs none unless it was launched with the skills folder (none, or a config that does not
+   * read: it is not known to have loaded one); one launched with it reloads, so skills removed since go (M2). A reload
+   * the CLI refuses or does not acknowledge fails the send while skills are injected; with none, the send goes on and
+   * the run says once that removed skills may still be listed (SKILLS_STALE, N1).
+   */
+  private async reloadSkills(session: Session, proc: Proc, injected: Injected | null): Promise<void> {
+    if (injected === null || proc.skills === injected.loaded) return
+    if (proc.skills === null && injected.loaded === '' && typeof proc.skillsDir !== 'string') return
+    try {
+      await this.control(proc, { subtype: 'reload_skills' })
+    } catch (err) {
+      if (injected.loaded === '') {
+        console.warn(`[orbit] claude run ${session.cfg.runId} could not reload its skills, none injected now: ${errorMessage(err)}`)
+        proc.skills = ''
+        this.emit(session.cfg.runId, { type: 'notice', message: SKILLS_STALE })
+        return
+      }
+      const cli = `Claude Code ${(await this.cliVersion()) ?? '(version unknown)'}`
+      const what = proc.skills === null ? `the skills of ${session.cfg.folder} for a session taken back from its keeper` : `the skills changed in ${session.cfg.folder}`
+      throw new Error(`${cli} could not reload ${what}: ${errorMessage(err)}`)
+    }
+    proc.skills = injected.loaded
+  }
+
+  /**
+   * A child launched without the run's skills folder (taken back from a keeper an Orbit from before skills started)
+   * cannot load the skills injected there, by a reload or otherwise: once any are, it is relaunched with the folder as
+   * soon as that is safe (launchStale), and until then messages go to it as they are, each said after it is written
+   * (SKILLS_WAIT).
+   */
+  private markBlind(session: Session, proc: Proc, injected: Injected | null): void {
+    if (proc.blind || !injected || injected.loaded === '' || proc.skillsDir === undefined || proc.skillsDir === injected.dir) return
+    proc.blind = true
+    console.warn(`[orbit] claude run ${session.cfg.runId} runs in a process launched without its skills folder; it is relaunched with it once its turn and background jobs end`)
+  }
+
+  /**
+   * The commands the run's child reported, as the CLI lists them (its ' (project)' and ' (user)' labels dropped), each
+   * marked terminal-only or not once a turn's init said which are (unmarked before). Null with no live child, or before
+   * it reported any.
+   */
+  async commands(runId: string): Promise<ReportedCommand[] | null> {
+    const proc = this.sessions.get(runId)?.proc
+    if (!proc?.commands) return null
+    const terminal = proc.terminalCommands
+    return terminal ? proc.commands.map((c) => ({ ...c, terminal: terminal.has(c.name) })) : proc.commands
+  }
+
+  /**
+   * Stops the turn running, if any. A loop the session scheduled (/loop) fires in its process between turns as well as
+   * in one, and neither an interrupt nor a stopped process ends it (a resumed session restores its jobs): with a loop
+   * scheduled, Stop stops the session's child and has Claude cancel the loop in a restricted child of its own
+   * (endLoops). `loopCfg`, the run's config when its record shows a loop, reaches a session with no live child the same
+   * way (a failed run, one stopped while idle, one from an earlier launch). Resolves to why Stop fell short, for the
+   * run's error, and whether the record may still show a loop it could not confirm cancelled (its turn fell short, its
+   * process did not exit, its record could not be read: Stop stays offered and a retry runs the restricted child
+   * again); only a Stop that read the record says, and one whose record shows no loop settles it. While it runs, and
+   * across it, no other child of the run starts (assertNoStopSince): a resume already on its way is refused, and with
+   * no live child the record is read through the config Orbit knows for the run (its session's, or that resume's), so a
+   * loop there is still cancelled.
+   */
+  async interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
+    this.stopGen.set(runId, this.stopMark(runId) + 1)
+    try {
+      const shortfall = await this.stopRun(runId, loopCfg)
+      if (shortfall === false) return undefined
+      return shortfall === undefined ? { unfinished: false } : { shortfall, unfinished: true }
+    } finally {
+      this.stopGen.set(runId, this.stopMark(runId) + 1)
+    }
+  }
+
+  /**
+   * interrupt's work: why Stop fell short (a string), undefined when the record showed no loop left, or false when it
+   * did not get to read the record (nothing to stop, or a turn interrupted with no loop question asked).
+   */
+  private async stopRun(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<string | undefined | false> {
+    if (loopCfg && !this.sessions.get(runId)?.proc) {
+      try {
+        // A keeper still running the session from an earlier launch is taken back first: never two processes on it.
+        await this.takeBackKept(loopCfg)
+      } catch (err) {
+        console.warn(`[orbit] claude run ${runId}: Stop could not take back its process to cancel its loop: ${errorMessage(err)}`)
+        return `The loop may still be scheduled: Orbit could not reach the session to cancel it (${errorMessage(err)}).`
+      }
+    }
     const session = this.sessions.get(runId)
-    const proc = session?.proc
-    if (!session || !proc || !session.busy) return
+    const proc = session?.proc ?? null
+    if (session && proc && session.busy) await this.interruptTurn(session, proc)
+    const cfg = session?.cfg ?? loopCfg ?? this.resuming.get(runId)
+    // Nothing Orbit knows of the run's session: nothing more to stop.
+    if (!cfg) return false
+    const jobs = await this.readJobs(cfg)
+    // A record that cannot be read cannot say no loop is scheduled: Stop falls short, and says so.
+    if (jobs === null) return LOOP_UNVERIFIED
+    const loops = jobs.filter((j) => j.kind === 'loop')
+    if (loops.length === 0) return
+    const live = session?.proc ?? null
+    // Another child took the session while the record was read: that path owns it now.
+    if (live && live !== proc) return false
+    if (live) {
+      // A shell or agent still running in the child would end with it: the child stays, and so does its loop.
+      if (jobs.length > loops.length) {
+        console.warn(`[orbit] claude run ${runId}: ${LOOP_KEPT_FOR_JOBS}`)
+        return LOOP_KEPT_FOR_JOBS
+      }
+      this.stopProc(session!)
+    }
+    // The child cancelling the loop resumes the session only once no other process of Orbit's has it: one that runs on,
+    // even killed outright, leaves the loop where it is.
+    if (!(await this.exitedForStop(runId))) {
+      console.warn(`[orbit] claude run ${runId}: ${LOOP_PROCESS_STUCK}`)
+      return LOOP_PROCESS_STUCK
+    }
+    return this.endLoops(cfg, loops)
+  }
+
+  private async interruptTurn(session: Session, proc: Proc): Promise<void> {
     session.busy = false
     session.dropping = true
     session.heldText = null
@@ -746,7 +1015,97 @@ export class ClaudeAdapter implements ProviderAdapter {
     try {
       await this.control(proc, { subtype: 'interrupt' })
     } catch (err) {
-      console.warn(`[orbit] claude interrupt for run ${runId} not acknowledged: ${(err as Error).message}`)
+      console.warn(`[orbit] claude interrupt for run ${session.cfg.runId} not acknowledged: ${(err as Error).message}`)
+    }
+  }
+
+  /**
+   * Has Claude cancel the session's loops in a child that can do nothing else (cancelLoopsInChild), then reads the
+   * session's record: with no loop left Stop did all it does (the next send resumes the session as usual); with a loop
+   * still there, or no record to tell, Stop fell short and the run's error says so (LOOP_STILL_SCHEDULED). Either way
+   * what happened is logged.
+   */
+  private async endLoops(cfg: Session['cfg'], loops: BackgroundJob[]): Promise<string | undefined> {
+    const runId = cfg.runId
+    const turnError = await this.cancelLoopsInChild(cfg, loops).catch((err: unknown) => `the child could not start: ${errorMessage(err)}`)
+    const left = await this.readJobs(cfg)
+    const still = left === null ? null : left.filter((j) => j.kind === 'loop')
+    if (still !== null && still.length === 0) {
+      if (turnError) console.warn(`[orbit] claude run ${runId}: the turn cancelling its loop fell short (${turnError}), but its record shows no loop left`)
+      return
+    }
+    const why = still === null ? 'its record could not be read' : `its record still shows ${still.map((j) => j.id).join(', ')}`
+    console.warn(`[orbit] claude run ${runId}: ${LOOP_STILL_SCHEDULED} (${why}${turnError ? `; ${turnError}` : ''})`)
+    return LOOP_STILL_SCHEDULED
+  }
+
+  /**
+   * Resumes the session in a short-lived child restricted to cancelling loops (buildStopLoopArgs: only CronDelete and
+   * ScheduleWakeup exist in it, no MCP server, no settings file's allow rule, default permission mode), sends it the
+   * message that has Claude cancel them (stopLoopText, with a uuid of its own so its turn is known), and allows only
+   * the exact cancel (stopLoopAllows) when it asks. Waits at most STOP_LOOP_MS for that turn to end, then stops the
+   * child, whatever it was doing: a loop tick or anything queued in it ends with it, and none of it reaches the run.
+   * Resolves to why the turn fell short, or null when it ended.
+   */
+  private async cancelLoopsInChild(cfg: Session['cfg'], loops: BackgroundJob[]): Promise<string | null> {
+    const runId = cfg.runId
+    const bin = await this.bin.get()
+    // Orbit quitting (dispose) stops the restricted children it has and starts none.
+    if (this.disposed) throw new Error('Orbit is quitting')
+    const child = this.launchChild(bin, buildStopLoopArgs(cfg), cfg.folder)
+    const ms = this.opts.stopLoopMs ?? STOP_LOOP_MS
+    const closed = closeOf(child)
+    this.trackClosing(runId, child, closed)
+    // Orbit's while it runs (hold, ownPids), and no other child of the run starts meanwhile (assertNoStopSince); its exit
+    // is the session's release.
+    this.stopChildren.set(runId, child)
+    this.released.delete(runId)
+    void closed.then(() => {
+      if (this.stopChildren.get(runId) !== child) return
+      this.stopChildren.delete(runId)
+      this.noteReleased(runId, child, !this.sessions.get(runId)?.proc)
+    })
+    let exited!: () => void
+    this.exiting.set(runId, new Promise<void>((resolve) => (exited = resolve)))
+    const stderr = collectStderr(child.stderr)
+    const ids = new Set(cronIds(loops))
+    const uuid = randomUUID()
+    let ours = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await new Promise<string | null>((resolve) => {
+        timer = setTimeout(() => resolve(`its turn did not end within ${Math.ceil(ms / 1000)}s`), ms)
+        child.on('error', (err) => resolve(`claude failed: ${err.message}`))
+        child.on('close', (code, signal) =>
+          resolve(withStderr(`claude exited (${signal ? `signal ${signal}` : `code ${code}`}) before its turn ended`, stderr.slice(-STDERR_TAIL))),
+        )
+        readMessages(child.stdout, (m) => {
+          if (m.type === 'control_request') {
+            const { request_id: id, request } = m as Extract<StreamMessage, { type: 'control_request' }>
+            if (request.subtype !== 'can_use_tool') return writeMessage(child.stdin, controlError(id, `Orbit does not handle ${request.subtype}`))
+            const req = request as CanUseToolRequest
+            const allowed = stopLoopAllows(req.tool_name, req.input, ids)
+            writeMessage(child.stdin, controlResponse(id, allowed ? { behavior: 'allow', updatedInput: allowed } : { behavior: 'deny', message: DECLINED }))
+          } else if (m.type === 'command_lifecycle' && m['state'] === 'started') {
+            // A loop tick may start first: only the turn answering Orbit's message settles the wait.
+            ours = m['command_uuid'] === uuid
+          } else if (m.type === 'result' && ours) {
+            const r = m as Extract<StreamMessage, { type: 'result' }>
+            const text = typeof r.result === 'string' ? r.result : ''
+            resolve(r.is_error ? text || r.errors?.join('\n') || `claude turn failed (${r.subtype})` : null)
+          }
+        })
+        writeMessage(child.stdin, { ...userMessage(stopLoopText(loops)), uuid })
+      })
+    } finally {
+      clearTimeout(timer)
+      child.stdin.end()
+      child.kill()
+      // Its record is read next: the child has exited by then, so it writes nothing more to it. One that runs on even
+      // killed outright stays Orbit's, and nothing resumes the session, until it exits.
+      const gone = await stoppedChild(child, closed)
+      exited()
+      if (!gone) console.warn(`[orbit] claude run ${runId}: the child cancelling its loop did not exit, even killed outright`)
     }
   }
 
@@ -767,7 +1126,8 @@ export class ClaudeAdapter implements ProviderAdapter {
    * and when the last one ended (epoch ms; null: none ended).
    */
   hold(runId: string): AdapterHold {
-    return { live: !!this.sessions.get(runId)?.proc || this.unreachableRuns.has(runId), goneAt: this.released.get(runId) ?? null }
+    const live = !!this.sessions.get(runId)?.proc || this.unreachableRuns.has(runId) || this.stopChildren.has(runId)
+    return { live, goneAt: this.released.get(runId) ?? null }
   }
 
   /**
@@ -778,7 +1138,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     for (const [pid, at] of this.recentPids) if (now - at > RECENT_PID_MS) this.recentPids.delete(pid)
     const live = [...this.sessions.values()].flatMap((s) => (s.proc?.child.pid ? [s.proc.child.pid] : []))
     const away = [...this.unreachableRuns.values()].flatMap((pid) => (pid ? [pid] : []))
-    return new Set([...live, ...away, ...this.recentPids.keys()])
+    const stopping = [...this.stopChildren.values()].flatMap((c) => (c.pid ? [c.pid] : []))
+    return new Set([...live, ...away, ...stopping, ...this.recentPids.keys()])
   }
 
   /**
@@ -817,7 +1178,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   private relaunchAt(session: Session, cfg: Session['cfg']): void {
     session.cfg = cfg
     const proc = session.proc
-    if (!proc || !launchStale(session, proc)) {
+    if (!proc || !speedStale(session, proc)) {
       // Back to what the child runs at: a wait said for the change is over.
       if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
       return
@@ -843,7 +1204,10 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async dispose(deadline = Date.now() + QUIT_MS.claude): Promise<void> {
     const by = deadline - CLAUDE_DISPOSE_MARGIN_MS
-    const pending: Promise<void>[] = []
+    // A child cancelling a loop for Stop ends with Orbit, and none starts after: what it did is in the session's record.
+    this.disposed = true
+    for (const child of this.stopChildren.values()) child.kill()
+    const pending: Promise<unknown>[] = []
     for (const [runId, session] of [...this.sessions]) {
       const proc = session.proc
       if (!proc || !(proc.child instanceof KeptChild)) this.close(runId)
@@ -862,7 +1226,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /** An idle kept child at quit: let go while its record shows background jobs running (stopping it ends them). */
   private async disposeIdle(runId: string, session: Session, proc: Proc, child: KeptChild, by: number): Promise<void> {
-    const jobs = (await this.readJobs(session)) ?? []
+    const jobs = (await this.readJobs(session.cfg)) ?? []
     if (this.sessions.get(runId) !== session || session.proc !== proc) return
     if (jobs.length > 0 || this.mustOutlive(session, proc)) return this.detach(runId, session, proc, child, by)
     this.close(runId)
@@ -908,16 +1272,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.clearIdle(session)
     const proc = session.proc
     if (!proc) return
-    // A new child for the run waits for this one to exit, even across a closed session (stop, then resume).
-    this.exiting.set(
-      session.cfg.runId,
-      new Promise<void>((resolve) => {
-        proc.child.on('close', () => resolve())
-        setTimeout(resolve, RELAUNCH_EXIT_MS).unref?.()
-      }),
-    )
+    // A new child for the run waits for this one to exit, even across a closed session (stop, then resume), at most
+    // RELAUNCH_EXIT_MS; only Stop's loop path kills one that does not exit by then (exitedForStop).
+    const closed = closeOf(proc.child)
+    this.trackClosing(session.cfg.runId, proc.child, closed)
     session.proc = null
-    this.noteReleased(session, proc)
+    this.noteReleased(session.cfg.runId, proc.child)
     proc.stopped = true
     if (proc.child instanceof KeptChild) {
       try {
@@ -930,6 +1290,28 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.rejectControls(proc, new Error('claude stopped'))
     proc.child.stdin.end()
     proc.child.kill()
+    this.exiting.set(session.cfg.runId, waitAtMost(closed, RELAUNCH_EXIT_MS))
+  }
+
+  /** Keeps a stopped child of the run as closing until it closes (exitedForStop). */
+  private trackClosing(runId: string, child: ChildLike, closed: Promise<void>): void {
+    const entry = { child, closed }
+    const set = this.closing.get(runId) ?? new Set()
+    this.closing.set(runId, set.add(entry))
+    void closed.then(() => {
+      set.delete(entry)
+      if (set.size === 0 && this.closing.get(runId) === set) this.closing.delete(runId)
+    })
+  }
+
+  /**
+   * Whether every child of the run Orbit stopped has exited, for Stop's loop path, where two processes on one session
+   * must never be: one still running after RELAUNCH_EXIT_MS is killed outright and given KILL_WAIT_MS more
+   * (stoppedChild); false if one runs on even then. Idle stops and relaunches only wait (stopProc).
+   */
+  private async exitedForStop(runId: string): Promise<boolean> {
+    const waits = [...(this.closing.get(runId) ?? [])].map(({ child, closed }) => stoppedChild(child, closed))
+    return (await Promise.all(waits)).every(Boolean)
   }
 
   /** Activity on the session: its idle clock starts over. One timer per session, re-armed only when it fires. */
@@ -966,11 +1348,11 @@ export class ClaudeAdapter implements ProviderAdapter {
    * read that as none and stop the child (a record that stays unreadable must not keep a process alive for good); a
    * send never stops a child on it (dropStaleIdle).
    */
-  private async readJobs(session: Session): Promise<BackgroundJob[] | null> {
+  private async readJobs(cfg: Session['cfg']): Promise<BackgroundJob[] | null> {
     try {
-      return await this.pendingJobs(session.cfg.nativeRef)
+      return await this.pendingJobs(cfg.nativeRef)
     } catch (err) {
-      console.warn(`[orbit] reading background jobs of run ${session.cfg.runId} failed: ${errorMessage(err)}`)
+      console.warn(`[orbit] reading background jobs of run ${cfg.runId} failed: ${errorMessage(err)}`)
       return null
     }
   }
@@ -983,14 +1365,14 @@ export class ClaudeAdapter implements ProviderAdapter {
    * a process alive for good.
    */
   private async stopUnlessJobs(session: Session, proc: Proc, idleMs: number): Promise<void> {
-    const jobs = (await this.readJobs(session)) ?? []
+    const jobs = (await this.readJobs(session.cfg)) ?? []
     // Something moved while the record was read (a send, a turn, a stop): that path owns the child now.
     if (session.proc !== proc || this.sessions.get(session.cfg.runId) !== session || session.idleTimer) return
     if (session.busy || proc.requests.size > 0) return this.armIdle(session, this.recheckMs(session, idleMs))
     const now = Date.now()
     session.jobsPending = jobs.length > 0
     if (session.jobsPending) {
-      if (launchStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      if (speedStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
       session.jobsSeenAt = now
       return this.armIdle(session, Math.min(this.recheckMs(session, idleMs), this.opts.jobsCheckMs ?? JOBS_CHECK_MS))
     }
@@ -1022,11 +1404,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return pendingClaudeJobs(nativeRef, this.env)
   }
 
-  /** A child of the session ended or was stopped: when, and its pid as Orbit's for a moment longer. */
-  private noteReleased(session: Session, proc: Proc): void {
+  /**
+   * A child of the run ended or was stopped: its pid is Orbit's for a moment longer, and the session was let go then,
+   * unless another child of the run holds it (`released` false).
+   */
+  private noteReleased(runId: string, child: ChildLike, released = true): void {
     const now = Date.now()
-    this.released.set(session.cfg.runId, now)
-    if (proc.child.pid) this.recentPids.set(proc.child.pid, now)
+    if (released) this.released.set(runId, now)
+    if (child.pid) this.recentPids.set(child.pid, now)
   }
 
   private clearIdle(session: Session): void {
@@ -1038,15 +1423,13 @@ export class ClaudeAdapter implements ProviderAdapter {
     return { cfg, proc: null, busy: false, dropping: false, heldText: null, authFailed: false, speedNotice: null, lastActivity: 0, jobsSeenAt: 0, jobsPending: false, releasing: false, idleTimer: null, sentFiles: new Set() }
   }
 
-  private spawnProc(session: Session, resume: boolean, bin: string): void {
+  /** `skills`: the injection folder the child loads at launch, null with none. */
+  private spawnProc(session: Session, resume: boolean, bin: string, skills: Injected | null): void {
     const { cfg } = session
+    const launch: ClaudeLaunch = { resume, ...(skills ? { skillsDir: skills.dir } : {}) }
     // A kept child's command line is its keeper's to build; spawnKept checks its values by the same rule first.
-    const args = () => buildClaudeArgs(cfg, { resume }, this.env)
-    const child = this.opts.spawn
-      ? this.opts.spawn(bin, args(), cfg.folder)
-      : cfg.endsWithOrbit
-        ? spawnChild(bin, args(), { cwd: cfg.folder, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(this.env) })
-        : this.spawnUnderKeeper(cfg, bin, resume)
+    const args = () => buildClaudeArgs(cfg, launch, this.env)
+    const child = this.opts.spawn || cfg.endsWithOrbit ? this.launchChild(bin, args(), cfg.folder) : this.spawnUnderKeeper(cfg, bin, launch)
     if (child instanceof KeptChild) {
       this.unconfirmed.add(child)
       child.ready.then(
@@ -1054,28 +1437,38 @@ export class ClaudeAdapter implements ProviderAdapter {
         () => this.unconfirmed.delete(child),
       )
     }
-    this.wire(session, child, `claude at ${bin}`)
+    Object.assign(this.wire(session, child, `claude at ${bin}`), { skills: skills?.loaded ?? null, skillsDir: skills?.dir ?? null })
+  }
+
+  /** A child that ends with Orbit (the tests' spawn when given), in `folder`, sent initialize. */
+  private launchChild(bin: string, args: string[], folder: string): ChildLike {
+    const child = this.opts.spawn ? this.opts.spawn(bin, args, folder) : spawnChild(bin, args, { cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(this.env) })
+    // Writes after the child died surface through 'close', not as unhandled stream errors.
+    child.stdin.on('error', () => {})
     writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
+    return child
   }
 
   /**
    * A child under a run keeper of its own, detached from Orbit, so its turn survives Orbit quitting. The keeper gets the
    * run's typed fields and builds the command line itself (buildClaudeArgs, with the env it passes the child). A run
    * the keeper would refuse (a bin, session or child its rule rejects, or a config over its size limit) throws here,
-   * from spawnKept, before it starts.
+   * from spawnKept, before it starts. Sent initialize.
    */
-  private spawnUnderKeeper(cfg: Session['cfg'], bin: string, resume: boolean): KeptChild {
-    return spawnKept({
+  private spawnUnderKeeper(cfg: Session['cfg'], bin: string, launch: ClaudeLaunch): KeptChild {
+    const child = spawnKept({
       runId: cfg.runId,
       sessionId: cfg.nativeRef,
       title: cfg.title ?? basename(cfg.folder),
       bin,
-      child: keptChildOf(cfg, resume),
+      child: keptChildOf(cfg, launch),
       cwd: cfg.folder,
       jobsCheckMs: this.opts.jobsCheckMs ?? JOBS_CHECK_MS,
       env: claudeChildEnv(this.env),
       ...(this.opts.keeperLaunch ? { launch: this.opts.keeperLaunch } : {}),
     })
+    writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
+    return child
   }
 
   /**
@@ -1100,7 +1493,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       reopen: new Set(reopen),
       busyUndelivered: false,
       unstarted: 0,
-      ...launch,
+      commands: null,
+      terminalCommands: null,
+      skills: null,
+      fast: launch.fast,
+      effort: launch.effort,
+      skillsDir: launch.skillsDir,
+      blind: false,
     }
     const turn = kept ? { busy: kept.busy, dropping: kept.dropping, heldText: kept.heldText, speedNotice: kept.speedNotice } : { busy: false, dropping: false, heldText: null }
     Object.assign(session, { proc, ...turn, authFailed: false, jobsSeenAt: 0, jobsPending: false, releasing: false })
@@ -1260,7 +1659,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.storeState(session, proc)
   }
 
-  private control(proc: Proc, request: { subtype: string }): Promise<void> {
+  private control(proc: Proc, request: { subtype: string; [field: string]: unknown }): Promise<void> {
     const id = `orbit-${request.subtype}-${++this.controlSeq}`
     const timeoutMs = this.opts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
     return new Promise<void>((resolve, reject) => {
@@ -1288,7 +1687,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   private onProcGone(session: Session, proc: Proc, reason: string, exitedAt?: string): void {
     if (proc.gone) return
     proc.gone = true
-    if (!proc.stopped) this.noteReleased(session, proc)
+    if (!proc.stopped) this.noteReleased(session.cfg.runId, proc.child)
     const tail = proc.stderrTail.slice(-STDERR_TAIL)
     const message = withStderr(reason, tail)
     this.rejectControls(proc, new Error(message))
@@ -1318,10 +1717,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     const runId = session.cfg.runId
     switch (m.type) {
       case 'system': {
+        if (m['subtype'] === 'commands_changed') proc.commands = claudeCommands(m['commands']) ?? proc.commands
         // Each turn starts with system/init, whether Orbit's message began it or the CLI dequeued one.
         if (m['subtype'] === 'init') {
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
           proc.unstarted = Math.max(0, proc.unstarted - 1)
+          if (Array.isArray(m['terminal_slash_commands'])) proc.terminalCommands = new Set(m['terminal_slash_commands'].filter((n): n is string => typeof n === 'string'))
           this.emit(runId, { type: 'turn.started' })
           // Judged against the speed the child launched at (proc.fast), not one Chad picked since (setFast).
           if (proc.fast) this.fastState(session, proc, m['fast_mode_state'])
@@ -1386,8 +1787,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       }
       case 'control_response': {
         const { response } = m as Extract<StreamMessage, { type: 'control_response' }>
-        if (response.request_id === 'init' && response.subtype === 'error') {
-          this.fail(session, `claude failed to initialize: ${response.error ?? 'unknown error'}`)
+        // An initialize's answer (the launch's, or one asked again after a reattach) lists the commands.
+        if (response.subtype === 'success' && isRecord(response.response)) proc.commands = claudeCommands(response.response['commands']) ?? proc.commands
+        if (response.request_id === 'init') {
+          if (response.subtype === 'error') this.fail(session, `claude failed to initialize: ${response.error ?? 'unknown error'}`)
           return
         }
         const control = proc.controls.get(response.request_id)
@@ -1576,6 +1979,37 @@ const isCanUseTool = (m: StreamMessage): boolean =>
 
 /** A control request's id, as the CLI wrote it. */
 const requestIdOf = (m: StreamMessage): string => String((m as { request_id?: unknown }).request_id)
+
+/** A run's injection folder brought up to date: the folder a child is launched with, and the set in it (each name and source, sorted). */
+interface Injected {
+  dir: string
+  loaded: string
+}
+
+/** Where Claude Code says a command comes from, at the end of its description: ' (project)' and ' (user)' are dropped from it, the others kept. */
+const SCOPE_LABEL = / \((project|user|dynamic workflow|claude\.ai sync)\)$/
+
+/**
+ * Where a command Claude reports comes from when not the CLI itself: its scope label, else a plugin's (`plugin:name`)
+ * or an MCP server's prompt. A plugin-style name with no label stays scoped (never read as the CLI's own).
+ */
+function claudeScope(c: ReportedCommand): string | null {
+  const label = SCOPE_LABEL.exec(c.description)?.[1]
+  if (label) return label
+  if (c.name.includes(':')) return 'plugin'
+  return c.name.startsWith('mcp__') ? 'mcp' : null
+}
+
+/**
+ * A command list as the CLI reports it (initialize, commands_changed), each command not the CLI's own scoped (claudeScope),
+ * the ' (project)' and ' (user)' labels dropped. Null when it is not a list.
+ */
+const claudeCommands = (list: unknown): ReportedCommand[] | null =>
+  reportedCommands(list)?.map((c) => {
+    const scope = claudeScope(c)
+    if (!scope) return c
+    return { name: c.name, description: scope === 'project' || scope === 'user' ? c.description.replace(SCOPE_LABEL, '') : c.description, scope }
+  }) ?? null
 
 /** A new turn state of keeper `gen`, nothing handled. */
 const freshState = (gen: string): KeptState => ({ gen, busy: false, heldText: null, dropping: false, speedNotice: null, handled: {} })

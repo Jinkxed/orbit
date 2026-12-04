@@ -3,6 +3,8 @@ import { accessSync, closeSync, constants, fstatSync, openSync, readSync, statSy
 import { delimiter, isAbsolute, join } from 'node:path'
 import { isMissing } from '../fsErrors'
 import type { Readable, Writable } from 'node:stream'
+import type { ReportedCommand } from '../../shared/commands'
+import { isRecord } from '../../shared/guards'
 import type { NormalizedEvent } from './types'
 
 /** The slice of a child process an adapter uses; tests supply a fake. */
@@ -175,4 +177,12 @@ export function retryingLookup<T>(resolve: () => Promise<T>): { get(): Promise<T
     },
     reset: () => (found = null),
   }
+}
+
+/** A command list as a CLI reports it: its named entries, a missing description empty. Null when it is not a list. */
+export function reportedCommands(list: unknown): ReportedCommand[] | null {
+  if (!Array.isArray(list)) return null
+  return list.flatMap((c) =>
+    isRecord(c) && typeof c['name'] === 'string' ? [{ name: c['name'], description: typeof c['description'] === 'string' ? c['description'] : '' }] : [],
+  )
 }

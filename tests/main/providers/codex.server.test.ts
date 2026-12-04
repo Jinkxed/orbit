@@ -26,7 +26,7 @@ import { connectWsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import { alive, killAll, shortOrbitHome } from '../../processes'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
 import { letRunsGo } from '../../../src/main/supervisor'
 
 const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
@@ -235,7 +235,7 @@ describe('connectWsLines', () => {
 })
 
 describe('CodexAdapter on the socket', () => {
-  const adapterFor = (env: Record<string, string> = {}) => new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0', ...env } })
+  const adapterFor = (env: Record<string, string> = {}) => new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0', ...env } })
   const track = () => {
     const r = readCodexServerRecord()
     if (r) started.add(r.pid)
@@ -244,7 +244,7 @@ describe('CodexAdapter on the socket', () => {
 
   it('talks JSON-RPC through Orbit server; a closed connection leaves the server running for the next', async () => {
     const keep = { watch: async () => true, busyThreads: async () => null, stopServer: async () => {}, leave: () => {} }
-    const adapter = new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, serverSteps: keep })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, serverSteps: keep })
     await expect(adapter.call('fake/echo', { hi: 1 })).resolves.toEqual({ hi: 1 })
     const record = track()!
     expect(record.args).toEqual(ARGS)
@@ -265,7 +265,7 @@ describe('CodexAdapter on the socket', () => {
   it("a presence record that cannot be written fails the call at once with that error, starting no server", async () => {
     // A file where the presence folder goes, so writing Orbit's presence throws before anything is awaited.
     writeFileSync(join(home, 'codex-orbits'), 'not a folder')
-    const adapter = new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, callTimeoutMs: 20_000 })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, callTimeoutMs: 20_000 })
     const at = Date.now()
     await expect(adapter.call('fake/echo', {})).rejects.toThrow(/codex-orbits/)
     expect(Date.now() - at).toBeLessThan(5000)
@@ -316,7 +316,7 @@ describe('CodexAdapter dispose and activeThreads', () => {
       stopServer: vi.fn(async () => void order.push(`stopServer (${state()})`)),
       leave: vi.fn(() => void order.push(`leave (${state()})`)),
     }
-    const adapter = new CodexAdapter({
+    const adapter = new CodexAdapter({ injectSkills: noSkills,
       binPath: '/fake/codex',
       env: {},
       serverSteps: atQuit,
@@ -498,7 +498,7 @@ describe('CodexAdapter dispose and activeThreads', () => {
 
   it('with no app-server of its own (a stdio child), dispose only closes the connection', async () => {
     const servers: FakeAppServer[] = []
-    const adapter = new CodexAdapter({
+    const adapter = new CodexAdapter({ injectSkills: noSkills,
       binPath: '/fake/codex',
       env: {},
       spawn: () => {
@@ -560,7 +560,7 @@ describe("Orbit's server around a quit and a stop", () => {
     const env = { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LOADED: 't-other', FAKE_CODEX_ACTIVE: 't-other' }
     const record = await ensure(env)
     const watch = vi.fn(async () => true)
-    const adapter = new CodexAdapter({ binPath: FAKE, env, serverSteps: { watch, busyThreads: codexServerBusyThreads, stopServer: async () => void (await stopCodexServer()), leave: () => {} } })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env, serverSteps: { watch, busyThreads: codexServerBusyThreads, stopServer: async () => void (await stopCodexServer()), leave: () => {} } })
     await adapter.call('fake/echo', {})
     await adapter.dispose()
     expect(alive(record.pid)).toBe(true)
@@ -581,7 +581,7 @@ describe("Orbit's server around a quit and a stop", () => {
   })
 
   it('a quit while the server is still being started waits for it, so no server is left running with no one to stop it', async () => {
-    const adapter = new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
     const call = adapter.call('fake/echo', {}).catch(() => {})
     await adapter.dispose()
     await call
@@ -601,7 +601,7 @@ describe("Orbit's server around a quit and a stop", () => {
       stopServer: async () => void (await stopCodexServer()),
       leave: vi.fn(),
     }
-    const adapter = new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, serverSteps: steps })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' }, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
     await adapter.closeForSmoke()
     await call
@@ -618,7 +618,7 @@ describe("Orbit's server around a quit and a stop", () => {
     // A codex whose app-server never answers on its socket: the start polls for it far longer than a quit may take.
     const bin = join(__dirname, '../../fixtures/codex/slow-codex')
     const steps = { watch: vi.fn(), busyThreads: vi.fn(async (): Promise<string[] | null> => null), stopServer: vi.fn(async () => {}), leave: vi.fn() }
-    const adapter = new CodexAdapter({ binPath: bin, env: {}, serverSteps: steps })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: bin, env: {}, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
     await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
     const pid = readCodexServerRecord()!.pid
@@ -643,7 +643,7 @@ describe("Orbit's server around a quit and a stop", () => {
       stopServer: vi.fn(async () => {}),
       leave: vi.fn(),
     }
-    const adapter = new CodexAdapter({ binPath: FAKE, env, serverSteps: steps })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env, serverSteps: steps })
     const call = adapter.call('fake/echo', {}).catch(() => {})
     await vi.waitFor(() => expect(readCodexServerRecord()).not.toBeNull(), { timeout: 5000 })
     started.add(readCodexServerRecord()!.pid)
@@ -658,7 +658,7 @@ describe("Orbit's server around a quit and a stop", () => {
   }, RESTART_MS)
 
   it("records Orbit's presence (0600) when it connects to its server, and removes it when it quits", async () => {
-    const adapter = new CodexAdapter({ binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
     await adapter.call('fake/echo', {})
     started.add(readCodexServerRecord()!.pid)
     const files = readdirSync(codexOrbitsDir())

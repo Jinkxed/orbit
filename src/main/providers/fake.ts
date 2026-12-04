@@ -1,13 +1,14 @@
 import { EventHub } from './common'
-import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig } from './types'
-import { withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
+import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from './types'
+import { withCommand, withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
+import type { ReportedCommand, SlashCall } from '../../shared/commands'
 import type { Provider } from '../../shared/types'
 
 export type FakeCall =
-  | { method: 'start'; cfg: RunConfig; firstMessage: string; images?: readonly StoredAttachment[] }
-  | { method: 'send'; runId: string; text: string; images?: readonly StoredAttachment[] }
+  | { method: 'start'; cfg: RunConfig; firstMessage: string; images?: readonly StoredAttachment[]; command?: SlashCall }
+  | { method: 'send'; runId: string; text: string; images?: readonly StoredAttachment[]; command?: SlashCall }
   | { method: 'resume'; cfg: RunConfig & { nativeRef: string } }
-  | { method: 'interrupt'; runId: string }
+  | { method: 'interrupt'; runId: string; loopCfg?: RunConfig & { nativeRef: string } }
   | { method: 'answer'; runId: string; providerRequestId: string; answer: RequestAnswer }
   | { method: 'stop'; runId: string }
   | { method: 'readHistory'; nativeRef: string }
@@ -15,8 +16,12 @@ export type FakeCall =
 /** In-memory adapter for tests: records every call and lets a test emit NormalizedEvents. */
 export class FakeAdapter implements ProviderAdapter {
   readonly calls: FakeCall[] = []
-  /** Runs inside start() after run.started is emitted, before start resolves. */
-  beforeStartResolves?: (cfg: RunConfig) => void
+  /** Runs inside start() after run.started is emitted, before start resolves (awaited). */
+  beforeStartResolves?: (cfg: RunConfig) => void | Promise<void>
+  /** Runs inside resume(), before it does anything (awaited). */
+  beforeResume?: (cfg: RunConfig & { nativeRef: string }) => void | Promise<void>
+  /** When set, the supervisor checks a message's command with it before recording anything (ProviderAdapter.checkMessage). */
+  checkMessage?: (message: UserMessage) => void
   /** When set, start() rejects with this error instead of emitting anything. */
   startError?: Error
   /** When set, send() rejects with this error. */
@@ -27,6 +32,10 @@ export class FakeAdapter implements ProviderAdapter {
   setFast?: (runId: string, fast: boolean) => void
   /** When set, the supervisor tells it effort changes (ProviderAdapter.setEffort). */
   setEffort?: (runId: string, effort: string) => void | Promise<void>
+  /** When set, the live process's command list (ProviderAdapter.commands). */
+  commands?: (runId: string) => Promise<ReportedCommand[] | null>
+  /** When set, a command list without a live session (ProviderAdapter.folderCommands). */
+  folderCommands?: (folder: string) => Promise<ReportedCommand[]>
   /**
    * Recorded history by nativeRef for readHistory(); a missing ref reads as no record (null). Precision defaults to
    * 'ms'.
@@ -38,6 +47,10 @@ export class FakeAdapter implements ProviderAdapter {
   reattach?: (cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal) => Promise<ReattachResult>
   /** Runs inside interrupt(), before it resolves. */
   onInterrupt?: (runId: string) => void
+  /** Runs inside interrupt(), after onInterrupt, before it resolves (awaited). */
+  beforeInterruptResolves?: (runId: string) => Promise<void>
+  /** What interrupt() resolves to: what the Stop left, or a bare shortfall (the run's error); absent: nothing. */
+  interruptOutcome?: StopOutcome | string | undefined
   /** Run ids that currently hold a live session. */
   readonly live = new Set<string>()
   /** When each run's last live session ended (hold's goneAt). */
@@ -59,18 +72,18 @@ export class FakeAdapter implements ProviderAdapter {
   }
 
   async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
-    this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images) })
+    this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images), ...withCommand(firstMessage) })
     if (this.startError) throw this.startError
     const nativeRef = `fake-${cfg.runId}`
     this.live.add(cfg.runId)
     this.sessionsCreated++
     if (this.emitRunStarted) this.emit(cfg.runId, { type: 'run.started', nativeRef })
-    this.beforeStartResolves?.(cfg)
+    await this.beforeStartResolves?.(cfg)
     return { nativeRef }
   }
 
   async send(runId: string, message: UserMessage): Promise<void> {
-    this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images) })
+    this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images), ...withCommand(message) })
     if (this.sendError) throw this.sendError
     // Like the real adapters: sending needs a live session from start() or resume().
     if (!this.live.has(runId)) throw new Error(`No live fake session for run ${runId}`)
@@ -78,14 +91,17 @@ export class FakeAdapter implements ProviderAdapter {
 
   async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
     this.calls.push({ method: 'resume', cfg })
+    await this.beforeResume?.(cfg)
     if (this.live.has(cfg.runId)) return // idempotent by contract
     this.live.add(cfg.runId)
     this.sessionsCreated++
   }
 
-  async interrupt(runId: string): Promise<void> {
-    this.calls.push({ method: 'interrupt', runId })
+  async interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void> {
+    this.calls.push({ method: 'interrupt', runId, ...(loopCfg ? { loopCfg } : {}) })
     this.onInterrupt?.(runId)
+    if (this.beforeInterruptResolves) await this.beforeInterruptResolves(runId)
+    return this.interruptOutcome
   }
 
   async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {

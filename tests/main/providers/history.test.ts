@@ -9,7 +9,7 @@ import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { fileLine } from '../../../src/shared/attachments'
 import { renameRequestText } from '../../../src/main/rename/request'
-import { FakeAppServer, HOLD, loadFixture } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
 
 type Json = Record<string, unknown>
 
@@ -59,7 +59,7 @@ describe('Claude history', () => {
       mkdirSync(join(root, dir), { recursive: true })
       writeFileSync(join(root, dir, `${session}.jsonl`), content)
     }
-    return new ClaudeAdapter({ env: { CLAUDE_PROJECTS_DIR: root } })
+    return new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_PROJECTS_DIR: root } })
   }
 
   it('claude history says the last turn waits on the person while a question Claude asked has no answer', async () => {
@@ -368,7 +368,7 @@ describe('Claude history', () => {
 
   it('claude history is null when the projects dir does not exist', async () => {
     root = mkdtempSync(join(tmpdir(), 'orbit-history-'))
-    const adapter = new ClaudeAdapter({ env: { CLAUDE_PROJECTS_DIR: join(root, 'missing') } })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_PROJECTS_DIR: join(root, 'missing') } })
     expect(await adapter.readHistory(SESSIONS.tools)).toBeNull()
   })
 
@@ -525,7 +525,7 @@ describe('Claude history', () => {
 describe('Codex history', () => {
   function setup(threadRead: (s: FakeAppServer, params: Json) => unknown, extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) {
     const servers: FakeAppServer[] = []
-    const adapter = new CodexAdapter({
+    const adapter = new CodexAdapter({ injectSkills: noSkills,
       binPath: '/fake/codex',
       env: {},
       ...extra,

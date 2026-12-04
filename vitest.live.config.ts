@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/live/**/*.live.test.ts'],
+    setupFiles: ['./tests/live/setup.ts'],
     testTimeout: 120_000,
   },
 })

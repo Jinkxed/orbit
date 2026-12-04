@@ -17,6 +17,7 @@ import {
   OLD_WATCHER_STOP_MS,
   QUIT_LET_GO_MS,
   RequestGoneError,
+  StoppedBeforeSendError,
   WriterHeldError,
 } from '../../src/main/providers/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
@@ -25,10 +26,13 @@ import { createGoal, listGoals } from '../../src/main/store/goals'
 import {
   appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
-import { letRunsGo, QUITTING, RunSupervisor } from '../../src/main/supervisor'
+import { letRunsGo, QUITTING, RunSupervisor, STOP_UNDER_WAY } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
-import { msg } from './helpers'
+import { msg, typed } from './helpers'
+import { buildPacket } from '../../src/main/context/packet'
+import { markContinuedElsewhere, setOwnRecord, trackOrbitSession } from '../../src/main/store/external'
+import type { SlashCommand } from '../../src/shared/commands'
 
 let root: string
 let db: DatabaseSync
@@ -109,6 +113,8 @@ describe('RunSupervisor', () => {
     await s.setEffort(run.id, 'max')
     await s.setEffort(run.id, 'max') // no change: nothing to tell
     expect(changed).toEqual([run.id, run.id, run.id])
+    claude.emit(run.id, { type: 'notice', message: 'skills wait' })
+    expect(changed).toEqual([run.id, run.id, run.id, run.id])
   })
 
   it('setFast stores the speed, tells the adapter, and later resumes name it either way; refused where it cannot apply', async () => {
@@ -464,6 +470,184 @@ describe('RunSupervisor', () => {
     await sup.interrupt(run.id)
     expect(claude.callsOf('interrupt')).toHaveLength(1)
     expect(getRun(db, run.id)?.status).toBe('interrupted')
+  })
+
+  it('a Stop that falls short (a loop it could not confirm cancelled) is the interrupted run\'s error', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.interruptOutcome = 'Stopped, but cancelling its loop failed.'
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: 'Stopped, but cancelling its loop failed.' })
+  })
+
+  it('a Stop that leaves something running (a goal it could not pause) keeps Stop offered on the run until a Stop confirms it (R4)', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal.', unfinished: true }
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', stopUnfinished: true })
+    // A retry that cannot tell (an adapter that knows nothing of it, as after a restart) leaves it unfinished.
+    claude.interruptOutcome = undefined
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ error: 'Stop could not pause this thread\'s goal.', stopUnfinished: true })
+    // Retried on the interrupted run: confirmed this time.
+    claude.interruptOutcome = { unfinished: false }
+    await sup.interrupt(run.id)
+    expect(claude.callsOf('interrupt')).toHaveLength(3)
+    expect(getRun(db, run.id)!.stopUnfinished).toBeUndefined()
+  })
+
+  it("a retried Stop replaces its earlier shortfall on another refusal and clears it on confirmation, never an unrelated error (F5)", async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const refused = (why: string) => ({ shortfall: `Stop could not pause this thread's goal (${why}).`, unfinished: true })
+    codex.interruptOutcome = refused('refused once')
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: 'Stop could not pause this thread\'s goal (refused once).', stopUnfinished: true })
+    codex.interruptOutcome = refused('refused twice')
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ error: 'Stop could not pause this thread\'s goal (refused twice).', stopUnfinished: true })
+    codex.interruptOutcome = { unfinished: false }
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)!.error).toBeNull()
+    expect(getRun(db, run.id)!.stopUnfinished).toBeUndefined()
+    // Another error since the refusal is not the Stop's to touch, refused again or confirmed.
+    codex.interruptOutcome = refused('refused again')
+    await sup.interrupt(run.id)
+    db.prepare('UPDATE runs SET error = ? WHERE id = ?').run('codex app-server exited', run.id)
+    codex.interruptOutcome = refused('still refused')
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)).toMatchObject({ error: 'codex app-server exited', stopUnfinished: true })
+    codex.interruptOutcome = { unfinished: false }
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)!.error).toBe('codex app-server exited')
+    expect(getRun(db, run.id)!.stopUnfinished).toBeUndefined()
+  })
+
+  it.each(['failed', 'completed'] as const)('Stop on a %s run whose last Stop was unfinished retries it with the run\'s config, keeping its status (F6)', async (status) => {
+    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    codex.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal (refused).', unfinished: true }
+    await sup.interrupt(run.id)
+    db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id)
+    codex.interruptOutcome = { unfinished: false }
+    await sup.interrupt(run.id)
+    const calls = codex.callsOf('interrupt')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.loopCfg).toMatchObject({ runId: run.id, nativeRef: `fake-${run.id}` })
+    expect(getRun(db, run.id)).toMatchObject({ status, error: null })
+    expect(getRun(db, run.id)!.stopUnfinished).toBeUndefined()
+    // Settled, an ended run's Stop is ignored again.
+    await sup.interrupt(run.id)
+    expect(codex.callsOf('interrupt')).toHaveLength(2)
+  })
+
+  it('what a Stop could not stop, ended by other means (the goal cleared, paused or completed), stops offering Stop (F6)', async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    codex.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal (refused).', unfinished: true }
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)!.stopUnfinished).toBe(true)
+    codex.emit(run.id, { type: 'stop.settled' })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: null })
+    expect(getRun(db, run.id)!.stopUnfinished).toBeUndefined()
+    // Never stored as an event.
+    expect(listEventsForRun(db, run.id).some((e) => (e.type as string) === 'stop.settled')).toBe(false)
+  })
+
+  it('a run reads Stopping, on its goal card too, while its Stop is under way; the mark goes when it ends, and at launch', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const seen: { stopping: boolean; summary: string }[] = []
+    claude.onInterrupt = () =>
+      void seen.push({ stopping: getRun(db, run.id)?.stopping === true, summary: listGoals(db).find((g) => g.id === goalId)!.summary })
+    await sup.interrupt(run.id)
+    expect(seen).toEqual([{ stopping: true, summary: expect.stringContaining('stopping') }])
+    expect(getRun(db, run.id)).not.toHaveProperty('stopping')
+    // A Stop under way when Orbit closed is over at the next launch.
+    db.prepare('UPDATE runs SET stopping_at = 1 WHERE id = ?').run(run.id)
+    expect(getRun(db, run.id)?.stopping).toBe(true)
+    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    expect(getRun(db, run.id)).not.toHaveProperty('stopping')
+  })
+
+  it('one Stop at a time: a second waits for the first, and no message goes to the run meanwhile', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    let release!: () => void
+    const stop = vi.spyOn(claude, 'interrupt').mockImplementation(() => new Promise<void>((r) => (release = r)))
+    const first = sup.interrupt(run.id)
+    const second = sup.interrupt(run.id)
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1))
+    await expect(sup.continueRun(run.id, msg('More'))).rejects.toThrow(STOP_UNDER_WAY)
+    release()
+    await Promise.all([first, second])
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+    // Once it settled, a message goes again.
+    await sup.continueRun(run.id, msg('More'))
+    expect(claude.callsOf('send')).toHaveLength(1)
+  })
+
+  it('a Stop begun while a message was on its way (the session resuming) keeps that message from the session', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    let resumed!: () => void
+    vi.spyOn(claude, 'resume').mockImplementation(() => new Promise<void>((r) => (resumed = r)))
+    let stopped!: () => void
+    vi.spyOn(claude, 'interrupt').mockImplementation(() => new Promise<void>((r) => (stopped = r)))
+    const sending = sup.continueRun(run.id, msg('More'))
+    await vi.waitFor(() => expect(resumed).toBeTypeOf('function'))
+    const stop = sup.interrupt(run.id)
+    resumed()
+    await expect(sending).rejects.toThrow(STOP_UNDER_WAY)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    // The log says it was not sent: the message, then its uncertain delivery, so Send again can send it.
+    const events = listEventsForRun(db, run.id)
+    expect(events.slice(-2)).toMatchObject([
+      { type: 'message', role: 'user', text: 'More' },
+      { type: 'delivery.uncertain', text: 'More' },
+    ])
+    stopped()
+    await stop
+    expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+  })
+
+  it("a Stop that keeps a run's first message from its session leaves it to Send again, as a fresh start (R5)", async () => {
+    codex.startError = new StoppedBeforeSendError()
+    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    // Not a failure: the log shows the message, then its uncertain delivery, which starts the run again.
+    expect(getRun(db, run.id)!.status).not.toBe('failed')
+    expect(listEventsForRun(db, run.id).slice(-2)).toMatchObject([
+      { type: 'message', role: 'user', text: 'Do it' },
+      { type: 'delivery.uncertain', text: 'Do it', resend: 'fresh' },
+    ])
+    // Send again starts it fresh; stopped the same way, it says so again.
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(getRun(db, run.id)!.status).not.toBe('failed')
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', text: 'Do it', resend: 'fresh' })
+    codex.startError = undefined
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(codex.callsOf('start').map((c) => c.firstMessage)).toEqual(['Do it', 'Do it', 'Do it'])
+    expect(getRun(db, run.id)!.status).toBe('running')
+  })
+
+  it("Send again after a Stop kept a fork's first message from its thread forks from the same session again (F7)", async () => {
+    const source = '019a0000-0000-7000-8000-0000000000f7'
+    codex.startError = new StoppedBeforeSendError()
+    const run = await sup.startRun(goalId, 'codex', msg('Carry on from here'), { forkFrom: { provider: 'codex', nativeRef: source } })
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', resend: 'fresh' })
+    // Stopped again on the way: still a fork of the same session.
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    codex.startError = undefined
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(codex.callsOf('start').map((c) => c.cfg.forkFrom)).toEqual([source, source, source])
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').map((e) => (e as { forkedFrom?: string }).forkedFrom)).toEqual([source, source, source])
+    expect(getRun(db, run.id)!.status).toBe('running')
+  })
+
+  it('a Stop whose adapter call throws clears Stopping and tells the thread', async () => {
+    const changed: string[] = []
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onThreadChanged: (r) => void changed.push(r.id) })
+    const run = await s.startRun(goalId, 'claude', msg('Do it'))
+    vi.spyOn(claude, 'interrupt').mockRejectedValue(new Error('Placeholder failure'))
+    changed.length = 0
+    await expect(s.interrupt(run.id)).rejects.toThrow('Placeholder failure')
+    expect(getRun(db, run.id)).not.toHaveProperty('stopping')
+    // Once when Stopping began, once when it ended in the error.
+    expect(changed).toEqual([run.id, run.id])
   })
 
   it('listForGoal returns the goal runs', async () => {
@@ -1375,5 +1559,507 @@ describe('letRunsGo', () => {
       warn.mockRestore()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('slash commands', () => {
+  const LISTED: SlashCommand[] = [
+    { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+    { name: 'review', description: 'Review changes', source: 'builtin' },
+  ]
+  let cmd: RunSupervisor
+  /** Chad's typed text as the IPC handlers mark it against the menu's list. */
+  const t = (text: string) => typed(text, LISTED)
+  const sends = () => claude.callsOf('send').map((c) => c.text)
+  const userTexts = (runId: string) =>
+    listEventsForRun(db, runId).flatMap((e) => (e.type === 'message' && e.role === 'user' ? [e.text] : []))
+
+  beforeEach(() => {
+    // Adapters of its own: the file's supervisor would otherwise hear the turn events first.
+    claude = new FakeAdapter('claude')
+    codex = new FakeAdapter('codex')
+    cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => broadcasts.push(g))
+  })
+
+  it('startRun sends a typed command as one, and records it on the first message', async () => {
+    const run = await cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    expect(codex.callsOf('start')[0]).toMatchObject({ firstMessage: '/compact', command: { name: 'compact', args: '' } })
+    expect(listEventsForRun(db, run.id)[0]).toMatchObject({ type: 'message', role: 'user', text: '/compact', command: { name: 'compact', args: '' } })
+    // A path, or a word no list has, goes as text.
+    await cmd.startRun(null, 'codex', t('/Users/chad/notes.md has the list'), { folder: root })
+    await cmd.startRun(null, 'codex', t('/nope'), { folder: root })
+    expect(codex.callsOf('start').slice(1).map((c) => 'command' in c)).toEqual([false, false])
+  })
+
+  it('Send again replays a command exactly as typed: the stored message carries it, with no list to look it up in', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await cmd.continueRun(run.id, t('/review the auth change'))
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').at(-1)).toMatchObject({
+      text: '/review the auth change',
+      command: { name: 'review', args: 'the auth change' },
+    })
+    // Its delivery came out uncertain (a restart): Send again sends it as the command it was, not as text.
+    await cmd.interrupt(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: '/review the auth change' })
+    claude.calls.length = 0
+    expect(await cmd.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send')).toEqual([expect.objectContaining({ text: '/review the auth change', command: { name: 'review', args: 'the auth change' } })])
+
+    // A first message sent again as a fresh start keeps its command too.
+    const fresh = await cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    await cmd.interrupt(fresh.id)
+    appendEvent(db, fresh.id, { type: 'delivery.uncertain', text: '/compact', resend: 'fresh' })
+    codex.calls.length = 0
+    expect(await cmd.resolveDelivery(fresh.id, 'resend')).toEqual({ ok: true })
+    expect(codex.callsOf('start')).toEqual([expect.objectContaining({ firstMessage: '/compact', command: { name: 'compact', args: '' } })])
+  })
+
+  it("a handoff's first message, built by Orbit, carries no command", async () => {
+    const source = await cmd.startRun(goalId, 'claude', msg('Draft the tiers'), { folder: root })
+    claude.emit(source.id, { type: 'turn.completed' })
+    const preview = await buildPacket(db, goalId, source.id)
+    const handoff = {
+      fromRunId: source.id,
+      removed: { decisionIds: [], versionIds: [] },
+      decisions: preview.decisions.map((d) => ({ id: d.id, text: d.text, madeBy: d.madeBy })),
+      questionIds: preview.openQuestions.map((q) => q.id),
+      files: preview.files.map((f) => ({ versionId: f.versionId, sha256: f.sha256, changedSince: f.changedSince })),
+    }
+    await cmd.startRun(goalId, 'codex', msg('/compact'), { handoff })
+    const first = codex.callsOf('start')[0]!
+    expect(first.firstMessage.startsWith('/compact\n\n<orbit_context>')).toBe(true)
+    expect('command' in first).toBe(false)
+    // Nor does a prepared first message.
+    await cmd.startRun(null, 'codex', msg('/compact'), { folder: root, firstMessage: '/compact' })
+    expect('command' in codex.callsOf('start')[1]!).toBe(false)
+  })
+
+  it('continueRun holds a command sent mid-turn until the turn ends, and what is sent after it waits behind it', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    expect(getRun(db, run.id)!.status).toBe('running')
+    // With nothing waiting, text mid-turn steers at once.
+    await cmd.continueRun(run.id, t('also check the tests'))
+    expect(sends()).toEqual(['also check the tests'])
+    await cmd.continueRun(run.id, t('/compact'))
+    expect(sends()).toEqual(['also check the tests'])
+    // Once a command waits, text sent after it waits behind it, in the order typed.
+    await cmd.continueRun(run.id, t('then summarize'))
+    expect(sends()).toEqual(['also check the tests'])
+
+    claude.emit(run.id, { type: 'turn.completed' })
+    // One sent while the first is on its way (the run idle for a moment) waits behind the rest.
+    await cmd.continueRun(run.id, t('/review'))
+    await vi.waitFor(() => expect(sends()).toEqual(['also check the tests', '/compact']))
+    expect(claude.callsOf('send')[1]).toMatchObject({ command: { name: 'compact', args: '' } })
+    // Recorded when it went, as its own message after the turn it waited on.
+    expect(userTexts(run.id)).toEqual(['Work on it', 'also check the tests', '/compact'])
+    expect(getRun(db, run.id)!.status).toBe('running')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(sends()).toEqual(['also check the tests', '/compact'])
+
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['also check the tests', '/compact', 'then summarize']))
+    expect('command' in claude.callsOf('send')[2]!).toBe(false)
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['also check the tests', '/compact', 'then summarize', '/review']))
+  })
+
+  it('a command sent to an idle run is on its way until the session has it: what follows waits behind it', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    // The second arrives before the run reads running.
+    const first = cmd.continueRun(run.id, t('/compact'))
+    const second = cmd.continueRun(run.id, t('/review'))
+    const third = cmd.continueRun(run.id, t('and then this'))
+    await Promise.all([first, second, third])
+    expect(sends()).toEqual(['/compact'])
+    expect(cmd.heldCount()).toBe(2)
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact', '/review']))
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact', '/review', 'and then this']))
+    expect('command' in claude.callsOf('send')[2]!).toBe(false)
+  })
+
+  it('a Stop drops what waits only once its interrupt resolves; a Stop that fails lets it go on', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    let duringInterrupt: string[] = []
+    claude.onInterrupt = () => {
+      duringInterrupt = listEventsForRun(db, run.id).map((e) => e.type)
+      throw new Error('the CLI did not answer')
+    }
+    await expect(cmd.interrupt(run.id)).rejects.toThrow('the CLI did not answer')
+    expect(duringInterrupt).not.toContain('delivery.uncertain')
+    expect(listEventsForRun(db, run.id).map((e) => e.type)).not.toContain('delivery.uncertain')
+    expect(cmd.heldCount()).toBe(1)
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact']))
+
+    await cmd.continueRun(run.id, t('/review'))
+    claude.onInterrupt = () => {
+      // The turn ends (failing) while the Stop is under way: still nothing dropped until the interrupt resolves.
+      claude.emit(run.id, { type: 'run.failed', message: 'stopped mid-tool' })
+      duringInterrupt = listEventsForRun(db, run.id).map((e) => e.type)
+    }
+    await cmd.interrupt(run.id)
+    expect(duringInterrupt).not.toContain('delivery.uncertain')
+    expect(listEventsForRun(db, run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/review' })
+  })
+
+  it('a turn that completes while a Stop is under way releases nothing: what waited is dropped once the Stop resolves', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    claude.onInterrupt = () => claude.emit(run.id, { type: 'turn.completed' })
+    await cmd.interrupt(run.id)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(claude.callsOf('send')).toEqual([])
+    expect(listEventsForRun(db, run.id).slice(-2)).toEqual([
+      { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
+      { type: 'delivery.uncertain', text: '/compact' },
+    ])
+    expect(cmd.heldCount()).toBe(0)
+  })
+
+  it('a command the Codex app refuses is marked not sent before what waited behind it', async () => {
+    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    codex.emit(run.id, { type: 'turn.completed' })
+    codex.sendError = new WriterHeldError('thread already has an active writer')
+    // The second arrives while the first is on its way: it waits behind it, and drops with it.
+    const first = cmd.continueRun(run.id, t('/compact'))
+    const second = cmd.continueRun(run.id, t('and then this'))
+    await expect(first).rejects.toBeInstanceOf(WriterHeldError)
+    await second
+    const tail = listEventsForRun(db, run.id).filter((e) => (e.type === 'message' && e.role === 'user') || e.type === 'delivery.uncertain')
+    expect(tail.slice(-4)).toEqual([
+      expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
+      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'message', role: 'user', text: 'and then this', final: true },
+      { type: 'delivery.uncertain', text: 'and then this' },
+    ])
+    expect(cmd.appHolds(getRun(db, run.id)!.nativeRef!)).toBe(true)
+  })
+
+  it('a command its provider cannot run as given is refused before anything is recorded, the run as it was (B1, C9)', async () => {
+    codex.checkMessage = (m) => {
+      if (m.command?.name === 'review' && m.images.length) throw new Error('/review takes no attached files')
+    }
+    const goalCheck = (m: { command?: { name: string; args: string } }) => {
+      if (m.command?.name === 'goal' && !m.command.args) throw new Error('Type an objective after /goal')
+    }
+    const check = codex.checkMessage
+    codex.checkMessage = (m) => {
+      check(m)
+      goalCheck(m)
+    }
+    // The adapter itself would throw on send, as the real one does, after the run recorded it.
+    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    codex.emit(run.id, { type: 'turn.completed' })
+    const before = listEventsForRun(db, run.id).length
+    codex.sendError = new Error('Type an objective after /goal')
+    const goal = typed('/goal', [{ name: 'goal', description: '', source: 'builtin' }])
+    await expect(cmd.continueRun(run.id, goal)).rejects.toThrow('Type an objective after /goal')
+    expect(getRun(db, run.id)!.status).toBe('idle')
+    expect(listEventsForRun(db, run.id)).toHaveLength(before)
+    const review = { ...t('/review'), images: [{ path: join(root, 'a.png'), mediaType: 'image/png' as const }] }
+    await expect(cmd.continueRun(run.id, review)).rejects.toThrow('/review takes no attached files')
+    expect(listEventsForRun(db, run.id)).toHaveLength(before)
+    // On start too: nothing is created.
+    const runs = listEventsForRun(db, run.id).length
+    await expect(cmd.startRun(null, 'codex', goal, { folder: root })).rejects.toThrow('Type an objective after /goal')
+    expect(codex.callsOf('start')).toHaveLength(1)
+    expect(listEventsForRun(db, run.id)).toHaveLength(runs)
+  })
+
+  it('a Stop that starts and finishes while a command waits on the resume keeps the command from being sent (A1)', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await claude.stop(run.id)
+    let resumed!: () => void
+    claude.beforeResume = () => new Promise<void>((r) => (resumed = r))
+    const sent = cmd.continueRun(run.id, t('/compact'))
+    await vi.waitFor(() => expect(claude.callsOf('resume')).toHaveLength(1))
+    const behind = cmd.continueRun(run.id, t('and then this'))
+    await behind
+    await cmd.interrupt(run.id)
+    resumed()
+    await expect(sent).rejects.toThrow(STOP_UNDER_WAY)
+    expect(claude.callsOf('send')).toEqual([])
+    const tail = listEventsForRun(db, run.id).filter((e) => (e.type === 'message' && e.role === 'user') || e.type === 'delivery.uncertain')
+    expect(tail.slice(-4)).toEqual([
+      expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
+      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'message', role: 'user', text: 'and then this', final: true },
+      { type: 'delivery.uncertain', text: 'and then this' },
+    ])
+    expect(cmd.heldCount()).toBe(0)
+  })
+
+  it("a command as a new run's first message is on its way while the run starts: a reply then waits behind it (A2)", async () => {
+    let started!: () => void
+    codex.beforeStartResolves = () => new Promise<void>((r) => (started = r))
+    const starting = cmd.startRun(null, 'codex', t('/review'), { folder: root })
+    await vi.waitFor(() => expect(codex.callsOf('start')).toHaveLength(1))
+    const runId = codex.callsOf('start')[0]!.cfg.runId
+    await cmd.continueRun(runId, t('and look at the tests'))
+    expect(codex.callsOf('send')).toEqual([])
+    expect(cmd.heldFor(runId).map((h) => h.text)).toEqual(['and look at the tests'])
+    started()
+    await starting
+    expect(codex.callsOf('send')).toEqual([])
+    codex.emit(runId, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(codex.callsOf('send').map((c) => c.text)).toEqual(['and look at the tests']))
+  })
+
+  /** A loop the run's session record shows scheduled (what observeOwnRuns stores between Orbit's turns). */
+  const recordLoop = (runId: string) => {
+    trackOrbitSession(db, runId)
+    const loop = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null, until: new Date(Date.now() + 3_600_000).toISOString() }
+    setOwnRecord(db, runId, { lastTurn: 'completed', recordActivityAt: Date.now(), jobsText: JSON.stringify([loop]) })
+  }
+
+  it('Stop on a failed run whose record shows a loop reaches the adapter to cancel it (B4)', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    recordLoop(run.id)
+    await cmd.interrupt(run.id)
+    expect(claude.callsOf('interrupt')).toHaveLength(1)
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+    // Its loop not cancelled: said, never a silent success.
+    recordLoop(run.id)
+    claude.interruptOutcome = 'The loop may still be scheduled: Claude did not cancel it.'
+    await cmd.interrupt(run.id)
+    expect(getRun(db, run.id)!.error).toBe('The loop may still be scheduled: Claude did not cancel it.')
+    // A failed run with no loop is left as it is.
+    const plain = await cmd.startRun(null, 'claude', msg('Work'), { folder: root })
+    claude.emit(plain.id, { type: 'run.failed', message: 'boom' })
+    const before = claude.callsOf('interrupt').length
+    await cmd.interrupt(plain.id)
+    expect(claude.callsOf('interrupt')).toHaveLength(before)
+    expect(getRun(db, plain.id)!.status).toBe('failed')
+  })
+
+  it('Stop on a looping run hands the adapter its config, live process or not, and resumes nothing itself (B4, R1)', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await claude.stop(run.id)
+    recordLoop(run.id)
+    await cmd.interrupt(run.id)
+    expect(claude.callsOf('resume')).toEqual([])
+    const [stop] = claude.callsOf('interrupt')
+    expect(stop!.loopCfg).toMatchObject({ runId: run.id, folder: root, nativeRef: getRun(db, run.id)!.nativeRef })
+    expect(getRun(db, run.id)!.error).toBeNull()
+    // A Stop with no loop on record gives none.
+    const plain = await cmd.startRun(null, 'claude', msg('Work'), { folder: root })
+    await cmd.interrupt(plain.id)
+    expect(claude.callsOf('interrupt').at(-1)).toEqual({ method: 'interrupt', runId: plain.id })
+  })
+
+  it("the Codex app's hold expires after a minute, and a send it refuses again holds it again (A5)", async () => {
+    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    codex.emit(run.id, { type: 'turn.completed' })
+    const ref = getRun(db, run.id)!.nativeRef!
+    const now = vi.spyOn(Date, 'now')
+    const t0 = Date.now()
+    now.mockReturnValue(t0)
+    codex.sendError = new WriterHeldError('thread already has an active writer')
+    await expect(cmd.continueRun(run.id, msg('One'))).rejects.toBeInstanceOf(WriterHeldError)
+    expect(cmd.appHolds(ref)).toBe(true)
+    now.mockReturnValue(t0 + 59_000)
+    expect(cmd.appHolds(ref)).toBe(true)
+    now.mockReturnValue(t0 + 61_000)
+    expect(cmd.appHolds(ref)).toBe(false)
+    await expect(cmd.continueRun(run.id, msg('Two'))).rejects.toBeInstanceOf(WriterHeldError)
+    expect(cmd.appHolds(ref)).toBe(true)
+    now.mockRestore()
+  })
+
+  it('the quit guard hears what waits: counted while it waits, told when it is dropped, forgotten for a run continued elsewhere', async () => {
+    const heldChanged = vi.fn()
+    const counted = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, {}, { heldChanged })
+    const run = await counted.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await counted.continueRun(run.id, t('/compact'))
+    await counted.continueRun(run.id, t('and then this'))
+    expect(counted.heldCount()).toBe(2)
+    await counted.interrupt(run.id)
+    expect(counted.heldCount()).toBe(0)
+    expect(heldChanged).toHaveBeenCalled()
+
+    const other = await counted.startRun(null, 'claude', msg('Work on more'), { folder: root })
+    await counted.continueRun(other.id, t('/compact'))
+    expect(counted.heldCount()).toBe(1)
+    heldChanged.mockClear()
+    // Continued in another app: it can no longer go through Orbit, so it no longer counts. Counting is only a count
+    // (K8): it writes nothing and tells no one, so the quit guard asking for it is never called back from inside.
+    expect(markContinuedElsewhere(db, other.id, Date.now(), 'terminal')).toBe(true)
+    const events = listEventsForRun(db, other.id).length
+    expect(counted.heldCount()).toBe(0)
+    expect(heldChanged).not.toHaveBeenCalled()
+    expect(listEventsForRun(db, other.id)).toHaveLength(events)
+    // The event that made it so drops it as not sent, and tells the quit guard.
+    counted.continuedElsewhere(other.id)
+    expect(heldChanged).toHaveBeenCalled()
+    expect(listEventsForRun(db, other.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/compact' })
+    expect(counted.heldFor(other.id)).toEqual([])
+  })
+
+  it('counting what waits never re-enters the quit guard, which asks for the count again when told (K8)', async () => {
+    let counting = 0
+    let nested = 0
+    const counted: RunSupervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, {}, {
+      // As the quit guard does (turnEnded): told, it asks for the count.
+      heldChanged: () => {
+        if (counting > 0) nested++
+        counted.heldCount()
+      },
+    })
+    const run = await counted.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await counted.continueRun(run.id, t('/compact'))
+    expect(markContinuedElsewhere(db, run.id, Date.now(), 'terminal')).toBe(true)
+    counting++
+    expect(counted.heldCount()).toBe(0)
+    counting--
+    expect(nested).toBe(0)
+  })
+
+  it("a new run's first-message command counts once, as its turn, not again as waiting (R14)", async () => {
+    let started!: () => void
+    claude.beforeStartResolves = () => new Promise<void>((r) => (started = r))
+    const starting = cmd.startRun(null, 'claude', t('/compact'), { folder: root })
+    await vi.waitFor(() => expect(started).toBeTypeOf('function'))
+    // Recorded on the run, which the quit guard counts as a turn: nothing is waiting.
+    expect(cmd.heldCount()).toBe(0)
+    const runId = claude.callsOf('start')[0]!.cfg.runId
+    await cmd.continueRun(runId, msg('and then this'))
+    expect(cmd.heldCount()).toBe(1)
+    started()
+    await starting
+  })
+
+  it("a first command still on its way to a provider whose turns outlive Orbit counts as held: the quit guard warns (F8)", async () => {
+    // Codex takes its runs back at launch, so the quit guard counts none of its turns: what is not yet with the
+    // app-server (here, a first /compact waiting for the roots lock) is lost by a quit unless counted here.
+    codex.reattach = async () => 'none'
+    let landed!: () => void
+    codex.beforeStartResolves = () => new Promise<void>((r) => (landed = r))
+    const starting = cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    await vi.waitFor(() => expect(landed).toBeTypeOf('function'))
+    expect(cmd.heldCount()).toBe(1)
+    landed()
+    await starting
+    expect(cmd.heldCount()).toBe(0)
+    // A provider whose runs end with Orbit counts it once, as its turn (R14).
+    claude.beforeStartResolves = () => new Promise<void>((r) => (landed = r))
+    const claudeStart = cmd.startRun(null, 'claude', t('/compact'), { folder: root })
+    await vi.waitFor(() => expect(claude.callsOf('start')).toHaveLength(1))
+    expect(cmd.heldCount()).toBe(0)
+    landed()
+    await claudeStart
+  })
+
+  it('held commands go one per turn, in order', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.continueRun(run.id, t('/review the auth change'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    // Sent while the first is on its way (the run idle for a moment): it waits behind the rest, never beside them.
+    await cmd.continueRun(run.id, t('/compact'))
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact']))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(sends()).toEqual(['/compact'])
+
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact', '/review the auth change']))
+    expect(claude.callsOf('send')[1]!).toMatchObject({ command: { name: 'review', args: 'the auth change' } })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual(['/compact', '/review the auth change', '/compact']))
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(getRun(db, run.id)!.status).toBe('idle'))
+
+    // Nothing waits now: a command on the idle run goes at once.
+    await cmd.continueRun(run.id, t('/review'))
+    expect(sends()).toEqual(['/compact', '/review the auth change', '/compact', '/review'])
+  })
+
+  it('a held command left by Stop becomes an uncertain delivery', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.interrupt(run.id)
+    const events = listEventsForRun(db, run.id)
+    expect(events.slice(-2)).toEqual([
+      { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
+      { type: 'delivery.uncertain', text: '/compact' },
+    ])
+    // A later turn end sends nothing.
+    claude.emit(run.id, { type: 'turn.completed' })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(claude.callsOf('send')).toEqual([])
+
+    // Send again sends it, as the command it is.
+    expect(await cmd.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send')).toEqual([expect.objectContaining({ text: '/compact', command: { name: 'compact', args: '' } })])
+  })
+
+  it('Stop while a held command is on its way sends neither it nor those behind it', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.continueRun(run.id, t('/review'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    // The first is on its way (the run idle for a moment) when Stop comes.
+    await cmd.interrupt(run.id)
+    await vi.waitFor(() => expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain')).toHaveLength(2))
+    expect(claude.callsOf('send')).toEqual([])
+    expect(listEventsForRun(db, run.id).slice(-4)).toEqual([
+      { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
+      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'message', role: 'user', text: '/review', final: true, command: { name: 'review', args: '' } },
+      { type: 'delivery.uncertain', text: '/review' },
+    ])
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+  })
+
+  it('a released command a Stop catches after it was recorded reads as not sent once, and what waited behind it drops after it', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.continueRun(run.id, t('/review'))
+    let resumed!: () => void
+    vi.spyOn(claude, 'resume').mockImplementation(() => new Promise<void>((r) => (resumed = r)))
+    let stopped!: () => void
+    vi.spyOn(claude, 'interrupt').mockImplementation(() => new Promise<void>((r) => (stopped = r)))
+    claude.emit(run.id, { type: 'turn.completed' })
+    // /compact is released and recorded, its session resuming, when Stop comes.
+    await vi.waitFor(() => expect(resumed).toBeTypeOf('function'))
+    const stop = cmd.interrupt(run.id)
+    resumed()
+    const notSent = () => listEventsForRun(db, run.id).filter((e) => (e.type === 'message' && e.role === 'user') || e.type === 'delivery.uncertain').slice(1)
+    await vi.waitFor(() => expect(notSent()).toHaveLength(2))
+    // The Stop is still under way: what waits behind it stays until it resolves, and nothing new goes in.
+    expect(cmd.heldCount()).toBe(1)
+    await expect(cmd.continueRun(run.id, t('and this'))).rejects.toThrow(STOP_UNDER_WAY)
+    stopped()
+    await stop
+    expect(claude.callsOf('send')).toEqual([])
+    expect(notSent()).toEqual([
+      expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
+      { type: 'delivery.uncertain', text: '/compact' },
+      expect.objectContaining({ type: 'message', role: 'user', text: '/review' }),
+      { type: 'delivery.uncertain', text: '/review' },
+    ])
+    expect(cmd.heldCount()).toBe(0)
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+  })
+
+  it('held commands are dropped as uncertain deliveries when the run fails', async () => {
+    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    await cmd.continueRun(run.id, t('/compact'))
+    await cmd.continueRun(run.id, t('/review'))
+    claude.emit(run.id, { type: 'run.failed', message: 'CLI crashed' })
+    await vi.waitFor(() => expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain')).toHaveLength(2))
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain')).toEqual([
+      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/review' },
+    ])
+    expect(claude.callsOf('send')).toEqual([])
   })
 })

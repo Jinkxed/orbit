@@ -2363,7 +2363,12 @@ type ForYouModules = Awaited<ReturnType<typeof forYouModules>>
 
 /** The real CLIs, spawned as the adapters would, with their traffic copied into `wire`. */
 function tappedAdapters(mod: ForYouModules, wire: ForYouWire): { claude: ClaudeAdapter; codex: CodexAdapter; gemini: GeminiAdapter } {
+  // Tasks runs are tool-less, so they never inject skills: a call would be a bug, said rather than served.
+  const injectSkills = async (folder: string): Promise<never> => {
+    throw new Error(`the Tasks step injects no skills (asked for ${folder})`)
+  }
   const claude = new mod.ClaudeAdapter({
+    injectSkills,
     spawn: (bin, args, cwd) => {
       wire.claudeArgs.push(args)
       const child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -2371,8 +2376,9 @@ function tappedAdapters(mod: ForYouModules, wire: ForYouWire): { claude: ClaudeA
       return child
     },
   })
-  const codex = new mod.CodexAdapter({ spawn: (bin, args) => tappedChild(bin, args, undefined, wire.codexSent, wire.codexReceived) })
+  const codex = new mod.CodexAdapter({ injectSkills, spawn: (bin, args) => tappedChild(bin, args, undefined, wire.codexSent, wire.codexReceived) })
   const gemini = new mod.GeminiAdapter({
+    injectSkills,
     spawn: (bin, args, cwd) => {
       wire.geminiSpawns.push({ args, cwd })
       return tappedChild(bin, args, cwd, wire.geminiSent, wire.geminiReceived)

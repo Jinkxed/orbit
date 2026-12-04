@@ -3,10 +3,11 @@ import { once } from 'node:events'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
 import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '../../../shared/attachments'
+import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
-import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, WRITER_HELD_RE, WriterHeldError } from '../types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StoredTurn } from '../types'
+import { CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
+import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutOpenTurn } from './rollout'
@@ -26,6 +27,7 @@ import {
 } from './server'
 import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './watcher'
 import type { WsLines } from './wsLines'
+import { serialByKey } from '../../serial'
 import { waitAtMost, withDeadline } from '../../timeout'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { delegationInput, unwrapDelegation } from './delegation'
@@ -67,6 +69,18 @@ import type { TurnStartParams } from './protocol/v2/TurnStartParams'
 import type { TurnStartResponse } from './protocol/v2/TurnStartResponse'
 import type { TurnSteerParams } from './protocol/v2/TurnSteerParams'
 import type { UserInput } from './protocol/v2/UserInput'
+import type { ReviewStartParams } from './protocol/v2/ReviewStartParams'
+import type { ReviewStartResponse } from './protocol/v2/ReviewStartResponse'
+import type { SkillMetadata } from './protocol/v2/SkillMetadata'
+import type { SkillsExtraRootsSetParams } from './protocol/v2/SkillsExtraRootsSetParams'
+import type { SkillsListParams } from './protocol/v2/SkillsListParams'
+import type { SkillsListResponse } from './protocol/v2/SkillsListResponse'
+import type { ThreadCompactStartParams } from './protocol/v2/ThreadCompactStartParams'
+import type { ThreadGoalClearParams } from './protocol/v2/ThreadGoalClearParams'
+import type { ThreadGoalGetParams } from './protocol/v2/ThreadGoalGetParams'
+import type { ThreadGoalGetResponse } from './protocol/v2/ThreadGoalGetResponse'
+import type { ThreadGoalSetParams } from './protocol/v2/ThreadGoalSetParams'
+import type { ThreadGoalSetResponse } from './protocol/v2/ThreadGoalSetResponse'
 
 export interface CodexAdapterOptions {
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
@@ -79,6 +93,10 @@ export interface CodexAdapterOptions {
   spawn?: (bin: string, args: string[]) => ChildLike
   /** How long the handshake, thread and turn-start calls may go unanswered. */
   callTimeoutMs?: number
+  /** How long the roots lock waits for a turn whose start or steer passed its deadline to land; default LANDING_MS. */
+  landingTimeoutMs?: number
+  /** How long a send waits for the turn Codex runs for a command it answered to start; default OWN_TURN_MS. */
+  ownTurnTimeoutMs?: number
   /** How long a thread/read for recovery may go unanswered. */
   historyTimeoutMs?: number
   /**
@@ -100,6 +118,8 @@ export interface CodexAdapterOptions {
    * `spawn` and no steps given, nothing, since that child ends with its connection.
    */
   serverSteps?: CodexServerSteps
+  /** Brings the folder's injection folder (the skills of other providers, as Codex skills) up to date, for skills/extraRoots/set. Required, so none skips the built-ins (skillInjector). */
+  injectSkills: InjectSkills
 }
 
 /** What the adapter does with Orbit's own app-server and its watcher (keeper/codexWatch.ts). */
@@ -173,6 +193,14 @@ const TIMED_METHODS = new Set([
   'thread/fork',
   'thread/resume',
   'turn/start',
+  'turn/steer',
+  'skills/extraRoots/set',
+  'skills/list',
+  'thread/goal/set',
+  'thread/goal/clear',
+  'thread/goal/get',
+  'thread/compact/start',
+  'review/start',
   'mcpServerStatus/list',
   'thread/realtime/listVoices',
   'thread/realtime/start',
@@ -194,10 +222,36 @@ const DISPOSE_STOP_MS = 2000
  */
 const DISPOSE_CONNECT_MS = 3000
 export const NOT_SIGNED_IN = 'codex is not signed in. Open the ChatGPT app and sign in.'
+/**
+ * How long the roots lock is held for a turn/start or turn/steer that passed its deadline, waiting for the thread to say
+ * the turn landed (turn/started or turn/completed): it may still start, under the roots set for it.
+ */
+export const LANDING_MS = 120_000
+/** How long a send waits, after Codex answered a command it runs a turn for, for that turn to start (then it steers). */
+export const OWN_TURN_MS = 10_000
+
+/** A call past its deadline: it may still have reached the app-server and act there. */
+export class CallTimeoutError extends Error {}
+
+/** How a turn fails on a Codex too old to take skill roots (it has no skills/extraRoots/set). */
+export const NO_SKILL_ROOTS = 'This Codex cannot load skills for Orbit (it has no skills/extraRoots/set). Update the ChatGPT app for a newer Codex.'
 
 interface Session {
   runId: string
   threadId: string
+  /** The run's working folder, whose skills Orbit's turns load (skills/extraRoots/set) unless the run is tool-less. */
+  folder: string
+  tools?: 'none'
+  /** The thread's goal is active (thread/goal/updated): Stop pauses it, or Codex starts its next turn toward it. */
+  goalActive: boolean
+  /** How many Stops (interrupt) the session has had: a send that began before one never reaches the thread. */
+  stops: number
+  /**
+   * The turn Codex is about to run for a command it answered (/compact, a goal set active on an idle thread), until it
+   * starts (or OWN_TURN_MS passes): a message sent meanwhile waits for it and steers into it, rather than starting a
+   * turn of its own beside it.
+   */
+  ownTurn: { started: Promise<void>; start(): void } | null
   /** The run's name, for the watcher's notification when a quit leaves its turn running. */
   title: string
   /** The run ends with Orbit (cfg.endsWithOrbit): a quit never leaves its turn to the watcher. */
@@ -297,6 +351,10 @@ interface Connection {
    * stop that timed out stays counted, since the server may still answer it; a connection that ended answers none.
    */
   stopsSent: Map<string, number>
+  /** The extra roots last set on this connection's server (skills/extraRoots/set, as JSON); unset until one is. */
+  roots?: string
+  /** This connection's server has no skills/extraRoots/set: it is not asked again, and a turn with skills to load fails. */
+  noRoots?: boolean
 }
 
 /**
@@ -312,6 +370,57 @@ const userInput = (message: UserMessage): UserInput[] => {
     ...images.flatMap((i): UserInput[] => (isFile(i) ? [] : [{ type: 'localImage', path: i.path }])),
     ...(said || images.length === 0 ? [{ type: 'text', text: said, text_elements: [] } satisfies UserInput] : []),
   ]
+}
+
+/**
+ * What a Codex command's answer says about the run's turn: a turn Codex started that becomes the run's running turn
+ * (`follow`, like one Orbit starts), one Codex runs by itself that ends the send ('own'), or none (null).
+ */
+type CommandTurn = { follow: string } | 'own' | null
+
+/**
+ * A Codex command (CODEX_COMMANDS) as the app-server call it makes on a thread: `roots` when it can start a turn, which
+ * then runs under the folder's roots so it loads the folder's skills, and `after`, what its answer says of the turn.
+ */
+interface CommandCall {
+  method: string
+  params: unknown
+  roots: boolean
+  after?: (res: unknown) => CommandTurn
+}
+
+/** A command's call, `after` reading its answer as the method's response type. */
+const commandCall = <R>(method: string, params: unknown, roots: boolean, after?: (res: R) => CommandTurn): CommandCall => ({
+  method,
+  params,
+  roots,
+  ...(after ? { after: (res: unknown) => after(res as R) } : {}),
+})
+
+/** The call a Codex command makes on a thread, or null for any other name; throws for a /goal with no objective. */
+function codexCommand({ name, args }: SlashCall): ((threadId: string) => CommandCall) | null {
+  switch (name) {
+    case 'goal':
+      if (!args) throw new Error('Type an objective after /goal')
+      return args === 'clear'
+        ? (threadId) => commandCall('thread/goal/clear', { threadId, origin: 'user' } satisfies ThreadGoalClearParams, false)
+        : (threadId) =>
+            commandCall('thread/goal/set', { threadId, objective: args, origin: 'user' } satisfies ThreadGoalSetParams, true, (res: ThreadGoalSetResponse) =>
+              res.goal.status === 'active' ? 'own' : null,
+            )
+    case 'compact':
+      return (threadId) => commandCall('thread/compact/start', { threadId } satisfies ThreadCompactStartParams, true, () => 'own')
+    case 'review':
+      return (threadId) =>
+        commandCall(
+          'review/start',
+          { threadId, target: args ? { type: 'custom', instructions: args } : { type: 'uncommittedChanges' } } satisfies ReviewStartParams,
+          true,
+          (res: ReviewStartResponse) => ({ follow: res.turn.id }),
+        )
+    default:
+      return null
+  }
 }
 
 /** The Codex app-server has no thread queue (an older build, or the experimental API changed): queueing cannot work. */
@@ -374,8 +483,12 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private turnStarts = 0
   private env: NodeJS.ProcessEnv
+  /** The adapter-wide roots lock (withRoots): one hold at a time. */
+  private rootsLock = serialByKey<'roots'>()
+  /** By thread, the call under the roots lock waiting to hear its turn landed (landing): told by turn/started or turn/completed. */
+  private landings = new Map<string, () => void>()
 
-  constructor(private opts: CodexAdapterOptions = {}) {
+  constructor(private opts: CodexAdapterOptions) {
     this.env = opts.env ?? process.env
   }
 
@@ -458,7 +571,9 @@ export class CodexAdapter implements ProviderAdapter {
     const giveUp = new AbortController()
     const message = timeoutMessage(method, limit)
     const stop = signal ? AbortSignal.any([giveUp.signal, signal]) : giveUp.signal
-    return withDeadline(rpc.request(method, params, stop), limit, message, () => giveUp.abort(new Error(message)))
+    return withDeadline(rpc.request(method, params, stop), limit, message, () => giveUp.abort(new Error(message))).catch((err: unknown) => {
+      throw giveUp.signal.aborted ? new CallTimeoutError(message) : err
+    })
   }
 
   /**
@@ -526,9 +641,12 @@ export class CodexAdapter implements ProviderAdapter {
 
   /**
    * Starts a thread, or with cfg.forkFrom forks that thread into a new one (the app-server copies its history from
-   * disk and never writes the original), then sends the first message as its first turn.
+   * disk and never writes the original), then sends the first message as its first turn, or runs the Codex command it
+   * calls.
    */
   async start(cfg: RunConfig, firstMessage: UserMessage): Promise<{ nativeRef: string }> {
+    // A command is checked before the thread starts, so a /goal with no objective starts nothing.
+    const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     const settings = await this.startSettings(cfg)
     const res = cfg.forkFrom
       ? await this.call<ThreadForkResponse>('thread/fork', {
@@ -538,7 +656,7 @@ export class CodexAdapter implements ProviderAdapter {
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
-    await this.startTurn(session, userInput(firstMessage))
+    await (command ? this.runCommand(session, command) : this.deliver(session, firstMessage))
     return { nativeRef: session.threadId }
   }
 
@@ -611,20 +729,192 @@ export class CodexAdapter implements ProviderAdapter {
     if (cfg.fast && tier !== codexTier(true)) this.emit(cfg.runId, { type: 'speed.standard', message: CODEX_FAST_DECLINED })
   }
 
+  /**
+   * Refuses, before the supervisor records anything, a Codex command it cannot run as given: a /goal with no objective,
+   * or any of them with attached files (none of their methods takes input items, so the files would be dropped).
+   */
+  checkMessage(message: UserMessage): void {
+    if (!message.command) return
+    if (codexCommand(message.command) && message.images.length) throw new Error(`/${message.command.name} takes no attached files`)
+  }
+
+  /** Runs a Codex command (CODEX_COMMANDS) the message calls; any other message, a skill's included, goes as a turn. */
   async send(runId: string, message: UserMessage): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
-    const input = userInput(message)
-    const turnId = session.activeTurnId
-    if (!turnId) return this.startTurn(session, input)
-    const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
+    const command = message.command ? codexCommand(message.command) : null
+    return command ? this.runCommand(session, command) : this.deliver(session, message)
+  }
+
+  /**
+   * A message as a turn under the session's roots (withRoots): steers the running turn, else starts one. A message that
+   * calls a skill leads with the skill's input, its path as skills/list reports it once the roots are set (the canonical
+   * one, the only one Codex loads), so the skill is the one its folder has now.
+   */
+  private async deliver(session: Session, message: UserMessage): Promise<void> {
+    const stops = session.stops
+    // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
+    if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
+    return this.withRoots(skillsFolder(session), async () => {
+      const input = userInput(message)
+      if (message.command) input.unshift(await this.skillInput(session.folder, message.command.name))
+      // A Stop while the skills were prepared or the lock waited: the message never reaches the thread.
+      if (session.stops !== stops) throw new StoppedBeforeSendError()
+      const turnId = session.activeTurnId
+      if (!turnId) return this.landing(session, () => this.startTurn(session, input))
+      const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
+      try {
+        await this.landing(session, () => this.call('turn/steer', params))
+      } catch (err) {
+        // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
+        // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
+        const refused = err instanceof JsonRpcError
+        if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
+          // A Stop that came while the steer was answered: the message starts no turn after it.
+          if (session.stops !== stops) throw new StoppedBeforeSendError()
+          return this.landing(session, () => this.startTurn(session, input))
+        }
+        throw err
+      }
+    })
+  }
+
+  /**
+   * Makes `send`, a call under the roots lock that starts or steers a turn. One that passes its deadline may still
+   * land: the roots it was sent under stay until the thread says the turn landed (turn/started, turn/completed), at
+   * most LANDING_MS, so no other folder's roots are set meanwhile, and they are set again next time (the lock holder
+   * cannot know what the server has).
+   */
+  private async landing<T>(session: Session, send: () => Promise<T>): Promise<T> {
+    let landed!: () => void
+    const told = new Promise<void>((r) => (landed = r))
+    this.landings.set(session.threadId, landed)
     try {
-      await this.call('turn/steer', params)
+      return await send()
     } catch (err) {
-      // The turn finished between our check and the steer, so the message starts the next turn.
-      if (session.activeTurnId !== turnId && this.sessions.get(runId) === session) return this.startTurn(session, input)
+      const conn = this.conn
+      if (err instanceof CallTimeoutError && conn && !conn.gone) {
+        conn.roots = undefined
+        await waitAtMost(told, this.opts.landingTimeoutMs ?? LANDING_MS)
+      }
       throw err
+    } finally {
+      if (this.landings.get(session.threadId) === landed) this.landings.delete(session.threadId)
     }
+  }
+
+  /** The thread says a turn landed (started or ended): a call waiting under the roots lock to hear it goes on. */
+  private landed(threadId: string): void {
+    this.landings.get(threadId)?.()
+  }
+
+  /**
+   * Runs `fn` with `folder`'s skills as the app-server's extra roots. The folder's injection is refreshed first (within
+   * the call deadline). extraRoots is one list for the whole server, last write wins, so under one adapter-wide lock
+   * skills/extraRoots/set names it, unless this connection set those roots last, and `fn` makes the call that needs
+   * it (turn/start, turn/steer, skills/list, a command that starts a turn); the lock is held only for those, and
+   * released once that call is answered, fails or passes its deadline. A running turn keeps the skills it started with
+   * when the roots change. With no folder (a tool-less run) the roots are set to none, so its turn loads no other
+   * folder's skills.
+   */
+  private async withRoots<T>(folder: string | null, fn: () => Promise<T>): Promise<T> {
+    const injected = folder === null ? null : await this.injected(folder)
+    const extraRoots = injected ? [injected.dir] : []
+    const roots = JSON.stringify(extraRoots)
+    // A Codex with no skill roots can set none, and so has none another folder set: a turn with no foreign skills to
+    // load (a tool-less one too) goes on; one with some cannot load them, and says why.
+    const noRoots = () => {
+      if (injected?.skills.length) throw new Error(NO_SKILL_ROOTS)
+    }
+    return this.rootsLock('roots', async () => {
+      await this.connect()
+      const conn = this.conn!
+      if (conn.noRoots) noRoots()
+      else if (conn.roots !== roots) {
+        // Unknown until answered: a set that fails or times out may still have been applied, so the next call sets again.
+        conn.roots = undefined
+        try {
+          await this.call('skills/extraRoots/set', { extraRoots } satisfies SkillsExtraRootsSetParams)
+          conn.roots = roots
+        } catch (err) {
+          if (!(err instanceof JsonRpcError && isMissingMethod(err))) throw err
+          conn.noRoots = true
+          noRoots()
+        }
+      }
+      return fn()
+    })
+  }
+
+  /** The folder's injection, brought up to date within the call deadline: its folder and the skills in it. */
+  private injected(folder: string): Promise<{ dir: string; skills: readonly unknown[] }> {
+    const ms = this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS
+    return withDeadline(this.opts.injectSkills(folder), ms, `Orbit could not prepare the skills for ${folder} within ${ms} ms`)
+  }
+
+  /** The folder's enabled skills as the app-server lists them now (rescanned from disk). */
+  private async listSkills(folder: string): Promise<SkillMetadata[]> {
+    const params: SkillsListParams = { cwds: [folder], forceReload: true }
+    const res = await this.call<SkillsListResponse>('skills/list', params)
+    return res.data.flatMap((entry) => entry.skills).filter((skill) => skill.enabled)
+  }
+
+  /** The skill's input for a turn; rejects when the folder no longer has it (removed or renamed since the menu listed it). */
+  private async skillInput(folder: string, name: string): Promise<UserInput> {
+    const skill = (await this.listSkills(folder)).find((s) => s.name === name)
+    if (!skill) throw new Error(`The skill ${name} is no longer available`)
+    return { type: 'skill', name, path: skill.path }
+  }
+
+  /**
+   * Runs a Codex command on the session's thread. Orbit marks the run running when it sends, and only a turn's end
+   * settles it, so a command that runs no turn of its own ends here: Codex runs one for /review (its answer names it,
+   * and it becomes the run's running turn, like one Orbit starts), /compact and a goal set active on an idle thread
+   * (answered first, then turn/started and turn/completed, seen live on codex 0.173), and none for /goal clear or a
+   * goal set that is not active. A turn already running ends the send itself.
+   */
+  private async runCommand(session: Session, command: (threadId: string) => CommandCall): Promise<void> {
+    const { method, params, roots, after } = command(session.threadId)
+    const stops = session.stops
+    const send = () => {
+      // A Stop while the skills were prepared or the lock waited: the command never reaches the thread.
+      if (session.stops !== stops) throw new StoppedBeforeSendError()
+      return this.call(method, params)
+    }
+    const res = await (roots ? this.withRoots(skillsFolder(session), () => this.landing(session, send)) : send())
+    if (method === 'thread/goal/clear') this.goalSettled(session)
+    const turn = after?.(res) ?? null
+    // Codex runs a turn of its own for it, answered first: until it starts, a message sent waits to steer into it.
+    if (turn === 'own' && !session.activeTurnId) this.expectOwnTurn(session)
+    if (turn !== null && turn !== 'own') {
+      if (!session.finishedTurns.has(turn.follow) && !session.interruptedTurns.has(turn.follow)) this.setActiveTurn(session, turn.follow)
+      return
+    }
+    if (turn === 'own' || session.activeTurnId !== null || session.starting > 0) return
+    this.emit(session.runId, { type: 'turn.started' })
+    this.emit(session.runId, { type: 'turn.completed' })
+  }
+
+  /** The live run's commands: its folder's skills as Codex lists them under the run's roots, then Orbit's Codex commands. Null with no live session. */
+  async commands(runId: string): Promise<ReportedCommand[] | null> {
+    const session = this.sessions.get(runId)
+    return session ? this.listCommands(session.folder, skillsFolder(session)) : null
+  }
+
+  /** A folder's commands with no session: Codex's server is always up, so it lists them as for a live run ('' : no folder known). */
+  folderCommands(folder: string): Promise<ReportedCommand[]> {
+    return this.listCommands(folder, folder || null)
+  }
+
+  /**
+   * The folder's skills (under `roots`' extra roots) then CODEX_COMMANDS, which win a name both have, as send does.
+   * With no folder known CODEX_COMMANDS are listed alone; a failed skills/list fails the list, so the catalog falls back
+   * to the skills on disk (its list would otherwise drop them all).
+   */
+  private async listCommands(folder: string, roots: string | null): Promise<ReportedCommand[]> {
+    const listed = folder ? await this.withRoots(roots, () => this.listSkills(folder)) : []
+    const own = new Set(CODEX_COMMANDS.map((c) => c.name))
+    return [...listed.filter((s) => !own.has(s.name)).map(({ name, description }) => ({ name, description })), ...CODEX_COMMANDS]
   }
 
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
@@ -644,7 +934,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.checkTier(cfg, res.serviceTier)
     await this.alignEffort(cfg, res.reasoningEffort)
     // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
-    if (!this.sessions.has(cfg.runId)) this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
+    if (!this.sessions.has(cfg.runId)) this.readGoal(this.addSession(cfg, cfg.nativeRef, resumedTier(cfg)))
   }
 
   private async resumeParams(cfg: RunConfig & { nativeRef: string }, excludeTurns: boolean): Promise<ThreadResumeParams> {
@@ -717,6 +1007,7 @@ export class CodexAdapter implements ProviderAdapter {
     const held = session.held
     session.held = null
     for (const handle of held) handle()
+    this.readGoal(session)
     return result
   }
 
@@ -771,8 +1062,21 @@ export class CodexAdapter implements ProviderAdapter {
     return latest.status === 'inProgress' ? 'attached' : 'replayed'
   }
 
+  /** A turn Codex said it will run for a command (ownTurn): set until it starts, or OWN_TURN_MS passes. */
+  private expectOwnTurn(s: Session): void {
+    let start!: () => void
+    const started = new Promise<void>((r) => (start = r))
+    const own = { started, start: () => {
+      if (s.ownTurn === own) s.ownTurn = null
+      start()
+    } }
+    s.ownTurn = own
+    setTimeout(own.start, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS).unref?.()
+  }
+
   /** Makes `turnId` the session's running turn, with the watcher started for it unless the run ends with Orbit. */
   private setActiveTurn(s: Session, turnId: string): void {
+    s.ownTurn?.start()
     if (s.activeTurnId === turnId) return
     s.activeTurnId = turnId
     if (!s.endsWithOrbit) void this.watch(this.watchTitles())
@@ -858,21 +1162,107 @@ export class CodexAdapter implements ProviderAdapter {
     }
   }
 
-  async interrupt(runId: string): Promise<void> {
+  /**
+   * Interrupts the running turn. An active goal is paused first, even with no turn running, so Stop stops: otherwise
+   * Codex starts its next turn toward the goal by itself. Unfinished while the goal is still active (its pause was
+   * refused or went unanswered). With no session for the run, a Stop that retries an earlier one's (`retry`: the run's
+   * config, its thread id as nativeRef) settles the stored thread's goal (settleGoalAway).
+   */
+  async interrupt(runId: string, retry?: RunConfig & { nativeRef: string }): Promise<StopOutcome | undefined> {
     const session = this.sessions.get(runId)
-    const turnId = session?.activeTurnId
-    if (!session || !turnId) return
-    session.interruptedTurns.add(turnId)
-    session.activeTurnId = null
-    this.dropRequests(runId)
-    const params: TurnInterruptParams = { threadId: session.threadId, turnId }
-    // Best effort once the local turn is abandoned: the supervisor must still mark the run interrupted, so a
-    // failed call is logged, not thrown (Claude does the same with an unacknowledged interrupt).
-    try {
-      await this.call('turn/interrupt', params)
-    } catch (err) {
-      console.warn(`[orbit] codex turn/interrupt for run ${runId} failed: ${(err as Error).message}`)
+    if (!session) return retry ? this.settleGoalAway(retry.nativeRef) : undefined
+    // A send still preparing (its skills, the roots lock) never reaches the thread now.
+    session.stops++
+    const turnId = session.activeTurnId
+    if (turnId) {
+      session.interruptedTurns.add(turnId)
+      session.activeTurnId = null
+      this.dropRequests(runId)
     }
+    // Sent ahead of the interrupt (both wait on the same connection, so the pause is written first), then waited on.
+    const paused = session.goalActive ? this.pauseGoal(session) : undefined
+    if (turnId) {
+      const params: TurnInterruptParams = { threadId: session.threadId, turnId }
+      // Best effort once the local turn is abandoned: the supervisor must still mark the run interrupted, so a
+      // failed call is logged, not thrown (Claude does the same with an unacknowledged interrupt).
+      try {
+        await this.call('turn/interrupt', params)
+      } catch (err) {
+        console.warn(`[orbit] codex turn/interrupt for run ${runId} failed: ${(err as Error).message}`)
+      }
+    }
+    const shortfall = await paused
+    return { ...(shortfall ? { shortfall } : {}), unfinished: session.goalActive }
+  }
+
+  /**
+   * The thread's goal is no longer active (paused, cleared or completed, by Stop or by other means): nothing is left
+   * for Stop, which the supervisor stops offering if an earlier Stop could not settle it (stop.settled).
+   */
+  private goalSettled(session: Session): void {
+    session.goalActive = false
+    this.emit(session.runId, { type: 'stop.settled' })
+  }
+
+  /**
+   * A Stop retried with no session for the run (Orbit restarted, or its connection went since the pause was refused):
+   * reads the stored thread's goal (thread/goal/get) and pauses it when active. Confirmed (paused, none, or a Codex
+   * without goals) settles the run; unread or refused, its state is unknown and the retry stays offered.
+   */
+  private async settleGoalAway(threadId: string): Promise<StopOutcome> {
+    let active: boolean
+    try {
+      const { goal } = await this.call<ThreadGoalGetResponse>('thread/goal/get', { threadId } satisfies ThreadGoalGetParams)
+      active = goal?.status === 'active'
+    } catch (err) {
+      if (!(err instanceof JsonRpcError && isMissingMethod(err))) {
+        console.warn(`[orbit] could not read the goal of codex thread ${threadId}: ${errorMessage(err)}`)
+        return { shortfall: `Stop could not read this thread's goal (${errorMessage(err)}), so Codex may start its next turn toward it. Stop again to retry.`, unfinished: true }
+      }
+      active = false
+    }
+    if (active) {
+      const params: ThreadGoalSetParams = { threadId, status: 'paused', origin: 'user' }
+      try {
+        await this.call('thread/goal/set', params)
+      } catch (err) {
+        console.warn(`[orbit] could not pause the goal of codex thread ${threadId}: ${errorMessage(err)}`)
+        return { shortfall: `Stop could not pause this thread's goal (${errorMessage(err)}), so Codex may start its next turn toward it. Stop again to retry.`, unfinished: true }
+      }
+    }
+    return { unfinished: false }
+  }
+
+  /**
+   * Pauses the thread's goal, so Codex starts no next turn toward it. Answered, the goal reads paused (Codex's goal
+   * updates set it again if it goes on); refused or unanswered, it stays active, so the next Stop tries again, and Stop
+   * says it fell short (the run's error).
+   */
+  private async pauseGoal(session: Session): Promise<string | void> {
+    const params: ThreadGoalSetParams = { threadId: session.threadId, status: 'paused', origin: 'user' }
+    try {
+      await this.call('thread/goal/set', params)
+      session.goalActive = false
+    } catch (err) {
+      console.warn(`[orbit] could not pause the goal of codex thread ${session.threadId}: ${errorMessage(err)}`)
+      return `Stop could not pause this thread's goal (${errorMessage(err)}), so Codex may start its next turn toward it. Stop again to retry.`
+    }
+  }
+
+  /**
+   * Reads whether a thread taken back (resume, reattach) has an active goal, which its notifications have not said yet,
+   * so Stop pauses it. Not waited on; a Codex without goals has none, a session gone meanwhile (its connection closed)
+   * needs none, and any other failure is logged.
+   */
+  private readGoal(session: Session): void {
+    const params: ThreadGoalGetParams = { threadId: session.threadId }
+    this.call<ThreadGoalGetResponse>('thread/goal/get', params).then(
+      ({ goal }) => (goal?.status === 'active' ? void (session.goalActive = true) : this.goalSettled(session)),
+      (err: unknown) => {
+        const live = this.sessions.get(session.runId) === session
+        if (live && !(err instanceof JsonRpcError && isMissingMethod(err))) console.warn(`[orbit] could not read the goal of codex thread ${session.threadId}: ${errorMessage(err)}`)
+      },
+    )
   }
 
   async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
@@ -974,7 +1364,14 @@ export class CodexAdapter implements ProviderAdapter {
     conn.link.close()
     if (this.conn !== conn) return
     this.conn = null
+    this.releaseLandings()
     this.clearSessions()
+  }
+
+  /** The connection went: no turn lands on it now, so every call waiting under the roots lock to hear one goes on. */
+  private releaseLandings(): void {
+    for (const landed of this.landings.values()) landed()
+    this.landings.clear()
   }
 
   private addSession(cfg: RunConfig, threadId: string, tier: string | null): Session {
@@ -982,6 +1379,11 @@ export class CodexAdapter implements ProviderAdapter {
     const session: Session = {
       runId,
       threadId,
+      folder: cfg.folder,
+      ...(cfg.tools ? { tools: cfg.tools } : {}),
+      goalActive: false,
+      stops: 0,
+      ownTurn: null,
       title: cfg.title ?? UNTITLED,
       endsWithOrbit: cfg.endsWithOrbit === true,
       activeTurnId: null,
@@ -1145,6 +1547,7 @@ export class CodexAdapter implements ProviderAdapter {
     conn.rpc.close(new Error(message))
     if (this.conn !== conn) return
     this.conn = null
+    this.releaseLandings()
     const waiting = new Set([...this.requests.values()].map((r) => r.runId))
     const active = [...this.sessions.values()].filter((s) => s.activeTurnId !== null || waiting.has(s.runId))
     const voiced = [...this.sessions.values()].filter((s) => s.realtime)
@@ -1195,7 +1598,19 @@ export class CodexAdapter implements ProviderAdapter {
         }
         return
       }
+      case 'thread/goal/updated': {
+        const s = this.route(n.params.threadId, null)
+        if (s && n.params.goal.status === 'active') s.goalActive = true
+        else if (s) this.goalSettled(s)
+        return
+      }
+      case 'thread/goal/cleared': {
+        const s = this.route(n.params.threadId, null)
+        if (s) this.goalSettled(s)
+        return
+      }
       case 'turn/started': {
+        this.landed(n.params.threadId)
         const s = this.route(n.params.threadId, n.params.turn.id)
         if (!s) return
         if (!s.finishedTurns.has(n.params.turn.id)) this.setActiveTurn(s, n.params.turn.id)
@@ -1204,6 +1619,7 @@ export class CodexAdapter implements ProviderAdapter {
       }
       case 'turn/completed': {
         const { threadId, turn } = n.params
+        this.landed(threadId)
         const runId = this.threadToRun.get(threadId)
         if (runId) this.sessions.get(runId)?.finishedTurns.add(turn.id)
         const s = this.route(threadId, turn.id)

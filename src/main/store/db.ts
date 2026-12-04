@@ -105,6 +105,8 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'fast', decl: 'INTEGER NOT NULL DEFAULT 0' },
   { column: 'keeper_state', decl: 'TEXT' },
   { column: 'keeper_lines', decl: 'TEXT' },
+  { column: 'stopping_at', decl: 'INTEGER' },
+  { column: 'stop_shortfall', decl: 'TEXT' },
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [

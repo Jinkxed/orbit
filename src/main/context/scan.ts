@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { MAX_SCANNED_FILES } from '../../shared/types'
 import type { NormalizedEvent, Run } from '../../shared/types'
 import { type Access, mayTouch } from '../backgroundAccess'
+import { isInside } from '../paths'
 
 /** Folders the home walk never enters: VCS data, dependencies and build output. */
 const SKIP_DIRS = new Set([
@@ -98,7 +99,7 @@ export async function filesChangedInRun(
     for (const p of e.paths) {
       const path = await normalize(p, folder, access)
       if (path === null) continue
-      const root = [folder, home].find((r) => r && (path === r || path.startsWith(r + sep)))
+      const root = [folder, home].find((r) => r && isInside(r, path))
       if (!skippedBelow(root ? relative(root, path) : path)) found.add(path)
     }
   }

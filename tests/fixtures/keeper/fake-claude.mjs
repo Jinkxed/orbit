@@ -6,7 +6,7 @@
 //   `hold`: nothing more until a `{ "type": "fake", "do": "result" }` line (its `text`, if given, is the result's)
 //   `tick <count>`: <count> assistant lines 50 ms apart, then the result
 //   anything else: the result at once
-// A control_request (initialize) gets a success control_response. `{ "type": "fake", "do": "stderr", "text" }` writes
+// A control_request gets a success control_response (initialize's lists COMMANDS). `{ "type": "fake", "do": "stderr", "text" }` writes
 // stderr and `{ "type": "fake", "do": "exit", "code" }` exits. The fake exits when its stdin ends. `--version` prints a
 // version and exits. Its other arguments (the command line a keeper builds) are ignored; `claude` beside it runs it.
 import { createInterface } from 'node:readline'
@@ -60,11 +60,25 @@ function onUser(text) {
   result(`echo: ${text}`)
 }
 
+/** What initialize lists, as the real CLI labels a project skill. */
+const COMMANDS = [{ name: 'fake-skill', description: 'A fake skill (project)' }]
+
+/** Set by `{ "type": "fake", "do": "refuse-reloads" }`: reload_skills is answered with an error. */
+let refuseReloads = false
+/** Set by `{ "type": "fake", "do": "ignore-reloads" }`: reload_skills is never answered. */
+let ignoreReloads = false
+
 const rl = createInterface({ input: process.stdin })
 rl.on('line', (line) => {
   const m = JSON.parse(line)
   if (m.type === 'user') onUser(typeof m.message?.content === 'string' ? m.message.content : '')
-  else if (m.type === 'control_request') out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } })
+  else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && ignoreReloads) {
+    // Never answered.
+  } else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && refuseReloads) {
+    out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'no reload' } })
+  } else if (m.type === 'control_request') {
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: m.request?.subtype === 'initialize' ? { commands: COMMANDS } : {} } })
+  }
   else if (m.type === 'control_response' && m.response?.request_id === open) {
     open = null
     result('answered')
@@ -72,6 +86,8 @@ rl.on('line', (line) => {
     if (m.do === 'result') result(typeof m.text === 'string' ? m.text : 'released')
     if (m.do === 'stderr') process.stderr.write(`${m.text}\n`)
     if (m.do === 'exit') process.exit(m.code)
+    if (m.do === 'refuse-reloads') refuseReloads = true
+    if (m.do === 'ignore-reloads') ignoreReloads = true
   }
 })
 rl.on('close', () => process.exit(0))

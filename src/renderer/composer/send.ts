@@ -63,16 +63,16 @@ export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentC
 }
 
 /**
- * Delivers a composer message with its attached files (empty when none). Only an explicit start action reaches
- * runs.start; main picks the folder.
+ * Delivers a composer message with its attached files (empty when none), naming the `/` menu command it completed if
+ * any. Only an explicit start action reaches runs.start; main picks the folder.
  */
-export async function sendMessage(runs: OrbitBridge['runs'], goal: Goal, action: SendAction, text: string, images: Attachment[]): Promise<void> {
+export async function sendMessage(runs: OrbitBridge['runs'], goal: Goal, action: SendAction, text: string, images: Attachment[], command?: string): Promise<void> {
   if (action.kind === 'continue') {
-    await runs.continue(action.runId, text, images)
+    await (command === undefined ? runs.continue(action.runId, text, images) : runs.continue(action.runId, text, images, command))
     return
   }
   const { kind: _kind, provider, handoff, ...choice } = action
-  await runs.start(goal.id, provider, text, { ...choice, ...(handoff ? { handoff } : {}), ...withImages(images) })
+  await runs.start(goal.id, provider, text, { ...choice, ...(handoff ? { handoff } : {}), ...withImages(images), ...(command === undefined ? {} : { command }) })
 }
 
 /** Whether a session started from a composer opens its thread ('open', the default) or stays where Chad is ('stay'). */

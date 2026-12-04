@@ -6,13 +6,16 @@ import { FILES_TOO_LARGE, type StoredAttachment } from '../../../src/shared/atta
 import { SPEED_WAITS } from '../../../src/shared/models'
 import type { BackgroundJob } from '../../../src/shared/types'
 import { userMessage } from '../../../src/main/providers/claude/stream'
-import { ClaudeAdapter, FAST_COOLDOWN, FAST_DECLINED, FAST_PAUSED, fastNeedsCli, JOBS_CHECK_MS, NOT_LOGGED_IN, RECENT_PID_MS, sessionScopeFor } from '../../../src/main/providers/claude/adapter'
+import { ClaudeAdapter, FAST_COOLDOWN, FAST_DECLINED, FAST_PAUSED, fastNeedsCli, JOBS_CHECK_MS, LOOP_KEPT_FOR_JOBS, LOOP_STILL_SCHEDULED, NOT_LOGGED_IN, RECENT_PID_MS, sessionScopeFor } from '../../../src/main/providers/claude/adapter'
+import { STOP_LOOP_TAG } from '../../../src/main/providers/claude/stopLoop'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
-import { RequestGoneError } from '../../../src/main/providers/types'
+import { RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeClaude, loadClaudeFixture } from './fakeClaude'
+import { noSkills } from './fakeAppServer'
 import { msg } from '../helpers'
+import { deferred } from '../../deferred'
 
 type Json = Record<string, unknown>
 
@@ -39,13 +42,17 @@ interface Spawned {
 }
 
 function setup(
-  fixture: string,
+  /** A recorded fixture's name, or its lines. */
+  fixture: string | Json[],
   opts: ConstructorParameters<typeof FakeClaude>[1] = {},
   env: NodeJS.ProcessEnv = {},
   extra: Partial<ConstructorParameters<typeof ClaudeAdapter>[0]> = {},
+  /** What every child after the first replays, when not the same fixture. */
+  later?: string | Json[],
 ) {
   const spawned: Spawned[] = []
   const adapter = new ClaudeAdapter({
+    injectSkills: noSkills,
     // No background jobs unless a test gives some: the real reader would look in the machine's transcripts.
     pendingJobs: async () => [],
     ...extra,
@@ -53,7 +60,8 @@ function setup(
     env,
     newSessionId: () => SESSION,
     spawn: (_bin, args, cwd) => {
-      const child = new FakeClaude(loadClaudeFixture(fixture), spawned.length === 0 ? opts : {})
+      const lines = spawned.length > 0 && later !== undefined ? later : fixture
+      const child = new FakeClaude(typeof lines === 'string' ? loadClaudeFixture(lines) : lines, spawned.length === 0 ? opts : {})
       spawned.push({ child, args, cwd })
       return child
     },
@@ -65,6 +73,9 @@ function setup(
   const child = () => spawned[0]!.child
   return { adapter, spawned, child, events, types, waitFor }
 }
+
+/** The --settings a normal run's child launches with: its speed, and no edit in its (test) skills folder. */
+const launched = (fastMode: boolean) => ({ fastMode, permissions: { deny: ['Edit(//orbit-test/no-skills/**)'] } })
 
 describe('buildClaudeArgs', () => {
   it('buildClaudeArgs auto profile includes stdio prompt tool and session id', () => {
@@ -174,7 +185,10 @@ describe('sessionScopeFor', () => {
 // The fake CLI runs in-process on setImmediate and a test finishes in well under a second alone, but a full-suite run can
 // starve the event loop; waitFor allows 10s per step, so the test needs more than vitest's 5s default to use it.
 describe('ClaudeAdapter', { timeout: 30_000 }, () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
 
   it('result maps to final message and turn.completed', async () => {
     const { adapter, spawned, child, events, types, waitFor } = setup('simple')
@@ -189,7 +203,15 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
 
     expect(spawned).toHaveLength(1)
     expect(spawned[0]!.cwd).toBe('/tmp/orbit-test-folder')
-    expect(spawned[0]!.args).toEqual(buildClaudeArgs(cfg({ effort: 'low', nativeRef: SESSION }), { resume: false }, {}))
+    // The launch as the CLI gets it: its model and effort, a new session under Orbit's id, the skills folder added and
+    // closed to edits.
+    const args = spawned[0]!.args
+    const after = (flag: string) => args[args.indexOf(flag) + 1]
+    expect(args.slice(0, 2)).toEqual(['-p', '--input-format'])
+    expect([after('--model'), after('--effort'), after('--permission-mode'), after('--session-id')]).toEqual(['claude-haiku-5-5', 'low', 'auto', SESSION])
+    expect(after('--add-dir')).toBe('/orbit-test/no-skills')
+    expect(JSON.parse(after('--settings')!)).toEqual({ fastMode: false, permissions: { deny: ['Edit(//orbit-test/no-skills/**)'] } })
+    expect(args).not.toContain('--resume')
     expect(child().received[0]).toEqual({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } })
     expect(child().received[1]).toEqual({
       type: 'user',
@@ -499,7 +521,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   })
 
   it('missing claude binary rejects with "claude not found"', async () => {
-    const adapter = new ClaudeAdapter({ env: { ORBIT_CLAUDE_BIN: '/nonexistent/orbit/claude' } })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, env: { ORBIT_CLAUDE_BIN: '/nonexistent/orbit/claude' } })
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(/claude not found at \/nonexistent\/orbit\/claude/)
     vi.stubEnv('PATH', '/nonexistent/orbit-bin:/nonexistent/other-bin')
     try {
@@ -579,7 +601,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       adapter.setFast('run-1', true)
       await adapter.send('run-1', msg('second'))
       expect(spawned).toHaveLength(2)
-      expect(JSON.parse(spawned[1]!.args[spawned[1]!.args.indexOf('--settings') + 1]!)).toEqual({ fastMode: false })
+      expect(JSON.parse(spawned[1]!.args[spawned[1]!.args.indexOf('--settings') + 1]!)).toEqual(launched(false))
       expect(events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)).toEqual([
         { type: 'speed.standard', message: fastNeedsCli('2.1.321', '2.1.319') },
       ])
@@ -686,6 +708,482 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       await busy.adapter.stop('run-1')
     })
 
+    /** A loop /loop scheduled in the session (CronCreate), as its record shows it. */
+    const LOOP: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+
+    it('an idle child with a loop job is not stopped', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const { adapter, spawned, types } = setup('two-turns', {}, {}, { idleTimeoutMs: IDLE, pendingJobs: async () => [LOOP] })
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await until(() => types().includes('turn.completed'))
+      for (let t = 0; t < 3 * IDLE; t += JOBS_CHECK_MS) {
+        vi.advanceTimersByTime(JOBS_CHECK_MS)
+        for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
+      }
+      expect(spawned[0]!.child.killed).toBe(false)
+    })
+
+    /** Whether a child was sent Stop's message (Claude cancelling the loop is the fake's record then showing none). */
+    const stopSent = (c: { userMessages: Record<string, unknown>[] }) => c.userMessages.some((m) => JSON.stringify(m).includes(STOP_LOOP_TAG))
+    /** A can_use_tool request from the child, as the CLI sends one. */
+    const asks = (id: string, tool: string, input: Record<string, unknown>) => ({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input } })
+    const decision = (c: { controlResponses: (id: string) => Record<string, unknown>[] }, id: string) =>
+      ((c.controlResponses(id)[0]?.['response'] as Record<string, unknown> | undefined)?.['response'] as { behavior?: string } | undefined)?.behavior
+    /** The command line of the child Stop starts to cancel the loop of session SESSION (model as cfg()). */
+    const STOP_ARGS = [
+      '-p',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--model',
+      'claude-haiku-5-5',
+      '--permission-prompts',
+      'host',
+      '--permission-prompt-tool',
+      'stdio',
+      '--permission-mode',
+      'default',
+      '--tools',
+      'CronDelete,ScheduleWakeup',
+      '--strict-mcp-config',
+      '--setting-sources',
+      '',
+      '--resume',
+      SESSION,
+    ]
+
+    it('Stop on a run with a loop stops its child and has Claude cancel the loop in a restricted child of its own, then stops that one (R1)', async () => {
+      const cancelled = () => spawned.slice(1).some((s) => stopSent(s.child))
+      const { adapter, spawned, events, types, waitFor } = setup('two-turns', {}, {}, { idleTimeoutMs: IDLE, pendingJobs: async () => (cancelled() ? [] : [LOOP]) })
+      await adapter.start(cfg({ permissionProfile: 'full' }), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      const seen = events.length
+      expect((await adapter.interrupt('run-1'))?.shortfall).toBeUndefined()
+      const live = spawned[0]!.child
+      // Between turns: nothing to interrupt; the live child is stopped and is never sent the cancelling message.
+      expect(live.controlRequests('interrupt')).toHaveLength(0)
+      expect(live.killed).toBe(true)
+      expect(stopSent(live)).toBe(false)
+      // The restricted child: only the two cancelling tools, no MCP server, no settings file, default mode, whatever
+      // the session's own mode (bypass here).
+      expect(spawned).toHaveLength(2)
+      expect(spawned[1]!.args).toEqual(STOP_ARGS)
+      expect(spawned[1]!.cwd).toBe('/tmp/orbit-test-folder')
+      const stopper = spawned[1]!.child
+      expect(stopper.received[0]).toEqual({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } })
+      const said = stopper.userMessages
+      expect(said).toHaveLength(1)
+      expect(JSON.stringify(said[0]!['message'])).toContain('CronDelete for each of these job ids: 2ba80af3')
+      expect(typeof said[0]!['uuid']).toBe('string')
+      expect(stopper.killed).toBe(true)
+      // None of that child's turn reaches the run.
+      await new Promise((r) => setImmediate(r))
+      expect(events.slice(seen).filter((x) => x.e.type !== 'heartbeat')).toEqual([])
+      // The run's own resume later is unchanged: its normal launch, its own mode.
+      await adapter.send('run-1', msg('second'))
+      const next = spawned[2]!.args
+      expect(next.slice(-2)).toEqual(['--resume', SESSION])
+      expect(next[next.indexOf('--permission-mode') + 1]).toBe('bypassPermissions')
+      expect(next).not.toContain('--setting-sources')
+    })
+
+    it('in the restricted child only the exact cancel passes, a loop tick firing there included; nothing asks the run (R1)', async () => {
+      let cancelled = false
+      const { adapter, spawned, events, waitFor, types } = setup('simple', {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      const stopper = spawned[1]!.child
+      const uuid = String(stopper.userMessages[0]!['uuid'])
+      // A loop tick the resumed session fires first: it gets no more leave than Orbit's own turn, and its end is not
+      // the end Stop waits for.
+      stopper.emitLine({ type: 'command_lifecycle', command_uuid: 'tick-1', state: 'started', wakeup_source: 'schedule_wakeup' })
+      stopper.emitLine(asks('r-tick-bash', 'Bash', { command: 'ls' }))
+      stopper.emitLine({ type: 'result', subtype: 'success', is_error: false, result: 'LOOP-TICK', session_id: SESSION })
+      // Then Orbit's own turn.
+      stopper.emitLine({ type: 'command_lifecycle', command_uuid: uuid, state: 'started' })
+      stopper.emitLine(asks('r-delete', 'CronDelete', { id: '2ba80af3' }))
+      stopper.emitLine(asks('r-unknown', 'CronDelete', { id: 'ffffffff' }))
+      stopper.emitLine(asks('r-delete-more', 'CronDelete', { id: '2ba80af3', durable: true }))
+      stopper.emitLine(asks('r-wake-stop', 'ScheduleWakeup', { stop: true }))
+      stopper.emitLine(asks('r-wake-stop-more', 'ScheduleWakeup', { stop: true, prompt: 'again' }))
+      stopper.emitLine(asks('r-wake', 'ScheduleWakeup', { delaySeconds: 60, prompt: 'again' }))
+      stopper.emitLine(asks('r-bash', 'Bash', { command: 'ls' }))
+      stopper.emitLine({ type: 'control_request', request_id: 'r-other', request: { subtype: 'mcp_message' } })
+      await waitFor(() => stopper.controlResponses('r-other').length === 1)
+      const ids = ['r-tick-bash', 'r-delete', 'r-unknown', 'r-delete-more', 'r-wake-stop', 'r-wake-stop-more', 'r-wake', 'r-bash']
+      expect(ids.map((id) => decision(stopper, id))).toEqual(['deny', 'allow', 'deny', 'deny', 'allow', 'deny', 'deny', 'deny'])
+      expect((stopper.controlResponses('r-other')[0]!['response'] as Record<string, unknown>)['subtype']).toBe('error')
+      // What is allowed runs with exactly the input allowed.
+      const updated = (id: string) => ((stopper.controlResponses(id)[0]!['response'] as Record<string, unknown>)['response'] as { updatedInput?: unknown }).updatedInput
+      expect([updated('r-delete'), updated('r-wake-stop')]).toEqual([{ id: '2ba80af3' }, { stop: true }])
+      // The tick's end did not end the wait; Orbit's turn's end does.
+      expect(stopper.killed).toBe(false)
+      cancelled = true
+      stopper.emitLine({ type: 'result', subtype: 'success', is_error: false, result: 'Loop stopped.', session_id: SESSION })
+      expect((await stopped)?.shortfall).toBeUndefined()
+      expect(stopper.killed).toBe(true)
+      expect(events.filter((x) => x.e.type === 'request.opened')).toEqual([])
+    })
+
+    it('a cancelling turn that does not end in time is stopped with its child; the record then decides, either way (R1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let cancelled = false
+      const { adapter, spawned, waitFor, types } = setup('simple', {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      const stopper = spawned[1]!.child
+      // Its turn starts and deletes the job, then never ends.
+      stopper.emitLine({ type: 'command_lifecycle', command_uuid: String(stopper.userMessages[0]!['uuid']), state: 'started' })
+      cancelled = true
+      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+      expect(stopper.killed).toBe(false)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect((await stopped)?.shortfall).toBeUndefined()
+      vi.useRealTimers()
+      expect(stopper.killed).toBe(true)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('its turn did not end within 60s'))
+      warn.mockRestore()
+    })
+
+    it('a restricted child that exits before its turn ends ends the wait at once; a record still showing the loop is the shortfall (R1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, spawned, waitFor, types } = setup('simple', {}, {}, { pendingJobs: async () => [LOOP], stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      // Stop's clock is frozen: only the child's exit can end its wait.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      spawned[1]!.child.die(1, ['Error: placeholder crash'])
+      expect(await stopped).toEqual({ shortfall: LOOP_STILL_SCHEDULED, unfinished: true })
+      vi.useRealTimers()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${LOOP_STILL_SCHEDULED} (its record still shows 2ba80af3; claude exited (code 1) before its turn ended`))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('placeholder crash'))
+      warn.mockRestore()
+    })
+
+    it('when the record still shows the loop after the cancelling turn, Stop says so and logs it (R1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => [LOOP] })
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      expect(await adapter.interrupt('run-1')).toEqual({ shortfall: LOOP_STILL_SCHEDULED, unfinished: true })
+      expect(spawned[1]!.child.killed).toBe(true)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${LOOP_STILL_SCHEDULED} (its record still shows 2ba80af3)`))
+      warn.mockRestore()
+    })
+
+    it('a shell or agent still running beside the loop keeps the live child: no restricted child, and Stop says why (C10, R1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const SHELL: BackgroundJob = { id: 'b1', kind: 'shell', name: 'npm test', startedAt: null, activity: null }
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => [LOOP, SHELL] })
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      expect(await adapter.interrupt('run-1')).toEqual({ shortfall: LOOP_KEPT_FOR_JOBS, unfinished: true })
+      expect(spawned).toHaveLength(1)
+      expect(spawned[0]!.child.killed).toBe(false)
+      expect(stopSent(spawned[0]!.child)).toBe(false)
+      warn.mockRestore()
+      await adapter.stop('run-1')
+    })
+
+    it('a record that cannot be read at Stop is a shortfall: the loop may still be scheduled (C11)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, {
+        pendingJobs: async () => {
+          throw new Error('EACCES')
+        },
+      })
+      await adapter.start(cfg(), msg('hi'))
+      await waitFor(() => types().includes('turn.completed'))
+      expect((await adapter.interrupt('run-1'))?.shortfall).toMatch(/could not read this session's record/)
+      expect(spawned).toHaveLength(1)
+      warn.mockRestore()
+      await adapter.stop('run-1')
+    })
+
+    it('Stop in a turn of a looping run interrupts it first, then stops the child and cancels the loop in a restricted one (R1)', async () => {
+      const cancelled = () => spawned.slice(1).some((s) => stopSent(s.child))
+      const { adapter, spawned, child, types, waitFor } = setup('two-turns', { holdAfter: (m) => m['type'] === 'system', queueMidTurn: true }, {}, { pendingJobs: async () => (cancelled() ? [] : [LOOP]) })
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.started'))
+      expect((await adapter.interrupt('run-1'))?.shortfall).toBeUndefined()
+      expect(child().controlRequests('interrupt')).toHaveLength(1)
+      expect(child().killed).toBe(true)
+      expect(spawned[1]!.args).toEqual(STOP_ARGS)
+      expect(spawned[1]!.child.killed).toBe(true)
+      expect(types()).toEqual(['run.started', 'turn.started'])
+    })
+
+    it('Stop with no live child (a failed run, one from an earlier launch) cancels a loop on record in the restricted child alone (B4, R1)', async () => {
+      const cancelled = () => spawned.some((s) => stopSent(s.child))
+      const { adapter, spawned } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled() ? [] : [LOOP]) })
+      // No loop on record given: nothing to do with no session.
+      expect((await adapter.interrupt('run-1'))?.shortfall).toBeUndefined()
+      expect(spawned).toHaveLength(0)
+      expect((await adapter.interrupt('run-1', { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }))?.shortfall).toBeUndefined()
+      expect(spawned).toHaveLength(1)
+      expect(spawned[0]!.args).toEqual(STOP_ARGS)
+      expect(spawned[0]!.child.killed).toBe(true)
+      expect(adapter.hold('run-1').live).toBe(false)
+    })
+
+    /** Ends the restricted child's cancelling turn as Claude does. */
+    const cancelTurnEnds = (stopper: FakeClaude) => {
+      stopper.emitLine({ type: 'command_lifecycle', command_uuid: String(stopper.userMessages[0]!['uuid']), state: 'started' })
+      stopper.emitLine({ type: 'result', subtype: 'success', is_error: false, result: 'Loop stopped.', session_id: SESSION })
+    }
+
+    it('a send while the restricted child runs is refused, never a second process on the session; one after the Stop resumes it (R1, F1)', async () => {
+      let cancelled = false
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      const stopper = spawned[1]!.child
+      const sent = adapter.send('run-1', msg('next'))
+      const voice = adapter.resume({ ...cfg(), nativeRef: SESSION })
+      cancelled = true
+      cancelTurnEnds(stopper)
+      expect((await stopped)?.shortfall).toBeUndefined()
+      await expect(sent).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      await expect(voice).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(stopper.killed).toBe(true)
+      expect(spawned).toHaveLength(2)
+      await adapter.send('run-1', msg('next'))
+      expect(spawned).toHaveLength(3)
+      await adapter.stop('run-1')
+    })
+
+    it('a resume in flight when Stop begins is refused before it starts a child beside the restricted one (F1)', async () => {
+      let cancelled = false
+      const gate = deferred()
+      let injects = 0
+      // The restricted child (the first spawned) answers only what the test emits; the run's own child plays two turns.
+      const { adapter, spawned, waitFor } = setup([], {}, {}, {
+        pendingJobs: async () => (cancelled ? [] : [LOOP]),
+        stopLoopMs: 60_000,
+        injectSkills: async () => {
+          if (injects++ === 0) await gate.promise
+          return noSkills()
+        },
+      }, 'two-turns')
+      const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
+      // A send's resume prepares the session (its skills) when Stop comes.
+      const resumed = adapter.resume(run)
+      await waitFor(() => injects === 1)
+      const stopped = adapter.interrupt('run-1', run)
+      await waitFor(() => spawned.length === 1 && spawned[0]!.child.userMessages.length === 1)
+      gate.resolve()
+      await expect(resumed).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(spawned).toHaveLength(1)
+      cancelled = true
+      cancelTurnEnds(spawned[0]!.child)
+      expect((await stopped)?.shortfall).toBeUndefined()
+      // Once the Stop is over, a resume starts the session's child as usual.
+      await adapter.resume(run)
+      expect(spawned).toHaveLength(2)
+      await adapter.stop('run-1')
+    })
+
+    it('a Stop given no loop config while a resume is in flight checks the record through that resume, cancels in the restricted child alone, and refuses the resume (F1)', async () => {
+      let cancelled = false
+      const gate = deferred()
+      let injects = 0
+      const { adapter, spawned, waitFor } = setup([], {}, {}, {
+        pendingJobs: async () => (cancelled ? [] : [LOOP]),
+        stopLoopMs: 60_000,
+        injectSkills: async () => {
+          if (injects++ === 0) await gate.promise
+          return noSkills()
+        },
+      }, 'two-turns')
+      const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
+      const resumed = adapter.resume(run)
+      await waitFor(() => injects === 1)
+      // The run reads running (its send recorded), so the supervisor has no loop on record to pass.
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 1 && spawned[0]!.child.userMessages.length === 1)
+      expect(spawned[0]!.args).toEqual(STOP_ARGS)
+      gate.resolve()
+      await expect(resumed).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      cancelled = true
+      cancelTurnEnds(spawned[0]!.child)
+      expect((await stopped)?.shortfall).toBeUndefined()
+      expect(spawned).toHaveLength(1)
+      expect(adapter.hold('run-1').live).toBe(false)
+    })
+
+    it('a Stop with no loop config on a session whose child was let go checks its record and cancels a loop there (F1)', async () => {
+      let cancelled = false
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled || spawned.length > 1 ? [] : [LOOP]), stopLoopMs: 60_000, idleTimeoutMs: 50 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      // The child is stopped when idle (the record read then showed no loop), the session stays.
+      cancelled = true
+      await waitFor(() => spawned[0]!.child.killed && !adapter.hold('run-1').live)
+      cancelled = false
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      expect(spawned[1]!.args).toEqual(STOP_ARGS)
+      cancelled = true
+      cancelTurnEnds(spawned[1]!.child)
+      expect((await stopped)?.shortfall).toBeUndefined()
+    })
+
+    it("a stopped child that outlives SIGTERM is killed; one that outlives that too leaves Stop short, with no restricted child (F1)", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, spawned, child, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => [LOOP] })
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      child().ignores.add('SIGTERM').add('SIGKILL')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const stopped = adapter.interrupt('run-1')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await stopped).toMatchObject({ shortfall: expect.stringMatching(/did not exit/), unfinished: true })
+      vi.useRealTimers()
+      expect(child().signals).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(spawned).toHaveLength(1)
+      warn.mockRestore()
+    })
+
+    it('a stopped child that exits on SIGKILL lets the restricted child start (F1)', async () => {
+      let cancelled = false
+      const { adapter, spawned, child, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      child().ignores.add('SIGTERM')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const stopped = adapter.interrupt('run-1')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(spawned).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2_000)
+      vi.useRealTimers()
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      expect(child().signals).toEqual(['SIGTERM', 'SIGKILL'])
+      cancelled = true
+      cancelTurnEnds(spawned[1]!.child)
+      expect((await stopped)?.shortfall).toBeUndefined()
+    })
+
+    it('an idle stop and the relaunch after it keep the bounded wait: a child that outlives SIGTERM is not killed outright (K7)', async () => {
+      const { adapter, spawned, child, waitFor, types } = setup('two-turns', {}, {}, { idleTimeoutMs: 50 }, [])
+      await adapter.start(cfg(), msg('hello'))
+      child().ignores.add('SIGTERM')
+      await waitFor(() => types().includes('turn.completed'))
+      await waitFor(() => child().killed && !adapter.hold('run-1').live)
+      const sent = adapter.send('run-1', msg('next'))
+      // The new child waits for the old one, up to its bound (RELAUNCH_EXIT_MS, 3 s).
+      await new Promise((r) => setTimeout(r, 500))
+      expect(spawned).toHaveLength(1)
+      await sent
+      // The new child started once the wait was over, beside the old one, which was never sent SIGKILL.
+      expect(spawned).toHaveLength(2)
+      expect(child().signals).toEqual(['SIGTERM'])
+      await adapter.stop('run-1')
+    })
+
+    it('a Stop on a loop kills outright a child an idle stop left running, before the restricted child starts (K7)', async () => {
+      let cancelled = false
+      const { adapter, spawned, child, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled || spawned.length > 1 ? [] : [LOOP]), stopLoopMs: 60_000, idleTimeoutMs: 50 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      child().ignores.add('SIGTERM')
+      await waitFor(() => types().includes('turn.completed'))
+      // Stopped when idle (the record read then showed no loop); it outlives SIGTERM.
+      cancelled = true
+      await waitFor(() => child().killed && !adapter.hold('run-1').live)
+      cancelled = false
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      expect(child().signals).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(spawned[1]!.args).toEqual(STOP_ARGS)
+      cancelled = true
+      cancelTurnEnds(spawned[1]!.child)
+      expect((await stopped)?.shortfall).toBeUndefined()
+    })
+
+    it('a restricted child that outlives SIGTERM is killed, and while it lives no child of the run starts (F1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let cancelled = false
+      const { adapter, spawned, waitFor, types } = setup('two-turns', {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 }, [])
+      await adapter.start(cfg(), msg('/loop 1m say LOOP-TICK'))
+      await waitFor(() => types().includes('turn.completed'))
+      const stopped = adapter.interrupt('run-1')
+      await waitFor(() => spawned.length === 2 && spawned[1]!.child.userMessages.length === 1)
+      const stopper = spawned[1]!.child
+      stopper.ignores.add('SIGTERM').add('SIGKILL')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      cancelled = true
+      cancelTurnEnds(stopper)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await stopped
+      vi.useRealTimers()
+      expect(stopper.signals).toEqual(['SIGTERM', 'SIGKILL'])
+      // Still running: it is Orbit's, and the run's next child waits for it.
+      expect(adapter.hold('run-1').live).toBe(true)
+      await expect(adapter.send('run-1', msg('next'))).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(spawned).toHaveLength(2)
+      stopper.die(0)
+      await waitFor(() => !adapter.hold('run-1').live)
+      await adapter.send('run-1', msg('next'))
+      expect(spawned).toHaveLength(3)
+      await adapter.stop('run-1')
+      warn.mockRestore()
+    })
+
+    it('no restricted child starts once Orbit is quitting (F1)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const read = deferred<BackgroundJob[]>()
+      const { adapter, spawned } = setup('two-turns', {}, {}, { pendingJobs: () => read.promise })
+      const stopped = adapter.interrupt('run-1', { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION })
+      await adapter.dispose()
+      read.resolve([LOOP])
+      expect(await stopped).toEqual({ shortfall: LOOP_STILL_SCHEDULED, unfinished: true })
+      expect(spawned).toHaveLength(0)
+      warn.mockRestore()
+    })
+
+    it("the restricted child is Orbit's while it runs: it holds the session, its pid is Orbit's, and its end is the session's release (F2)", async () => {
+      let cancelled = false
+      const { adapter, spawned, waitFor } = setup([], {}, {}, { pendingJobs: async () => (cancelled ? [] : [LOOP]), stopLoopMs: 60_000 })
+      const stopped = adapter.interrupt('run-1', { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION })
+      await waitFor(() => spawned.length === 1 && spawned[0]!.child.userMessages.length === 1)
+      const stopper = spawned[0]!.child
+      expect(adapter.hold('run-1')).toEqual({ live: true, goneAt: null })
+      expect(adapter.ownPids().has(stopper.pid)).toBe(true)
+      const before = Date.now()
+      cancelled = true
+      cancelTurnEnds(stopper)
+      expect((await stopped)?.shortfall).toBeUndefined()
+      const hold = adapter.hold('run-1')
+      expect(hold.live).toBe(false)
+      expect(hold.goneAt).toBeGreaterThanOrEqual(before)
+    })
+
+    it('a cancellation that falls short keeps the Stop unfinished until a Stop finds no loop on record (F3)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let loops: BackgroundJob[] = [LOOP]
+      // Each restricted child plays a turn that answers without cancelling anything.
+      const { adapter, spawned } = setup('two-turns', {}, {}, { pendingJobs: async () => loops })
+      const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
+      // Its turn ends without cancelling: the record still shows the loop.
+      expect(await adapter.interrupt('run-1', run)).toEqual({ shortfall: LOOP_STILL_SCHEDULED, unfinished: true })
+      // A retry spawns the restricted child again.
+      expect(await adapter.interrupt('run-1', run)).toEqual({ shortfall: LOOP_STILL_SCHEDULED, unfinished: true })
+      expect(spawned).toHaveLength(2)
+      loops = []
+      expect(await adapter.interrupt('run-1', run)).toEqual({ unfinished: false })
+      warn.mockRestore()
+    })
+
     it('a record that cannot be read stops the quiet child as before', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -758,7 +1256,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       }),
     )
     const events: NormalizedEvent[] = []
-    const adapter = new ClaudeAdapter({ pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION, spawn: () => new FakeClaude(lines, {}) })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION, spawn: () => new FakeClaude(lines, {}) })
     adapter.onEvent((_r, e) => events.push(e))
     const completed = (n: number) => vi.waitFor(() => expect(events.filter((e) => e.type === 'turn.completed')).toHaveLength(n), { timeout: 10_000 })
     const speed = () => events.filter((e) => e.type === 'speed.standard')
@@ -825,6 +1323,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     const spawned: string[][] = []
     const events: NormalizedEvent[] = []
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION,
       cliVersion: async () => '2.1.319',
       spawn: (_bin, args) => (spawned.push(args), new FakeClaude(loadClaudeFixture('simple'), {})),
@@ -832,13 +1331,13 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     adapter.onEvent((_r, e) => events.push(e))
     const settingsOf = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1]!) as unknown
     await adapter.start(cfg({ model: 'claude-fable-5-2', fast: true }), msg('hi'))
-    expect(settingsOf(spawned[0]!)).toEqual({ fastMode: false })
+    expect(settingsOf(spawned[0]!)).toEqual(launched(false))
     expect(events.filter((e) => e.type === 'speed.standard')).toEqual([{ type: 'speed.standard', message: fastNeedsCli('2.1.321', '2.1.319') }])
     await adapter.resume({ ...cfg({ runId: 'run-2', model: 'claude-fable-5-2', fast: true }), nativeRef: SESSION })
-    expect(settingsOf(spawned[1]!)).toEqual({ fastMode: false })
+    expect(settingsOf(spawned[1]!)).toEqual(launched(false))
     // Opus 5.5 needs no particular version.
     await adapter.start(cfg({ runId: 'run-3', model: 'claude-opus-5-5', fast: true }), msg('hi'))
-    expect(settingsOf(spawned[2]!)).toEqual({ fastMode: true })
+    expect(settingsOf(spawned[2]!)).toEqual(launched(true))
   })
 
   it('two resumes of a fast Fable run at once spawn one child and say the version once', async () => {
@@ -847,6 +1346,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     let release!: (v: string) => void
     const slow = new Promise<string>((r) => (release = r))
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION,
       cliVersion: () => slow,
       spawn: (_bin, args) => (spawned.push(args), new FakeClaude(loadClaudeFixture('simple'), {})),
@@ -863,6 +1363,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   it('a fast start on a model with no version requirement never reads the version', async () => {
     let reads = 0
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION,
       cliVersion: async () => (reads++, '2.1.0'),
       spawn: () => new FakeClaude(loadClaudeFixture('simple'), {}),
@@ -875,12 +1376,13 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     for (const version of ['2.1.321', null]) {
       const spawned: string[][] = []
       const adapter = new ClaudeAdapter({
+        injectSkills: noSkills,
         pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION,
         cliVersion: async () => version,
         spawn: (_bin, args) => (spawned.push(args), new FakeClaude(loadClaudeFixture('simple'), {})),
       })
       await adapter.start(cfg({ model: 'claude-fable-5-2', fast: true }), msg('hi'))
-      expect(JSON.parse(spawned[0]![spawned[0]!.indexOf('--settings') + 1]!)).toEqual({ fastMode: true })
+      expect(JSON.parse(spawned[0]![spawned[0]!.indexOf('--settings') + 1]!)).toEqual(launched(true))
     }
   })
 
@@ -893,7 +1395,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await waitFor(() => spawned[0]!.child.killed)
     await adapter.send('run-1', msg('second'))
     expect(spawned).toHaveLength(2)
-    expect(settingsOf(spawned[1]!.args)).toEqual({ fastMode: true })
+    expect(settingsOf(spawned[1]!.args)).toEqual(launched(true))
     expect(spawned[1]!.args).toContain('--resume')
   })
 
@@ -1035,6 +1537,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     const off = loadClaudeFixture('two-turns').map((l) => (l['subtype'] === 'init' ? { ...l, fast_mode_state: 'off' } : l))
     const events: NormalizedEvent[] = []
     const adapter = new ClaudeAdapter({
+      injectSkills: noSkills,
       pendingJobs: async () => [], binPath: '/fake/claude', env: {}, newSessionId: () => SESSION,
       spawn: () => new FakeClaude(off, {}),
     })
@@ -1151,7 +1654,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await adapter.start(cfg(), msg('Write a 600 word essay about orbits.'))
     await waitFor(() => child().received.length === 2 && types().includes('turn.started'))
     child().ackInterrupts = false
-    await expect(adapter.interrupt('run-1')).resolves.toBeUndefined()
+    expect((await adapter.interrupt('run-1'))?.shortfall).toBeUndefined()
     expect(child().controlRequests('interrupt')).toHaveLength(1)
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/interrupt for run run-1 not acknowledged/))
     child().release()
@@ -1341,5 +1844,223 @@ describe('ClaudeAdapter images', () => {
     await waitFor(() => types().includes('turn.completed'))
     await expect(adapter.send('run-1', { text: 'And both', images: big })).rejects.toThrow(FILES_TOO_LARGE)
     expect(child().userMessages).toHaveLength(1)
+  })
+})
+
+describe('ClaudeAdapter skills and commands', { timeout: 30_000 }, () => {
+  afterEach(() => vi.useRealTimers())
+  const INJECTED = '/orbit-test/skills/claude/k'
+  /** An injector that records the folders it was asked for, as the real one would refresh them. */
+  const injector = () => {
+    const folders: string[] = []
+    return { folders, injectSkills: async (folder: string) => (folders.push(folder), { dir: INJECTED, skills: [] }) }
+  }
+  const addDirOf = (args: string[]) => (args.includes('--add-dir') ? args[args.indexOf('--add-dir') + 1] : undefined)
+
+  it('spawn refreshes the injection folder and passes it', async () => {
+    const inject = injector()
+    const { adapter, spawned, child, types, waitFor } = setup('two-turns', {}, {}, { injectSkills: inject.injectSkills })
+    await adapter.start(cfg(), msg('first'))
+    expect(inject.folders).toEqual(['/tmp/orbit-test-folder'])
+    expect(addDirOf(spawned[0]!.args)).toBe(INJECTED)
+    await waitFor(() => types().includes('turn.completed'))
+    // A resume in a new child (its last one exited) refreshes the folder again and passes it.
+    const closed = new Promise((r) => child().once('close', r))
+    child().die(0)
+    await closed
+    await adapter.send('run-1', msg('second'))
+    expect(inject.folders).toEqual(['/tmp/orbit-test-folder', '/tmp/orbit-test-folder'])
+    expect(spawned).toHaveLength(2)
+    expect(addDirOf(spawned[1]!.args)).toBe(INJECTED)
+  })
+
+  it('a tool-less run gets no injection', async () => {
+    const inject = injector()
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { injectSkills: inject.injectSkills })
+    await adapter.start(cfg({ tools: 'none' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    await adapter.send('run-1', msg('second'))
+    expect(inject.folders).toEqual([])
+    expect(spawned[0]!.args).not.toContain('--add-dir')
+  })
+
+  it('each send refreshes the injection folder', async () => {
+    const inject = injector()
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { injectSkills: inject.injectSkills })
+    await adapter.start(cfg(), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    await adapter.send('run-1', msg('second'))
+    expect(inject.folders).toEqual(['/tmp/orbit-test-folder', '/tmp/orbit-test-folder'])
+    expect(spawned).toHaveLength(1)
+  })
+
+  it('a failed injection fails the start and the send, writing nothing', async () => {
+    let fail = true
+    const injectSkills = async () => {
+      if (fail) throw new Error('disk full')
+      return { dir: INJECTED, skills: [] }
+    }
+    const { adapter, spawned, child, types, waitFor } = setup('two-turns', {}, {}, { injectSkills })
+    await expect(adapter.start(cfg(), msg('first'))).rejects.toThrow('disk full')
+    expect(spawned).toHaveLength(0)
+    fail = false
+    await adapter.start(cfg(), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    fail = true
+    await expect(adapter.send('run-1', msg('second'))).rejects.toThrow('disk full')
+    expect(child().userMessages).toHaveLength(1)
+  })
+
+  describe('a skill made mid-session', () => {
+    const dir = '/orbit-test/skills/claude/k'
+    /** The skills the injection folder holds now, as refreshInjection reports them. */
+    let skills: { name: string; dir: string }[]
+    beforeEach(() => {
+      skills = []
+      link('alpha')
+    })
+    /** A skill made in another provider's folder: the next refresh injects it. */
+    function link(name: string) {
+      skills.push({ name, dir: `/orbit-test/sources/${name}` })
+    }
+    const injectSkills = async () => ({ dir, skills: [...skills] })
+    const reloads = (c: FakeClaude) => c.controlRequests('reload_skills').length
+
+    it('reaches the next turn: a send reloads the skills first when the injected set changed, and only then', async () => {
+      const { adapter, spawned, child, types, waitFor } = setup('two-turns', {}, {}, { injectSkills })
+      await adapter.start(cfg(), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      link('beta')
+      await adapter.send('run-1', msg('second'))
+      expect(reloads(child())).toBe(1)
+      const order = child().received.map((m) => (m['type'] === 'user' ? 'user' : (m['request'] as Json | undefined)?.['subtype']))
+      expect(order.slice(-2)).toEqual(['reload_skills', 'user'])
+      await waitFor(() => types().filter((t) => t === 'turn.completed').length === 2)
+      // Unchanged since that reload: nothing more, and the turn is the thread's as usual (no command or line of its own).
+      await adapter.send('run-1', msg('third'))
+      expect(reloads(child())).toBe(1)
+      expect(spawned).toHaveLength(1)
+      expect(types().filter((t) => t === 'message').length).toBe(2)
+    })
+
+    it('a send with no change since the child started reloads nothing', async () => {
+      const { adapter, child, types, waitFor } = setup('two-turns', {}, {}, { injectSkills })
+      await adapter.start(cfg(), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      await adapter.send('run-1', msg('second'))
+      expect(reloads(child())).toBe(0)
+    })
+
+    it.each([
+      ['does not acknowledge', 'ignore', /^Claude Code 2\.1\.319 could not reload the skills changed in \/tmp\/orbit-test-folder: claude did not acknowledge reload_skills/],
+      ['refuses', 'refuse', /^Claude Code 2\.1\.319 could not reload the skills changed in \/tmp\/orbit-test-folder: reload_skills failed$/],
+    ] as const)('a reload the CLI %s fails the send, naming the CLI, writing nothing', async (_what, reloads, reason) => {
+      const { adapter, child, types, waitFor } = setup('two-turns', {}, {}, { injectSkills, controlTimeoutMs: 60_000, cliVersion: async () => '2.1.319' })
+      await adapter.start(cfg(), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      child().reloads = reloads
+      link('beta')
+      // The control deadline is frozen: a refusal answers at once; an unanswered reload fails once its time is up.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const sending = expect(adapter.send('run-1', msg('second'))).rejects.toThrow(reason)
+      await waitFor(() => child().controlRequests('reload_skills').length === 1)
+      if (reloads === 'ignore') await vi.advanceTimersByTimeAsync(60_000)
+      await sending
+      vi.useRealTimers()
+      expect(child().userMessages).toHaveLength(1)
+    })
+  })
+
+  /** A child that answers initialize with these commands and holds there, then runs one turn whose init lists `terminal`. */
+  function withCommands(commands: Json[], terminal: string[], turnExtra: Json[] = []) {
+    const lines: Json[] = [
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: { commands } } },
+      { type: 'system', subtype: 'init', session_id: 's', terminal_slash_commands: terminal },
+      ...turnExtra,
+      { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' },
+    ]
+    return setup(lines, { holdAfter: (m) => m['type'] === 'control_response', queueMidTurn: true })
+  }
+  const reported = (adapter: ClaudeAdapter) => vi.waitFor(async () => expect(await adapter.commands('run-1')).not.toBeNull(), { timeout: 10_000 })
+
+  it("commands returns the initialize response's commands, terminal-only ones marked", async () => {
+    const commands = [
+      { name: 'probe-alpha', description: 'x (project)' },
+      { name: 'probe-beta', description: 'y (user)' },
+      { name: 'clear', description: 'c' },
+    ]
+    const { adapter, child, types, waitFor } = withCommands(commands, ['clear'])
+    await adapter.start(cfg(), msg('first'))
+    await reported(adapter)
+    // Before the first system/init: none marked terminal.
+    await expect(adapter.commands('run-1')).resolves.toEqual([
+      { name: 'probe-alpha', description: 'x', scope: 'project' },
+      { name: 'probe-beta', description: 'y', scope: 'user' },
+      { name: 'clear', description: 'c' },
+    ])
+    child().release()
+    await waitFor(() => types().includes('turn.completed'))
+    await expect(adapter.commands('run-1')).resolves.toEqual([
+      { name: 'probe-alpha', description: 'x', scope: 'project', terminal: false },
+      { name: 'probe-beta', description: 'y', scope: 'user', terminal: false },
+      { name: 'clear', description: 'c', terminal: true },
+    ])
+  })
+
+  it('an init that lists no terminal-only command says so: every command marked not terminal-only (M6)', async () => {
+    const { adapter, child, types, waitFor } = withCommands([{ name: 'config', description: 'c' }], [])
+    await adapter.start(cfg(), msg('first'))
+    await reported(adapter)
+    await expect(adapter.commands('run-1')).resolves.toEqual([{ name: 'config', description: 'c' }])
+    child().release()
+    await waitFor(() => types().includes('turn.completed'))
+    await expect(adapter.commands('run-1')).resolves.toStrictEqual([{ name: 'config', description: 'c', terminal: false }])
+  })
+
+  it("commands keeps where the CLI says a command comes from, so only its own are kept as built-ins (S6)", async () => {
+    const commands = [
+      { name: 'deploy', description: 'x (project)' },
+      { name: 'mine', description: 'y (user)' },
+      { name: 'flow', description: 'w (dynamic workflow)' },
+      { name: 'synced', description: 's (claude.ai sync)' },
+      { name: 'commit-commands:commit', description: '(commit-commands) Create a git commit' },
+      { name: 'anthropic-skills:docs', description: 'Docs (claude.ai sync)' },
+      { name: 'mcp__srv__prompt', description: 'An MCP prompt' },
+      { name: 'fast', description: 'Toggle fast mode (Opus 5.5)' },
+    ]
+    const { adapter } = withCommands(commands, [])
+    await adapter.start(cfg(), msg('first'))
+    await reported(adapter)
+    await expect(adapter.commands('run-1')).resolves.toEqual([
+      { name: 'deploy', description: 'x', scope: 'project' },
+      { name: 'mine', description: 'y', scope: 'user' },
+      { name: 'flow', description: 'w (dynamic workflow)', scope: 'dynamic workflow' },
+      { name: 'synced', description: 's (claude.ai sync)', scope: 'claude.ai sync' },
+      { name: 'commit-commands:commit', description: '(commit-commands) Create a git commit', scope: 'plugin' },
+      // A synced skill's label wins over its plugin-style name.
+      { name: 'anthropic-skills:docs', description: 'Docs (claude.ai sync)', scope: 'claude.ai sync' },
+      { name: 'mcp__srv__prompt', description: 'An MCP prompt', scope: 'mcp' },
+      { name: 'fast', description: 'Toggle fast mode (Opus 5.5)' },
+    ])
+  })
+
+  it('a commands_changed report replaces the commands', async () => {
+    const changed = { type: 'system', subtype: 'commands_changed', commands: [{ name: 'probe-gamma', description: 'z (project)', argumentHint: '' }] }
+    const { adapter, child, types, waitFor } = withCommands([{ name: 'probe-alpha', description: 'x (project)' }], [], [changed])
+    await adapter.start(cfg(), msg('first'))
+    await reported(adapter)
+    child().release()
+    await waitFor(() => types().includes('turn.completed'))
+    await expect(adapter.commands('run-1')).resolves.toEqual([{ name: 'probe-gamma', description: 'z', scope: 'project', terminal: false }])
+  })
+
+  it('commands is null with no live child', async () => {
+    const { adapter, types } = withCommands([{ name: 'probe-alpha', description: 'x' }], [])
+    await expect(adapter.commands('run-1')).resolves.toBeNull()
+    await adapter.start(cfg(), msg('first'))
+    await reported(adapter)
+    await adapter.stop('run-1')
+    await expect(adapter.commands('run-1')).resolves.toBeNull()
+    expect(types()).not.toContain('run.failed')
   })
 })

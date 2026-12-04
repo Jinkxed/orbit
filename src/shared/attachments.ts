@@ -1,5 +1,6 @@
 import { isRecord } from './guards'
 import { basename } from './text'
+import type { SlashCall } from './commands'
 
 /** Image types that go to an agent inline: the ones Claude and Codex both read and the thread shows as pictures. */
 export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
@@ -65,10 +66,19 @@ export interface UserMessage {
   text: string
   /** The attached files, images and other files alike (the field keeps the name recorded messages already use). */
   images: StoredAttachment[]
+  /**
+   * The slash command Chad's typed text calls, set once where it enters main (against the `/` menu's list for the same
+   * target) and recorded on the stored message, so Send again replays it as typed. Absent: text. Messages Orbit builds
+   * itself (a handoff, a comparison, voice, a prepared first message) never carry one.
+   */
+  command?: SlashCall
 }
 
 /** `{ images }` when there are any, else nothing: how a recorded message or an IPC call leaves out "no attachments". */
 export const withImages = <T>(images: readonly T[]): { images?: T[] } => (images.length ? { images: [...images] } : {})
+
+/** `{ command }` for a message that calls one, else nothing: how a recorded message leaves out "text". */
+export const withCommand = (message: Pick<UserMessage, 'command'>): { command?: SlashCall } => (message.command ? { command: message.command } : {})
 
 /** The scheme main serves saved attached images over, by file name only: orbit-attachment://image/<file name>. */
 export const ATTACHMENT_SCHEME = 'orbit-attachment'

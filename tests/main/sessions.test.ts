@@ -16,7 +16,9 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { QueueUnavailableError } from '../../src/main/providers/codex/adapter'
 import { WriterHeldError } from '../../src/main/providers/types'
 import {
+  CODEX_COMMAND_HELD,
   CODEX_WRITER_HELD,
+  commandHeldThere,
   LiveDeliveries,
   LIVENESS_UNKNOWN,
   liveNote,
@@ -31,6 +33,7 @@ import {
   recordPathOf,
   HeldReplies,
   replyToSession,
+  resolveCommandTarget,
   FOLDER_CHECK_WAIT_MS,
   sessionThread,
   SessionWatches,
@@ -40,8 +43,8 @@ import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
 import { createGoal } from '../../src/main/store/goals'
-import { appendEvent, runInstruction, getRun, listEventsForRun, openPending } from '../../src/main/store/runs'
-import { runState } from '../../src/shared/runs'
+import { appendEvent, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
+import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
@@ -51,7 +54,8 @@ import type { BackgroundJob, ChangeEvent, Provider } from '../../src/shared/type
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
 import { jobsText } from '../../src/main/store/external'
-import { msg } from './helpers'
+import { msg, typed } from './helpers'
+import type { SlashCommand } from '../../src/shared/commands'
 
 let root: string
 let folder: string
@@ -253,10 +257,12 @@ describe('sessionThread', () => {
     setThread(ref)
     const run = await fileOutsideSession(db, outsideSession('claude', ref), null, { readHistory: async () => null })
     appendEvent(db, run.id, { type: 'speed.standard', message: 'Claude Code keeps its current speed for now.', temporary: true })
+    appendEvent(db, run.id, { type: 'notice', message: 'Skills from other providers load once this turn ends.' })
     const { thread } = await sessionThread(deps, { type: 'run', id: run.id })
     expect(thread!.items.map((i) => [i.kind, 'text' in i ? i.text : null])).toEqual([
       ['user', 'Placeholder ask'],
       ['notice', 'Claude Code keeps its current speed for now.'],
+      ['notice', 'Skills from other providers load once this turn ends.'],
     ])
   })
 
@@ -599,6 +605,11 @@ describe('sessionThread', () => {
     expect(t.pending.map((p) => p.providerRequestId)).toEqual(['p1'])
     expect(t.reply).toEqual({ mode: 'continue', message: null })
     expect(t.resumeCommand).toBe(`claude --resume ${run.nativeRef}`)
+    // While Chad's Stop is under way, nothing may go in: the reply mode says so.
+    setRunStopping(db, run.id, true)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'blocked', message: STOPPING })
+    setRunStopping(db, run.id, false)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'continue', message: null })
   })
 
   describe('a queued message', () => {
@@ -1110,6 +1121,27 @@ describe('replyToSession', () => {
     h.held.dispose()
   })
 
+  it("a command its provider cannot run as given is refused at once, never held for a busy session or filing one (R6)", async () => {
+    codex.checkMessage = (m) => {
+      if (m.command?.name === 'goal' && !m.command.args) throw new Error('/goal needs an objective')
+    }
+    const goal = { text: '/goal', images: [], command: { name: 'goal', args: '' } }
+    // Busy in the Codex app: held otherwise.
+    const busy = outsideSession('codex', '019a0000-0000-7000-8000-0000000000d1', { jobs: fakeJobs(2) })
+    const h = holding()
+    await expect(replyToSession(h.deps, { type: 'outside', id: busy }, goal)).rejects.toThrow('/goal needs an objective')
+    expect(h.held.get(busy)).toBeNull()
+    // Quiet: filed and continued otherwise.
+    const quiet = outsideSession('codex', '019a0000-0000-7000-8000-0000000000d2')
+    await expect(replyToSession(h.deps, { type: 'outside', id: quiet }, goal)).rejects.toThrow('/goal needs an objective')
+    expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
+    expect(codex.calls).toEqual([])
+    // A runnable one goes as ever.
+    await replyToSession(h.deps, { type: 'outside', id: busy }, { text: '/goal ship it', images: [], command: { name: 'goal', args: 'ship it' } })
+    expect(h.held.get(busy)).toMatchObject({ text: '/goal ship it' })
+    h.held.dispose()
+  })
+
   it('holds a reply to a Claude desktop session mid-turn, and continues it in place once it is quiet', async () => {
     const ref = '00000000-0000-4000-8000-0000000000b7'
     finished(ref)
@@ -1124,7 +1156,7 @@ describe('replyToSession', () => {
     // The second carries a shell command Chad ran meanwhile: held apart from the words, it goes ahead of them.
     const ls = { id: 's1', command: 'ls', stdout: 'a.ts\n', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
     await replyToSession(h.deps, { type: 'outside', id }, { ...msg('Second'), shells: [ls] })
-    expect((await sessionThread(h.deps, { type: 'outside', id })).held).toEqual({ text: 'First\n\nSecond', images: [], shells: [ls], error: null })
+    expect((await sessionThread(h.deps, { type: 'outside', id })).held).toEqual([{ text: 'First\n\nSecond', images: [], shells: [ls], error: null }])
     await h.held.sendDue()
     expect(claude.callsOf('start')).toEqual([])
     // Without a place to hold it, a reply mid-turn is refused as before.
@@ -1141,7 +1173,7 @@ describe('replyToSession', () => {
       '<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nFirst\n\nSecond',
     ])
     expect(claude.callsOf('start')).toEqual([])
-    expect((await sessionThread(h.deps, { type: 'outside', id })).held).toBeNull()
+    expect((await sessionThread(h.deps, { type: 'outside', id })).held).toEqual([])
     // The thread view is told where the reply went, and the exact text that went.
     expect(h.events).toContainEqual({
       kind: 'thread', key: `outside:${id}`, movedTo: { type: 'run', id: expect.any(String) }, sent: 'First\n\nSecond',
@@ -1202,7 +1234,7 @@ describe('replyToSession', () => {
     h.held.dispose()
   })
 
-  it("a held reply's commands are not lost when the reply replacing it is refused, nor sent twice once recorded", async () => {
+  it("a direct reply to a quiet session waits behind the held one, whose commands stay with it when it is refused", async () => {
     const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000bd', { lastTurn: 'in_progress', quietMs: 60_000 })
     const restore = vi.fn()
     const refuse = vi.fn(async () => {
@@ -1211,10 +1243,33 @@ describe('replyToSession', () => {
     const h = holding({ ...deps, shells: { list: () => [], restore }, supervisor: { ...sup, continueRun: refuse, startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
     const ls = { id: 's1', command: 'ls', stdout: 'a.ts', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
     await replyToSession(h.deps, { type: 'outside', id }, { ...msg('Hello'), shells: [ls] })
-    // The turn ended: Chad replies directly, which replaces the held reply, and the continue is refused.
+    // The turn ended: Chad replies directly. The held reply goes first; his waits behind it (text after text joins it),
+    // never replacing it.
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's5' })
-    await expect(replyToSession(h.deps, { type: 'outside', id }, msg('Instead'))).rejects.toThrow('Spawn failed')
-    expect(restore).toHaveBeenCalledWith(`outside:${id}`, [ls])
+    expect(await replyToSession(h.deps, { type: 'outside', id }, msg('Instead'))).toEqual({ type: 'outside', id })
+    await vi.waitFor(() => expect(h.held.list(id)[0]?.error).toBe('Spawn failed'))
+    expect(refuse).toHaveBeenCalledTimes(1)
+    expect(refuse).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ text: '<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nHello\n\nInstead' }))
+    expect(h.held.list(id)).toEqual([{ text: 'Hello\n\nInstead', images: [], shells: [ls], error: 'Spawn failed' }])
+    // They stay with it alone: given back to the session's too, they would go out twice.
+    expect(restore.mock.calls.flatMap(([, runs]) => runs)).toEqual([])
+    h.held.dispose()
+  })
+
+  it('a held command and a direct reply to the session once quiet are both delivered, in the order typed', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000c9'
+    finished(ref)
+    const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    const h = holding(deps)
+    await replyToSession(h.deps, { type: 'outside', id }, typed('/compact', [compact]))
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's8' })
+    await replyToSession(h.deps, { type: 'outside', id }, msg('Then this'))
+    const sends = () => claude.callsOf('send').map((c) => [c.text, c.command?.name ?? null])
+    await vi.waitFor(() => expect(sends()).toEqual([['/compact', 'compact']]))
+    await h.held.sendDue()
+    expect(sends()).toEqual([['/compact', 'compact'], ['Then this', null]])
+    expect(h.held.list(id)).toEqual([])
     h.held.dispose()
   })
 
@@ -1235,6 +1290,202 @@ describe('replyToSession', () => {
     await replyToSession(h.deps, { type: 'outside', id }, msg('Again'))
     expect(sent).toEqual(['<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nAgain'])
     expect(h.held.get(id)?.shells).toEqual([])
+    h.held.dispose()
+  })
+
+  it('a command reply keeps held shell output for the next message', async () => {
+    const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000be', { lastTurn: 'in_progress', quietMs: 60_000 })
+    const failing = vi.fn(async () => {
+      throw new Error('Spawn failed')
+    })
+    const restore = vi.fn()
+    const h = holding({ ...deps, shells: { list: () => [], restore }, supervisor: { ...sup, continueRun: failing, startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
+    const ls = { id: 's1', command: 'ls', stdout: 'a.ts', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
+    await replyToSession(h.deps, { type: 'outside', id }, { ...msg('Hello'), shells: [ls] })
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's6' })
+    await h.held.sendDue()
+    expect(h.held.get(id)).toMatchObject({ shells: [ls], error: 'Spawn failed' })
+
+    const sent: UserMessage[] = []
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    h.deps.supervisor = { ...h.deps.supervisor, continueRun: vi.fn(async (_run: string, m: UserMessage) => void sent.push(m)) }
+    // A command goes alone, exactly as typed: the held output and the output carried with it both wait.
+    const pwd = { ...ls, id: 's2', command: 'pwd', stdout: '/work' }
+    await replyToSession(h.deps, { type: 'outside', id }, { ...typed('/compact', [compact]), shells: [pwd] })
+    expect(sent).toEqual([{ text: '/compact', images: [], command: { name: 'compact', args: '' } }])
+    expect(h.held.get(id)?.shells).toEqual([ls])
+    expect(restore).toHaveBeenCalledWith(`outside:${id}`, [pwd])
+
+    // The next message that is not a command carries them.
+    await replyToSession(h.deps, { type: 'outside', id }, msg('Again'))
+    expect(sent[1]).toEqual({ text: '<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nAgain', images: [] })
+    expect(h.held.get(id)?.shells).toEqual([])
+    h.held.dispose()
+  })
+
+  it('a command held for a busy session leaves its shell output to the next message, not to the held reply', async () => {
+    const id = outsideSession('codex', '019a0000-0000-7000-8000-0000000000ca', { jobs: fakeJobs(2) })
+    const restore = vi.fn()
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    const h = holding({ ...deps, shells: { list: () => [], restore } })
+    const ls = { id: 's1', command: 'ls', stdout: 'a.ts', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
+    await replyToSession(h.deps, { type: 'outside', id }, { ...typed('/compact', [compact]), shells: [ls] })
+    expect(h.held.get(id)).toEqual({ text: '/compact', images: [], shells: [], error: null })
+    expect(restore).toHaveBeenCalledWith(`outside:${id}`, [ls])
+    expect(codex.calls).toEqual([])
+    h.held.dispose()
+  })
+
+  it('a held command never joins held text, in either order, and each goes in turn', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000bf'
+    finished(ref)
+    const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
+    const listed: SlashCommand[] = [
+      { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+      { name: 'review', description: 'Review changes', source: 'builtin' },
+    ]
+    const h = holding(deps)
+    for (const text of ['/compact', 'First', 'Second', '/review']) await replyToSession(h.deps, { type: 'outside', id }, typed(text, listed))
+    // The view shows all of it; each command stays its own message.
+    expect(h.held.get(id)).toEqual({ text: '/compact\n\nFirst\n\nSecond\n\n/review', images: [], shells: [], error: null })
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's7' })
+    const sends = () => claude.callsOf('send').map((c) => [c.text, c.command?.name ?? null])
+    await h.held.sendDue()
+    expect(sends()).toEqual([['/compact', 'compact']])
+    await h.held.sendDue()
+    expect(sends()).toEqual([['/compact', 'compact'], ['First\n\nSecond', null]])
+    // The last waits in the supervisor for the command's turn to end, as its own turn.
+    await h.held.sendDue()
+    expect(h.held.get(id)).toBeNull()
+    expect(sends()).toHaveLength(2)
+    const runId = getRun(db, (db.prepare('SELECT run_id FROM external_sessions WHERE id = ?').get(id) as { run_id: string }).run_id)!.id
+    claude.emit(runId, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(sends()).toEqual([['/compact', 'compact'], ['First\n\nSecond', null], ['/review', 'review']]))
+    h.held.dispose()
+  })
+
+  it('a slash command never goes into a Claude session a live process holds: refused before posting, the text kept', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000c8'
+    const id = outsideSession('claude', ref)
+    asDesktop(ref)
+    live.runningNow.mockResolvedValue(true)
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    const err = await replyToSession(deps, { type: 'outside', id }, typed('/compact', [compact])).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(RecordedReplyError)
+    expect((err as Error).message).toBe(commandHeldThere('claude'))
+    expect(live.deliver).not.toHaveBeenCalled()
+    expect(claude.calls).toEqual([])
+    // Text still goes in.
+    await replyToSession(deps, { type: 'outside', id }, typed('Hello', [compact]))
+    expect(live.deliver).toHaveBeenCalledWith(ref, { text: 'Hello', images: [] })
+  })
+
+  it('a slash command never goes into a Codex thread the Codex app holds, and the menu stops offering commands there until a send lands', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000c7'
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
+    const id = outsideSession('codex', ref)
+    const codexQueue = vi.fn(async () => {})
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    const withQueue = { ...deps, codexQueue }
+    const err = await replyToSession(withQueue, { type: 'outside', id }, typed('/compact', [compact])).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(RecordedReplyError)
+    expect((err as Error).message).toBe(CODEX_COMMAND_HELD)
+    expect(codexQueue).not.toHaveBeenCalled()
+    const runId = (db.prepare('SELECT run_id FROM external_sessions WHERE id = ?').get(id) as { run_id: string }).run_id
+    // The run recorded it before the refusal: its log says it was not sent.
+    expect(listEventsForRun(db, runId).slice(-2)).toEqual([
+      expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
+      { type: 'delivery.uncertain', text: '/compact' },
+    ])
+
+    const heldThere = async () => [
+      (await resolveCommandTarget(db, { session: { type: 'outside', id } }, (r) => sup.appHolds(r))).heldElsewhere,
+      (await resolveCommandTarget(db, { runId }, (r) => sup.appHolds(r))).heldElsewhere,
+    ]
+    expect(await heldThere()).toEqual([true, true])
+    // Once a send lands, Orbit holds it again: commands are offered again.
+    codex.sendError = undefined
+    await replyToSession(deps, { type: 'outside', id }, msg('Continue'))
+    expect(await heldThere()).toEqual([false, false])
+  })
+
+  it("a run's thread shows what waits behind a slash command, each entry its own, in order", async () => {
+    const run = await sup.startRun(null, 'claude', msg('Work on it'), { folder })
+    const withWaiting = { ...deps, waitingFor: (runId: string) => sup.heldFor(runId) }
+    await sup.continueRun(run.id, { ...msg('/compact'), command: { name: 'compact', args: '' } })
+    await sup.continueRun(run.id, msg('then summarize'))
+    expect((await sessionThread(withWaiting, { type: 'run', id: run.id })).held).toEqual([
+      { text: '/compact', images: [], shells: [], error: null },
+      { text: 'then summarize', images: [], shells: [], error: null },
+    ])
+    // The turn ends: the command goes, and once recorded it is the thread's, no longer shown as waiting.
+    claude.emit(run.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(claude.callsOf('send').map((c) => c.text)).toEqual(['/compact']))
+    await vi.waitFor(async () =>
+      expect((await sessionThread(withWaiting, { type: 'run', id: run.id })).held).toEqual([{ text: 'then summarize', images: [], shells: [], error: null }]),
+    )
+  })
+
+  it('what still waits for a session once it is filed shows on its run, and a reply typed on the run goes after it with its own shell output', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000ca'
+    finished(ref)
+    const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
+    const compact: SlashCommand = { name: 'compact', description: 'Compact the conversation', source: 'builtin' }
+    const h = holding(deps)
+    const ls = { id: 's1', command: 'ls', stdout: 'a.ts', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
+    await replyToSession(h.deps, { type: 'outside', id }, typed('/compact', [compact]))
+    await replyToSession(h.deps, { type: 'outside', id }, { ...msg('Then this'), shells: [ls] })
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's11' })
+    await h.held.sendDue()
+    const sends = () => claude.callsOf('send').map((c) => c.text)
+    expect(sends()).toEqual(['/compact'])
+    // Filed by that send: its run shows what still waits.
+    const runId = (db.prepare('SELECT run_id FROM external_sessions WHERE id = ?').get(id) as { run_id: string }).run_id
+    expect((await sessionThread(h.deps, { type: 'run', id: runId })).held).toEqual([{ text: 'Then this', images: [], shells: [ls], error: null }])
+    // A reply typed on the run waits behind it (text after text joins it, sent at once by the check it starts), never
+    // overtaking it nor taking its shell output.
+    expect(await replyToSession(h.deps, { type: 'run', id: runId }, msg('And this'))).toEqual({ type: 'run', id: runId })
+    await vi.waitFor(() => expect(sends()).toHaveLength(2))
+    expect((await sessionThread(h.deps, { type: 'run', id: runId })).held).toEqual([])
+    expect(sends()).toEqual(['/compact', '<bash-input>ls</bash-input><bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>\n\nThen this\n\nAnd this'])
+    h.held.dispose()
+  })
+
+  it('a reply while the last held one is being sent waits behind it', async () => {
+    const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000cb', { lastTurn: 'in_progress', quietMs: 60_000 })
+    let release!: () => void
+    const sent: string[] = []
+    let h: ReturnType<typeof holding>
+    const continueRun = vi.fn(async (_run: string, m: UserMessage) => {
+      sent.push(m.text)
+      if (sent.length === 1) {
+        // Chad replies directly while the held reply is going out.
+        await replyToSession(h.deps, { type: 'outside', id }, msg('Meanwhile'))
+        await new Promise<void>((r) => (release = r))
+      }
+    })
+    h = holding({ ...deps, supervisor: { ...sup, continueRun, startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
+    await replyToSession(h.deps, { type: 'outside', id }, msg('First'))
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's12' })
+    const due = h.held.sendDue()
+    await vi.waitFor(() => expect(h.held.list(id)).toEqual([{ text: 'Meanwhile', images: [], shells: [], error: null }]))
+    expect(sent).toEqual(['First'])
+    release()
+    await due
+    await h.held.sendDue()
+    expect(sent).toEqual(['First', 'Meanwhile'])
+    h.held.dispose()
+  })
+
+  it('a direct reply behind held ones to a session whose record cannot be read is refused at once, not held', async () => {
+    const id = outsideSession('codex', '019a0000-0000-7000-8000-0000000000cc', { jobs: fakeJobs(2) })
+    const h = holding()
+    await replyToSession(h.deps, { type: 'outside', id }, msg('Held'))
+    setTrackedRecord(db, id, { lastTurn: null, recordActivityAt: null, awaitingUser: false, jobsText: null, sig: 's13' })
+    await expect(replyToSession(h.deps, { type: 'outside', id }, msg('Now'))).rejects.toThrow("Orbit cannot read this session's record")
+    expect(h.held.list(id)).toEqual([{ text: 'Held', images: [], shells: [], error: null }])
     h.held.dispose()
   })
 
@@ -1372,18 +1623,72 @@ describe('replyToSession', () => {
       const h = holding()
       await replyWith(h.deps, { type: 'outside', id }, 'First', [png])
       await replyWith(h.deps, { type: 'outside', id }, '', [jpg])
-      const held = (await sessionThread(h.deps, { type: 'outside', id })).held!
+      const [held, ...more] = (await sessionThread(h.deps, { type: 'outside', id })).held
+      expect(more).toEqual([])
       expect(held).toEqual({ text: 'First', error: null, shells: [], images: [saved('image/png', 'png'), saved('image/jpeg', 'jpg')] })
-      expect(held.images.map((i) => bytesOf(i.path))).toEqual([png.data, jpg.data])
+      expect(held!.images.map((i) => bytesOf(i.path))).toEqual([png.data, jpg.data])
       expect(claude.calls).toEqual([])
       setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's9' })
       await h.held.sendDue()
-      expect(claude.callsOf('send').map((c) => [c.text, c.images])).toEqual([['First', held.images]])
+      expect(claude.callsOf('send').map((c) => [c.text, c.images])).toEqual([['First', held!.images]])
       expect(h.held.get(id)).toBeNull()
       h.held.dispose()
     })
 
-    it('a held reply that fails to send keeps its images with its text, and one sent meanwhile joins them', async () => {
+    it('replies behind a failed one wait for it, keep their order, and a new reply never discards its files; Send again drains them (B2, B3)', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'orbit-held-failed-'))
+      try {
+        const file = (n: string, bytes = 5) => {
+          writeFileSync(join(dir, n), Buffer.alloc(bytes))
+          return { path: join(dir, n), mediaType: 'application/pdf' as const, name: n }
+        }
+        const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000e8', { lastTurn: 'in_progress', quietMs: 60_000 })
+        let h: ReturnType<typeof holding>
+        let fail = true
+        const sent: string[] = []
+        const continueRun = vi.fn(async (_runId: string, m: UserMessage) => {
+          if (fail && m.text === 'First') {
+            // Chad sends another while the first is going out.
+            h.held.hold(id, { text: 'Second', images: [file('b.pdf')] })
+            throw new Error('Spawn failed')
+          }
+          sent.push(m.text)
+        })
+        h = holding({ ...deps, supervisor: { ...sup, continueRun, startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
+        const a = file('a.pdf')
+        h.held.hold(id, { text: 'First', images: [a] })
+        setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's11' })
+        await h.held.sendDue()
+        expect(h.held.list(id).map((r) => [r.text, r.error])).toEqual([['First', 'Spawn failed'], ['Second', null]])
+        // Waiting on the failed one: not counted as waiting to go (it cannot until the first goes), and not sent past it.
+        await h.held.sendDue()
+        expect(sent).toEqual([])
+        // A reply too big to join the one waiting is refused before anything changes (B3); the failed one's files stay.
+        expect(() => h.held.hold(id, { text: 'Huge', images: [file('h.pdf', 11 * 1024 * 1024)] })).toThrow(FILES_TOO_LARGE)
+        await new Promise((r) => setTimeout(r, 50))
+        expect(existsSync(a.path)).toBe(true)
+        expect(h.held.list(id).map((r) => r.text)).toEqual(['First', 'Second'])
+        // A new reply goes behind the rest: the failed one is not replaced while others wait behind it, so its file stays (B2).
+        h.held.hold(id, { text: 'Third', images: [] })
+        await new Promise((r) => setTimeout(r, 50))
+        expect(existsSync(a.path)).toBe(true)
+        expect(h.held.list(id).map((r) => [r.text, r.error])).toEqual([['First', 'Spawn failed'], ['Second\n\nThird', null]])
+        // Send again on the failed one: it goes, then the rest, in order.
+        fail = false
+        h.held.retry(id)
+        await vi.waitFor(() => expect(sent).toEqual(['First']))
+        await vi.waitFor(async () => {
+          await h.held.sendDue()
+          expect(sent).toEqual(['First', 'Second\n\nThird'])
+        })
+        expect(h.held.get(id)).toBeNull()
+        h.held.dispose()
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('a held reply that fails to send keeps its images with its text, and one sent meanwhile waits behind it', async () => {
       const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000e6', { lastTurn: 'in_progress', quietMs: 60_000 })
       let h: ReturnType<typeof holding>
       const continueRun = vi.fn(async () => {
@@ -1396,12 +1701,10 @@ describe('replyToSession', () => {
       setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's10' })
       await h.held.sendDue()
       expect(continueRun).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ text: 'Hello', images: [saved('image/png', 'png')] }))
-      expect(h.held.get(id)).toEqual({
-        text: 'Hello\n\nMeanwhile',
-        shells: [],
-        error: 'Spawn failed',
-        images: [saved('image/png', 'png'), { path: '/m.png', mediaType: 'image/png' }],
-      })
+      expect(h.held.list(id)).toEqual([
+        { text: 'Hello', shells: [], error: 'Spawn failed', images: [saved('image/png', 'png')] },
+        { text: 'Meanwhile', shells: [], error: null, images: [{ path: '/m.png', mediaType: 'image/png' }] },
+      ])
       h.held.dispose()
     })
   })

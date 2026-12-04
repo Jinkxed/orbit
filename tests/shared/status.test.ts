@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, needsYouReason, runWaitingReason, STALE_AFTER_MS, type StatusInput } from '../../src/shared/status'
-import type { RunStatus } from '../../src/shared/types'
+import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, liveBackgroundJobs, needsYouReason, runLooping, runWaitingReason, STALE_AFTER_MS, stopOwed, type StatusInput } from '../../src/shared/status'
+import type { BackgroundJob, RunStatus } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
 
 const NOW = new Date('2026-11-25T15:07:00')
@@ -198,6 +198,47 @@ describe('status helpers', () => {
     // Epoch ms reads the same as ISO text.
     expect(isStale(NOW.getTime() - STALE_AFTER_MS + 1, NOW)).toBe(false)
     expect(isStale(NOW.getTime() - STALE_AFTER_MS, NOW)).toBe(true)
+  })
+
+  it("a run whose Stop is under way reads stopping in its goal's summary", () => {
+    const stopping = { id: 'r1', title: 'Deploy check', status: 'idle' as RunStatus, lastEventAt: null, endedAt: null, hasOutput: false, outputSeenAt: null, waitsOnYou: false, stopping: true }
+    expect(deriveGoalStatus({ doneAt: null, runs: [stopping], pending: [] }, NOW).summary).toBe('Deploy check stopping')
+  })
+
+  it('loop jobs never go stale while the process lives', () => {
+    const loop: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+    const agent: BackgroundJob = { id: 'agent-1', kind: 'agent', name: 'Review the diff', startedAt: null, activity: null }
+    // Its record last written an hour past the staleness bound: the agent no longer counts, the scheduled loop does.
+    const old = new Date(NOW.getTime() - BACKGROUND_STALE_AFTER_MS - 3_600_000).toISOString()
+    expect(liveBackgroundJobs([agent, loop], old, NOW.getTime())).toEqual([loop])
+    expect(liveBackgroundJobs([agent], old, NOW.getTime())).toEqual([])
+    // Written lately: both count.
+    expect(liveBackgroundJobs([agent, loop], NOW.toISOString(), NOW.getTime())).toEqual([agent, loop])
+  })
+
+  it('a loop with an end counts until it, however lately its record was written', () => {
+    const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString()
+    const expiring: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null, until: at(1) }
+    const wakeup: BackgroundJob = { id: 'loop-wakeup', kind: 'loop', name: 'check CI', startedAt: null, activity: null, until: at(0) }
+    expect(liveBackgroundJobs([expiring, wakeup], NOW.toISOString(), NOW.getTime())).toEqual([expiring])
+    expect(liveBackgroundJobs([expiring], NOW.toISOString(), NOW.getTime() + 1)).toEqual([])
+  })
+
+  it('runLooping: a run whose record shows a loop still counting', () => {
+    const loop: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+    const agent: BackgroundJob = { ...loop, id: 'a1', kind: 'agent' }
+    const outside = (jobs: BackgroundJob[]) => ({ outside: { jobs, recordActivityAt: NOW.toISOString() } })
+    expect(runLooping(outside([agent, loop]), NOW.getTime())).toBe(true)
+    expect(runLooping(outside([agent]), NOW.getTime())).toBe(false)
+    expect(runLooping(outside([{ ...loop, until: NOW.toISOString() }]), NOW.getTime())).toBe(false)
+    expect(runLooping({ outside: null }, NOW.getTime())).toBe(false)
+  })
+
+  it('stopOwed: a loop still counting, or what the last Stop could not stop', () => {
+    const loop: BackgroundJob = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null }
+    expect(stopOwed({ outside: { jobs: [loop], recordActivityAt: NOW.toISOString() } }, NOW.getTime())).toBe(true)
+    expect(stopOwed({ outside: null, stopUnfinished: true }, NOW.getTime())).toBe(true)
+    expect(stopOwed({ outside: { jobs: [], recordActivityAt: NOW.toISOString() } }, NOW.getTime())).toBe(false)
   })
 
   it('formatTime reads hour and minute with a plain space', () => {

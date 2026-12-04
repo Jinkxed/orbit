@@ -13,6 +13,7 @@ import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
 import { describeJobs, stepOf } from './jobs'
+import { isStopLoopText } from './stopLoop'
 
 /** At most this much of a transcript is parsed: its tail. */
 export const CLAUDE_TAIL_BYTES = 2 * 1024 * 1024
@@ -135,9 +136,12 @@ export interface Entry {
   message?: { id?: unknown; content?: unknown; stop_reason?: unknown; model?: unknown }
 }
 
-/** The text of a `last-prompt` line (the CLI repeats one after each prompt), or null for any other line. */
+/**
+ * The text of a `last-prompt` line (the CLI repeats one after each prompt), or null for any other line, and for a
+ * message Orbit wrote itself (orbitAuthored: no prompt of Chad's).
+ */
 const lastPromptOf = (e: Entry): string | null =>
-  e.type === 'last-prompt' && typeof e.lastPrompt === 'string' ? e.lastPrompt : null
+  e.type === 'last-prompt' && typeof e.lastPrompt === 'string' && orbitAuthored(e) === null ? e.lastPrompt : null
 
 /** Where a fileLine block starts in a prompt: a line beginning as one (fileLine's prefix, or an old PDF one's). */
 const FILE_BLOCK_START = /(?:^|\n)Attached (?:file|PDF) "/
@@ -378,30 +382,72 @@ export function isOrbitRenameRequest(e: Entry): boolean {
   return replies.length > 0 && isRenameOnly(replies)
 }
 
+/** A turn Orbit itself starts in a session: a rename request it posted, or the message its Stop sent to end the loops. */
+export type OrbitTurnKind = 'rename' | 'stopLoop'
+
 /**
- * Follows the turn a rename request Orbit posted starts, line by line, so a reader can leave exactly that turn out: the
- * request, Claude's call to RENAME_TOOL, that call's own result, and the answer RENAME_ANSWER (thinking blocks aside).
- * `hide(e)` is true only for those lines; any other line ends the turn and is read as usual, so nothing else Claude
- * does after the request is hidden.
+ * What Orbit itself wrote into the session, never a prompt of Chad's: a rename request it posted (isOrbitRenameRequest)
+ * or the message its Stop sent to end the loops (isStopLoopRequest; on a `last-prompt` line, which names no sender, by
+ * its text alone). Null for anything else.
  */
-export class RenameTurn {
-  private open = false
+export function orbitAuthored(e: Entry): OrbitTurnKind | null {
+  if (e.type === 'last-prompt') return typeof e.lastPrompt === 'string' && isStopLoopText(e.lastPrompt) ? 'stopLoop' : null
+  if (isStopLoopRequest(e)) return 'stopLoop'
+  return isOrbitRenameRequest(e) ? 'rename' : null
+}
+
+/**
+ * Follows the turns Orbit itself starts (orbitAuthored) of the kinds given, so a reader can leave them out, each by its
+ * own policy. The CLI's bookkeeping beside a message (queue operations, attachments, system lines) neither belongs to
+ * a turn nor ends it.
+ * - rename: exactly its expected lines: the request, Claude's call to RENAME_TOOL, that call's own result, and the
+ *   answer RENAME_ANSWER (thinking blocks aside). Any other line ends the turn and is read as usual, so nothing else
+ *   Claude does after the request is hidden.
+ * - stopLoop: whatever Claude says or does in it, every user and assistant line from the message until the turn ends:
+ *   with an assistant line that ends the turn (`stop_reason: end_turn`) or an API error, both hidden; with the
+ *   interrupt marker, hidden; or with the next message that starts a turn of its own (a prompt, or a scheduled firing),
+ *   which is read as usual. The thread view leaves this kind in: there Claude's answer shows.
+ */
+export class OrbitTurns {
+  private open: OrbitTurnKind | null = null
   private readonly calls = new Set<string>()
 
+  constructor(private readonly kinds: readonly OrbitTurnKind[]) {}
+
   hide(e: Entry): boolean {
-    // The CLI's bookkeeping beside a message (queue operations, attachments, system lines) is no part of any turn's
-    // conversation: it neither belongs to the rename nor ends it.
     if (e.type !== 'user' && e.type !== 'assistant') return false
-    if (e.type === 'user' && isOrbitRenameRequest(e)) {
-      this.open = true
+    const started = e.type === 'user' ? orbitAuthored(e) : null
+    if (started !== null && this.kinds.includes(started)) {
+      this.open = started
       this.calls.clear()
       return true
     }
-    if (this.open && this.expected(e)) return true
-    this.open = false
-    return false
+    if (this.open === 'rename') {
+      if (this.expected(e)) return true
+      this.open = null
+      return false
+    }
+    return this.open === 'stopLoop' && this.inStopLoop(e)
   }
 
+  /** Whether a line belongs to the stop-loop turn (hidden); the line that ends it closes the turn. */
+  private inStopLoop(e: Entry): boolean {
+    if (e.type === 'assistant') {
+      if (e.message?.stop_reason === 'end_turn' || e.isApiErrorMessage === true) this.open = null
+      return true
+    }
+    if (textOf(e.message?.content).trimStart().startsWith(INTERRUPTED_PREFIX)) {
+      this.open = null
+      return true
+    }
+    if (isPromptEntry(e) || (e as { wakeupSource?: unknown }).wakeupSource !== undefined) {
+      this.open = null
+      return false
+    }
+    return true
+  }
+
+  /** Whether a line is one the rename turn expects. */
   private expected(e: Entry): boolean {
     const content = blocks(e.message?.content)
     if (e.type === 'assistant') {
@@ -443,10 +489,24 @@ export function promptText(e: Entry): string | null {
   return attached.some((b) => b.type === 'document') ? DOCUMENT_PROMPT : null
 }
 
-/** Whether a user line is a prompt someone sent: not meta, a summary, system-sourced or a tool result. */
+/**
+ * Whether a user line is a prompt someone sent: not meta, a summary, system-sourced, a tool result, or a message Orbit
+ * wrote itself (orbitAuthored).
+ */
 export function isPromptEntry(e: Entry): boolean {
-  if (e.isMeta || e.isCompactSummary || e.promptSource === 'system') return false
+  if (e.isMeta || e.isCompactSummary || e.promptSource === 'system' || orbitAuthored(e) !== null) return false
   return !blocks(e.message?.content).some((b) => b.type === 'tool_result')
+}
+
+/**
+ * Whether a user line is the message Orbit's Stop sent to end the session's loops: it starts with the tag, the CLI
+ * recorded it as an SDK host's (`promptSource: sdk`, as for every message Orbit writes to a child it drives), and it
+ * names no origin. The Claude app records a typed prompt as `sdk` too, but with `origin: {kind: "human"}`, and a
+ * terminal records it otherwise, so a person's line that starts with the tag stays theirs. (Orbit's inbox replies are
+ * checked by orbitReplies; this message goes to the child's own input, which no peer check covers.)
+ */
+export function isStopLoopRequest(e: Entry): boolean {
+  return e.type === 'user' && e.promptSource === 'sdk' && e.origin === undefined && isStopLoopText(textOf(e.message?.content))
 }
 
 const newer = (a: string | null, b: string): string => (a !== null && Date.parse(a) >= Date.parse(b) ? a : b)
@@ -504,8 +564,8 @@ function parseTranscript(
     }
     return turn
   }
-  /** The turn a rename request Orbit posted starts: exactly its expected lines are skipped. */
-  const renaming = new RenameTurn()
+  /** The turns Orbit starts itself (a rename, Stop ending the loops) are left out, each by its own policy. */
+  const orbitTurns = new OrbitTurns(['rename', 'stopLoop'])
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue
     let e: Entry
@@ -517,7 +577,7 @@ function parseTranscript(
     onEntry?.(e, index)
     lastPrompt = lastPromptOf(e) ?? lastPrompt
     if (e.isSidechain) continue
-    if (renaming.hide(e)) continue
+    if (orbitTurns.hide(e)) continue
     const at = typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp)) ? e.timestamp : null
     const uuid = typeof e.uuid === 'string' ? e.uuid : null
     if (at) lastActivityAt = newer(lastActivityAt, at)
@@ -732,7 +792,7 @@ export async function readClaudeHead(path: string): Promise<ClaudeHead> {
  * Read-only: the background jobs a session's transcript shows still running, by liveBackgroundJobs' rule, as cheaply
  * as the background scan allows: a transcript scanned before is read only from where that scan stopped (the same
  * cached scan readClaudeHistory keeps), and only a first read parses its tail through readClaudeHistory. A running
- * agent's own transcript is read only when the session's has gone quiet, since a long agent writing keeps them live.
+ * agent's own transcript is read only when the session's record does not count it (a long agent writing keeps them live).
  * The session's newest write is its transcript's modification time. Empty when there is no transcript.
  */
 export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<BackgroundJob[]> {
@@ -755,7 +815,10 @@ export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEn
     await handle.close().catch(() => {})
   }
   if (!started.length) return []
-  const quick = started.map((j): BackgroundJob => ({ id: j.id, kind: j.kind, name: j.name, startedAt: j.startedAt, activity: null }))
+  const quick = started.map(({ launchId: _, ...j }): BackgroundJob => ({ ...j, activity: null }))
   const live = liveBackgroundJobs(quick, written, now)
-  return live.length ? live : liveBackgroundJobs(await describeJobs(path, started), written, now)
+  // The session's record answers alone only when it counts every agent too: an agent it does not may still count by its
+  // own transcript's writes (a live loop beside it must not hide it), so then the jobs are described.
+  const agentsCounted = quick.every((j) => j.kind !== 'agent' || live.includes(j))
+  return live.length && agentsCounted ? live : liveBackgroundJobs(await describeJobs(path, started), written, now)
 }

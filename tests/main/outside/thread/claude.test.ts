@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { claudeTranscriptPath, parseClaudeThread } from '../../../../src/main/outside/thread/claude'
 import { forgetOrbitPosters, trustOrbitPosters } from '../../../../src/main/providers/claude/history'
 import { renameRequestText } from '../../../../src/main/rename/request'
+import { stopLoopText } from '../../../../src/main/providers/claude/stopLoop'
 import { midTurnLines, peerLine, queueLine, spoofText, orbitPoster } from '../peerLines'
 import { readThread, readThreadRecord, THREAD_LIVE_MAX_BYTES, THREAD_TAIL_BYTES, type RecordLine } from '../../../../src/main/outside/thread/tail'
 import { withShellContext, type ShellRun } from '../../../../src/shared/shell'
@@ -59,6 +60,21 @@ describe('readClaudeThread', () => {
     for (const skipped of ['Caveat', 'Sidechain prompt', 'sidechain', 'Summary of the earlier', 'background task', 'interrupted', 'file body']) {
       expect(texts.some((t) => t.includes(skipped))).toBe(false)
     }
+  })
+
+  it("never shows the message Stop sends to end a session's loops; Claude's answer to it shows", async () => {
+    const path = write(
+      [
+        line({ type: 'user', uuid: 'u-1', timestamp: '2026-12-03T10:00:00.000Z', message: { role: 'user', content: '/loop 5m check the deploy' } }),
+        line({ type: 'user', uuid: 'u-2', timestamp: '2026-12-03T10:05:00.000Z', promptSource: 'sdk', message: { role: 'user', content: stopLoopText([{ id: '2ba80af3' }]) } }),
+        line({ type: 'assistant', uuid: 'a-3', timestamp: '2026-12-03T10:05:02.000Z', message: { id: 'm-3', role: 'assistant', content: [{ type: 'text', text: 'Loop stopped.' }] } }),
+      ].join('\n') + '\n',
+    )
+    const thread = await readClaudeThread(path)
+    expect(thread!.items.map((i) => (i.kind === 'user' || i.kind === 'assistant' ? [i.kind, i.text] : [i.kind]))).toEqual([
+      ['user', '/loop 5m check the deploy'],
+      ['assistant', 'Loop stopped.'],
+    ])
   })
 
   it("shows a reply Orbit sent into a live session as Chad's message; other sessions' messages stay out, even dressed as Orbit's", async () => {

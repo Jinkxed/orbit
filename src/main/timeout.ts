@@ -13,9 +13,20 @@ export function withDeadline<T>(promise: Promise<T>, ms: number, message: string
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
 }
 
-/** Waits until `promise` settles or `ms` passed, whichever comes first. Never rejects; the timer is cleared either way. */
-export async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<void> {
-  await withDeadline(promise, ms, `waited ${ms} ms`).catch(() => {})
+/**
+ * Waits until `promise` settles or `ms` passed, whichever comes first: true when it settled (either way) in time. Never
+ * rejects; the timer is cleared either way, and never keeps the process alive.
+ */
+export function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    timer.unref?.()
+    const settled = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    promise.then(settled, settled)
+  })
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))

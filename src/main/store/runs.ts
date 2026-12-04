@@ -56,6 +56,8 @@ interface RunRow {
   last_event_at: number | null
   ended_at: number | null
   output_seen_at: number | null
+  stopping_at: number | null
+  stop_shortfall: string | null
 }
 
 interface PendingRow {
@@ -94,6 +96,8 @@ function toRun(r: RunRow): Run {
     sessionTitle: r.session_title,
     sessionSync: r.session_sync === null ? null : { state: r.session_sync, error: r.session_sync_error },
     updateLine: r.update_line,
+    ...(r.stopping_at !== null ? { stopping: true as const } : {}),
+    ...(r.stop_shortfall !== null ? { stopUnfinished: true as const } : {}),
     filesTruncated: r.files_truncated === 1,
     waitsOnYou: r.waits_on_you === 1,
     handedOffFrom: r.handed_off_from,
@@ -269,6 +273,44 @@ export function listForGoal(db: DatabaseSync, goalId: string): Run[] {
 /** The model a run continues on (an outside session Orbit takes over with an unknown model gets the default). */
 export function setRunModel(db: DatabaseSync, runId: string, model: string): void {
   stmt(db, 'UPDATE runs SET model = ? WHERE id = ?').run(model, runId)
+}
+
+/** Marks a run's Stop as under way (Run.stopping), or no longer. */
+export function setRunStopping(db: DatabaseSync, runId: string, stopping: boolean): void {
+  stmt(db, 'UPDATE runs SET stopping_at = ? WHERE id = ?').run(stopping ? Date.now() : null, runId)
+}
+
+/**
+ * Everything written to the run's session until now was Orbit's (a Stop's processes, which store no events): its last
+ * event time moves up to now, so a record read later never takes those writes for another process's (continuedElsewhere).
+ */
+export function markOrbitWrote(db: DatabaseSync, runId: string): void {
+  stmt(db, 'UPDATE runs SET last_event_at = max(coalesce(last_event_at, 0), ?) WHERE id = ?').run(Date.now(), runId)
+}
+
+/**
+ * Ends the run's Stop in one step (Run.stopping goes): what its processes wrote to the session until now was Orbit's
+ * when `orbitWrote` (markOrbitWrote). `unfinished` records whether it left something it could not stop (Run.stopUnfinished),
+ * with the `shortfall` it said (the error it set), and undefined leaves that as it was; `error` sets the run's error
+ * (undefined: unchanged).
+ */
+export function endStop(db: DatabaseSync, runId: string, end: { orbitWrote?: boolean; unfinished?: boolean; shortfall?: string; error?: string | null }): void {
+  transaction(db, () => {
+    setRunStopping(db, runId, false)
+    if (end.orbitWrote) markOrbitWrote(db, runId)
+    if (end.unfinished !== undefined) stmt(db, 'UPDATE runs SET stop_shortfall = ? WHERE id = ?').run(end.unfinished ? (end.shortfall ?? '') : null, runId)
+    if (end.error !== undefined) setRunError(db, runId, end.error)
+  })
+}
+
+/** What the run's unfinished Stop said it fell short of (endStop); null when none is unfinished, or it said nothing. */
+export function stopShortfall(db: DatabaseSync, runId: string): string | null {
+  return (stmt(db, 'SELECT stop_shortfall FROM runs WHERE id = ?').get(runId) as { stop_shortfall: string | null } | undefined)?.stop_shortfall || null
+}
+
+/** At launch: a Stop that was under way when Orbit closed is over. */
+export function clearRunsStopping(db: DatabaseSync): void {
+  stmt(db, 'UPDATE runs SET stopping_at = NULL WHERE stopping_at IS NOT NULL').run()
 }
 
 /** The speed the CLI really runs the session at (a fast run it runs at standard speed is recorded standard). */

@@ -324,4 +324,10 @@ describe('RunLog speed', () => {
     expect(screen.getByText('Codex · GPT-6.2 Sol')).toBeInTheDocument()
     expect(screen.getByText(why)).toBeInTheDocument()
   })
+
+  it("shows Orbit's own notice on the run", () => {
+    const note = 'Skills from other providers load once this session is quiet.'
+    render(<RunLog imageUrl={imageUrl} runs={[run({ id: 'r1', goalId: 'g1', provider: 'claude' })]} events={[ev('r1', 1, { type: 'notice', message: note })]} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+  })
 })
