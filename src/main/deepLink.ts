@@ -15,6 +15,9 @@ export const ORBIT_SCHEME = 'orbit'
  */
 export const linkInArgv = (argv: readonly string[]): string | null => argv.find((arg) => arg.startsWith(`${ORBIT_SCHEME}://`)) ?? null
 
+/** The orbit:// link that opens a provider session in Orbit (parseOrbitUrl reads it back). */
+export const sessionLink = (provider: Provider, nativeRef: string): string => `${ORBIT_SCHEME}://session/${provider}/${nativeRef}`
+
 /** What an orbit:// link names: a provider session by its native ref. */
 export interface OrbitLink {
   provider: Provider

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, KeptChild, markReleased, releasedAs, sourceKeeperLaunch } from '../../../src/main/keeper/client'
 import { keptClaudeArgs, startClaudeKeeper } from '../../../src/main/keeper/keeper'
 import { buildClaudeArgs, isKeptClaudeChild, keptChildOf, keptChildRefusal, type KeptClaudeChild } from '../../../src/main/providers/claude/args'
+import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperExit, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, SKILLS_STALE, SKILLS_WAIT, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
 import { ProcessAwayError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
@@ -1554,6 +1555,29 @@ describe('claude adapter default spawn', () => {
     expect(existsSync(join(home, 'keepers'))).toBe(false)
     await adapter.dispose()
     await waitUntil(() => expect(alive(again!)).toBe(false))
+  })
+})
+
+describe('a kept child\'s session tools', () => {
+  const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001'
+
+  it.each([false, true])('a kept child carries the session tools and the keeper builds the same args, for the keeper\'s run (resume %s)', (resume) => {
+    const run: RunConfig = { ...newRun(), nativeRef: SESSION, sessionTools: true }
+    const child = keptChildOf(run, { resume })
+    expect(child.sessionTools).toBe(true)
+    expect(keptChildRefusal(SESSION, child)).toBeNull()
+    const config = { runId: run.runId, gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: run.folder, jobsCheckMs: 60_000, child }
+    const args = keptClaudeArgs(config)
+    expect(args).toEqual(buildClaudeArgs(run, { resume }))
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer(run.runId) } } })
+    expect(keptChildOf({ ...run, sessionTools: undefined }, { resume })).not.toHaveProperty('sessionTools')
+  })
+
+  it('isKeptClaudeChild rejects session tools that are not true', () => {
+    const child = keptChildOf({ ...newRun(), nativeRef: SESSION, sessionTools: true }, { resume: false })
+    for (const sessionTools of [false, 'yes', 1, null]) {
+      expect(isKeptClaudeChild({ ...child, sessionTools }), JSON.stringify(sessionTools)).toBe(false)
+    }
   })
 })
 

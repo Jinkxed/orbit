@@ -42,6 +42,8 @@ import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
+import type { SessionToolsServer } from './sessionTools/server'
+import { sessionToolHandlers } from './sessionTools/tools'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
@@ -122,6 +124,8 @@ export interface IpcOptions {
   /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
   providerShown?: (provider: Provider) => boolean
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
+  /** The `orbit` MCP server's socket end, whose tools are bound here once the sessions are. */
+  sessionTools?: Pick<SessionToolsServer, 'bind'>
   pushRename?: PushRename
   shells?: ShellRuns
   /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
@@ -161,6 +165,7 @@ export function registerIpc(
     held,
     providerShown,
     approvals = null,
+    sessionTools,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
     commands,
@@ -539,6 +544,13 @@ export function registerIpc(
     ...outside.replies,
   }
   held?.bind(sessions, ready)
+  // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
+  // before its runs are reconciled), and its start of a side session is one action for skill discovery, as Chad's is.
+  const tools = sessionToolHandlers(sessions)
+  sessionTools?.bind({
+    start: (runId, args) => ready.then(() => oneDiscoveryPerAction(() => tools.start(runId, args))),
+    list: (runId) => ready.then(() => tools.list(runId)),
+  })
   early('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).

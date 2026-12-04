@@ -26,6 +26,11 @@ export interface RunConfig {
   forkFrom?: string
   /** 'none' runs with no tools at all (the Tasks session); absent means the provider's normal tools. */
   tools?: 'none'
+  /**
+   * The run gets Orbit's session tools (start and list side sessions) as the `orbit` MCP server (sessionTools/launch.ts
+   * sessionToolsFor), unless it has no tools. Set for every run the supervisor starts; absent gives none.
+   */
+  sessionTools?: true
   /** The run's name, for the notification a turn posts when it needs Chad while Orbit is closed. */
   title?: string
   /**

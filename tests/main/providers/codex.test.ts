@@ -5,6 +5,7 @@ import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../..
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
+import { SESSION_TOOLS_CLIENT_TIMEOUT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 
 type Json = Record<string, unknown>
 
@@ -1813,5 +1814,31 @@ describe('CodexAdapter skills and commands', () => {
     await adapter.commands('t')
     expect(order()).toEqual(['set /inject/w/a', 'turn/start thr-1', 'set []', 'turn/start thr-2', 'turn/steer thr-2', 'list /w/a'])
     expect(injected).toEqual(['/w/a'])
+  })
+})
+
+describe('Orbit\'s session tools', () => {
+  // A call may wait as long as the relay does, past Codex's default tool timeout.
+  const orbitConfig = (runId: string) => ({ mcp_servers: { orbit: { ...sessionToolsServer(runId), tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S } } })
+
+  it('a run with tools gets the orbit MCP server for its own run in thread/start and thread/resume config', async () => {
+    const { adapter, server } = setup('simple')
+    await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
+    expect(server().sent('thread/start')[0]!['params']).toMatchObject({ sandbox: 'workspace-write', config: orbitConfig('run-7') })
+    await adapter.resume({ ...cfg({ runId: 'run-8', sessionTools: true }), nativeRef: '019a0000-0000-7000-8000-00000000beef' })
+    expect(server().sent('thread/resume')[0]!['params']).toMatchObject({ config: orbitConfig('run-8') })
+  })
+
+  it('a fork gets its own run\'s server, never its source\'s', async () => {
+    const forked = fixtureThreadId('simple')
+    const fork = setup('simple', {}, (s) => s.handlers.set('thread/fork', () => ({ thread: { id: forked } })))
+    await fork.adapter.start(cfg({ runId: 'run-fork', forkFrom: '019a0000-0000-7000-8000-00000000f0a1', sessionTools: true }), msg('hi'))
+    expect(fork.server().sent('thread/fork')[0]!['params']).toMatchObject({ config: orbitConfig('run-fork') })
+  })
+
+  it('a run that does not ask for the session tools gets no config', async () => {
+    const { adapter, server } = setup('simple')
+    await adapter.start(cfg(), msg('hi'))
+    expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('config')
   })
 })

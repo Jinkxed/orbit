@@ -11,6 +11,7 @@ import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
 import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
+import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
@@ -298,11 +299,13 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /**
-   * Where a new or resumed session runs. A run with tools also loads its folder's foreign skills: agy reads
-   * `<dir>/.agents/skills` from each additional directory. A tool-less run gets none.
+   * Where a new or resumed session runs. A run with tools also loads its folder's foreign skills (agy reads
+   * `<dir>/.agents/skills` from each additional directory) and gets Orbit's session tools as an ACP stdio MCP server.
+   * A tool-less run gets neither.
    */
   private async sessionParams(cfg: RunConfig) {
-    const params = { cwd: cfg.folder, mcpServers: [] }
+    const tools = sessionToolsFor(cfg)
+    const params = { cwd: cfg.folder, mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [] }
     const folder = skillsFolder(cfg)
     return folder === null ? params : { ...params, additionalDirectories: [(await this.opts.injectSkills(folder)).dir] }
   }

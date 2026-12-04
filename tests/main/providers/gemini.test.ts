@@ -11,6 +11,7 @@ import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/typ
 import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
+import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 
 type Json = Record<string, unknown>
 
@@ -1180,10 +1181,11 @@ describe('GeminiAdapter', () => {
       expect(t.agents[1]!.sent('session/resume')).toHaveLength(1)
     })
 
-    it('a tool-less run gets no injection folder, on session/new, session/resume or a prompt', async () => {
+    // Asked for the session tools too: a tool-less run (the Tasks session) gets no orbit server either.
+    it('a tool-less run gets no injection folder and no MCP server, on session/new, session/resume or a prompt', async () => {
       const t = setup(toolless(), {}, resumeReports(), { toollessHome: home() })
-      await t.adapter.start(cfg({ runId: 'none', tools: 'none' }), msg('hi'))
-      await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none' }), nativeRef: SESSION })
+      await t.adapter.start(cfg({ runId: 'none', tools: 'none', sessionTools: true }), msg('hi'))
+      await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none', sessionTools: true }), nativeRef: SESSION })
       expect(t.agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
       expect(t.agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
       expect(t.agent().sent('session/prompt')).toHaveLength(1)
@@ -1488,5 +1490,23 @@ describe('GeminiAdapter', () => {
       vi.unstubAllEnvs()
       rmSync(bin, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Orbit\'s session tools', () => {
+  const orbitServer = (runId: string) => ({ name: 'orbit', ...sessionToolsServer(runId), env: [] })
+
+  it('a run with tools gets the orbit MCP server for its own run on session/new and on session/resume', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
+    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [orbitServer('run-7')], additionalDirectories: [skillsFor(WS)] })
+    await adapter.resume({ ...cfg({ runId: 'run-8', sessionTools: true }), nativeRef: SESSION })
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [orbitServer('run-8')], additionalDirectories: [skillsFor(WS)] })
+  })
+
+  it('a run that does not ask for the session tools gets no MCP server', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('hi'))
+    expect((agent().sent('session/new')[0]!['params'] as Json)['mcpServers']).toEqual([])
   })
 })

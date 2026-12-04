@@ -6,6 +6,7 @@
 import { isAbsolute, normalize } from 'node:path'
 import { isRecord } from '../../../shared/guards'
 import { isPermissionProfile, type PermissionProfile } from '../../../shared/types'
+import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import type { RunConfig } from '../types'
 import { SESSION_ID_RE } from './history'
 
@@ -45,6 +46,7 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   const fork = !opts.resume && cfg.forkFrom !== undefined
   const toolless = cfg.tools === 'none'
   const skillsDir = toolless ? undefined : opts.skillsDir
+  const tools = sessionToolsFor(cfg)
   return [
     ...baseArgs(cfg.model, claudePermissionMode(cfg, env)),
     ...(cfg.effort ? ['--effort', cfg.effort] : []),
@@ -62,6 +64,8 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
     ...(toolless ? ['--tools', '', '--safe-mode', '--strict-mcp-config'] : []),
     // The other providers' skills, as project skills of an added folder (`<dir>/.claude/skills`); a tool-less run has none.
     ...(skillsDir ? ['--add-dir', skillsDir] : []),
+    // Orbit's session tools (start and list side sessions), beside the user's own MCP servers; a tool-less run has none.
+    ...(tools ? ['--mcp-config', JSON.stringify({ mcpServers: { [SESSION_TOOLS_SERVER]: { type: 'stdio', ...tools } } })] : []),
     // A fork resumes the original into a new session under the id Orbit picked; once started, it resumes as itself.
     ...(opts.resume ? ['--resume', cfg.nativeRef] : fork ? ['--resume', cfg.forkFrom!, '--fork-session', '--session-id', cfg.nativeRef] : ['--session-id', cfg.nativeRef]),
   ]
@@ -107,6 +111,8 @@ export interface KeptClaudeChild {
   /** A new session forked from this one (buildClaudeArgs checks it). */
   forkFrom?: string
   tools?: 'none'
+  /** The child gets Orbit's session tools (RunConfig.sessionTools), built for the keeper config's run. */
+  sessionTools?: true
   /** Resumes the session rather than starting it. */
   resume: boolean
   /** The run's skills folder (ClaudeLaunch), passed with --add-dir. */
@@ -132,6 +138,7 @@ export function keptChildOf(cfg: RunConfig, launch: ClaudeLaunch): KeptClaudeChi
     permissionProfile: cfg.permissionProfile,
     ...(cfg.forkFrom !== undefined ? { forkFrom: cfg.forkFrom } : {}),
     ...(cfg.tools ? { tools: cfg.tools } : {}),
+    ...(cfg.sessionTools ? { sessionTools: true as const } : {}),
     resume: launch.resume,
     ...(launch.skillsDir !== undefined ? { skillsDir: launch.skillsDir } : {}),
   }
@@ -177,7 +184,7 @@ function argsRefusal(sessionId: unknown, v: { model: unknown; effort?: unknown; 
   return null
 }
 
-const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'skillsDir', 'resume'])
+const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'sessionTools', 'skillsDir', 'resume'])
 
 /** Why `v` is not a KeptClaudeChild (every field it has, of its type, and nothing else), or null when it is one. */
 function keptChildShapeRefusal(v: unknown): string | null {
@@ -186,6 +193,7 @@ function keptChildShapeRefusal(v: unknown): string | null {
   if (extra !== undefined) return `a kept Claude child has no field ${JSON.stringify(extra)}`
   if (v['forkFrom'] !== undefined && typeof v['forkFrom'] !== 'string') return `Cannot fork Claude session ${JSON.stringify(v['forkFrom'])}: not a session id`
   if (v['skillsDir'] !== undefined && typeof v['skillsDir'] !== 'string') return 'a kept Claude child\'s skillsDir is a path'
+  if (v['sessionTools'] !== undefined && v['sessionTools'] !== true) return 'a kept Claude child\'s sessionTools is true or absent'
   const typed =
     typeof v['fast'] === 'boolean' && isPermissionProfile(v['permissionProfile']) && (v['tools'] === undefined || v['tools'] === 'none') && typeof v['resume'] === 'boolean'
   return typed ? null : 'a kept Claude child needs fast, a permission profile, resume and at most tools "none"'

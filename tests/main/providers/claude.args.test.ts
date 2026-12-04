@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { claudeChildEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
+import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',
@@ -118,5 +119,27 @@ describe('claudeChildEnv', () => {
 
   it('names the ties a desktop child session carries', () => {
     expect(INHERITED_SESSION_VARS).toEqual(expect.arrayContaining(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_SOCKET']))
+  })
+})
+
+describe('buildClaudeArgs session tools', () => {
+  const mcpOf = (args: string[]) => JSON.parse(args[args.indexOf('--mcp-config') + 1]!) as unknown
+
+  it.each([false, true])('a run with the session tools gets the orbit MCP server for its own run, beside the user\'s own (resume %s)', (resume) => {
+    const args = buildClaudeArgs(cfg({ sessionTools: true }), { resume }, {})
+    expect(mcpOf(args)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-1') } } })
+    expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1)
+    expect(args).not.toContain('--strict-mcp-config')
+  })
+
+  it('a tool-less run, or one that does not ask for them, gets none', () => {
+    expect(buildClaudeArgs(cfg({ tools: 'none', sessionTools: true }), { resume: false }, {})).not.toContain('--mcp-config')
+    expect(buildClaudeArgs(cfg(), { resume: false }, {})).not.toContain('--mcp-config')
+  })
+
+  it('refuses a run id the relay would not take', () => {
+    for (const runId of ['', 'a b', 'a/b', 'a_b']) {
+      expect(() => buildClaudeArgs(cfg({ runId, sessionTools: true }), { resume: false }, {}), runId).toThrow(/not one the session tools take/)
+    }
   })
 })

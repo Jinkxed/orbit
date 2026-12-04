@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -6,8 +6,7 @@ import forwarder from '../../../resources/hooks/orbit-approval-forwarder.pl?raw'
 import { APPROVAL_HOOK_KEYS, type ApprovalHookInfo, type ApprovalHookState, type HookProvider } from '../../shared/approvalHook'
 import { CLAUDE_APPROVAL_WAIT_S, CODEX_APPROVAL_WAIT_S, HOOK_TIMEOUT_MARGIN_S } from '../../shared/outsideApproval'
 import { homeRelative } from '../../shared/outside'
-import { writeFileAtomic } from '../fsAtomic'
-import { isMissing } from '../fsErrors'
+import { writeScript } from '../fsAtomic'
 import { approvalSocketPath, claudeSignalsDir, hooksDir } from '../paths'
 import { setSetting } from '../store/settings'
 import { approvalHookStatus, claudeSettingsPath, ensureApprovalHook, forwarderCommand, removeApprovalHook } from './claudeSettings'
@@ -94,17 +93,6 @@ const HOOKS: Record<HookProvider, ProviderHook> = {
 }
 
 const info = (path: string, state: ApprovalHookState): ApprovalHookInfo => ({ state, path: homeRelative(path, homedir()) })
-
-/** Writes a script (0755) only when its content or mode differs, so an unchanged script keeps its file. */
-async function writeScript(path: string, content: string): Promise<void> {
-  try {
-    const [text, st] = await Promise.all([readFile(path, 'utf8'), stat(path)])
-    if (text === content && (st.mode & 0o777) === 0o755) return
-  } catch (err) {
-    if (!isMissing(err)) throw err
-  }
-  await writeFileAtomic(path, content, 0o755)
-}
 
 /** One apply at a time: the launch applies and a quick toggle all read, change and write the same files. */
 let applying: Promise<unknown> = Promise.resolve()

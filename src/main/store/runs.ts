@@ -850,6 +850,40 @@ export function listRunsByGoals(db: DatabaseSync, goalIds: string[]): Map<string
   return out
 }
 
+/** One query for the last stored final assistant message of each of `runIds` (finalAnswer's), by run id; none when it has none. */
+export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  if (runIds.length === 0) return out
+  const FINAL = `type = 'message' AND json_extract(payload, '$.role') = 'assistant' AND json_extract(payload, '$.final') = 1`
+  const rows = stmt(
+    db,
+    `SELECT run_id, payload FROM events e WHERE run_id IN (${marks(runIds.length)}) AND ${FINAL}
+       AND seq = (SELECT max(seq) FROM events WHERE run_id = e.run_id AND ${FINAL})`,
+  ).all(...runIds) as { run_id: string; payload: string }[]
+  for (const r of rows) {
+    const e = JSON.parse(r.payload) as NormalizedEvent
+    if (isFinalAnswer(e)) out.set(r.run_id, e.text)
+  }
+  return out
+}
+
+/** One query for the kinds of the open requests of each of `runIds`, by run id; a run with none is absent. */
+export function openPendingKinds(db: DatabaseSync, runIds: string[]): Map<string, PendingRequest['kind'][]> {
+  const out = new Map<string, PendingRequest['kind'][]>()
+  if (runIds.length === 0) return out
+  const rows = stmt(db, `SELECT run_id, kind FROM pending_requests WHERE state = 'open' AND run_id IN (${marks(runIds.length)})`).all(...runIds) as {
+    run_id: string
+    kind: PendingRequest['kind']
+  }[]
+  for (const r of rows) out.set(r.run_id, [...(out.get(r.run_id) ?? []), r.kind])
+  return out
+}
+
+/** The runs started under the session `parentRef` (`provider:nativeRef`, sessionRefKey), oldest first. */
+export function listChildRuns(db: DatabaseSync, parentRef: string): Run[] {
+  return (stmt(db, `${RUN_SELECT} WHERE r.parent_ref = ? ORDER BY r.started_at, r.rowid`).all(parentRef) as unknown as RunRow[]).map(toRun)
+}
+
 /** One query for the pending requests of many goals, grouped by goal id. */
 export function listPendingByGoals(db: DatabaseSync, goalIds: string[]): Map<string, PendingRequest[]> {
   const out = new Map<string, PendingRequest[]>()

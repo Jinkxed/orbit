@@ -29,6 +29,7 @@ import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './wa
 import type { WsLines } from './wsLines'
 import { serialByKey } from '../../serial'
 import { waitAtMost, withDeadline } from '../../timeout'
+import { SESSION_TOOLS_CLIENT_TIMEOUT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { delegationInput, unwrapDelegation } from './delegation'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
@@ -671,7 +672,7 @@ export class CodexAdapter implements ProviderAdapter {
     const res = await this.beforeSession(
       cfg.runId,
       async () => {
-        const settings = await this.startSettings(cfg)
+        const settings = { ...(await this.startSettings(cfg)), ...this.toolsConfig(cfg) }
         return cfg.forkFrom
           ? this.call<ThreadForkResponse>('thread/fork', {
               threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
@@ -1052,7 +1053,19 @@ export class CodexAdapter implements ProviderAdapter {
       // from Orbit) keeps the tier it has, that app's choice, not Orbit's.
       ...(tier !== null ? { serviceTier: tier } : {}),
       ...(await this.permissions(cfg)),
+      ...this.toolsConfig(cfg),
     }
+  }
+
+  /**
+   * Orbit's session tools for a run with tools, as the thread's own MCP server (`config.mcp_servers`, merged over the
+   * user's): given to a new thread, a fork (which would otherwise keep its source's, naming the source's run) and every
+   * resume, so a thread always calls them as its own run. A call may wait past the relay's own wait (SESSION_TOOLS_CLIENT_TIMEOUT_S),
+   * past Codex's default tool timeout, since a start waits for its side session's CLI to start.
+   */
+  private toolsConfig(cfg: RunConfig): Pick<ThreadStartParams, 'config'> {
+    const tools = sessionToolsFor(cfg)
+    return tools ? { config: { mcp_servers: { [SESSION_TOOLS_SERVER]: { ...tools, tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S } } } } : {}
   }
 
   /**

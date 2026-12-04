@@ -232,6 +232,8 @@ export interface SupervisorOptions {
    * every provider can.
    */
   providerShown?: (provider: Provider) => boolean
+  /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
+  sessionTools?: () => boolean
 }
 
 /**
@@ -1382,6 +1384,7 @@ export class RunSupervisor {
       permissionProfile: run.permissionProfile,
       ...(run.nativeRef ? { nativeRef: run.nativeRef } : {}),
       title: runDisplayTitle(run),
+      ...((this.opts.sessionTools?.() ?? true) ? { sessionTools: true as const } : {}),
     }
   }
 

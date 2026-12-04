@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { isMissing } from './fsErrors'
+
+/** Writes a script (0755) only when its content or mode differs, so an unchanged script keeps its file. */
+export async function writeScript(path: string, content: string): Promise<void> {
+  try {
+    const [text, st] = await Promise.all([readFile(path, 'utf8'), stat(path)])
+    if (text === content && (st.mode & 0o777) === 0o755) return
+  } catch (err) {
+    if (!isMissing(err)) throw err
+  }
+  await writeFileAtomic(path, content, 0o755)
+}
 
 /**
  * Writes `data` to `path` atomically with `mode`: a temp file beside it, chmod, then renamed over it, so a reader sees

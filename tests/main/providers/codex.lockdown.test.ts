@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { DISABLED_FEATURES, codexLockdown } from '../../../src/main/providers/codex/lockdown'
 import type { RunConfig } from '../../../src/main/providers/types'
@@ -31,7 +31,7 @@ describe('codex tool-less runs', () => {
     }))
     const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
-    await adapter.start(cfg({ tools: 'none' }), msg('hello'))
+    await adapter.start(cfg({ tools: 'none', sessionTools: true }), msg('hello'))
 
     expect(server.sent('thread/start')[0]!['params']).toEqual({
       cwd: '/tmp/orbit-test-folder',
@@ -56,7 +56,7 @@ describe('codex tool-less runs', () => {
     server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
     const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
 
-    await adapter.resume({ ...cfg({ tools: 'none', permissionProfile: 'full' }), nativeRef: 'thr-1' })
+    await adapter.resume({ ...cfg({ tools: 'none', permissionProfile: 'full', sessionTools: true }), nativeRef: 'thr-1' })
 
     const params = server.sent('thread/resume')[0]!['params'] as Json
     expect(params['sandbox']).toBe('read-only')
@@ -68,17 +68,41 @@ describe('codex tool-less runs', () => {
     adapter.dispose()
   })
 
+  // The deadline's clock is faked and moved only once the held call is out: the handshake before it (answered through
+  // setImmediate, which stays real) can then never lose a race with a 40 ms timer when the process is descheduled under
+  // load, which made this test fail on account/read in a full suite.
   it('a never-answering mcpServerStatus/list fails start and resume within the call deadline', async () => {
-    const server = new FakeAppServer(loadFixture('simple'))
-    server.handlers.set('mcpServerStatus/list', () => HOLD)
-    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, callTimeoutMs: 40, spawn: () => server })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // The held call tells the test it is out, so nothing spins waiting for it (a regression fails at the test's timeout).
+      let received = 0
+      let heard = () => {}
+      const server = new FakeAppServer(loadFixture('simple'))
+      server.handlers.set('mcpServerStatus/list', () => {
+        received++
+        heard()
+        return HOLD
+      })
+      const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, callTimeoutMs: 40, spawn: () => server })
+      const listed = (n: number) =>
+        new Promise<void>((done) => {
+          heard = () => received >= n && done()
+          heard()
+        })
 
-    await expect(adapter.start(cfg({ tools: 'none' }), msg('hello'))).rejects.toThrow(
-      'codex app-server did not respond to mcpServerStatus/list within 40ms',
-    )
-    await expect(adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: 'thr-1' })).rejects.toThrow(/mcpServerStatus\/list within 40ms/)
-    expect(server.sent('thread/start')).toHaveLength(0)
-    adapter.dispose()
+      const start = expect(adapter.start(cfg({ tools: 'none' }), msg('hello'))).rejects.toThrow('codex app-server did not respond to mcpServerStatus/list within 40ms')
+      await listed(1)
+      vi.advanceTimersByTime(40)
+      await start
+      const resume = expect(adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: 'thr-1' })).rejects.toThrow(/mcpServerStatus\/list within 40ms/)
+      await listed(2)
+      vi.advanceTimersByTime(40)
+      await resume
+      expect(server.sent('thread/start')).toHaveLength(0)
+      adapter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tool-less starts and resumes list the user MCP servers once while config.toml is unchanged', async () => {
@@ -89,7 +113,7 @@ describe('codex tool-less runs', () => {
       server.handlers.set('mcpServerStatus/list', () => ({ data: [{ name: 'mine', pluginId: null }], nextCursor: null }))
       server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
       const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: { CODEX_HOME: home }, spawn: () => server })
-      await adapter.start(cfg({ tools: 'none' }), msg('hello'))
+      await adapter.start(cfg({ tools: 'none', sessionTools: true }), msg('hello'))
       await adapter.resume({ ...cfg({ runId: 'run-2', tools: 'none' }), nativeRef: 'thr-1' })
       expect(server.sent('mcpServerStatus/list')).toHaveLength(1)
       expect((server.sent('thread/resume')[0]!['params'] as { config: Json })['config']['mcp_servers']).toEqual({ mine: { enabled: false } })

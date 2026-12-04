@@ -1,7 +1,7 @@
 import { withImages } from '../../shared/attachments'
 import type { VoiceStart } from '../views'
 import type { Attachment } from '../../shared/attachments'
-import { DEFAULT_MODEL, defaultEffort, effortsFor, findModel, supportsFast } from '../../shared/models'
+import { choiceForModel, DEFAULT_MODEL } from '../../shared/models'
 import { UNKNOWN_MODEL } from '../../shared/outside'
 import type { AgentChoice, Goal, HandoffRequest, OrbitBridge, Provider, Run } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
@@ -48,18 +48,6 @@ export function initialChoice(lastRun: Run | null, preferred: Provider): AgentCh
 export function continueChoice(run: Run): AgentChoice {
   const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
   return { provider: run.provider, model, effort: run.effort, fast: run.fast }
-}
-
-/**
- * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
- * picked from (`from`) carries over within the same provider when the model takes it. Fast mode carries over to a model
- * that offers it and drops on one that does not.
- */
-export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
-  const model = findModel(modelId)
-  if (!model) throw new Error(`Unknown model ${modelId}`)
-  const carried = from?.provider === model.provider && from.effort !== null && effortsFor(model.id).includes(from.effort)
-  return { provider: model.provider, model: model.id, effort: carried ? from.effort : defaultEffort(model.id), fast: fast && supportsFast(model.id) }
 }
 
 /**

@@ -16,6 +16,7 @@ import { FakeClaude, loadClaudeFixture } from './fakeClaude'
 import { noSkills } from './fakeAppServer'
 import { msg } from '../helpers'
 import { deferred } from '../../deferred'
+import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 
 type Json = Record<string, unknown>
 
@@ -193,6 +194,16 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it('a run with the session tools launches with the orbit MCP server for its own run; one without, with none', async () => {
+    const on = setup('simple')
+    await on.adapter.start(cfg({ runId: 'run-9', sessionTools: true }), msg('hi'))
+    const args = on.spawned[0]!.args
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-9') } } })
+    const off = setup('simple')
+    await off.adapter.start(cfg(), msg('hi'))
+    expect(off.spawned[0]!.args).not.toContain('--mcp-config')
   })
 
   it('result maps to final message and turn.completed', async () => {

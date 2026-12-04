@@ -4,7 +4,7 @@ import { errorMessage } from '../../shared/errors'
 import { allowShown, type OutsideApproval, type OutsideApprovalAnswer, type OutsideApprovalResult } from '../../shared/outsideApproval'
 import type { Provider } from '../../shared/types'
 import { fitsUnixSocket } from '../paths'
-import { listenUnixSocket } from '../unixSocket'
+import { listenUnixSocket, readFirstLine } from '../unixSocket'
 import { decisionOutput, describeRequest, type ForwardedNotify, type ForwardedRequest, MAX_REQUEST_BYTES, parseForwarded, parseNotify, passesThrough } from './protocol'
 
 /** How often an open Claude request is checked against its session's record while any is open. */
@@ -175,23 +175,8 @@ export class ApprovalServer {
   }
 
   private accept(socket: Socket): void {
-    let buf = ''
-    let size = 0
-    socket.setEncoding('utf8')
-    socket.on('error', () => socket.destroy())
     // A connection that never finishes its request line is not kept open.
-    socket.setTimeout(this.deps.requestLineMs ?? REQUEST_LINE_MS, () => socket.destroy())
-    const onData = (chunk: string) => {
-      size += Buffer.byteLength(chunk)
-      if (size > MAX_REQUEST_BYTES) return socket.destroy()
-      buf += chunk
-      const end = buf.indexOf('\n')
-      if (end === -1) return
-      socket.off('data', onData)
-      socket.setTimeout(0)
-      this.received(socket, buf.slice(0, end))
-    }
-    socket.on('data', onData)
+    readFirstLine(socket, { maxBytes: MAX_REQUEST_BYTES, ms: this.deps.requestLineMs ?? REQUEST_LINE_MS }, (line) => this.received(socket, line))
   }
 
   private received(socket: Socket, line: string): void {

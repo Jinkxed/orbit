@@ -24,6 +24,7 @@ import { parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
 import { weeklyResetsAt } from '../shared/usage'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
+import { SessionToolsServer } from './sessionTools/server'
 import { writeApprovalSignal } from './approvals/signal'
 import { approvalEvents, shownInThread } from './approvals/wiring'
 import { RenamePush } from './rename/push'
@@ -132,6 +133,7 @@ let forYouRunner: ForYouRunner | undefined
 let runSupervisor: RunSupervisor | undefined
 let watches: SessionWatches | undefined
 let approvals: ApprovalServer | undefined
+let sessionTools: SessionToolsServer | undefined
 let shellRuns: ShellRuns | undefined
 /** Session renames pushed from Orbit to the provider apps. */
 let renames: RenamePush | undefined
@@ -326,6 +328,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     })
     void approvals.listen(approvalSocketPath()).catch((err: unknown) => console.error(`[orbit] could not open the approval socket: ${errorMessage(err)}`))
   }
+  // The other end of every run's `orbit` MCP server (start and list side sessions); the start waits for it before any
+  // run is taken back, and runs get the server only while it listens. Its tools are bound once the sessions are
+  // (registerIpc).
+  const tools = new SessionToolsServer({ version: app.getVersion() })
+  sessionTools = tools
+  const toolsOpen = tools.open()
   // Adapters spawn their CLIs lazily: on the first run, or in the start when reconcile takes a run back or reads its
   // history (Codex through Orbit's app-server), so a launch with no run to reconcile (and smoke) starts no CLI. Each
   // kept Claude run's turn state is stored with the events of the line it follows, so a reattach handles each line
@@ -433,8 +441,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
     }),
     // A quit waiting for idle looks again as messages waiting behind a slash command go; what waits at a quit goes once
-    // Orbit is back, unless its provider is hidden or missing by then.
-    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents) },
+    // Orbit is back, unless its provider is hidden or missing by then. Runs get the session tools while their socket
+    // listens.
+    { heldChanged: () => quitGuard.turnEnded(), providerShown: providerShown(db, agents), sessionTools: () => tools.listening },
   )
   runSupervisor = supervisor
   // Replies sent while a session is mid-turn where it runs, sent when it may be replied to.
@@ -506,6 +515,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     held: heldReplies,
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
+    sessionTools: tools,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     commands,
@@ -571,8 +581,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // active at the quit is first taken back by its adapter, and only one that cannot be is settled from its provider's
     // record, all before any IPC call can act on it, and after the Codex watcher a quit left has stopped (above). Each
     // attempt and read waits up to 10 s, all in parallel. The window is open meanwhile, its board showing the runs as
-    // the quit left them (registerIpc's early channels); every other IPC call waits for the start.
-    await stopped
+    // the quit left them (registerIpc's early channels); every other IPC call waits for the start. The session tools'
+    // socket is open by then, so a run taken back gets them.
+    await Promise.all([stopped, toolsOpen])
     await supervisor.reconcileAfterRestart()
     runsSettled = true
     // File scans a quit dropped (recent runs with no scan recorded) run again; then old scratch folders go.
@@ -759,6 +770,7 @@ app.on('before-quit', (event) => {
   shellRuns?.dispose()
   // Open approvals go back to their apps' own prompts.
   void approvals?.close()
+  sessionTools?.close()
   renames?.dispose()
   updater?.dispose()
   teardown.start(event, cleanup)

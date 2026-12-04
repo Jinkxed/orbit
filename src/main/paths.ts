@@ -81,6 +81,11 @@ export function approvalSocketPath(): string {
   return join(orbitHome(), 'run', 'approvals.sock')
 }
 
+/** The Unix socket each run's `orbit` MCP relay reaches Orbit's session tools on (sessionTools/launch.ts), beside it. */
+export function sessionToolsSocketPath(): string {
+  return join(orbitHome(), 'run', 'tools.sock')
+}
+
 /** Where images Chad attaches to messages are saved, one file per image, owner-only. */
 export function attachmentsDir(): string {
   return join(orbitHome(), ATTACHMENTS_FOLDER)

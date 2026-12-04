@@ -5,7 +5,7 @@ import { agentLabel, effortLabel, effortsFor, fastUnavailable, findModel, modelL
 import type { AgentChoice, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useClaudeVersion } from './claudeVersion'
-import { choiceForModel } from './send'
+import { choiceForModel } from '../../shared/models'
 import styles from './Composer.module.css'
 
 const MORE = '__more__'

@@ -48,3 +48,26 @@ export async function listenUnixSocket(
   server.on('error', onError)
   return server
 }
+
+/**
+ * Reads a connection's first line (without its newline) and hands it to `onLine`; what follows it is not read. A
+ * connection that sends more than `maxBytes` before its newline, or none within `ms`, is closed unread.
+ */
+export function readFirstLine(socket: Socket, opts: { maxBytes: number; ms: number }, onLine: (line: string) => void): void {
+  let buf = ''
+  let size = 0
+  socket.setEncoding('utf8')
+  socket.on('error', () => socket.destroy())
+  socket.setTimeout(opts.ms, () => socket.destroy())
+  const onData = (chunk: string) => {
+    size += Buffer.byteLength(chunk)
+    if (size > opts.maxBytes) return socket.destroy()
+    buf += chunk
+    const end = buf.indexOf('\n')
+    if (end === -1) return
+    socket.off('data', onData)
+    socket.setTimeout(0)
+    onLine(buf.slice(0, end))
+  }
+  socket.on('data', onData)
+}

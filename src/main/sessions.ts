@@ -268,7 +268,13 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
  * removes them. `typed` marks the command Chad's message calls (as the composer's menu lists them for the provider and
  * folder); without it, the message is text.
  */
-export async function startSession(deps: SessionsDeps, input: unknown, typed: TypedMessage = async (_target, message) => message): Promise<Run> {
+export async function startSession(
+  deps: SessionsDeps,
+  input: unknown,
+  typed: TypedMessage = async (_target, message) => message,
+  /** Told the run's row exists (written, its CLI not yet started); nothing is when the start refuses before that. */
+  onCreated?: (run: Run) => void,
+): Promise<Run> {
   const s = parseNewSession(input)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
@@ -285,6 +291,7 @@ export async function startSession(deps: SessionsDeps, input: unknown, typed: Ty
       ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
       ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
       ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+      ...(onCreated ? { onCreated } : {}),
     }),
   )
 }

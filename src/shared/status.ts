@@ -37,6 +37,10 @@ export function liveBackgroundJobs(jobs: readonly BackgroundJob[] | undefined, r
   return jobs.filter((j) => (j.kind === 'loop' ? j.until === undefined || now < Date.parse(j.until) : fresh))
 }
 
+/** A run still at work: its turn running, or work it started going on after it (a loop, background jobs). */
+export const runWorking = (r: { status: RunStatus; outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null }, now: number): boolean =>
+  isActive(r.status) || (!!r.outside && liveBackgroundJobs(r.outside.jobs, r.outside.recordActivityAt, now).length > 0)
+
 /** Whether a run's session has a loop scheduled that still counts (liveBackgroundJobs): Stop is offered for it. */
 export const runLooping = (r: { outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null }, now: number): boolean =>
   !!r.outside && liveBackgroundJobs(r.outside.jobs, r.outside.recordActivityAt, now).some((j) => j.kind === 'loop')

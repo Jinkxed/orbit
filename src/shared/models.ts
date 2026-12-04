@@ -159,3 +159,15 @@ function compareProvider(source: Provider, detected?: DetectedAgents | null): Pr
   const among = (presence: AgentPresence) => others.find((p) => detected[p] === presence)
   return among('installed') ?? (detected[source] === 'installed' ? source : among('unknown')) ?? source
 }
+
+/**
+ * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
+ * picked from (`from`) carries over within the same provider when the model takes it. Fast mode carries over to a model
+ * that offers it and drops on one that does not.
+ */
+export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
+  const model = findModel(modelId)
+  if (!model) throw new Error(`Unknown model ${modelId}`)
+  const carried = from?.provider === model.provider && from.effort !== null && effortsFor(model.id).includes(from.effort)
+  return { provider: model.provider, model: model.id, effort: carried ? from.effort : defaultEffort(model.id), fast: fast && supportsFast(model.id) }
+}

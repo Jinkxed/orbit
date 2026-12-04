@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { isDeepStrictEqual } from 'node:util'
 import { isRecord } from '../../../shared/guards'
 import { isInside } from '../../paths'
+import { isProtected } from '../../protectedPaths'
 
 /**
  * The edit tools agy offers over ACP that `auto` may allow in-band, with every raw-input key each one sends and what
@@ -13,39 +14,6 @@ const AUTO_EDIT_TOOLS: Record<string, Record<string, 'path' | 'text' | 'flag'>> 
   write_file: { Path: 'path', Content: 'text', Overwrite: 'flag' },
   edit_file: { Path: 'path', Target: 'text', Replacement: 'text' },
 }
-
-/**
- * Config and hook locations an edit never gets through in-band, even inside the run folder: a write there runs code
- * later (git, husky and pre-commit hooks, CI workflows and actions, direnv, editor tasks, package manager hooks, shell rc
- * and login files, launch agents, the CLIs in ~/.local/bin) or changes how an agent or tool behaves (agent settings and MCP servers, package manager and git config, ssh,
- * dotenv). They ask, as Codex's workspace-write keeps its protected paths read-only. Matched case-insensitively (macOS
- * folders are), on the path relative to the run folder: `dirs` on any one segment, `sequences` on consecutive segments,
- * `files` and `filePrefixes` on the file name.
- */
-export const PROTECTED_EDIT_PATHS = {
-  dirs: ['.git', '.githooks', '.hg', '.svn', '.vscode', '.idea', '.cursor', '.envrc', '.gemini', '.claude', '.codex', '.agents', '.husky', '.circleci', '.ssh', '.aws'],
-  sequences: [['.github', 'workflows'], ['.github', 'actions'], ['library', 'launchagents'], ['.local', 'bin'], ['.config', 'git']],
-  files: [
-    '.npmrc',
-    '.yarnrc',
-    '.yarnrc.yml',
-    '.pnpmfile.cjs',
-    '.mcp.json',
-    '.pre-commit-config.yaml',
-    '.gitlab-ci.yml',
-    '.gitconfig',
-    '.zshrc',
-    '.zshenv',
-    '.zprofile',
-    '.zlogin',
-    '.bashrc',
-    '.bash_profile',
-    '.bash_login',
-    '.profile',
-    '.tool-versions',
-  ],
-  filePrefixes: ['.env'],
-} as const
 
 type Json = Record<string, unknown>
 const asJson = (v: unknown): Json | null => (isRecord(v) ? v : null)
@@ -109,17 +77,6 @@ function inside(root: string, path: string): string[] | null {
   return rel && isInside(root, path) ? rel.split(sep) : null
 }
 
-function isProtected(segments: string[]): boolean {
-  const lower = segments.map((s) => s.toLowerCase())
-  const { dirs, sequences, files, filePrefixes } = PROTECTED_EDIT_PATHS
-  const name = lower[lower.length - 1]!
-  return (
-    lower.some((s) => (dirs as readonly string[]).includes(s)) ||
-    sequences.some((seq) => lower.some((_, i) => seq.every((s, j) => lower[i + j] === s))) ||
-    (files as readonly string[]).includes(name) ||
-    filePrefixes.some((p) => name.startsWith(p))
-  )
-}
 
 /**
  * Whether `auto` may allow a permission request in-band: a known edit tool whose every named file is inside the run
