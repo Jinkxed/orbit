@@ -36,9 +36,9 @@ const TOOLS = [
       'Starts a new Orbit session (a side session, also called a child session) under this one. It runs on its own in ' +
       'parallel, shows on this session\'s card in Orbit, and knows nothing of this conversation: write the prompt as a ' +
       'complete, self-contained task (what to do, where, what done looks like). By default it runs on this session\'s ' +
-      'provider, model and folder; name another provider or model only when asked. It never gets more permissions than ' +
-      'this session: unless this session runs with full permissions, it works only in this session\'s folder or one ' +
-      'inside it, and only on a provider at least as restricted as this one. Returns its orbit:// link, which opens it in Orbit.',
+      'provider, model and folder; name another provider or model only when asked. It runs with this session\'s ' +
+      'permissions: unless this session runs with full permissions, it works only in this session\'s folder or one ' +
+      'inside it. Returns its orbit:// link, which opens it in Orbit.',
     inputSchema: {
       type: 'object',
       properties: {

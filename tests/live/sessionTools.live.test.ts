@@ -95,7 +95,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     }
     const tools = (runId: string) => of(runId).flatMap((e) => (e.type === 'tool.started' ? [e.name] : []))
     const failures = (runId: string) => of(runId).flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))
-    return { ended, answer, tools, failures, unexpected }
+    const asked = (runId: string) => of(runId).filter((e) => e.type === 'request.opened').length
+    return { ended, answer, tools, failures, unexpected, asked }
   }
 
   /**
@@ -206,6 +207,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     try {
       await gemini.start({ runId, folder: temp(), model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto', sessionTools: true }, { text: ASK, images: [] })
       await expectOneCall(seen, runId, 'agy tools')
+      // Its auto lets Orbit's own tool through, as Claude's and Codex's do: nothing asked.
+      expect(seen.asked(runId)).toBe(0)
     } finally {
       await gemini.stop(runId).catch(() => {})
       await gemini.dispose()

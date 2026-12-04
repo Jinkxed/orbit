@@ -2,20 +2,18 @@
  * What the `orbit` MCP server's tools do (mcp.ts): a session Orbit runs starts side sessions under itself, as the
  * thread view's + does, and lists the ones it started. A side session starts on its parent's provider, model, effort,
  * speed and folder, picked again by the + button's rule (choiceForModel) when the agent names another provider or
- * model, and always on its parent's permission profile and within the folders it reaches, so a session never gets more
- * by starting another.
+ * model (any provider), and always on its parent's permission profile and within the folders it reaches.
  */
 import { realpath } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { SOURCE_LABEL } from '../../shared/commands'
 import { choiceForModel, DEFAULT_MODEL, findModel } from '../../shared/models'
 import { runDisplayTitle, runState } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
 import { isStale, runWaitingReason, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
-import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, PROVIDERS, type Run } from '../../shared/types'
+import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
 import { sessionLink } from '../deepLink'
 import { isInside } from '../paths'
 import { isProtectedFolder } from '../protectedPaths'
@@ -151,26 +149,6 @@ async function childFolder(parent: Pick<Run, 'folder' | 'permissionProfile'>, re
 }
 
 /**
- * How far each provider's `auto` reaches without asking Chad: Antigravity asks before every command
- * (providers/gemini/autoAllow.ts), Codex runs them without asking inside its workspace-write sandbox (codexPermissions),
- * Claude runs them unsandboxed, gated by its auto mode only (claudePermissionMode). tools.test.ts pins those facts.
- */
-const AUTO_REACH: Record<Provider, number> = { gemini: 0, codex: 1, claude: 2 }
-
-/**
- * Refuses a side session on a provider whose `auto` reaches further than its parent's, so an `auto` session cannot get
- * out of its own confinement by starting another (a Codex session out of its sandbox through Claude). A `full`
- * session reaches everywhere already, so any provider goes.
- */
-function assertConfined(parent: Pick<Run, 'provider' | 'permissionProfile'>, provider: Provider): void {
-  if (parent.permissionProfile === 'full' || AUTO_REACH[provider] <= AUTO_REACH[parent.provider]) return
-  const allowed = PROVIDERS.filter((p) => AUTO_REACH[p] <= AUTO_REACH[parent.provider])
-  throw new Error(
-    `This ${SOURCE_LABEL[parent.provider]} session can start side sessions only on ${allowed.map((p) => SOURCE_LABEL[p]).join(' or ')}: a ${SOURCE_LABEL[provider]} one would run with fewer limits than this session has. Ask the user to start it from Orbit.`,
-  )
-}
-
-/**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
  * Orbit no longer lists gives way to its provider's default), else the named model (its provider, when none is named),
  * or the named provider's default, picked from the parent's as the + button does (choiceForModel: effort carries within
@@ -194,11 +172,10 @@ function childChoice(parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
 async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeof serialByKey<string>>, runId: string, raw: Record<string, unknown>): Promise<string> {
   const args = parseStartArgs(raw)
   const parent = callingRun(deps.db, runId)
-  // Never more than the parent: its permission profile, a provider confined as much, a folder it reaches.
-  const choice = childChoice(parent, args)
-  assertConfined(parent, choice.provider)
+  // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
+  // profile and in a folder it reaches.
   const input = {
-    ...choice,
+    ...childChoice(parent, args),
     folder: args.folder ? await childFolder(parent, args.folder) : parent.folder,
     permissionProfile: parent.permissionProfile,
     text: args.prompt,

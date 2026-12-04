@@ -248,6 +248,35 @@ describe('GeminiAdapter', () => {
     expect(configCalls(auto.agent())).toEqual([['model', 'gemini-4-hydrogen'], ['mode', 'default']])
   })
 
+  describe('auto allows Orbit\'s own session tools in-band, for a run that was given them', () => {
+    // The turn's first request, recast as a call of `name` (kind other, as agy sends an MCP tool's).
+    const asTool = (ws: string, name: string) =>
+      writeTurn(ws, ws, (call) => {
+        call['name'] = name
+        call['kind'] = 'other'
+        call['title'] = `Run ${name}`
+      })
+    const run = async (fixture: Json[], sessionTools: boolean, permissionProfile: 'auto' | 'full' = 'auto') => {
+      const ws = tempDir('orbit-gemini-tools-')
+      const t = setup(fixture, {}, undefined, { env: {} })
+      await t.adapter.start(cfg({ folder: ws, permissionProfile, ...(sessionTools ? { sessionTools: true as const } : {}) }), msg('start one'))
+      await t.waitFor(() => t.of('request.opened').length > 0)
+      const first = t.of('request.opened')[0]!.prompt as { params: { toolCall: Json } }
+      return { firstCard: first.params.toolCall['name'], answers: t.agent().responsesTo('1').map((r) => r['result']) }
+    }
+
+    it.each(['mcp_orbit_start_side_session', 'mcp_orbit_list_side_sessions'])('%s goes through with allow_once, asking nothing', async (name) => {
+      const ws = tempDir('orbit-gemini-tools-ws-')
+      expect(await run(asTool(ws, name), true)).toEqual({ firstCard: 'run_command', answers: [ALLOWED] })
+    })
+
+    it('asks for one in a run not given the tools, and for another server\'s tool of the same name', async () => {
+      const ws = tempDir('orbit-gemini-tools-ws-')
+      expect(await run(asTool(ws, 'mcp_orbit_start_side_session'), false)).toEqual({ firstCard: 'mcp_orbit_start_side_session', answers: [] })
+      expect(await run(asTool(ws, 'mcp_other_start_side_session'), true)).toEqual({ firstCard: 'mcp_other_start_side_session', answers: [] })
+    })
+  })
+
   describe('auto allows an edit in-band only when every file it names is inside the run folder', () => {
     it('an edit inside the folder is allowed with allow_once and opens nothing; the command after it still asks', async () => {
       const ws = tempDir('orbit-gemini-in-')

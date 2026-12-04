@@ -19,9 +19,6 @@ import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { DEFAULT_MODEL, defaultEffort, supportsFast } from '../../../src/shared/models'
 import { PARENT_NOT_STARTED } from '../../../src/shared/thread'
-import { autoAllowsEdit } from '../../../src/main/providers/gemini/autoAllow'
-import { codexPermissions } from '../../../src/main/providers/codex/adapter'
-import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
 
 let root: string
@@ -216,51 +213,24 @@ describe('the folder a side session works in', () => {
   })
 })
 
-describe('the confinement facts the provider rule rests on (AUTO_REACH: Antigravity < Codex < Claude)', () => {
-  it('Antigravity\'s auto asks before any command; only in-folder edits go through', async () => {
-    expect(await autoAllowsEdit(folder, { name: 'run_command', rawInput: { CommandLine: 'ls' } })).toBe(false)
-  })
-
-  it('Codex\'s auto runs commands without asking, inside its workspace-write sandbox', () => {
-    expect(codexPermissions('auto', {})).toMatchObject({ sandbox: 'workspace-write', approvalPolicy: 'on-request' })
-  })
-
-  it('Claude\'s auto runs them in its auto mode, with no sandbox', () => {
-    const args = buildClaudeArgs({ runId: 'r', folder, model: 'claude-opus-5-5', permissionProfile: 'auto', nativeRef: 'sess-1' }, { resume: false }, {})
-    expect(args[args.indexOf('--permission-mode') + 1]).toBe('auto')
-    expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).not.toHaveProperty('sandbox')
-  })
-})
-
 describe('the provider a side session runs on', () => {
   const MODEL: Record<Provider, string> = { claude: 'claude-opus-5-5', codex: DEFAULT_MODEL.codex.model, gemini: DEFAULT_MODEL.gemini.model }
   const parentOn = (provider: Provider, permissionProfile = 'auto') => session({ provider, model: MODEL[provider], effort: null, permissionProfile })
 
-  it('under auto, a side session runs only on a provider confined at least as much as its parent\'s, starting nothing otherwise', async () => {
-    const allowed: Record<Provider, Provider[]> = { claude: ['claude', 'codex', 'gemini'], codex: ['codex', 'gemini'], gemini: ['gemini'] }
+  it('any provider\'s auto session starts a side session on any provider, on its own auto profile', async () => {
     for (const from of ['claude', 'codex', 'gemini'] as const) {
       const parent = await parentOn(from)
       for (const to of ['claude', 'codex', 'gemini'] as const) {
-        const before = runCount()
-        const started = start(parent.id, { prompt: 'x', provider: to })
-        if (allowed[from].includes(to)) {
-          await expect(started, `${from} -> ${to}`).resolves.toMatch(/^Started side session/)
-          expect(newestRun().provider).toBe(to)
-        } else {
-          await expect(started, `${from} -> ${to}`).rejects.toThrow(/would run with fewer limits than this session has/)
-          expect(runCount()).toBe(before)
-        }
+        await expect(start(parent.id, { prompt: 'x', provider: to }), `${from} -> ${to}`).resolves.toMatch(/^Started side session/)
+        expect(newestRun()).toMatchObject({ provider: to, permissionProfile: 'auto' })
       }
     }
   })
 
   it('a model named without a provider runs on that model\'s provider', async () => {
-    const parent = await parentOn('claude')
-    await start(parent.id, { prompt: 'x', model: DEFAULT_MODEL.codex.model })
-    expect(newestRun()).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model })
-    // And is still held to the parent's confinement.
-    const codexParent = await parentOn('codex')
-    await expect(start(codexParent.id, { prompt: 'x', model: 'claude-opus-5-5' })).rejects.toThrow(/would run with fewer limits/)
+    const parent = await parentOn('codex')
+    await start(parent.id, { prompt: 'x', model: 'claude-opus-5-5' })
+    expect(newestRun()).toMatchObject({ provider: 'claude', model: 'claude-opus-5-5' })
   })
 
   it('runs get the session tools only while the supervisor is told they are served, asked again for each run', async () => {
