@@ -146,22 +146,6 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
-  it('New todo focuses quick add; leaving Tasks and coming back does not', async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
-    await screen.findByRole('region', { name: 'Needs you' })
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Todo' }))
-    const input = await screen.findByRole('textbox', { name: 'New todo' })
-    expect(input).toHaveFocus()
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-    await screen.findByRole('region', { name: 'Needs you' })
-    ;(document.activeElement as HTMLElement | null)?.blur()
-    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
-    const again = await screen.findByRole('textbox', { name: 'New todo' })
-    expect(again).not.toHaveFocus()
-  })
-
   it('opening Tasks and typing at once starts a todo with that character', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
     await screen.findByRole('region', { name: 'Needs you' })
@@ -169,7 +153,7 @@ describe('App', () => {
     tab.focus()
     fireEvent.click(tab)
     const input = await screen.findByRole('textbox', { name: 'New todo' })
-    // No intent: the page, not quick add, holds focus on arrival, so the first key reaches type-to-add.
+    // The page, not quick add, holds focus on arrival, so the first key reaches type-to-add.
     expect(input).not.toHaveFocus()
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Tasks' }).parentElement)
     fireEvent.keyDown(document.activeElement!, { key: 'f' })

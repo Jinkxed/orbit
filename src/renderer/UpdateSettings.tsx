@@ -21,8 +21,8 @@ const statusLine = (state: UpdateState, checked: boolean): string | null => {
 
 /**
  * Settings > General's Updates row: the running version, and Check for updates, which looks for the newest release now
- * and starts downloading it. Once an update is downloaded the button restarts into it (as the badge beside the plus
- * does), and the line under the row says where the update stands.
+ * and starts downloading it. Once an update is downloaded the button restarts into it (as the navigation's update
+ * badge does), and the line under the row says where the update stands.
  */
 export function UpdateSettings({ bridge, onInstall }: { bridge: Pick<OrbitBridge, 'updates' | 'onChange'>; onInstall(): Promise<void> }) {
   const [version, setVersion] = useState<string | null>(null)

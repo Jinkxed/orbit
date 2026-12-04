@@ -275,15 +275,15 @@ describe('Search', () => {
   it('cmd+k does nothing while another dialog is open', async () => {
     setup()
     await screen.findByRole('tab', { name: 'Home' })
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Goal' }))
-    await screen.findByRole('dialog', { name: 'New goal' })
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Pricing model/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit icon and color' }))
+    await screen.findByRole('dialog', { name: 'Edit goal' })
     // Not taken: the dialog keeps the key (a modal would pull focus back anyway, so focus alone proves nothing).
     expect(fireEvent.keyDown(window, { key: 'k', metaKey: true })).toBe(true)
     await new Promise((r) => setTimeout(r, 50))
     // The modal hides the page from the accessibility tree while it is open.
     expect(screen.getByRole('combobox', { name: 'Search', hidden: true })).not.toHaveFocus()
-    expect(screen.getByRole('dialog', { name: 'New goal' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Edit goal' })).toBeInTheDocument()
   })
 
   it('escape clears the field, then leaves it', async () => {

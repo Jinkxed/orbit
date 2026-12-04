@@ -198,9 +198,9 @@ describe('First-run setup', () => {
     const { bridge, release } = gatedBridge(TWO, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Goal' }))
-    const dialog = await screen.findByRole('dialog', { name: 'New goal' })
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Vendor contract review/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit icon and color' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit goal' })
     expect(document.body.style.pointerEvents).toBe('none')
     release()
     await welcome()
@@ -214,7 +214,7 @@ describe('First-run setup', () => {
     expect(radio).toHaveFocus()
     // The tab strip's open dialog comes back once setup is done (modal again, so the board under it is hidden).
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByRole('dialog', { name: 'New goal' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Edit goal' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
   })
 

@@ -309,7 +309,7 @@ export function useOrbit(bridge: OrbitBridge) {
 
   /**
    * Shows a view: the board, Tasks, or a goal (opening its tab if it was closed). Persists the choice. An intent
-   * rides along once (Tasks focuses quick add); a navigation without one clears any not yet consumed. The view changes
+   * rides along once (a voice-started session's words); a navigation without one clears any not yet consumed. The view changes
    * here at once and the writes follow: before main's launch has finished they wait for it, and a click on the early
    * board must not look dead meanwhile.
    */
@@ -445,10 +445,6 @@ export function useOrbit(bridge: OrbitBridge) {
         }),
       )
     },
-    create: async (input: NewGoal) => {
-      const goal = await bridge.goals.create(input)
-      await select({ kind: 'goal', id: goal.id })
-    },
     update: (id: string, patch: GoalPatch) => bridge.goals.update(id, patch),
     /** Opening resolves or rejects to the card, which shows its own error. */
     openOutside: (id: string) => bridge.outside.open(id),
@@ -541,7 +537,7 @@ export function useOrbit(bridge: OrbitBridge) {
     movePin: (cardKey: string, beforeKey: string | null) => act(() => bridge.board.movePin(cardKey, beforeKey)),
     /** Unpins a card from its pinned tab; a failure shows as the app's error. */
     unpin: (cardKey: string) => act(() => bridge.board.pin(cardKey, false)),
-    /** A new goal for a folder of outside sessions; unlike create, stays on the board to keep sorting. */
+    /** A new goal for a folder of outside sessions; stays on the board to keep sorting. */
     createGoalForOutside: (input: NewGoal) => bridge.goals.create(input),
     /** Follow-up actions resolve or reject to the tab, which shows its own error beside the row; main's broadcast refreshes the list. */
     createTodo: (input: NewTodo) => bridge.todos.create(input),

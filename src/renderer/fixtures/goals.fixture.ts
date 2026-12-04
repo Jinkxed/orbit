@@ -1681,7 +1681,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   return {
     settings: { 'ui.layout': 'top', 'ui.selected': 'board', [AGENT_PREFERRED_KEY]: 'claude' },
     agents: everyAgent('installed'),
-    // A downloaded update, so the preview shows the update badge beside the plus.
+    // A downloaded update, so the preview shows the update badge.
     update: '0.2.0',
     // One provider per usage shape: Claude on monthly credits only, Codex near its weekly limit, Gemini comfortable.
     usage: {

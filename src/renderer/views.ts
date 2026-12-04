@@ -22,12 +22,8 @@ export interface VoiceStart {
   said: string
 }
 
-/**
- * Something to do on arriving at a view, once: Tasks' "focus quick add" after New todo, or a session started by
- * voice, whose voice carries on in its thread.
- */
+/** Something to do on arriving at a view, once: a session started by voice, whose voice carries on in its thread. */
 export interface ViewIntent {
-  focus?: 'quickAdd'
   voice?: VoiceStart
 }
 

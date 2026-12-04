@@ -74,7 +74,9 @@
   flex: 1;
 }
 
+/* The notice (the update badge), then the controls. */
 .end {
+  -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   gap: var(--padding-lg);
@@ -116,24 +118,6 @@
   margin-right: var(--gap-sm);
 }
 
-.noDrag,
-.controls {
-  -webkit-app-region: no-drag;
-}
-
-/* The plus, with what sits beside it (the update badge) on its left. */
-.noDrag {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-xs);
-}
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: var(--padding-lg);
-}
-
 /* Left rail: a column the width of the design system's navigation, ruled off from the content. Icon only, it is a
    fixed narrow column: room for a tab's icon and its status dot or count. */
 .rail {
@@ -153,16 +137,9 @@
   width: calc(var(--padding-6xl) + var(--padding-sm));
 }
 
-.railHead,
 .vertical,
 .railFoot {
   -webkit-app-region: no-drag;
-}
-
-.railHead {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-xs);
 }
 
 .vertical {
@@ -184,19 +161,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--padding-sm);
-}
-
-/* The New menu's root; the tooltip trigger takes its child's size, not the design system's full width. */
-.newMenuRight {
-  left: auto;
-  right: 0;
-  min-width: 160px;
-}
-
-.newMenuLeft {
-  left: 0;
-  right: auto;
-  min-width: 160px;
 }
 
 /* The count of due and overdue follow-ups on the Tasks tab. */

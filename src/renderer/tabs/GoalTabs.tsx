@@ -4,13 +4,12 @@ import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
-import type { Goal, GoalPatch, GoalStatus, NewGoal } from '../../shared/types'
+import type { Goal, GoalPatch, GoalStatus } from '../../shared/types'
 import { GoalDialog } from '../goal/GoalDialog'
 import { GoalGlyph, STATUS_LABEL } from '../goal/look'
 import styles from './GoalTabs.module.css'
 import { BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
-import type { Layout, NavLabels, View, ViewIntent } from '../views'
-import { NewMenu } from './NewMenu'
+import type { Layout, NavLabels, View } from '../views'
 import { moveTo } from './moveTo'
 import { TabMenu } from './TabMenu'
 
@@ -21,23 +20,17 @@ export interface GoalTabsProps {
   layout: Layout
   /** Names on the tabs, or only their icons; the name is still each tab's accessible name and tooltip. */
   labels?: NavLabels
-  /** Picks a view; "New Todo" picks Tasks with the intent to focus its quick add. */
-  onSelect(view: View, intent?: ViewIntent): void
+  onSelect(view: View): void
   /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
   /** Every goal id in its new tab order. */
   onReorder(orderedIds: string[]): void
   onClose(id: string): void
-  onCreate(input: NewGoal): void | Promise<void>
   onUpdate(id: string, patch: GoalPatch): void | Promise<void>
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
-  /**
-   * Beside the plus, on the side where it cannot push the plus: left of it at the strip's right-aligned end, right of it
-   * at the start of the rail's head. The icon rail is one button wide, so there it heads the rail's foot instead, where
-   * appearing moves nothing.
-   */
-  besidePlus?: ReactNode
+  /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
+  notice?: ReactNode
   /** The open session's title, centered in the top strip while its thread shows; the rail shows none. */
   title?: string
   /** The Linear tickets that session created, shown read only before its title. */
@@ -66,17 +59,16 @@ export function GoalTabs({
   forYouCount = 0,
   onReorder,
   onClose,
-  onCreate,
   onUpdate,
   controls,
-  besidePlus,
+  notice,
   title,
   titleTickets,
 }: GoalTabsProps) {
   const sorted = useMemo(() => [...goals].sort((a, b) => a.tabPosition - b.tabPosition), [goals])
   const open = sorted.filter((g) => g.tabOpen)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
-  const [dialog, setDialog] = useState<{ mode: 'new' } | { mode: 'edit'; goal: Goal } | null>(null)
+  const [editing, setEditing] = useState<Goal | null>(null)
   const dragId = useRef<string | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
 
@@ -123,14 +115,6 @@ export function GoalTabs({
   const menuIndex = menuGoal ? open.indexOf(menuGoal) : -1
   const [earlier, later] = layout === 'top' ? ['Move left', 'Move right'] : ['Move up', 'Move down']
 
-  const newMenu = (
-    <NewMenu
-      align={layout === 'top' ? 'right' : 'left'}
-      onNewGoal={() => setDialog({ mode: 'new' })}
-      onNewTodo={() => onSelect(FOR_YOU, { focus: 'quickAdd' })}
-    />
-  )
-
   const current = view ? viewKey(view) : ''
   const iconOnly = labels === 'icons'
   /** A tab's tooltip: its name, needed only when the name does not show. */
@@ -153,19 +137,12 @@ export function GoalTabs({
             <div className={styles.spacer} />
           )}
           <div className={styles.end}>
-            <div className={styles.noDrag}>
-              {besidePlus}
-              {newMenu}
-            </div>
-            {controls && <div className={styles.controls}>{controls}</div>}
+            {notice}
+            {controls}
           </div>
         </div>
       ) : (
         <nav className={styles.rail} aria-label="Goal navigation" data-labels={labels}>
-          <div className={styles.railHead}>
-            {newMenu}
-            {!iconOnly && besidePlus}
-          </div>
           <VerticalTabs
             aria-label="Goals"
             className={styles.vertical}
@@ -196,7 +173,7 @@ export function GoalTabs({
             {...handlers}
           />
           <div className={styles.railFoot}>
-            {iconOnly && besidePlus}
+            {notice}
             {controls}
           </div>
         </nav>
@@ -209,7 +186,7 @@ export function GoalTabs({
           label={`${menuGoal.title} tab`}
           onClose={closeMenu}
           items={[
-            { label: 'Edit icon and color', onSelect: () => setDialog({ mode: 'edit', goal: menuGoal }) },
+            { label: 'Edit icon and color', onSelect: () => setEditing(menuGoal) },
             { label: earlier, disabled: menuIndex === 0, onSelect: () => move(menuGoal.id, menuIndex - 1) },
             { label: later, disabled: menuIndex === open.length - 1, onSelect: () => move(menuGoal.id, menuIndex + 1) },
             { label: 'Close tab', onSelect: () => onClose(menuGoal.id) },
@@ -217,12 +194,14 @@ export function GoalTabs({
         />
       )}
 
-      <GoalDialog
-        open={dialog !== null}
-        initial={dialog?.mode === 'edit' ? { title: dialog.goal.title, icon: dialog.goal.icon, color: dialog.goal.color } : undefined}
-        onOpenChange={(o) => !o && setDialog(null)}
-        onSubmit={(value) => (dialog?.mode === 'edit' ? onUpdate(dialog.goal.id, value) : onCreate(value))}
-      />
+      {editing && (
+        <GoalDialog
+          open
+          initial={{ title: editing.title, icon: editing.icon, color: editing.color }}
+          onOpenChange={(o) => !o && setEditing(null)}
+          onSubmit={(value) => onUpdate(editing.id, value)}
+        />
+      )}
     </>
   )
 }

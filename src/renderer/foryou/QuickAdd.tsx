@@ -1,6 +1,6 @@
 import { Input, Select, Text, useDropdown } from '@orbit/design-system'
 import { Plus, Target } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { RefObject } from 'react'
 import type { Goal, NewTodo } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
@@ -11,9 +11,6 @@ import styles from './ForYou.module.css'
 
 export interface QuickAddProps {
   goals: Goal[]
-  /** A one-shot request from "New Todo": quick add takes focus (on mount or when it turns on) and calls onFocused. */
-  focusQuickAdd: boolean
-  onFocused(): void
   onCreate(input: NewTodo): Promise<unknown>
   /** The text field, so typing on the page can move there. */
   inputRef: RefObject<HTMLInputElement>
@@ -23,18 +20,12 @@ export interface QuickAddProps {
  * The line at the top of Tasks: the text, an optional due day and an optional goal; Enter saves it as Chad's own
  * follow-up with no model call. The page moves typing here through inputRef.
  */
-export function QuickAdd({ goals, focusQuickAdd, onFocused, onCreate, inputRef }: QuickAddProps) {
+export function QuickAdd({ goals, onCreate, inputRef }: QuickAddProps) {
   const [text, setText] = useState('')
   const [dueOn, setDueOn] = useState('')
   const [goalId, setGoalId] = useState<string | null>(null)
   // The fields stay enabled while a save is in flight (disabled ones fill grey and drop focus); run() refuses a second.
   const { run, error } = useAction()
-
-  useEffect(() => {
-    if (!focusQuickAdd) return
-    inputRef.current?.focus()
-    onFocused()
-  }, [focusQuickAdd, onFocused])
 
   const save = () => {
     const value = text.trim()

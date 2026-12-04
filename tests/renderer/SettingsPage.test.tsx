@@ -133,17 +133,6 @@ describe('Settings page', () => {
     expect(strip().queryByRole('tab', { name: /Pricing model/ })).not.toBeInTheDocument()
   })
 
-  it('a goal created from the New menu on the page shows, instead of staying hidden under Settings', async () => {
-    await start()
-    await openSettings()
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Goal' }))
-    const dialog = await screen.findByRole('dialog', { name: 'New goal' })
-    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Q4 hiring plan' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create goal' }))
-    await backOn(/Q4 hiring plan/)
-  })
-
   it('picking the tab already under Settings leaves Settings for it', async () => {
     await start()
     await showTab(/RFP response/)

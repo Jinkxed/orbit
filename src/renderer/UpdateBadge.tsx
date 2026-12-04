@@ -6,9 +6,9 @@ import { useUpdateState } from './state/useUpdateState'
 import styles from './UpdateBadge.module.css'
 
 /**
- * A green up arrow beside the navigation's plus once an update is downloaded; nothing before then (checks and downloads
- * stay quiet: main logs failures). Its tooltip names the version; clicking it runs `onInstall`, which quits and installs
- * the update and puts any failure on the shell's error line, so this row only ever holds icons and the plus stays put.
+ * A green up arrow in the navigation once an update is downloaded; nothing before then (checks and downloads stay
+ * quiet: main logs failures). Its tooltip names the version; clicking it runs `onInstall`, which quits and installs the
+ * update and puts any failure on the shell's error line, so this row only ever holds icons and nothing beside it moves.
  */
 export function UpdateBadge({ bridge, onInstall }: { bridge: Pick<OrbitBridge, 'updates' | 'onChange'>; onInstall(): Promise<void> }) {
   const version = useUpdateState(bridge).ready

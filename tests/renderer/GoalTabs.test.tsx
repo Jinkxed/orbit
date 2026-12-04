@@ -16,12 +16,6 @@ const three = [
   goal({ id: 'g3', title: 'Board deck', tabPosition: 2, icon: 'briefcase' }),
 ]
 
-/** Opens the New menu and picks New Goal. */
-const openNewGoal = () => {
-  fireEvent.click(screen.getByRole('button', { name: 'New' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'New Goal' }))
-}
-
 const tabNames = () =>
   within(screen.getByRole('tablist', { name: 'Goals' }))
     .getAllByRole('tab')
@@ -31,51 +25,6 @@ const tabNames = () =>
 const stripTitle = () => document.querySelector('[data-strip-title]')
 
 describe('GoalTabs', () => {
-  it('new goal dialog creates goal with chosen icon and color', async () => {
-    const onCreate = vi.fn().mockResolvedValue(undefined)
-    render(
-      <GoalTabs
-        goals={three}
-        view={goalView('g1')}
-        layout="top"
-        onSelect={vi.fn()}
-        onReorder={vi.fn()}
-        onClose={vi.fn()}
-        onCreate={onCreate}
-        onUpdate={vi.fn()}
-      />,
-    )
-    openNewGoal()
-    const dialog = await screen.findByRole('dialog', { name: 'New goal' })
-    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Q4 hiring plan' } })
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'Rocket' }))
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'Pink' }))
-    expect(within(dialog).getByRole('radio', { name: 'Rocket' })).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create goal' }))
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith({ title: 'Q4 hiring plan', icon: 'rocket', color: 'fg-data-pink' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-  })
-
-  it('create is disabled until the goal has a title', async () => {
-    render(
-      <GoalTabs
-        goals={[]}
-        view={BOARD}
-        layout="left"
-        onSelect={vi.fn()}
-        onReorder={vi.fn()}
-        onClose={vi.fn()}
-        onCreate={vi.fn()}
-        onUpdate={vi.fn()}
-      />,
-    )
-    openNewGoal()
-    const dialog = await screen.findByRole('dialog', { name: 'New goal' })
-    expect(within(dialog).getByRole('button', { name: 'Create goal' })).toBeDisabled()
-    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: '   ' } })
-    expect(within(dialog).getByRole('button', { name: 'Create goal' })).toBeDisabled()
-  })
-
   it('editing icon and color from the tab menu updates the goal', async () => {
     const onUpdate = vi.fn()
     render(
@@ -86,7 +35,6 @@ describe('GoalTabs', () => {
         onSelect={vi.fn()}
         onReorder={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
         onUpdate={onUpdate}
       />,
     )
@@ -112,7 +60,6 @@ describe('GoalTabs', () => {
         onSelect={vi.fn()}
         onReorder={onReorder}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
         onUpdate={vi.fn()}
       />,
     )
@@ -164,7 +111,7 @@ describe('GoalTabs', () => {
 
   it('only a session title cut to fit shows its whole title on hover, and only then leaves the drag region', () => {
     const { rerender } = render(
-      <GoalTabs goals={three} view={BOARD} layout="top" title="Short title" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+      <GoalTabs goals={three} view={BOARD} layout="top" title="Short title" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
     )
     const strip = () => document.querySelector('[data-strip-title]')!
     // jsdom lays nothing out: a title that fits measures 0 wide inside 0.
@@ -174,7 +121,7 @@ describe('GoalTabs', () => {
     const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
     try {
       rerender(
-        <GoalTabs goals={three} view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+        <GoalTabs goals={three} view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
       )
       expect(strip()).toHaveAttribute('data-clipped')
       expect(tooltipOf(strip())).toBe('A much longer session title that is cut to fit')
@@ -186,7 +133,7 @@ describe('GoalTabs', () => {
 
   it('the left rail shows no session title', () => {
     render(
-      <GoalTabs goals={three} view={BOARD} layout="left" title="Vale: review gate" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+      <GoalTabs goals={three} view={BOARD} layout="left" title="Vale: review gate" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
     )
     expect(screen.queryByText('Vale: review gate')).not.toBeInTheDocument()
   })
@@ -215,7 +162,7 @@ describe('GoalTabs', () => {
   it.each(['top', 'left'] as const)('icon-only labels in the %s layout keep every tab named and tooltipped, but show no names', (layout) => {
     const goals = [goal({ id: 'g1', title: 'RFP response', tabPosition: 0, status: 'needs_you' }), goal({ id: 'g2', title: 'Pricing model', tabPosition: 1 })]
     render(
-      <GoalTabs goals={goals} view={BOARD} layout={layout} labels="icons" forYouCount={2} onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />,
+      <GoalTabs goals={goals} view={BOARD} layout={layout} labels="icons" forYouCount={2} onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
     )
     const strip = within(screen.getByRole('tablist', { name: 'Goals' }))
     // Accessible names and tooltips say what each tab is; a goal's status and the due count still show.
@@ -231,7 +178,7 @@ describe('GoalTabs', () => {
   })
 
   it('text labels (the default) name every tab with no tooltip', () => {
-    render(<GoalTabs goals={three} view={BOARD} layout="top" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onCreate={() => {}} onUpdate={() => {}} />)
+    render(<GoalTabs goals={three} view={BOARD} layout="top" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />)
     const home = screen.getByRole('tab', { name: 'Home' })
     expect(tooltipOf(home)).toBeNull()
     expect(home.querySelector('svg')).toBeNull()
@@ -286,68 +233,14 @@ describe('GoalTabs', () => {
     expect(within(screen.getByRole('region', { name: 'Recent · Idle' })).getByText('Board deck')).toBeInTheDocument()
   })
 
-  it('each opening of the dialog starts fresh, and a re-render while open keeps what was typed', async () => {
-    const props = {
-      view: goalView('g1'), layout: 'top' as const, onSelect: vi.fn(), onReorder: vi.fn(), onClose: vi.fn(),
-      onCreate: vi.fn().mockResolvedValue(undefined), onUpdate: vi.fn(),
-    }
-    const view = render(<GoalTabs goals={three} {...props} />)
-    openNewGoal()
-    let dialog = await screen.findByRole('dialog', { name: 'New goal' })
-    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Half typed' } })
-    // A broadcast re-renders the tabs with fresh goal objects while the dialog is open.
-    view.rerender(<GoalTabs goals={three.map((g) => ({ ...g }))} {...props} />)
-    expect(within(dialog).getByLabelText('Title')).toHaveValue('Half typed')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    openNewGoal()
-    dialog = await screen.findByRole('dialog', { name: 'New goal' })
-    expect(within(dialog).getByLabelText('Title')).toHaveValue('')
-  })
-
   const base = {
-    view: BOARD, onSelect: vi.fn(), onReorder: vi.fn(), onClose: vi.fn(), onCreate: vi.fn(), onUpdate: vi.fn(),
+    view: BOARD, onSelect: vi.fn(), onReorder: vi.fn(), onClose: vi.fn(), onUpdate: vi.fn(),
   }
 
-  it('the New goal button is gone and one New menu sits after the tabs; search lives in the pinned row', () => {
-    render(<GoalTabs goals={three} layout="top" {...base} />)
-    expect(screen.queryByRole('button', { name: 'New goal' })).not.toBeInTheDocument()
-    const news = screen.getAllByRole('button', { name: 'New' })
-    expect(news).toHaveLength(1)
-    expect(screen.getByRole('tablist').compareDocumentPosition(news[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Search' })).not.toBeInTheDocument()
-    fireEvent.click(news[0])
-    expect(within(screen.getByRole('menu', { name: 'New' })).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New Todo', 'New Goal'])
-  })
-
-  it('each New menu item explains itself on hover and only while hovered', () => {
-    render(<GoalTabs goals={three} layout="top" {...base} />)
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
-    const todo = screen.getByRole('menuitem', { name: 'New Todo' })
-    // The list owns focus, so keyboard users get the same text as the row's description.
-    expect(todo).toHaveAttribute('aria-description', 'A follow-up to come back to, added to your Tasks list')
-    fireEvent.mouseEnter(todo.parentElement!)
-    expect(screen.getByRole('tooltip')).toHaveTextContent('A follow-up to come back to, added to your Tasks list')
-    fireEvent.mouseLeave(todo.parentElement!)
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
-    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'New Goal' }).parentElement!)
-    expect(screen.getByRole('tooltip')).toHaveTextContent('A tab for one outcome, with its own folder and the sessions working toward it')
-  })
-
-  it('New goal opens the goal dialog', async () => {
-    render(<GoalTabs goals={three} layout="left" {...base} />)
-    openNewGoal()
-    expect(await screen.findByRole('dialog', { name: 'New goal' })).toBeInTheDocument()
-  })
-
-  it('New todo selects Tasks and asks it to focus quick add', () => {
-    const onSelect = vi.fn()
-    render(<GoalTabs goals={three} layout="top" {...base} onSelect={onSelect} />)
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Todo' }))
-    expect(onSelect).toHaveBeenCalledTimes(1)
-    expect(onSelect).toHaveBeenCalledWith(FOR_YOU, { focus: 'quickAdd' })
+  it.each(['top', 'left'] as const)('the %s layout has no New button: goals start from the prompt box, todos from Tasks', (layout) => {
+    render(<GoalTabs goals={three} layout={layout} {...base} />)
+    expect(screen.queryByRole('button', { name: 'New' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /New (Goal|Todo)/ })).not.toBeInTheDocument()
   })
 
   it.each(['top', 'left'] as const)('Tasks sits after Home in the %s layout and selects', (layout) => {
@@ -399,18 +292,6 @@ describe('GoalTabs', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks1'))
   })
 
-  it('the New menu opens toward the window: left-aligned in the rail, right-aligned in the strip', () => {
-    const menuClass = (layout: 'top' | 'left') => {
-      const view = render(<GoalTabs goals={three} layout={layout} {...base} />)
-      fireEvent.click(screen.getByRole('button', { name: 'New' }))
-      const cls = screen.getByRole('menu', { name: 'New' }).parentElement!.className
-      view.unmount()
-      return cls
-    }
-    expect(menuClass('left')).toMatch(/newMenuLeft/)
-    expect(menuClass('top')).toMatch(/newMenuRight/)
-  })
-
   it('Right pressed twice from Home moves two tabs along, focus following', async () => {
     const onSelect = vi.fn()
     const goalTab = (name: string | RegExp) => within(screen.getByRole('tablist', { name: 'Goals' })).getByRole('tab', { name })
@@ -424,7 +305,6 @@ describe('GoalTabs', () => {
           onSelect={(v) => (onSelect(v), setView(v))}
           onReorder={vi.fn()}
           onClose={vi.fn()}
-          onCreate={vi.fn()}
           onUpdate={vi.fn()}
         />
       )

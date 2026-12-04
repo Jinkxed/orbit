@@ -19,10 +19,6 @@ export interface ForYouProps {
   goals: Goal[]
   /** The local day (YYYY-MM-DD), from the shell's useToday, so the sections turn at midnight. */
   today: string
-  /** Set when the shell arrived here from "New Todo": quick add takes focus once, then calls onFocused. */
-  focusQuickAdd: boolean
-  /** Spends the focus request, so leaving and coming back does not focus again. */
-  onFocused(): void
   onCreate(input: NewTodo): Promise<unknown>
   onUpdate(id: string, patch: TodoPatch): Promise<unknown>
   onClose(id: string): Promise<unknown>
@@ -54,8 +50,6 @@ export function ForYou({
   suggestions,
   goals,
   today,
-  focusQuickAdd,
-  onFocused,
   onCreate,
   onUpdate,
   onClose,
@@ -90,16 +84,13 @@ export function ForYou({
     setDeleted({ text: t.text, eventId })
   }
 
-  // Arriving here (the tab click left focus on the tab) the page takes focus, so typing starts a todo at once. Not when
-  // New todo asked quick add to take it, and never away from a field someone is typing in or an open dialog or menu.
+  // Arriving here (the tab click left focus on the tab) the page takes focus, so typing starts a todo at once. Never
+  // away from a field someone is typing in or an open dialog or menu.
   useEffect(() => {
-    if (focusQuickAdd) return
     const active = document.activeElement as HTMLElement | null
     const editing = active?.matches('input, textarea, select') || active?.isContentEditable
     if (editing || document.querySelector('[role="dialog"], [role="menu"]')) return
     pageRef.current?.focus({ preventScroll: true })
-    // Only on arrival; a later change to the request is QuickAdd's.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Typing on the page itself (or a row, which takes no focus of its own) starts a new follow-up: focus moves before
@@ -134,7 +125,7 @@ export function ForYou({
         Tasks
       </Text>
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
-      <QuickAdd goals={goals} focusQuickAdd={focusQuickAdd} onFocused={onFocused} onCreate={onCreate} inputRef={quickRef} />
+      <QuickAdd goals={goals} onCreate={onCreate} inputRef={quickRef} />
       {deleted && <DeletedLine key={deleted.eventId} text={deleted.text} onUndo={() => onUndo(deleted.eventId)} onDone={() => setDeleted(null)} />}
       {due.length > 0 && (
         <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>

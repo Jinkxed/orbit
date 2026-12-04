@@ -234,16 +234,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               forYouCount={forYouCount}
               layout={layout}
               labels={orbit.navLabels}
-              onSelect={(next, intent) => {
+              onSelect={(next) => {
                 setSettingsOpen(false)
-                void orbit.select(next, intent)
+                void orbit.select(next)
               }}
               onReorder={(ids) => void orbit.reorder(ids)}
               onClose={(id) => void orbit.close(id)}
-              onCreate={orbit.create}
               onUpdate={orbit.update}
               controls={controls}
-              besidePlus={<UpdateBadge bridge={bridge} onInstall={orbit.installUpdate} />}
+              notice={<UpdateBadge bridge={bridge} onInstall={orbit.installUpdate} />}
               // The open session's title; none while Settings covers it.
               title={settingsOpen ? undefined : sessionTitle}
               titleTickets={settingsOpen ? undefined : viewedRow?.tickets}
@@ -305,8 +304,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       suggestions={orbit.suggestions}
                       goals={orbit.goals}
                       today={today}
-                      focusQuickAdd={orbit.intent?.focus === 'quickAdd'}
-                      onFocused={orbit.consumeIntent}
                       onCreate={orbit.createTodo}
                       onUpdate={orbit.updateTodo}
                       onClose={(id) => orbit.closeTodo(id)}

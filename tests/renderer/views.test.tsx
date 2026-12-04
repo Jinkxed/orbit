@@ -28,15 +28,15 @@ describe('views', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.view).toEqual(BOARD)
 
-    await act(() => result.current.select(FOR_YOU, { focus: 'quickAdd' }))
+    await act(() => result.current.select(FOR_YOU, { voice: { said: 'plan the week' } }))
     expect(result.current.view).toEqual(FOR_YOU)
-    expect(result.current.intent).toEqual({ focus: 'quickAdd' })
+    expect(result.current.intent).toEqual({ voice: { said: 'plan the week' } })
     expect(await bridge.settings.get('ui.selected')).toBe('for-you')
     act(() => result.current.consumeIntent())
     expect(result.current.intent).toBeNull()
 
     // A navigation without an intent clears one not yet spent.
-    await act(() => result.current.select(FOR_YOU, { focus: 'quickAdd' }))
+    await act(() => result.current.select(FOR_YOU, { voice: { said: 'plan the week' } }))
     await act(() => result.current.select(goalView('g1')))
     expect(result.current.intent).toBeNull()
     expect(result.current.view).toEqual(goalView('g1'))

@@ -44,39 +44,38 @@ describe('UpdateBadge', () => {
     expect(await screen.findByRole('button', { name: 'Restart to update to 0.3.1' })).toBeInTheDocument()
   })
 
-  it("restarts through main, and a failure shows on the shell's error line, not beside the plus", async () => {
+  it("restarts through main, and a failure shows on the shell's error line, not beside the badge", async () => {
     const bridge = createFixtureBridge({ ...sampleSeed(), update: '0.2.0' })
     const install = vi.spyOn(bridge.updates, 'install').mockRejectedValueOnce(new Error('No update is downloaded yet'))
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Restart to update to 0.2.0' }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('No update is downloaded yet')
-    expect(alert.closest('[class*="noDrag"], [class*="railHead"]')).toBeNull()
+    // Not in the badge's row (the badge and Settings), whose icons would shift around it.
+    let row = restart('0.2.0')!.parentElement!
+    while (!row.contains(screen.getByRole('button', { name: 'Settings' }))) row = row.parentElement!
+    expect(row.contains(alert)).toBe(false)
     fireEvent.click(restart('0.2.0')!)
     expect(install).toHaveBeenCalledTimes(2)
   })
 
-  // The badge sits where it cannot push the plus: before it at the strip's end, after it at the rail's head.
-  it.each([
-    ['top', Node.DOCUMENT_POSITION_PRECEDING],
-    ['left', Node.DOCUMENT_POSITION_FOLLOWING],
-  ] as const)('sits beside the plus in the %s layout', async (layout, position) => {
+  it('in the top strip it sits at the end, in the row with Settings and before it, apart from the tabs', async () => {
     const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': layout, 'ui.navLabels': 'text' } })} />)
-    // The layout setting loads after the first render, so wait for the chosen layout before looking.
-    await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Goal navigation' }) !== null).toBe(layout === 'left'))
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'top', 'ui.navLabels': 'text' } })} />)
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
-    const plus = screen.getByRole('button', { name: 'New' })
-    // Same row as the plus: their nearest shared ancestor holds nothing else that is a button.
-    let row = plus.parentElement!
-    while (!row.contains(badge)) row = row.parentElement!
-    expect(row.querySelectorAll('button')).toHaveLength(2)
-    expect(plus.compareDocumentPosition(badge) & position).toBeTruthy()
+    expect(screen.queryByRole('navigation', { name: 'Goal navigation' })).toBeNull()
+    const tabs = screen.getByRole('tablist', { name: 'Goals' })
+    const settings = screen.getByRole('button', { name: 'Settings' })
+    let row = badge.parentElement!
+    while (!row.contains(settings)) row = row.parentElement!
+    expect(row.contains(tabs)).toBe(false)
+    expect(tabs.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(badge.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('in the one-button-wide icon rail it heads the foot, after the tabs, so appearing pushes no tab down', async () => {
+  it.each(['text', 'icons'] as const)('in the rail (%s labels) it heads the foot, after the tabs, so appearing pushes no tab down', async (labels) => {
     const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'left', 'ui.navLabels': 'icons' } })} />)
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'left', 'ui.navLabels': labels } })} />)
     const rail = await screen.findByRole('navigation', { name: 'Goal navigation' })
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
     const tabs = within(rail).getByRole('tablist')

@@ -34,8 +34,6 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     goals,
     // The shell passes useToday(); here the local day of the faked clock and zone.
     today: todayLocal(),
-    focusQuickAdd: false,
-    onFocused: vi.fn(),
     onCreate: vi.fn(async () => undefined),
     onUpdate: vi.fn(async () => undefined),
     onClose: vi.fn(async () => undefined),
@@ -163,29 +161,6 @@ describe('ForYou', () => {
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(p.onCreate).not.toHaveBeenCalled()
-  })
-
-  it('quick add takes focus each time New todo asks for it, and spends each request', () => {
-    // The shell clears the request once onFocused reports it spent; a later New todo sets it again.
-    const onFocused = vi.fn()
-    const { rerender } = render(<ForYou {...props({ focusQuickAdd: false, onFocused })} />)
-    const input = screen.getByRole('textbox', { name: 'New todo' })
-    expect(input).not.toHaveFocus()
-    rerender(<ForYou {...props({ focusQuickAdd: true, onFocused })} />)
-    expect(input).toHaveFocus()
-    expect(onFocused).toHaveBeenCalledTimes(1)
-    rerender(<ForYou {...props({ focusQuickAdd: false, onFocused })} />)
-    input.blur()
-    rerender(<ForYou {...props({ focusQuickAdd: true, onFocused })} />)
-    expect(input).toHaveFocus()
-    expect(onFocused).toHaveBeenCalledTimes(2)
-  })
-
-  it('arriving from New todo focuses quick add on mount', () => {
-    const onFocused = vi.fn()
-    render(<ForYou {...props({ focusQuickAdd: true, onFocused })} />)
-    expect(screen.getByRole('textbox', { name: 'New todo' })).toHaveFocus()
-    expect(onFocused).toHaveBeenCalledTimes(1)
   })
 
   it('typing on the tab goes to quick add', () => {
