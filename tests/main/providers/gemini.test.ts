@@ -528,6 +528,34 @@ describe('GeminiAdapter', () => {
     expect(agent().sent('session/set_config_option')).toHaveLength(before)
   })
 
+  it("setModel sets the live session's model option before the next prompt, refusing one agy does not offer", async () => {
+    // A recorded session whose account offers a second model.
+    const fixture = loadAcpFixture(WRITE_AND_RUN)
+    const options = fixtureConfigOptions(fixture) as { id: string; options: { value: string; name: string }[] }[]
+    options.find((o) => o.id === 'model')!.options.push({ value: 'gemini-4-helium', name: 'Gemini 4 Helium' })
+    const { adapter, agent, types, waitFor } = setup(fixture)
+    await adapter.setModel('run-1', 'gemini-4-helium') // no session: a no-op
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await expect(adapter.setModel('run-1', 'gemini-4-carbon')).rejects.toThrow(
+      'Gemini model gemini-4-carbon is not available on this account. It offers: gemini-4-hydrogen, gemini-4-helium',
+    )
+    await adapter.setModel('run-1', 'gemini-4-helium')
+    await adapter.setModel('run-1', 'gemini-4-helium') // the same model again sends nothing more
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default'], ['model', 'gemini-4-helium']])
+    const order = agent().received.map((m) => m['method']).filter(Boolean)
+    expect(order.lastIndexOf('session/prompt')).toBeGreaterThan(order.lastIndexOf('session/set_config_option'))
+    agent().handlers.set('session/set_config_option', () => new Reject('busy', -32603))
+    await expect(adapter.setModel('run-1', 'gemini-4-hydrogen')).rejects.toThrow('Gemini model gemini-4-hydrogen was refused: busy')
+    // Still on Helium: asking for it again sends nothing.
+    const before = agent().sent('session/set_config_option').length
+    await adapter.setModel('run-1', 'gemini-4-helium')
+    expect(agent().sent('session/set_config_option')).toHaveLength(before)
+  })
+
   it('an unknown model fails the start naming the models the account offers, before the run starts', async () => {
     const { adapter, agent, types } = setup(WRITE_AND_RUN)
     await expect(adapter.start(cfg({ model: 'gemini-4-carbon' }), msg('hi'))).rejects.toThrow(

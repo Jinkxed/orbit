@@ -5,7 +5,7 @@ import { attachmentsTitle, withCommand, withImages, type UserMessage } from '../
 import type { HeldReply } from '../shared/thread'
 import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
-import { assertEffort, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast } from '../shared/models'
+import { assertEffort, choiceForModel, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
@@ -894,7 +894,8 @@ export class RunSupervisor {
   }
 
   private async deliver(runId: string, message: UserMessage, signal: AbortSignal, entry?: OutboxEntry): Promise<void> {
-    // Effort picks made before this send reach the session first (settled either way: a refused pick fails no send).
+    // Model and effort picks made before this send reach the session first (settled either way: a refused pick fails
+    // no send).
     await this.outbox.settled(runId)
     let run = this.requireRun(runId)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
@@ -1301,10 +1302,8 @@ export class RunSupervisor {
     const run = this.requireRun(runId)
     if (!speedChangeable(run)) throw new Error(`Fast mode is not available on ${run.model}`)
     if (run.fast === fast) return
-    setRunFast(this.db, runId, fast)
+    this.storeSettings(run, { fast })
     this.adapters[run.provider].setFast?.(runId, fast)
-    this.broadcast(run.goalId)
-    this.notify('onThreadChanged', run)
   }
 
   /**
@@ -1315,11 +1314,25 @@ export class RunSupervisor {
    * run (its effort is its own app's), and an effort the model does not take.
    */
   setEffort(runId: string, effort: string): Promise<void> {
-    // One effort change at a time per run (a pick, or the post-start sync), in the order asked (Outbox.inOrder), so a
-    // refused one goes back to the effort in force when it began, never to another still on its way. At once when none
-    // is under way, so a pick is stored before anything else runs (a start or resume reads it). A send waits for those
-    // asked before it, so it runs at the last pick.
+    // One model or effort change at a time per run (a pick, or the post-start sync), in the order asked
+    // (Outbox.inOrder), so a refused one goes back to the settings in force when it began, never to another still on its
+    // way. At once when none is under way, so a pick is stored before anything else runs (a start or resume reads it). A
+    // send waits for those asked before it, so it runs at the last pick.
     return this.outbox.inOrder(runId, () => this.changeEffort(runId, effort))
+  }
+
+  /**
+   * Switches a run's next messages to another model of its provider (switchableModels), mid-session: its model, and the
+   * effort and speed that follow it (choiceForModel: a level the new model does not take goes to its default, Fast
+   * drops on a model without it), are stored first, as setEffort, so a session being started or resumed meanwhile reads
+   * them (syncLaunch); then the adapter hears the model (Claude relaunches its process once that is safe, Codex names it
+   * from the next turn, Gemini sets the live session's model), and the speed and effort it changed. A CLI that refuses
+   * the model rejects, and the run goes back to the model, effort and speed it had. In order with effort picks
+   * (Outbox.inOrder). Refused on a run whose effort cannot change (effortChangeable) and on a model outside its
+   * provider's.
+   */
+  setModel(runId: string, model: string): Promise<void> {
+    return this.outbox.inOrder(runId, () => this.changeModel(runId, model))
   }
 
   private async changeEffort(runId: string, effort: string): Promise<void> {
@@ -1327,34 +1340,100 @@ export class RunSupervisor {
     if (!effortChangeable(run)) throw new Error(`Effort is not available on ${run.model}`)
     assertEffort(run.model, effort)
     if (run.effort === effort) return
-    this.storeEffort(run, effort)
+    this.storeSettings(run, { effort })
+    await this.tellEffort(run, effort)
+  }
+
+  /**
+   * Tells the run's adapter the effort stored for it (changeEffort, changeModel). A refusal rejects, and the run goes
+   * back to the effort its session has (`run`'s), unless another change came in meanwhile, which is now the run's.
+   */
+  private async tellEffort(run: Run, effort: string): Promise<void> {
     try {
-      await this.adapters[run.provider].setEffort?.(runId, effort)
+      await this.adapters[run.provider].setEffort?.(run.id, effort)
     } catch (err) {
-      // Unless another change came in meanwhile, which is now the run's.
-      if (getRun(this.db, runId)?.effort === effort) this.storeEffort(run, run.effort)
+      if (getRun(this.db, run.id)?.effort === effort) this.storeSettings(run, { effort: run.effort })
       throw err
     }
   }
 
-  /** Stores a run's effort and tells its goal and its thread view. */
-  private storeEffort(run: Run, effort: string | null): void {
-    setRunEffort(this.db, run.id, effort)
+  private async changeModel(runId: string, model: string): Promise<void> {
+    const run = this.requireRun(runId)
+    if (!switchableModels(run).includes(model)) {
+      throw new Error(
+        !effortChangeable(run) ? `Switching model is not available on ${run.model}`
+        : isObserved(run) ? 'Switching model is not available while the session continues outside Orbit'
+        : `${model} is not a ${run.provider} model`,
+      )
+    }
+    if (run.model === model) return
+    const next = choiceForModel(model, run.fast, run)
+    this.storeSettings(run, next)
+    const adapter = this.adapters[run.provider]
+    try {
+      await adapter.setModel?.(runId, model)
+    } catch (err) {
+      this.undoSwitch(run, next)
+      throw err
+    }
+    if (next.fast !== run.fast) adapter.setFast?.(runId, next.fast)
+    if (next.effort && next.effort !== run.effort) await this.tellEffort(run, next.effort)
+  }
+
+  /**
+   * Puts back what a refused model switch to `next` stored (changeModel, syncLaunch): the run's model, effort and speed
+   * before it (`run`), each only while it still holds the switch's value, so a change made meanwhile (a Fast toggle,
+   * which does not wait in Outbox.inOrder) stays.
+   */
+  private undoSwitch(run: Run, next: Pick<Run, 'model' | 'effort' | 'fast'>): void {
+    const now = getRun(this.db, run.id)
+    if (now?.model !== next.model) return
+    this.storeSettings(run, {
+      model: run.model,
+      ...(now.effort === next.effort ? { effort: run.effort } : {}),
+      ...(now.fast === next.fast ? { fast: run.fast } : {}),
+    })
+  }
+
+  /** Stores the run's model, effort or speed (those given, together) and tells its goal and its thread view. */
+  private storeSettings(run: Run, settings: Partial<Pick<Run, 'model' | 'effort' | 'fast'>>): void {
+    transaction(this.db, () => {
+      if (settings.model !== undefined) setRunModel(this.db, run.id, settings.model)
+      if (settings.effort !== undefined) setRunEffort(this.db, run.id, settings.effort)
+      if (settings.fast !== undefined) setRunFast(this.db, run.id, settings.fast)
+    })
     this.broadcast(run.goalId)
     this.notify('onThreadChanged', run)
   }
 
   /**
-   * A speed or effort Chad changed while the run's session was being started or resumed (setFast and setEffort found
-   * no session to tell) reaches it now: the session was made from the config read before. An effort the CLI refuses
-   * here does not fail the run, whose turn already runs: the run goes back to the effort its session has, so the
-   * picker shows what the CLI runs, and the refusal is logged.
+   * A model, speed or effort Chad changed while the run's session was being started or resumed (setModel, setFast and
+   * setEffort found no session to tell) reaches it now: the session was made from the config read before. A model or
+   * effort the CLI refuses here does not fail the run, whose turn already runs: the run goes back to the one its
+   * session has, so the pickers show what the CLI runs, and the refusal is logged.
    */
   private async syncLaunch(runId: string, cfg: RunConfig): Promise<void> {
     const run = getRun(this.db, runId)
     if (!run || run.origin !== 'orbit') return
     const adapter = this.adapters[run.provider]
-    if (run.fast !== cfg.fast) adapter.setFast?.(runId, run.fast)
+    if (run.model !== cfg.model) {
+      // In order with picks, the model first: the speed and effort it brought apply to it.
+      let wanted: Run | undefined
+      try {
+        await this.outbox.inOrder(runId, async () => {
+          wanted = getRun(this.db, runId) ?? undefined
+          if (wanted && wanted.model !== cfg.model) await adapter.setModel?.(runId, wanted.model)
+        })
+      } catch (err) {
+        // The session stays as launched: the run goes back to the launch's model, effort and speed (undoSwitch), and
+        // nothing else is told.
+        console.warn(`[orbit] run ${runId} stays on model ${cfg.model}: ${errorMessage(err)}`)
+        if (wanted) this.undoSwitch({ ...run, model: cfg.model, effort: cfg.effort ?? null, fast: cfg.fast === true }, wanted)
+        return
+      }
+    }
+    const now = getRun(this.db, runId) ?? run
+    if (now.fast !== cfg.fast) adapter.setFast?.(runId, now.fast)
     // In order with picks: read in its turn, since one may have landed since.
     await this.outbox.inOrder(runId, async () => {
       const wanted = getRun(this.db, runId)?.effort
@@ -1363,7 +1442,7 @@ export class RunSupervisor {
         await adapter.setEffort?.(runId, wanted)
       } catch (err) {
         console.warn(`[orbit] run ${runId} stays at effort ${cfg.effort ?? 'default'}: ${errorMessage(err)}`)
-        this.storeEffort(run, cfg.effort ?? null)
+        this.storeSettings(run, { effort: cfg.effort ?? null })
       }
     })
   }

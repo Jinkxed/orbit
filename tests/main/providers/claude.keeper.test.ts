@@ -860,6 +860,30 @@ describe('claude adapter through a keeper', () => {
     expect(effortOf(r.spawned[1]!.args)).toBe('low')
   })
 
+  it('a reattached child keeps the model it launched on: a model switch pending at the quit relaunches it once its turn ends', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitUntil(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    // The model switched mid-turn: the child runs on until its turn ends, and Orbit quits first.
+    a.setModel(run.runId, 'claude-sonnet-5-5')
+    await a.dispose()
+
+    // The run's config now asks for Sonnet; its kept child launched on the run's first model.
+    const b = r.make({ staleGraceMs: 50 })
+    expect(await b.reattach({ ...run, model: 'claude-sonnet-5-5', nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitUntil(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const childPid = readMeta(run.runId).childPid!
+    await waitUntil(() => expect(alive(childPid)).toBe(false))
+    await b.send(run.runId, msg('again'))
+    await waitUntil(() => expect(r.spawned).toHaveLength(2))
+    const modelOf = (args: string[]) => args[args.indexOf('--model') + 1]
+    expect(modelOf(r.spawned[0]!.args)).toBe(run.model)
+    expect(modelOf(r.spawned[1]!.args)).toBe('claude-sonnet-5-5')
+  })
+
   it('reattach is none for a run with no keeper', async () => {
     const run = newRun()
     expect(await rig().make().reattach({ ...run, nativeRef: randomUUID() })).toBe('none')

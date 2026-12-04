@@ -299,6 +299,11 @@ interface Session {
    * whatever the thread was left at. Null: none named (a thread another app started keeps its own).
    */
   effort: string | null
+  /**
+   * The model Chad switched the run to mid-session (setModel), named by every turn/start from then, as effort is; null
+   * until a switch: the thread runs the model it was started or resumed on.
+   */
+  model: string | null
 }
 
 type AgentMessageItem = Extract<ThreadItem, { type: 'agentMessage' }>
@@ -720,15 +725,29 @@ export class CodexAdapter implements ProviderAdapter {
    * (thread/settings/update) so a turn it starts itself, one a voice session delegates, runs at it too. A refusal
    * rejects and the session keeps its effort. With no live thread, a no-op: the next resume reads the run's.
    */
-  async setEffort(runId: string, effort: string): Promise<void> {
+  setEffort(runId: string, effort: string): Promise<void> {
+    return this.setLive(runId, 'effort', effort)
+  }
+
+  /**
+   * The run's turns from the next one run on this model: Orbit's turn/start names it, and the live thread is told
+   * (thread/settings/update), as for effort (setEffort). A refusal rejects and the session keeps its model. With no live
+   * thread, a no-op: the next resume names the run's model.
+   */
+  setModel(runId: string, model: string): Promise<void> {
+    return this.setLive(runId, 'model', model)
+  }
+
+  /** Names `value` as the live thread's `field` from its next turn, and tells the thread; a refusal puts it back (setEffort, setModel). */
+  private async setLive(runId: string, field: 'effort' | 'model', value: string): Promise<void> {
     const session = this.sessions.get(runId)
-    if (!session || session.effort === effort) return
-    const before = session.effort
-    session.effort = effort
+    if (!session || session[field] === value) return
+    const before = session[field]
+    session[field] = value
     try {
-      await this.updateEffort(session.threadId, effort)
+      await this.updateThread(session.threadId, { [field]: value })
     } catch (err) {
-      if (session.effort === effort) session.effort = before
+      if (session[field] === value) session[field] = before
       throw err
     }
   }
@@ -741,15 +760,15 @@ export class CodexAdapter implements ProviderAdapter {
   private async alignEffort(cfg: RunConfig & { nativeRef: string }, thread: string | null): Promise<void> {
     if (!cfg.effort || thread === cfg.effort) return
     try {
-      await this.updateEffort(cfg.nativeRef, cfg.effort)
+      await this.updateThread(cfg.nativeRef, { effort: cfg.effort })
     } catch (err) {
       console.warn(`[orbit] could not set the effort of codex thread ${cfg.nativeRef} to ${cfg.effort}: ${errorMessage(err)}`)
     }
   }
 
-  /** Sets the live thread's effort for its turns from the next, however they start (thread/settings/update). */
-  private async updateEffort(threadId: string, effort: string): Promise<void> {
-    await this.call('thread/settings/update', { threadId, effort } satisfies ThreadSettingsUpdateParams)
+  /** Sets the live thread's effort or model for its turns from the next, however they start (thread/settings/update). */
+  private async updateThread(threadId: string, change: Pick<ThreadSettingsUpdateParams, 'effort' | 'model'>): Promise<void> {
+    await this.call('thread/settings/update', { threadId, ...change } satisfies ThreadSettingsUpdateParams)
   }
 
   /** A run that asked for fast mode on a thread Codex does not run on the priority tier hears it runs at standard speed. */
@@ -1520,6 +1539,7 @@ export class CodexAdapter implements ProviderAdapter {
       nextTier: null,
       tier,
       effort: cfg.effort ?? null,
+      model: null,
     }
     this.hub.forget(runId)
     this.sessions.set(runId, session)
@@ -1539,8 +1559,14 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private async startTurn(session: Session, input: UserInput[]): Promise<void> {
-    const { nextTier: tier, effort } = session
-    const params: TurnStartParams = { threadId: session.threadId, input, ...(effort ? { effort } : {}), ...(tier ? { serviceTier: tier } : {}) }
+    const { nextTier: tier, effort, model } = session
+    const params: TurnStartParams = {
+      threadId: session.threadId,
+      input,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(tier ? { serviceTier: tier } : {}),
+    }
     // Asked from now: Codex may warn that it drops the tier before turn/start answers (the warning handler reads it).
     const before = session.tier
     if (tier) session.tier = tier

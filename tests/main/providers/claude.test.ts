@@ -1558,6 +1558,41 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned).toHaveLength(1)
   })
 
+  it('setModel stops an idle child, and the next send resumes the same session with the new --model', async () => {
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    const modelOf = (args: string[]) => args[args.indexOf('--model') + 1]
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    expect(modelOf(spawned[0]!.args)).toBe('claude-opus-5-5')
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setModel('run-1', 'claude-sonnet-5-5')
+    await waitFor(() => spawned[0]!.child.killed)
+    await adapter.send('run-1', msg('second'))
+    expect(spawned).toHaveLength(2)
+    expect(modelOf(spawned[1]!.args)).toBe('claude-sonnet-5-5')
+    // The same session, resumed: the conversation goes on, on the new model, at the effort it had.
+    expect(spawned[1]!.args[spawned[1]!.args.indexOf('--resume') + 1]).toBe(SESSION)
+    expect(spawned[1]!.args[spawned[1]!.args.indexOf('--effort') + 1]).toBe('high')
+  })
+
+  it('a model switched mid-turn says it waits, keeps the child for the turn, and stops it as the turn ends; back again keeps it', async () => {
+    const { adapter, spawned, events, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    adapter.setModel('nope', 'claude-haiku-5-5') // no session: a no-op
+    await adapter.start(cfg({ model: 'claude-opus-5-5' }), msg('first'))
+    adapter.setModel('run-1', 'claude-haiku-5-5') // the first turn is still running
+    expect(spawned[0]!.child.killed).toBe(false)
+    expect(events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)).toEqual([{ type: 'speed.standard', message: SPEED_WAITS, temporary: true }])
+    await waitFor(() => types().includes('turn.completed'))
+    await waitFor(() => spawned[0]!.child.killed)
+
+    const back = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    await back.adapter.start(cfg({ model: 'claude-opus-5-5' }), msg('first'))
+    await back.waitFor(() => back.types().includes('turn.completed'))
+    back.adapter.setModel('run-1', 'claude-haiku-5-5')
+    back.adapter.setModel('run-1', 'claude-opus-5-5')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(back.spawned[0]!.child.killed).toBe(false)
+  })
+
   it('a child launched standard that reports fast mode off is not taken as a refusal of a speed picked since', async () => {
     const off = loadClaudeFixture('two-turns').map((l) => (l['subtype'] === 'init' ? { ...l, fast_mode_state: 'off' } : l))
     const events: NormalizedEvent[] = []

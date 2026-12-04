@@ -1396,6 +1396,20 @@ describe('image attachment channels', () => {
     await expect(call('orbit:runs:setFast', 'missing', true)).rejects.toThrow('Unknown run missing')
   })
 
+  it("runs:setModel switches an Orbit run's model within its provider and refuses a bad run, value or provider", async () => {
+    const { call } = setup()
+    const goalId = createGoal(db, { title: 'Model', icon: 'rocket', color: 'blue' }).id
+    const run = (await call('orbit:runs:start', goalId, 'claude', 'Go', { model: 'claude-opus-5-5', effort: 'high', fast: true })) as { id: string }
+    await call('orbit:runs:setModel', run.id, 'claude-sonnet-5-5')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high', fast: false })
+    await expect(call('orbit:runs:setModel', run.id, 7)).rejects.toThrow('Invalid model')
+    await expect(call('orbit:runs:setModel', run.id, '')).rejects.toThrow('Invalid model')
+    await expect(call('orbit:runs:setModel', run.id, 'gpt-6.2-sol')).rejects.toThrow('gpt-6.2-sol is not a claude model')
+    await expect(call('orbit:runs:setModel', '', 'claude-haiku-5-5')).rejects.toThrow('Invalid run')
+    await expect(call('orbit:runs:setModel', 'missing', 'claude-haiku-5-5')).rejects.toThrow('Unknown run missing')
+    expect(getRun(db, run.id)?.model).toBe('claude-sonnet-5-5')
+  })
+
   it("runs:setEffort changes an Orbit run's effort and refuses a bad run or value; runs:start refuses an effort its model does not take", async () => {
     const { call, claude } = setup()
     const goalId = createGoal(db, { title: 'Effort', icon: 'rocket', color: 'blue' }).id

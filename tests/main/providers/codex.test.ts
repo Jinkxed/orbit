@@ -465,6 +465,39 @@ describe('CodexAdapter', () => {
     expect(none.server().sent('turn/start')[0]!['params']).not.toHaveProperty('effort')
   })
 
+  it('setModel names the new model on the live thread and on every turn/start from the next; with no session it is a no-op', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ model: 'gpt-6.2-sol', effort: 'medium' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    let n = 1
+    server().handlers.set('turn/start', () => ({ turn: { id: `turn-${++n}`, items: [], status: 'inProgress', error: null } }))
+    server().handlers.set('thread/settings/update', () => ({}))
+    const models = () => server().sent('turn/start').map((m) => (m['params'] as Json)['model'])
+    // Before any switch the thread runs the model it was started on, which turn/start does not repeat.
+    expect(models()).toEqual([undefined])
+    await adapter.setModel('run-1', 'gpt-6.2-astra')
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: fixtureThreadId('simple'), model: 'gpt-6.2-astra' }])
+    await adapter.send('run-1', msg('second'))
+    await adapter.interrupt('run-1').catch(() => {})
+    await adapter.send('run-1', msg('third'))
+    expect(models()).toEqual([undefined, 'gpt-6.2-astra', 'gpt-6.2-astra'])
+    // Its effort still rides along.
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])).toEqual(['medium', 'medium', 'medium'])
+    await adapter.setModel('nope', 'gpt-6.1-terra')
+    expect(server().sent('thread/settings/update')).toHaveLength(1)
+  })
+
+  it('a model the thread refuses rejects, and the next turn names none', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ model: 'gpt-6.2-sol' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    server().handlers.set('thread/settings/update', () => new Reject('model not available', -32602))
+    await expect(adapter.setModel('run-1', 'gpt-6.1-terra')).rejects.toThrow('model not available')
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', items: [], status: 'inProgress', error: null } }))
+    await adapter.send('run-1', msg('second'))
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['model'])).toEqual([undefined, undefined])
+  })
+
   it('an effort the thread refuses rejects, and the session keeps its own', async () => {
     const { adapter, server, types, waitFor } = setup('simple')
     await adapter.start(cfg({ effort: 'medium' }), msg('first'))

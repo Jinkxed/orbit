@@ -278,6 +278,11 @@ export function registerIpc(
     if (typeof effort !== 'string' || !effort) throw new Error('Invalid effort')
     return supervisor.setEffort(runId, effort)
   })
+  handle('orbit:runs:setModel', (_e, runId: unknown, model: unknown) => {
+    if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
+    if (typeof model !== 'string' || !model) throw new Error('Invalid model')
+    return supervisor.setModel(runId, model)
+  })
   // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
   handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')

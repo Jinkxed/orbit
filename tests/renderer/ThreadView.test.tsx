@@ -75,7 +75,7 @@ function fakeBridge(first: SessionThread) {
       answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
       full: vi.fn(async (): Promise<string | null> => null),
     },
-    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) },
+    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}), setEffort: vi.fn(async () => {}), setModel: vi.fn(async () => {}) },
     outside: { open: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
     openLink: vi.fn(async (_href: string, _folder: string | null) => {}),
@@ -141,12 +141,33 @@ describe('ThreadView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('System Settings did not open')
   })
 
-  it('an Orbit run on a model with fast mode shows its model as words and a Fast toggle beside it', async () => {
+  it("an Orbit run's model switches from its model menu to another of its provider's, from the next turn", async () => {
+    const { fake } = show(thread())
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
+    expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual(['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5'])
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Haiku 5.5' }))
+    await waitFor(() => expect(fake.runs.setModel).toHaveBeenCalledWith('r1', 'claude-haiku-5-5'))
+    expect(fake.runs.setEffort).not.toHaveBeenCalled()
+    expect(fake.runs.setFast).not.toHaveBeenCalled()
+  })
+
+  it('a model switch that fails says why beside the menu, and the box still sends', async () => {
+    const { fake } = show(thread())
+    fake.runs.setModel.mockRejectedValueOnce(new Error('Gemini model gemini-9 is not available on this account'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Gemini model gemini-9 is not available on this account')
+    // The run never moved, so the menu still names its model.
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Go on' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalled())
+  })
+
+  it('an Orbit run on a model with fast mode shows a Fast toggle beside its model and effort', async () => {
     const { fake } = show(thread())
     const fast = await screen.findByRole('button', { name: 'Fast mode' })
-    // The session's model is fixed: words, not a picker.
-    expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5' })).toBeInTheDocument()
     expect(fast).toHaveAttribute('aria-pressed', 'false')
     expect(fast).toHaveAttribute('aria-description', 'Fast mode: faster replies at a higher cost, from the next turn')
     fireEvent.click(fast)

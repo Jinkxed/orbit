@@ -273,6 +273,14 @@ export interface ProviderAdapter {
    */
   setEffort?(runId: string, effort: string): void | Promise<void>
   /**
+   * Chad switched the run to another model of the same provider mid-session: the session's next messages run on it as
+   * soon as the CLI can (Codex: every turn from the next; Claude: a relaunch, as for speed; Gemini: the live session's
+   * model option, set at once). The supervisor tells setFast and setEffort separately when the switch changes them.
+   * Rejects when the CLI refuses it, and the run keeps its model. A no-op when no session is live: the next launch reads
+   * the run's model. Absent: the model is fixed for the session.
+   */
+  setModel?(runId: string, model: string): void | Promise<void>
+  /**
    * Retires a session the provider lists in its own app, so it leaves that list (Codex: thread/archive). Absent when
    * the provider has no such list to tidy (Claude), and a retired session is then left as is.
    */

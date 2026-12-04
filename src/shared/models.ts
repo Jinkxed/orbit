@@ -1,4 +1,5 @@
 import type { AgentPresence, DetectedAgents } from './agents'
+import { isObserved } from './outside'
 import { PROVIDERS } from './types'
 import type { AgentChoice, Provider, Run } from './types'
 
@@ -85,6 +86,29 @@ export function assertEffort(model: string, effort: string | null | undefined): 
 /** Whether a run's effort can change mid-session: an Orbit run on a catalog model (as speedChangeable). */
 export const effortChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && effortsFor(run.model).length > 0
 
+/**
+ * The models a run can switch to mid-session (setModel): its own provider's, in picker order (PICKER_ORDER, then
+ * PICKER_MORE), its own among them. None where its effort cannot change either (effortChangeable: an outside session's
+ * run, or a model outside the catalog), nor while another app drives its session (isObserved: taking it back reads the
+ * model from that app's record). Another provider's model is never offered: a session stays with its CLI.
+ */
+export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'>): string[] {
+  const provider = findModel(run.model)?.provider
+  return effortChangeable(run) && !isObserved(run) ? [...PICKER_ORDER, ...PICKER_MORE].filter((id) => findModel(id)?.provider === provider) : []
+}
+
+/**
+ * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
+ * picked from (`from`) carries over within the same provider when the model takes it. Fast mode carries over to a model
+ * that offers it and drops on one that does not. A run switching model mid-session (setModel) moves to the same.
+ */
+export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
+  const model = findModel(modelId)
+  if (!model) throw new Error(`Unknown model ${modelId}`)
+  const carried = from?.provider === model.provider && from.effort !== null && effortsFor(model.id).includes(from.effort)
+  return { provider: model.provider, model: model.id, effort: carried ? from.effort : defaultEffort(model.id), fast: fast && supportsFast(model.id) }
+}
+
 /** Whether the model offers fast mode; false for a model outside the catalog. */
 export const supportsFast = (id: string): boolean => findModel(id)?.fast === true
 
@@ -95,11 +119,11 @@ export const supportsFast = (id: string): boolean => findModel(id)?.fast === tru
 export const speedChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && supportsFast(run.model)
 
 /**
- * What a Claude run hears, once, when a speed or effort change cannot relaunch its child yet: it applies after the turn
+ * What a Claude run hears, once, when a model, speed or effort change cannot relaunch its child yet: it applies after the turn
  * and background jobs end. Shared so the fixture says what main says.
  */
 export const SPEED_WAITS =
-  'Claude Code keeps its current speed and effort until this turn and any background jobs end; what you picked applies to the message after that.'
+  'Claude Code keeps its current model, speed and effort until this turn and any background jobs end; what you picked applies to the message after that.'
 
 /** Whether dotted version a is at least b ("2.1.321" against "2.1.319"), part by part. */
 export function versionAtLeast(a: string, b: string): boolean {
@@ -158,16 +182,4 @@ function compareProvider(source: Provider, detected?: DetectedAgents | null): Pr
   const others = PROVIDERS.filter((p) => p !== source)
   const among = (presence: AgentPresence) => others.find((p) => detected[p] === presence)
   return among('installed') ?? (detected[source] === 'installed' ? source : among('unknown')) ?? source
-}
-
-/**
- * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
- * picked from (`from`) carries over within the same provider when the model takes it. Fast mode carries over to a model
- * that offers it and drops on one that does not.
- */
-export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
-  const model = findModel(modelId)
-  if (!model) throw new Error(`Unknown model ${modelId}`)
-  const carried = from?.provider === model.provider && from.effort !== null && effortsFor(model.id).includes(from.effort)
-  return { provider: model.provider, model: model.id, effort: carried ? from.effort : defaultEffort(model.id), fast: fast && supportsFast(model.id) }
 }

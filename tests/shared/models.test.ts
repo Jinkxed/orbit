@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { agentLabel, assertEffort, DEFAULT_MODEL, defaultCompareChoice, defaultEffort, effortChangeable, effortLabel, effortsFor } from '../../src/shared/models'
+import { agentLabel, assertEffort, DEFAULT_MODEL, defaultCompareChoice, defaultEffort, effortChangeable, effortLabel, effortsFor, switchableModels } from '../../src/shared/models'
 import { everyAgent } from '../../src/shared/agents'
+import type { RunOutside } from '../../src/shared/types'
 
 const at = (provider: 'claude' | 'codex' | 'gemini') => ({
   provider,
@@ -84,5 +85,18 @@ describe('efforts', () => {
     expect(effortChangeable({ origin: 'orbit', model: 'gemini-4-hydrogen' })).toBe(true)
     expect(effortChangeable({ origin: 'external', model: 'claude-opus-5-5' })).toBe(false)
     expect(effortChangeable({ origin: 'orbit', model: 'unknown' })).toBe(false)
+  })
+
+  it("switchableModels offers a run its own provider's models in picker order, and none it cannot switch", () => {
+    const orbit = { origin: 'orbit' as const, outside: null }
+    expect(switchableModels({ ...orbit, model: 'claude-opus-5-5' })).toEqual(['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+    expect(switchableModels({ ...orbit, model: 'gpt-6.2-astra' })).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra'])
+    expect(switchableModels({ ...orbit, model: 'gemini-4-hydrogen' })).toEqual(['gemini-4-hydrogen'])
+    expect(switchableModels({ ...orbit, model: 'claude-opus-4-1' })).toEqual([])
+    expect(switchableModels({ origin: 'external', outside: null, model: 'claude-opus-5-5' })).toEqual([])
+    // Continued in another app: taking it back reads the model from that app's record, so no switch is offered.
+    const elsewhere = { startedIn: 'cli', driven: false, lastTurn: null } as unknown as RunOutside
+    expect(switchableModels({ ...orbit, outside: elsewhere, model: 'claude-opus-5-5' })).toEqual([])
+    expect(switchableModels({ ...orbit, outside: { ...elsewhere, driven: true }, model: 'claude-opus-5-5' })).toHaveLength(4)
   })
 })

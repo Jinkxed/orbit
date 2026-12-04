@@ -4,11 +4,14 @@ import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion
 import { Composer } from '../../src/renderer/composer/Composer'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
-import type { RunAgent } from '../../src/renderer/composer/RunSettings'
+import { RunSettings, type RunAgent } from '../../src/renderer/composer/RunSettings'
 import { GoalView } from '../../src/renderer/goal/GoalView'
 import { sendMessage } from '../../src/renderer/composer/send'
 import type { OrbitBridge, Run } from '../../src/shared/types'
+import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { switchableModels } from '../../src/shared/models'
 import { goal, run, imageUrl } from './helpers'
+import { renderWithAgents } from './renderWithAgents'
 
 const g = goal({ id: 'g1', title: 'Pricing model' })
 
@@ -19,6 +22,7 @@ function fakeRuns(overrides: Partial<OrbitBridge['runs']> = {}): OrbitBridge['ru
     interrupt: vi.fn().mockResolvedValue(undefined),
     setFast: vi.fn().mockResolvedValue(undefined),
     setEffort: vi.fn().mockResolvedValue(undefined),
+    setModel: vi.fn().mockResolvedValue(undefined),
     resolveDelivery: vi.fn().mockResolvedValue({ ok: true }),
     listForGoal: vi.fn().mockResolvedValue([]),
     events: vi.fn().mockResolvedValue([]),
@@ -107,20 +111,75 @@ describe('Composer', () => {
         agent={{
           model: provider === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol',
           fast: false,
+          models: switchableModels({ origin: 'orbit', outside: null, model: agent.model ?? (provider === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol') }),
           onFast: vi.fn().mockResolvedValue(undefined),
           onEffort: vi.fn().mockResolvedValue(undefined),
+          onModel: vi.fn().mockResolvedValue(undefined),
           ...agent,
         }}
       />,
     )
   const effortMenu = () => screen.getByRole('button', { name: /^Effort:/ })
 
-  it('continuing a run shows its model as words, an effort menu of its levels and a Fast toggle, each changing the run', async () => {
+  it("continuing a run offers its own provider's models, and a pick switches the run's model", async () => {
+    const onModel = vi.fn().mockResolvedValue(undefined)
+    const onEffort = vi.fn().mockResolvedValue(undefined)
+    continuing({ effort: 'high', onModel, onEffort })
+    const model = screen.getByRole('button', { name: 'Model: Opus 5.5' })
+    fireEvent.click(model)
+    // Claude's models in picker order, the run's own checked; no Codex or Gemini model is offered.
+    const items = screen.getAllByRole('menuitemradio')
+    expect(items.map((o) => o.textContent)).toEqual(['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5'])
+    expect(screen.getByRole('menuitemradio', { name: 'Opus 5.5' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' }))
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith('claude-sonnet-5-5'))
+    expect(screen.queryByRole('menu', { name: 'Model' })).toBeNull()
+    expect(onEffort).not.toHaveBeenCalled()
+  })
+
+  it("a model switch main refuses is said beside the controls, and the next change clears it", async () => {
+    const onModel = vi.fn().mockRejectedValueOnce(new Error('gpt-6.2-astra was refused: busy'))
+    const onEffort = vi.fn().mockResolvedValue(undefined)
+    continuing({ effort: null, onModel, onEffort }, 'codex')
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'GPT-6.2 Astra' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('gpt-6.2-astra was refused: busy')
+    fireEvent.click(effortMenu())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(onEffort).toHaveBeenCalledWith('low')
+  })
+
+  it('a run with no other model of its provider to switch to shows its model as words', () => {
+    continuing({ model: 'gemini-4-hydrogen', effort: 'high', models: switchableModels({ origin: 'orbit', outside: null, model: 'gemini-4-hydrogen' }) })
+    expect(screen.getByText('Gemini 4 Hydrogen')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
+  })
+
+  it("the model menu leaves a hidden provider's run on words, and greys the models while its agent is not installed", async () => {
+    const agent = (model: string): RunAgent => ({
+      model, fast: false, effort: null, models: switchableModels({ origin: 'orbit', outside: null, model }),
+      onFast: vi.fn(), onEffort: vi.fn(), onModel: vi.fn().mockResolvedValue(undefined),
+    })
+    const hidden = renderWithAgents(everyAgent('installed'), () => <RunSettings agent={agent('gpt-6.2-sol')} />, { [HIDDEN_KEY]: '["codex"]' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull())
+    expect(screen.getByText('GPT-6.2 Sol')).toBeInTheDocument()
+    hidden.unmount()
+
+    const onModel = vi.fn()
+    renderWithAgents({ claude: 'missing', codex: 'installed', gemini: 'installed' }, () => <RunSettings agent={{ ...agent('claude-opus-5-5'), onModel }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
+    await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-description', 'Not installed')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' }))
+    expect(onModel).not.toHaveBeenCalled()
+  })
+
+  it('continuing a run shows an effort menu of its levels and a Fast toggle, each changing the run', async () => {
     const onFast = vi.fn().mockResolvedValue(undefined)
     const onEffort = vi.fn().mockResolvedValue(undefined)
     continuing({ effort: 'high', onFast, onEffort })
-    expect(screen.getByText('Opus 5.5')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     expect(effortMenu()).toHaveAccessibleName('Effort: High')
     fireEvent.click(effortMenu())
     expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
@@ -200,7 +259,7 @@ describe('Composer', () => {
           busy={false}
           onSend={vi.fn()}
           onPreviewHandoff={vi.fn()}
-          agent={{ model: 'claude-fable-5-2', fast: false, effort: 'high', onFast: vi.fn(), onEffort: vi.fn() }}
+          agent={{ model: 'claude-fable-5-2', fast: false, effort: 'high', models: [], onFast: vi.fn(), onEffort: vi.fn(), onModel: vi.fn() }}
         />
       </ClaudeVersionProvider>,
     )
@@ -218,7 +277,7 @@ describe('Composer', () => {
           busy={false}
           onSend={vi.fn()}
           onPreviewHandoff={vi.fn()}
-          agent={{ model: 'claude-fable-5-2', fast: true, effort: 'high', onFast: onChange, onEffort: vi.fn() }}
+          agent={{ model: 'claude-fable-5-2', fast: true, effort: 'high', models: [], onFast: onChange, onEffort: vi.fn(), onModel: vi.fn() }}
         />
       </ClaudeVersionProvider>,
     )
@@ -398,6 +457,7 @@ describe('Composer', () => {
     const r2 = run({ id: 'r2', goalId: 'g1', provider: 'codex' })
     const onSetEffort = vi.fn().mockResolvedValue(undefined)
     const onSetFast = vi.fn().mockResolvedValue(undefined)
+    const onSetModel = vi.fn().mockResolvedValue(undefined)
     const view = (runs: Run[]) => (
       <GoalView
         imageUrl={imageUrl}
@@ -422,8 +482,7 @@ describe('Composer', () => {
         onSnapshotText={vi.fn()}
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
-        onSetFast={onSetFast}
-        onSetEffort={onSetEffort}
+        runChanges={{ setFast: onSetFast, setEffort: onSetEffort, setModel: onSetModel }}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -434,14 +493,16 @@ describe('Composer', () => {
     expect(screen.getByRole('button', { name: 'Start with Claude' })).toBeInTheDocument()
     rerender(view([r1, r2]))
     expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()
-    // Continuing r2: its model is fixed (words, no picker), its effort and speed are not. It ran at Codex's own default
+    // Continuing r2: its model, effort and speed all change, its provider does not. It ran at Codex's own default
     // effort, which no level stands for.
-    expect(screen.getByText('GPT-6.2 Sol')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     expect(screen.getByRole('button', { name: 'Fast mode' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Effort: Default effort' }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ultra' }))
     await waitFor(() => expect(onSetEffort).toHaveBeenCalledWith('r2', 'ultra'))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    expect(screen.getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual(['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.1 Terra'])
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'GPT-6.2 Astra' }))
+    await waitFor(() => expect(onSetModel).toHaveBeenCalledWith('r2', 'gpt-6.2-astra'))
     expect(onSetFast).not.toHaveBeenCalled()
   })
 
@@ -482,8 +543,7 @@ describe('Composer', () => {
         onSnapshotText={vi.fn().mockResolvedValue({ text: null, truncated: false })}
         onRevealSnapshot={vi.fn()}
         onStop={vi.fn()}
-        onSetFast={vi.fn()}
-        onSetEffort={vi.fn()}
+        runChanges={{ setFast: vi.fn(), setEffort: vi.fn(), setModel: vi.fn() }}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}
@@ -660,8 +720,7 @@ describe('GoalView with an outside session', () => {
         onSnapshotText={vi.fn()}
         onRevealSnapshot={vi.fn()}
         onStop={onStop}
-        onSetFast={vi.fn()}
-        onSetEffort={vi.fn()}
+        runChanges={{ setFast: vi.fn(), setEffort: vi.fn(), setModel: vi.fn() }}
         onMarkSeen={vi.fn()}
         onMarkDone={vi.fn()}
         onReopen={vi.fn()}

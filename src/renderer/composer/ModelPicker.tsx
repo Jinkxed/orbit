@@ -1,11 +1,10 @@
 import { Dropdown, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, useDropdown } from '@orbit/design-system'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { agentLabel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
+import { agentLabel, choiceForModel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
 import type { AgentChoice, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useClaudeVersion } from './claudeVersion'
-import { choiceForModel } from '../../shared/models'
 import styles from './Composer.module.css'
 
 const MORE = '__more__'
@@ -20,7 +19,7 @@ const LEVEL = `${EFFORT}:`
  * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
  * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
  * an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot be picked;
- * a hidden provider's models are not listed at all. A session already running (its model fixed) shows RunSettings
+ * a hidden provider's models are not listed at all. A session already running (its provider fixed) shows RunSettings
  * instead.
  */
 export function ModelPicker({

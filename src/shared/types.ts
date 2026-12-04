@@ -357,6 +357,11 @@ export interface OrbitBridge {
     /** Sets the effort of the run's next messages (an Orbit run on a catalog model; one of effortsFor(model)). */
     setEffort(runId: string, effort: string): Promise<void>
     /**
+     * Switches the run's next messages to another model of its provider (an Orbit run on a catalog model; one of
+     * switchableModels(run)). Its effort and speed follow (choiceForModel): a level or Fast the new model lacks resets.
+     */
+    setModel(runId: string, model: string): Promise<void>
+    /**
      * Chad's choice on the run's open uncertain delivery: 'resend' sends it again once, 'dismiss' only records it.
      * { ok: false } when nothing is open (already resolved).
      */

@@ -175,25 +175,26 @@ export const FAST_DECLINED =
 export const fastNeedsCli = (needs: string, has: string): string =>
   `Claude Code is running this session at standard speed: fast mode on this model needs Claude Code ${needs} or later, and this Mac has ${has}.`
 /**
- * The launch settings a child runs at for its whole life: fastMode, --effort (null: none passed) and, when known, the
- * skills folder it was given (--add-dir; null: none).
+ * The launch settings a child runs at for its whole life: --model, fastMode, --effort (null: none passed) and, when
+ * known, the skills folder it was given (--add-dir; null: none).
  */
 interface Launch {
+  model: string
   fast: boolean
   effort: string | null
   skillsDir?: string | null
 }
-const launchOf = (cfg: RunConfig): Launch => ({ fast: cfg.fast === true, effort: cfg.effort ?? null })
-/** The child runs at another speed or effort than its session asks (setFast or setEffort since it launched). */
-const speedStale = (session: Session, proc: Proc): boolean => {
+const launchOf = (cfg: RunConfig): Launch => ({ model: cfg.model, fast: cfg.fast === true, effort: cfg.effort ?? null })
+/** The child runs on another model, speed or effort than its session asks (setModel, setFast or setEffort since it launched). */
+const settingsStale = (session: Session, proc: Proc): boolean => {
   const asked = launchOf(session.cfg)
-  return proc.fast !== asked.fast || proc.effort !== asked.effort
+  return proc.model !== asked.model || proc.fast !== asked.fast || proc.effort !== asked.effort
 }
 /**
- * The child must be relaunched (speedStale, or it cannot see the skills it is to load: blind): it is stopped once that
+ * The child must be relaunched (settingsStale, or it cannot see the skills it is to load: blind): it is stopped once that
  * is safe, and the next send resumes the session in a new child.
  */
-const launchStale = (session: Session, proc: Proc): boolean => proc.blind || speedStale(session, proc)
+const launchStale = (session: Session, proc: Proc): boolean => proc.blind || settingsStale(session, proc)
 /**
  * Said after each message written to a child that cannot see the skills it is to load (blind), by what keeps it from
  * being relaunched (M3, N4): its turn (or a request or message it holds), its background jobs, or the quiet wait the
@@ -264,6 +265,8 @@ interface Proc {
    * until it has ('delivered'), so a crash before that settles as delivery uncertain, never as a turn that died.
    */
   busyUndelivered: boolean
+  /** The --model it launched with, judged as `fast` is. */
+  model: string
   /** The fastMode it launched with: a child at another speed than its session asks is stopped once safe (launchStale). */
   fast: boolean
   /** The --effort it launched with (null: none), judged as `fast` is. */
@@ -520,7 +523,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (jobs === null) return
     if (jobs.length > 0) {
       session.jobsPending = true
-      if (speedStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      if (settingsStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
       return
     }
     if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
@@ -677,14 +680,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return 'attached'
   }
 
-  /** The fastMode, effort and skills folder keeper `gen`'s child launched with; the run's own speed and effort (its folder unknown) when its config cannot say. */
+  /** The model, fastMode, effort and skills folder keeper `gen`'s child launched with; the run's own (its folder unknown) when its config cannot say. */
   private async keptLaunch(cfg: RunConfig, gen: string): Promise<Launch> {
     const child = await readKeptChild(cfg.runId, gen).catch((err: unknown) => {
       console.warn(`[orbit] could not read the config of claude run ${cfg.runId}'s keeper: ${errorMessage(err)}`)
       return null
     })
-    if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's speed and effort; taking the run's`)
-    return child ? { fast: child.fast, effort: child.effort ?? null, skillsDir: child.skillsDir ?? null } : launchOf(cfg)
+    if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's model, speed and effort; taking the run's`)
+    return child ? { model: child.model, fast: child.fast, effort: child.effort ?? null, skillsDir: child.skillsDir ?? null } : launchOf(cfg)
   }
 
   /**
@@ -850,12 +853,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     const bin = await this.bin.get()
     let asked = session.cfg
     let fastGap = await this.fastNeeds(asked)
-    // The speed changed while that was read (setFast): gate the one it asks for now.
-    if (session.cfg.fast !== asked.fast) fastGap = await this.fastNeeds((asked = session.cfg))
     if (skills === undefined) skills = await this.inject(session.cfg)
+    // The speed or model changed while those were read (setFast, setModel): gate the pair it asks for now.
+    while (session.cfg.fast !== asked.fast || session.cfg.model !== asked.model) fastGap = await this.fastNeeds((asked = session.cfg))
     if (session.proc || this.sessions.get(session.cfg.runId) !== session) return
     this.assertNoStopSince(session.cfg.runId, signal)
-    session.cfg = this.fastSlowed(session.cfg, session.cfg.fast === asked.fast ? fastGap : null)
+    session.cfg = this.fastSlowed(session.cfg, fastGap)
     this.spawnProc(session, true, bin, skills)
   }
 
@@ -1154,23 +1157,34 @@ export class ClaudeAdapter implements ProviderAdapter {
    * which the run log says once. With no session, a no-op: the next launch reads the run's speed.
    */
   setFast(runId: string, fast: boolean): void {
-    const session = this.sessions.get(runId)
-    if (!session || session.cfg.fast === fast) return
-    this.relaunchAt(session, { ...session.cfg, fast })
+    this.relaunchWith(runId, { fast })
   }
 
   /** Chad changed the run's effort. --effort is a launch argument, so it takes a new child exactly as a speed does (setFast). */
   setEffort(runId: string, effort: string): void {
-    const session = this.sessions.get(runId)
-    if (!session || session.cfg.effort === effort) return
-    this.relaunchAt(session, { ...session.cfg, effort })
+    this.relaunchWith(runId, { effort })
   }
 
-  /** The session asks for `cfg` from now: a child launched otherwise is stopped once that is safe (setFast, setEffort). */
+  /**
+   * Chad switched the run to another Claude model. --model is a launch argument, so the session resumes in a new child
+   * on it exactly as at a new speed (setFast): the transcript carries the conversation across.
+   */
+  setModel(runId: string, model: string): void {
+    this.relaunchWith(runId, { model })
+  }
+
+  /** The run's session asks for `change` from now (relaunchAt); with no session, or nothing new, a no-op. */
+  private relaunchWith(runId: string, change: Partial<Pick<RunConfig, 'model' | 'fast' | 'effort'>>): void {
+    const session = this.sessions.get(runId)
+    if (!session || Object.entries(change).every(([k, v]) => session.cfg[k as keyof typeof change] === v)) return
+    this.relaunchAt(session, { ...session.cfg, ...change })
+  }
+
+  /** The session asks for `cfg` from now: a child launched otherwise is stopped once that is safe (setModel, setFast, setEffort). */
   private relaunchAt(session: Session, cfg: Session['cfg']): void {
     session.cfg = cfg
     const proc = session.proc
-    if (!proc || !speedStale(session, proc)) {
+    if (!proc || !settingsStale(session, proc)) {
       // Back to what the child runs at: a wait said for the change is over.
       if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
       return
@@ -1364,7 +1378,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const now = Date.now()
     session.jobsPending = jobs.length > 0
     if (session.jobsPending) {
-      if (speedStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      if (settingsStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
       session.jobsSeenAt = now
       return this.armIdle(session, Math.min(this.recheckMs(session, idleMs), this.opts.jobsCheckMs ?? JOBS_CHECK_MS))
     }
@@ -1488,6 +1502,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       commands: null,
       terminalCommands: null,
       skills: null,
+      model: launch.model,
       fast: launch.fast,
       effort: launch.effort,
       skillsDir: launch.skillsDir,

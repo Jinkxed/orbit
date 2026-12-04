@@ -26,6 +26,7 @@ const orbit: OrbitBridge = {
     continue: (runId, text, images, command) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images, command),
     setFast: (runId, fast) => ipcRenderer.invoke('orbit:runs:setFast', runId, fast),
     setEffort: (runId, effort) => ipcRenderer.invoke('orbit:runs:setEffort', runId, effort),
+    setModel: (runId, model) => ipcRenderer.invoke('orbit:runs:setModel', runId, model),
     interrupt: (runId) => ipcRenderer.invoke('orbit:runs:interrupt', runId),
     resolveDelivery: (runId, action) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action),
     listForGoal: (goalId) => ipcRenderer.invoke('orbit:runs:listForGoal', goalId),

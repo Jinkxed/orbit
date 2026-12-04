@@ -255,6 +255,156 @@ describe('RunSupervisor', () => {
     expect(getRun(db, run.id)?.effort).toBe('max')
   })
 
+  it("setModel stores the new model with the effort and speed it takes, tells the adapter in that order, and later resumes name it", async () => {
+    const told: string[] = []
+    claude.setModel = (_runId, model) => void told.push(`model ${model}`)
+    claude.setFast = (_runId, fast) => void told.push(`fast ${fast}`)
+    claude.setEffort = (_runId, effort) => void told.push(`effort ${effort}`)
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'max', fast: true })
+    broadcasts.length = 0
+    // Sonnet takes max but has no fast mode: the effort carries, Fast drops.
+    await sup.setModel(run.id, 'claude-sonnet-5-5')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'max', fast: false })
+    expect(told).toEqual(['model claude-sonnet-5-5', 'fast false'])
+    expect(broadcasts).toEqual([goalId])
+    await sup.setModel(run.id, 'claude-sonnet-5-5') // no change: nothing to tell
+    expect(told).toHaveLength(2)
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'max', fast: false })
+  })
+
+  it('a model switch resets an effort the new model does not take to its default, and a default-effort run gets the default', async () => {
+    const told: string[] = []
+    claude.setModel = (_runId, model) => void told.push(model)
+    claude.setEffort = (_runId, effort) => void told.push(effort)
+    // Stored outside the checks (an effort Claude does not take, as a run from before a catalog change could hold).
+    const odd = createStepAndRun(db, {
+      goalId, instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
+      permissionProfile: 'auto', folder: '/tmp',
+    })
+    await sup.setModel(odd.id, 'claude-haiku-5-5')
+    expect(getRun(db, odd.id)).toMatchObject({ model: 'claude-haiku-5-5', effort: 'high' })
+    const plain = createStepAndRun(db, {
+      goalId, instruction: 'Plain', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp',
+    })
+    await sup.setModel(plain.id, 'claude-fable-5-2')
+    expect(getRun(db, plain.id)).toMatchObject({ model: 'claude-fable-5-2', effort: 'high' })
+    // The model first, then the effort it brought.
+    expect(told).toEqual(['claude-haiku-5-5', 'high', 'claude-fable-5-2', 'high'])
+  })
+
+  it("setModel refuses another provider's model, a model outside the catalog, and an outside session's run", async () => {
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol' })
+    await expect(sup.setModel(run.id, 'claude-opus-5-5')).rejects.toThrow('claude-opus-5-5 is not a codex model')
+    await expect(sup.setModel(run.id, 'gpt-9')).rejects.toThrow('gpt-9 is not a codex model')
+    const outside = createStepAndRun(db, {
+      goalId, instruction: 'Outside', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+      permissionProfile: 'auto', folder: '/tmp', origin: 'external',
+    })
+    await expect(sup.setModel(outside.id, 'gpt-6.2-astra')).rejects.toThrow('Switching model is not available on gpt-6.2-sol')
+    expect(getRun(db, run.id)?.model).toBe('gpt-6.2-sol')
+    expect(getRun(db, outside.id)?.model).toBe('gpt-6.2-sol')
+  })
+
+  it('a model the CLI refuses is not kept: the run goes back to its model, effort and speed, and a send still goes', async () => {
+    const seen: (string | undefined)[] = []
+    claude.setModel = async () => {
+      // Stored before the adapter hears it, so a session starting meanwhile reads it.
+      seen.push(getRun(db, run.id)?.model)
+      throw new Error('refused')
+    }
+    const fastCalls: boolean[] = []
+    claude.setFast = (_runId, fast) => void fastCalls.push(fast)
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'xhigh', fast: true })
+    await expect(sup.setModel(run.id, 'claude-haiku-5-5')).rejects.toThrow('refused')
+    expect(seen).toEqual(['claude-haiku-5-5'])
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh', fast: true })
+    // Never told to drop Fast for a model it did not switch to.
+    expect(fastCalls).toEqual([])
+    await sup.continueRun(run.id, msg('Next'))
+    expect(claude.callsOf('send')).toHaveLength(1)
+  })
+
+  it('a refused model switch keeps a Fast toggle made while it was out', async () => {
+    let refuse!: (err: Error) => void
+    codex.setModel = () => new Promise<void>((_, reject) => (refuse = reject))
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'medium' })
+    const switched = sup.setModel(run.id, 'gpt-6.2-astra')
+    await vi.waitFor(() => expect(refuse).toBeDefined())
+    sup.setFast(run.id, true)
+    refuse(new Error('refused'))
+    await expect(switched).rejects.toThrow('refused')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', effort: 'medium', fast: true })
+  })
+
+  it('an effort refused after a model switch keeps the new model at the effort the session has', async () => {
+    const told: string[] = []
+    claude.setModel = (_runId, model) => void told.push(model)
+    claude.setEffort = async () => {
+      throw new Error('effort refused')
+    }
+    const odd = createStepAndRun(db, {
+      goalId, instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
+      permissionProfile: 'auto', folder: '/tmp',
+    })
+    await expect(sup.setModel(odd.id, 'claude-sonnet-5-5')).rejects.toThrow('effort refused')
+    expect(told).toEqual(['claude-sonnet-5-5'])
+    expect(getRun(db, odd.id)).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'ultra' })
+  })
+
+  it('model and effort picks apply one at a time in the order picked, and a send waits for both', async () => {
+    const told: string[] = []
+    const pending: (() => void)[] = []
+    const hold = (what: string) => new Promise<void>((resolve) => void (told.push(what), pending.push(resolve)))
+    codex.setModel = (_runId, model) => hold(`model ${model}`)
+    codex.setEffort = (_runId, effort) => hold(`effort ${effort}`)
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'high' })
+    const model = sup.setModel(run.id, 'gpt-6.2-astra')
+    const effort = sup.setEffort(run.id, 'low')
+    const sent = sup.continueRun(run.id, msg('Next'))
+    await vi.waitFor(() => expect(told).toEqual(['model gpt-6.2-astra']))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(told).toEqual(['model gpt-6.2-astra'])
+    pending.shift()!()
+    await vi.waitFor(() => expect(told).toEqual(['model gpt-6.2-astra', 'effort low']))
+    expect(codex.callsOf('send')).toEqual([])
+    pending.shift()!()
+    await Promise.all([model, effort, sent])
+    expect(codex.callsOf('send')).toHaveLength(1)
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-astra', effort: 'low' })
+  })
+
+  it('a model switched while the session is being started reaches it once the start returns; one it refuses there goes back', async () => {
+    const calls: [string, string][] = []
+    claude.setModel = (runId, model) => void calls.push([runId, model])
+    claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-sonnet-5-5')
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: 'claude-opus-5-5' })
+    expect(getRun(db, run.id)?.model).toBe('claude-sonnet-5-5')
+    // Once from setModel (dropped by a real adapter with no session), once more after the start made the session.
+    expect(calls).toEqual([[run.id, 'claude-sonnet-5-5'], [run.id, 'claude-sonnet-5-5']])
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let started = false
+    claude.setModel = async () => {
+      if (started) throw new Error('refused')
+    }
+    claude.beforeStartResolves = (cfg) => {
+      void sup.setModel(cfg.runId, 'claude-haiku-5-5')
+      started = true
+    }
+    const fastCalls: boolean[] = []
+    claude.setFast = (_runId, fast) => void fastCalls.push(fast)
+    const refused = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', fast: true })
+    // Back to what the session launched on, Fast included (Haiku has none), and the session hears nothing more.
+    expect(getRun(db, refused.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', fast: true })
+    expect(fastCalls).toEqual([false])
+    expect(getRun(db, refused.id)?.status).not.toBe('failed')
+    expect(warn.mock.calls.some(([m]) => String(m).includes('stays on model claude-opus-5-5: refused'))).toBe(true)
+  })
+
   it("a new run starts at its provider's default effort (none for Codex, whose own applies), and refuses one its model does not take before any row", async () => {
     expect((await sup.startRun(goalId, 'codex', msg('Sol'), { model: 'gpt-6.2-sol' })).effort).toBeNull()
     expect((await sup.startRun(goalId, 'claude', msg('Opus'), { model: 'claude-opus-5-5' })).effort).toBe('high')

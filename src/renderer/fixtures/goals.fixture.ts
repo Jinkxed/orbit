@@ -5,7 +5,7 @@
 import { checkGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
+import { choiceForModel, DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
@@ -387,7 +387,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
    * A mid-session speed or effort change, as main makes it: no change, nothing to do or say; a Claude run mid-turn waits
    * for the turn to relaunch, and its thread says so.
    */
-  const relaunchSetting = (runId: string, change: Partial<Pick<Run, 'fast' | 'effort'>>) => {
+  const relaunchSetting = (runId: string, change: Partial<Pick<Run, 'model' | 'fast' | 'effort'>>) => {
     const r = run(runId)
     if (Object.entries(change).every(([k, v]) => r[k as keyof typeof change] === v)) return
     Object.assign(r, change)
@@ -1018,6 +1018,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       setFast: async (runId, fast) => relaunchSetting(runId, { fast }),
       setEffort: async (runId, effort) => relaunchSetting(runId, { effort }),
+      // As main moves it (choiceForModel): a level or Fast the new model lacks resets.
+      setModel: async (runId, model) => {
+        const r = run(runId)
+        const { effort, fast } = choiceForModel(model, r.fast, r)
+        relaunchSetting(runId, { model, effort, fast })
+      },
       continue: async (runId, text, images) => {
         const r = run(runId)
         append(runId, userMessage(text, saveAttachments(images)))

@@ -114,7 +114,7 @@ interface Session {
   sessionId: string
   conn: Connection
   cfg: RunConfig
-  /** The config options agy listed when the session was opened or resumed: what setEffort may set. */
+  /** The config options agy listed when the session was opened or resumed: what setEffort and setModel may set. */
   options: ConfigOption[] | undefined
   turn: Turn | null
   /** The message being prepared or sent; the next one waits on it, so messages reach agy in the order sent. */
@@ -436,13 +436,27 @@ export class GeminiAdapter implements ProviderAdapter {
    * run's effort. Compared with the session's level only in its turn, once every change before it has landed, so going
    * back to a level while a change away from it is still out is not skipped.
    */
-  async setEffort(runId: string, effort: string): Promise<void> {
+  setEffort(runId: string, effort: string): Promise<void> {
+    return this.setLive(runId, 'effort', 'thought_level', effort)
+  }
+
+  /**
+   * Chad switched the run to another Gemini model: the live session's model option is set now, in order with the
+   * messages sent to it, as for effort (setEffort). A model agy does not offer, or refuses, rejects and the session keeps
+   * its model. With no live session, a no-op: the next start or resume configures the run's model.
+   */
+  setModel(runId: string, model: string): Promise<void> {
+    return this.setLive(runId, 'model', 'model', model)
+  }
+
+  /** Sets the live session's `configId` to the run's new `field` value, in order with its messages (setEffort, setModel). */
+  private async setLive(runId: string, field: 'effort' | 'model', configId: string, value: string): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) return
     await this.inOrder(session, async () => {
-      if (this.sessions.get(runId) !== session || session.cfg.effort === effort) return
-      await this.setOption(session.conn, session.sessionId, session.options, 'thought_level', effort, 'effort')
-      session.cfg = { ...session.cfg, effort }
+      if (this.sessions.get(runId) !== session || session.cfg[field] === value) return
+      await this.setOption(session.conn, session.sessionId, session.options, configId, value, field)
+      session.cfg = { ...session.cfg, [field]: value }
     })
   }
 

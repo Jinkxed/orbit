@@ -2,34 +2,48 @@ import { Button, Dropdown, HoverTooltip, Text, useDropdown } from '@orbit/design
 import { Zap } from 'lucide-react'
 import { useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { effortChangeable, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel, supportsFast } from '../../shared/models'
-import type { Run } from '../../shared/types'
+import { effortChangeable, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel, supportsFast, switchableModels } from '../../shared/models'
+import type { OrbitBridge, Run } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
-import { MenuList } from '../MenuList'
+import { MenuList, type MenuItem } from '../MenuList'
+import { useAgents } from '../state/useAgents'
 import { useClaudeVersion } from './claudeVersion'
+import pickerStyles from './Composer.module.css'
 import composer from './SessionComposer.module.css'
 import styles from './RunSettings.module.css'
 
-/** A running session's model, effort and speed, and how to change the last two (an Orbit run on a catalog model). */
+/**
+ * A running session's model, effort and speed, how to change each (an Orbit run on a catalog model), and the models it
+ * can switch to (switchableModels: its provider's).
+ */
 export interface RunAgent {
   model: string
   fast: boolean
   effort: string | null
+  models: readonly string[]
   onFast(fast: boolean): Promise<unknown>
   onEffort(effort: string): Promise<unknown>
+  onModel(model: string): Promise<unknown>
 }
 
+/** What changes a run's settings mid-session: the bridge's, or the goal view's props passing them on. */
+export type RunSettingChanges = Pick<OrbitBridge['runs'], 'setFast' | 'setEffort' | 'setModel'>
+
 /**
- * The run's effort and speed controls, bound to the run, or undefined when neither can change (effortChangeable: an
- * outside session's, or a model outside the catalog): its model then shows as is.
+ * The run's model, effort and speed controls, bound to the run, or undefined when none can change (effortChangeable:
+ * an outside session's, or a model outside the catalog): its model then shows as is.
  */
-export const runAgent = (
-  run: Run | null | undefined,
-  setFast: (runId: string, fast: boolean) => Promise<unknown>,
-  setEffort: (runId: string, effort: string) => Promise<unknown>,
-): RunAgent | undefined =>
+export const runAgent = (run: Run | null | undefined, changes: RunSettingChanges): RunAgent | undefined =>
   run && effortChangeable(run)
-    ? { model: run.model, fast: run.fast, effort: run.effort, onFast: (f) => setFast(run.id, f), onEffort: (e) => setEffort(run.id, e) }
+    ? {
+        model: run.model,
+        fast: run.fast,
+        effort: run.effort,
+        models: switchableModels(run),
+        onFast: (f) => changes.setFast(run.id, f),
+        onEffort: (e) => changes.setEffort(run.id, e),
+        onModel: (m) => changes.setModel(run.id, m),
+      }
     : undefined
 
 /** What the Fast toggle's tooltip says: what fast mode does, or which Claude Code it needs on this Mac. */
@@ -40,16 +54,18 @@ function fastHint(fast: boolean, blocked: { needs: string; has: string } | null)
 }
 
 /**
- * A running session's model, which is fixed, and beside it what is not: its effort, a menu of the model's levels
- * (effortsFor), and on a model that offers fast mode its speed, a round bolt toggle like the composer's voice button,
- * pressed while the run is fast (when this Mac's Claude Code is too old for it, turning it on is greyed with why, and
- * turning it off never is). Both apply from the next turn. Every change goes to main, which applies a run's effort
- * changes one at a time in the order picked (and skips one already in force), so a pick made while another is on its
- * way is never dropped. Only the latest change's failure is said beside them, and a send is never refused for one. The
- * thread view's reply box and a goal's composer, continuing a run, both show it.
+ * A running session's model, effort and speed, each changeable mid-session: its model, a menu of its provider's other
+ * models (RunModelPicker: another provider's never, a session stays with its CLI), its effort, a menu of the model's
+ * levels (effortsFor), and on a model that offers fast mode its speed, a round bolt toggle like the composer's voice
+ * button, pressed while the run is fast (when this Mac's Claude Code is too old for it, turning it on is greyed with
+ * why, and turning it off never is). All apply from the next turn; a model the run switches to moves its effort and
+ * speed with it (main's choiceForModel: a level or Fast the new model lacks resets). Every change goes to main, which
+ * applies a run's model and effort changes one at a time in the order picked (and skips one already in force), so a
+ * pick made while another is on its way is never dropped. Only the latest change's failure is said beside them, and a
+ * send is never refused for one. The thread view's reply box and a goal's composer, continuing a run, both show it.
  */
 export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: boolean }) {
-  const { model, fast, effort, onFast, onEffort } = agent
+  const { model, fast, effort, models, onFast, onEffort, onModel } = agent
   const [error, setError] = useState<string | null>(null)
   const [latest] = useState(() => ({ id: 0 }))
   const run = (work: () => Promise<unknown>) => {
@@ -64,9 +80,7 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   const blocked = needs ? { needs, has: version! } : null
   return (
     <>
-      <Text variant="body-sm" tone="tertiary" as="span" className={composer.fact}>
-        {modelLabel(model)}
-      </Text>
+      <RunModelPicker model={model} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
       <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
       {supportsFast(model) && (
         <span
@@ -100,10 +114,41 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   )
 }
 
+/**
+ * The run's model: the trigger names it, the menu lists the models it can switch to (its provider's), as the new-session
+ * picker decides them (ModelPicker): none of a hidden provider, and greyed while the provider's agent is not installed.
+ * With nothing else to switch to (one model left, or its provider hidden), the model shows as plain text.
+ */
+function RunModelPicker({ model, models, disabled, onPick }: { model: string; models: readonly string[]; disabled?: boolean; onPick(model: string): void }) {
+  const { detected, hidden } = useAgents()
+  const provider = findModel(model)?.provider
+  const listed = provider && !hidden.includes(provider) ? models : []
+  if (listed.length < 2) {
+    return (
+      <Text variant="body-sm" tone="tertiary" as="span" className={composer.fact}>
+        {modelLabel(model)}
+      </Text>
+    )
+  }
+  const missing = provider !== undefined && detected?.[provider] === 'missing'
+  const items = listed.map((id) => ({
+    label: modelLabel(id),
+    selected: id === model,
+    ...(missing ? { disabled: true, tooltip: 'Not installed' } : {}),
+    onSelect: () => onPick(id),
+  }))
+  return <RunMenu name="Model" shown={modelLabel(model)} items={items} disabled={disabled} />
+}
+
 /** The run's effort: the trigger names it ("Default effort" when Orbit names none), the menu lists the model's levels. */
 function EffortPicker({ model, effort, disabled, onPick }: { model: string; effort: string | null; disabled?: boolean; onPick(effort: string): void }) {
+  const items = effortsFor(model).map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
+  return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} />
+}
+
+/** One of the run's settings as a ghost dropdown named "`name`: `shown`", opening a menu of its values. */
+function RunMenu({ name, shown, items, disabled }: { name: string; shown: string; items: MenuItem[]; disabled?: boolean }) {
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
-  const shown = effort ? effortLabel(effort) : 'Default effort'
   return (
     <div ref={rootRef} className={dialogStyles.menuRoot}>
       <Dropdown
@@ -111,20 +156,13 @@ function EffortPicker({ model, effort, disabled, onPick }: { model: string; effo
         hierarchy="ghost"
         size="sm"
         label={shown}
-        aria-label={`Effort: ${shown}`}
+        aria-label={`${name}: ${shown}`}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen(!open)}
       />
-      {open && (
-        <MenuList
-          label="Effort"
-          items={effortsFor(model).map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))}
-          onClose={close}
-          className={composer.menu}
-        />
-      )}
+      {open && <MenuList label={name} items={items} onClose={close} className={composer.menu} disabledClassName={pickerStyles.missingOption} />}
     </div>
   )
 }

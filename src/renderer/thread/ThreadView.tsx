@@ -223,7 +223,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     },
     [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  const agent = runAgent(data?.run, bridge.runs.setFast, bridge.runs.setEffort)
+  const agent = runAgent(data?.run, bridge.runs)
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
