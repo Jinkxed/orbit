@@ -32,7 +32,7 @@ import { readThemeFiles, setGround } from './themes'
 import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
-import { openLink } from './fileLinks'
+import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
@@ -715,6 +715,9 @@ export function registerIpc(
       reveal: (p) => shell.showItemInFolder(p),
       openWeb: (u) => openExternalUrl(u, (url) => shell.openExternal(url)),
     }),
+  )
+  handle('orbit:revealLink', (_e, href: unknown, folder: unknown) =>
+    revealLink(href, folder, { home: homedir(), realpath, stat, reveal: (p) => shell.showItemInFolder(p) }),
   )
   // No argument: the one System Settings page a folder notice opens.
   handle('orbit:openPrivacySettings', () => openPrivacySettings((u) => shell.openExternal(u)))

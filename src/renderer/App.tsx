@@ -4,6 +4,7 @@ import { isProvider, type OrbitBridge } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { HostFilter, useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
+import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
 import { CommandList } from './composer/useSlashMenu'
 import type { BoardFocus } from './board/Board'
@@ -224,6 +225,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     <OpenLink.Provider value={orbit.openLink}>
       {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
       <SetupCovers.Provider value={asking}>
+        {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
+        <ImageViewer>
         <div className={styles.shell} data-layout={layout}>
           <div className={styles.strip} {...inertWhen(asking)}>
             <GoalTabs
@@ -479,6 +482,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             </main>
           </div>
         </div>
+        </ImageViewer>
       </SetupCovers.Provider>
     </OpenLink.Provider>
     </OpenExternal.Provider>

@@ -1,5 +1,5 @@
-import { mkdtempSync, watch as watchFs } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdtempSync, rmSync, watch as watchFs, writeFileSync } from 'node:fs'
+import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -17,6 +17,8 @@ import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
+import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
+import { readImageFile, serveLocalImage, thumbnailMayTouch } from './localImages'
 import { createAgents, providerShown, readPreferredAgent } from './agents'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
@@ -91,6 +93,8 @@ import { appSpeechBinary, DeviceSpeech } from './voice/speech'
 setKeeperLaunch(orbitKeeperLaunch({ execPath: process.execPath, packaged: app.isPackaged, appPath: app.getAppPath() }))
 
 const SMOKE = process.env['ORBIT_SMOKE'] === '1'
+/** A 1x1 PNG the smoke check loads through orbit-file:. */
+const SMOKE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 /** Only a launch on the real data root manages the providers' approval hooks; read before smoke sets its temp ORBIT_HOME. */
 const MANAGES_USER_HOOKS = managesUserHooks(process.env)
 /** Run changes for one goal within this window reach the renderer as one broadcast. */
@@ -113,9 +117,13 @@ void ownLock.then((mine) => mine || app.exit(0))
 // channels aside). Smoke and ORBIT_HOME launches (tests, started from a terminal, which already gave them its
 // environment) skip the shell read, so nothing waits.
 const envAdopted = MANAGES_USER_HOOKS ? ownLock.then((mine) => (mine ? adoptTerminalEnv() : undefined)) : Promise.resolve()
-// Saved attached images load in the renderer from their own scheme, registered before ready as a standard, secure
-// origin (so the page's CSP can allow it by name); its handler is set once the app is ready.
-protocol.registerSchemesAsPrivileged([{ scheme: ATTACHMENT_SCHEME, privileges: { standard: true, secure: true } }])
+// Saved attached images, and local images an agent's message links to, load in the renderer from their own schemes,
+// registered before ready as standard, secure origins (so the page's CSP can allow them by name); their handlers are
+// set once the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: ATTACHMENT_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: LOCAL_IMAGE_SCHEME, privileges: { standard: true, secure: true } },
+])
 
 let db: DatabaseSync
 let claude: ClaudeAdapter | undefined
@@ -295,11 +303,26 @@ function createWindow(): void {
           console.error(err)
         }
         console.log(`ORBIT_SMOKE ui=${uiOk ? 'ok' : 'fail'}`)
+        // An agent's local image loads in the page: main serves it on orbit-file: and the page's CSP lets it in.
+        let imageOk = false
+        const png = join(tmpdir(), `orbit-smoke-${process.pid}.png`)
+        try {
+          writeFileSync(png, Buffer.from(SMOKE_PNG, 'base64'))
+          imageOk =
+            (await win.webContents.executeJavaScript(
+              `new Promise((resolve) => { const i = new Image(); i.onload = () => resolve(i.naturalWidth === 1); i.onerror = () => resolve(false); i.src = ${JSON.stringify(localImageUrl(png, null))} })`,
+            )) === true
+        } catch (err) {
+          console.error(err)
+        } finally {
+          rmSync(png, { force: true })
+        }
+        console.log(`ORBIT_SMOKE image=${imageOk ? 'ok' : 'fail'}`)
         // app.exit skips the quit path, so the Codex adapter closes here: it waits for a connection still being made
         // (the launch's scans start Orbit's app-server lazily) and stops the server, detached and otherwise left
         // running on the smoke's temp home, starting no watcher.
         await codex?.closeForSmoke().catch((err: unknown) => console.error(`[orbit] smoke could not stop codex: ${errorMessage(err)}`))
-        app.exit(kind === 'object' && dbOk && ipcOk && uiOk ? 0 : 1)
+        app.exit(kind === 'object' && dbOk && ipcOk && uiOk && imageOk ? 0 : 1)
       })
     })
   }
@@ -435,6 +458,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   )
   // Whether macOS keeps Orbit out of a guarded root: one check per root, shared by the thread view and run starts.
   const folderChecks = macOSBlocks()
+  // A thumbnail renders on its own, so it reads a guarded folder only once Orbit may (thumbnailMayTouch).
+  const localImageDeps = {
+    home: homedir(),
+    mayTouch: thumbnailMayTouch(folderGrants, folderChecks, homedir()),
+    lstat,
+    readlink,
+    readImage: readImageFile,
+  }
+  protocol.handle(LOCAL_IMAGE_SCHEME, (request) => serveLocalImage(request, localImageDeps))
   // After-turn housekeeping reads the backend setting per job: unset means the preferred agent, a backend found missing
   // runs on it too, and a later pick needs no restart.
   const housekeeper = housekeeperFromSettings(db, agents.current)

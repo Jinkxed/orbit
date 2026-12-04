@@ -159,14 +159,21 @@ export function toolsSummary(provider: Provider, views: ToolView[]): string {
 }
 
 /**
+ * The one file a call acted on, by its path, or null when its target is not one: another kind of target, or a path its
+ * summary cut short (oneLine's ellipsis), which has lost its file name.
+ */
+export const filePath = (view: ToolView): string | null => (view.file && !view.target.endsWith(ELLIPSIS) ? view.target : null)
+
+/**
  * A step as one line in a thread's own words: its tool call's view and "Label target" (`short`: a file's name rather
- * than its path, for a card), else its line of text. Null when it holds neither. A path its summary cut short
- * (oneLine's ellipsis) has lost its file name, so it stays whole rather than showing a folder's name as the file's.
+ * than its path, for a card), else its line of text. Null when it holds neither. A path its summary cut short stays
+ * whole rather than showing a folder's name as the file's.
  */
 export function stepLine(provider: Provider, step: SessionStep | null | undefined, short = false): { view: ToolView | null; line: string } | null {
   const view = step?.tool ? toolView(provider, step.tool) : null
   if (view) {
-    const target = short && view.file && !view.target.endsWith(ELLIPSIS) ? basename(view.target) : view.target
+    const path = short ? filePath(view) : null
+    const target = path ? basename(path) : view.target
     return { view, line: `${view.label} ${target}`.trim() }
   }
   const text = step?.text?.trim()

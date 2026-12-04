@@ -603,6 +603,11 @@ export interface OrbitBridge {
    * to `folder`) as a document or source file in its default app, anything that could run on opening revealed in Finder.
    */
   openLink(href: string, folder: string | null): Promise<void>
+  /**
+   * Shows the local file a link in an agent's message names (as openLink resolves it) selected in Finder, whatever its
+   * type. Rejects with why when the link names no file or nothing is there.
+   */
+  revealLink(href: string, folder: string | null): Promise<void>
   /** Opens System Settings at Privacy & Security > Files and Folders; main opens that page and no other. */
   openPrivacySettings(): Promise<void>
   updates: {

@@ -26,7 +26,9 @@ export const LIST_TOOL = 'list_side_sessions'
 const INSTRUCTIONS =
   'Orbit runs this session. When the user asks you to start, spin up or hand work to child, side or parallel sessions, ' +
   `call ${START_TOOL} once per session: each runs on its own, shows under this session in Orbit, and starts knowing only ` +
-  `the prompt you give it. Use ${LIST_TOOL} to see how the sessions you started are doing and what they answered.`
+  `the prompt you give it. Use ${LIST_TOOL} to see how the sessions you started are doing and what they answered. ` +
+  'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
+  'as a Markdown link to its absolute path: Orbit shows linked images in the thread.'
 
 const TOOLS = [
   {

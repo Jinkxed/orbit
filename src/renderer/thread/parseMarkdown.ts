@@ -14,6 +14,8 @@ export type Inline =
   | { t: 'code'; v: string; title?: string }
   | { t: 'strong' | 'em' | 'del'; c: Inline[] }
   | { t: 'link'; href: string; c: Inline[] }
+  /** `![alt](src)`: the thread shows a local image (isLocalImageHref) as a thumbnail, any other as a link to it. */
+  | { t: 'image'; src: string; alt: string }
   | { t: 'br' }
 
 export type Align = 'left' | 'center' | 'right' | null
@@ -299,7 +301,7 @@ const AUTOLINK_AT = new RegExp(`<(${URL_SOURCE})>`, 'iy')
 const URL_START = 'hHfF'
 const ESCAPABLE = '\\`*_{}[]()#+-.!|~<>'
 /** The characters where inline syntax can start; everything else is plain text. */
-const SPECIAL = new Set(['\\', '\n', '`', '<', '[', ...URL_START, '~', '*', '_', ':'])
+const SPECIAL = new Set(['\\', '\n', '`', '<', '!', '[', ...URL_START, '~', '*', '_', ':'])
 /** A Codex file citation: `:codex-file-citation{` then `key="value"` attributes (`\"` is a quote), then `}`. */
 const FILE_CITATION_AT = /:codex-file-citation\{((?:\s*[\w-]+="(?:[^"\\]|\\.)*")*)\s*\}/y
 const ATTRIBUTE_RE = /([\w-]+)="((?:[^"\\]|\\.)*)"/g
@@ -427,6 +429,14 @@ export function parseInline(s: string, inLink = false): Inline[] {
         // A cited file or page opens like any link; inside a link's label it is the name alone.
         const name: Inline = { t: 'code', v: file.label }
         i = push(inLink ? { ...name, title: file.path } : { t: 'link', href: file.path, c: [name] }, i, i + citation[0].length)
+        continue
+      }
+    }
+
+    if (ch === '!' && s[i + 1] === '[' && !inLink) {
+      const image = readLink(s, i + 1)
+      if (image) {
+        i = push({ t: 'image', src: image.href, alt: image.label.trim() }, i, image.end)
         continue
       }
     }

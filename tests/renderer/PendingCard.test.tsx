@@ -30,13 +30,14 @@ const claudeBash: PendingRequest = {
 
 describe('PendingCard approval', () => {
   it('approval card shows the exact command or file path from prompt', () => {
-    const { unmount } = render(<PendingCard pending={codexCommand} onAnswer={okAnswer} />)
+    const { unmount } = render(<PendingCard folder={null} pending={codexCommand} onAnswer={okAnswer} />)
     expect(screen.getByText('rm -rf build && npm run bundle')).toBeInTheDocument()
     expect(screen.getByText('/Users/me/proj')).toBeInTheDocument()
     unmount()
 
     render(
       <PendingCard
+        folder={null}
         pending={{ ...claudeBash, prompt: { tool_name: 'Write', input: { file_path: '/Users/me/proj/notes.md', content: 'x' } } }}
         onAnswer={okAnswer}
       />,
@@ -48,6 +49,7 @@ describe('PendingCard approval', () => {
   it('codex file change shows the paths the adapter attached', () => {
     render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: '4',
@@ -63,20 +65,20 @@ describe('PendingCard approval', () => {
 
   it('Allow, Deny and the session scope map to the right decisions', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    const { unmount } = render(<PendingCard pending={claudeBash} onAnswer={onAnswer} />)
+    const { unmount } = render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
     expect(screen.getByText('For this session: Bash(npm test)')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Allow for session' }))
     expect(onAnswer).toHaveBeenCalledWith({ kind: 'approval', decision: 'acceptForSession' })
     unmount()
 
     const onDeny = vi.fn().mockResolvedValue({ ok: true })
-    render(<PendingCard pending={claudeBash} onAnswer={onDeny} />)
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={onDeny} />)
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(onDeny).toHaveBeenCalledWith({ kind: 'approval', decision: 'decline' })
   })
 
   it('codex command approvals name the command as the session scope', () => {
-    render(<PendingCard pending={codexCommand} onAnswer={okAnswer} />)
+    render(<PendingCard folder={null} pending={codexCommand} onAnswer={okAnswer} />)
     expect(screen.getByText('For this session: rm -rf build && npm run bundle')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Allow for session' })).toBeInTheDocument()
   })
@@ -84,6 +86,7 @@ describe('PendingCard approval', () => {
   it('hides the session button when Claude has no safe scope for the tool', () => {
     render(
       <PendingCard
+        folder={null}
         pending={{ ...claudeBash, prompt: { tool_name: 'Task', input: {}, sessionScope: null } }}
         onAnswer={okAnswer}
       />,
@@ -94,7 +97,7 @@ describe('PendingCard approval', () => {
 
   it('answer button disabled after first click', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    render(<PendingCard pending={claudeBash} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
     const allow = screen.getByRole('button', { name: 'Allow' })
     fireEvent.click(allow)
     fireEvent.click(allow)
@@ -104,12 +107,12 @@ describe('PendingCard approval', () => {
 
   it('is read only once the request is no longer open', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    render(<PendingCard pending={{ ...claudeBash, state: 'answered' }} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={{ ...claudeBash, state: 'answered' }} onAnswer={onAnswer} />)
     for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled()
   })
 
   it('contains no em dashes', () => {
-    const { container } = render(<PendingCard pending={claudeBash} onAnswer={okAnswer} />)
+    const { container } = render(<PendingCard folder={null} pending={claudeBash} onAnswer={okAnswer} />)
     expect(container.textContent).not.toContain(String.fromCharCode(0x2014))
   })
 })
@@ -139,7 +142,7 @@ describe('PendingCard question', () => {
 
   it('question card renders each option and submits the chosen one', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    render(<PendingCard pending={claudeQuestion} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={claudeQuestion} onAnswer={onAnswer} />)
     expect(screen.getByText('Which color?')).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'Blue' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument()
@@ -155,6 +158,7 @@ describe('PendingCard question', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: '9',
@@ -181,6 +185,7 @@ describe('PendingCard question', () => {
     const prompt = claudeQuestion.prompt as { input: { questions: Record<string, unknown>[] } }
     render(
       <PendingCard
+        folder={null}
         pending={{ ...claudeQuestion, prompt: { ...prompt, input: { questions: [{ ...prompt.input.questions[0], multiSelect: true }] } } }}
         onAnswer={onAnswer}
       />,
@@ -194,7 +199,7 @@ describe('PendingCard question', () => {
 
 describe('PendingCard grant scope', () => {
   const card = (prompt: unknown) =>
-    render(<PendingCard pending={{ ...base, providerRequestId: 'x', kind: 'approval', prompt } as PendingRequest} onAnswer={okAnswer} />)
+    render(<PendingCard folder={null} pending={{ ...base, providerRequestId: 'x', kind: 'approval', prompt } as PendingRequest} onAnswer={okAnswer} />)
 
   it('permissions approval lists the network and file system grants', () => {
     card({
@@ -210,7 +215,7 @@ describe('PendingCard grant scope', () => {
   })
 
   it('a command and file paths are set as code blocks', () => {
-    const { unmount } = render(<PendingCard pending={codexCommand} onAnswer={okAnswer} />)
+    const { unmount } = render(<PendingCard folder={null} pending={codexCommand} onAnswer={okAnswer} />)
     expect(screen.getByText('rm -rf build && npm run bundle').tagName).toBe('PRE')
     unmount()
     card({ method: 'item/fileChange/requestApproval', params: {}, paths: ['/Users/me/a.ts', '/Users/me/a.ts'] })
@@ -237,7 +242,7 @@ describe('PendingCard answer outcomes', () => {
   it('stays locked while the answer is in flight', async () => {
     let resolve!: (r: { ok: true }) => void
     const onAnswer = vi.fn(() => new Promise<{ ok: true }>((r) => (resolve = r)))
-    render(<PendingCard pending={claudeBash} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
     expect(onAnswer).toHaveBeenCalledTimes(1)
@@ -250,7 +255,7 @@ describe('PendingCard answer outcomes', () => {
     ['already_answered', 'Already answered'],
     ['expired', 'Expired'],
   ] as const)('%s keeps the card locked and says so', async (reason, text) => {
-    render(<PendingCard pending={claudeBash} onAnswer={() => Promise.resolve({ ok: false, reason })} />)
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={() => Promise.resolve({ ok: false, reason })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text))
     for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled()
@@ -258,7 +263,7 @@ describe('PendingCard answer outcomes', () => {
 
   it('a thrown error unlocks the card and offers a retry', async () => {
     const onAnswer = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ ok: true })
-    render(<PendingCard pending={claudeBash} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Could not send. Try again.'))
     const allow = screen.getByRole('button', { name: 'Allow' })
@@ -272,6 +277,7 @@ describe('PendingCard keeps agent text as written', () => {
   it('question and approval titles render verbatim, without the title-case type style', () => {
     const { unmount } = render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: 'q9',
@@ -289,7 +295,7 @@ describe('PendingCard keeps agent text as written', () => {
     // The body-title variants apply text-transform: capitalize; agent text must not use them.
     expect(q.className).not.toMatch(/bodyTitle/)
     unmount()
-    render(<PendingCard pending={codexCommand} onAnswer={okAnswer} />)
+    render(<PendingCard folder={null} pending={codexCommand} onAnswer={okAnswer} />)
     expect(screen.getByText('Run a command').className).not.toMatch(/bodyTitle/)
   })
 })
@@ -299,6 +305,7 @@ describe('PendingCard renders grants verbatim', () => {
     const path = '/private/var/folders/dz/T/orbit-accept-x/approved.txt'
     render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: 'c7',
@@ -336,7 +343,7 @@ describe('PendingCard free text answers', () => {
 
   it('a codex question with options null renders a text input and submits the typed text', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    render(<PendingCard pending={codexQuestion({ options: null })} onAnswer={onAnswer} />)
+    render(<PendingCard folder={null} pending={codexQuestion({ options: null })} onAnswer={onAnswer} />)
     expect(screen.queryByRole('radio')).toBeNull()
     const submit = screen.getByRole('button', { name: 'Send answer' })
     expect(submit).toBeDisabled()
@@ -350,6 +357,7 @@ describe('PendingCard free text answers', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     render(
       <PendingCard
+        folder={null}
         pending={codexQuestion({ isOther: true, options: [{ label: 'Alpha', description: '' }, { label: 'Beta', description: '' }] })}
         onAnswer={onAnswer}
       />,
@@ -362,13 +370,13 @@ describe('PendingCard free text answers', () => {
   })
 
   it('a codex question without isOther and with options offers no text input', () => {
-    render(<PendingCard pending={codexQuestion({ options: [{ label: 'Alpha', description: '' }] })} onAnswer={okAnswer} />)
+    render(<PendingCard folder={null} pending={codexQuestion({ options: [{ label: 'Alpha', description: '' }] })} onAnswer={okAnswer} />)
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
   it('an isSecret question masks the typed text', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
-    const { container } = render(<PendingCard pending={codexQuestion({ options: null, isSecret: true })} onAnswer={onAnswer} />)
+    const { container } = render(<PendingCard folder={null} pending={codexQuestion({ options: null, isSecret: true })} onAnswer={onAnswer} />)
     const box = container.querySelector('input[type="password"]') as HTMLInputElement
     expect(box).not.toBeNull()
     expect(box.getAttribute('aria-label')).toBe('What should it be called?')
@@ -381,6 +389,7 @@ describe('PendingCard free text answers', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: 'q1',
@@ -408,6 +417,7 @@ describe('PendingCard free text answers', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     render(
       <PendingCard
+        folder={null}
         pending={{
           ...base,
           providerRequestId: 'q2',
@@ -441,7 +451,7 @@ describe('PendingCard free text answers', () => {
   })
 
   it('a single question shows no number and no progress line', () => {
-    render(<PendingCard pending={codexQuestion({ options: [{ label: 'Alpha', description: '' }] })} onAnswer={okAnswer} />)
+    render(<PendingCard folder={null} pending={codexQuestion({ options: [{ label: 'Alpha', description: '' }] })} onAnswer={okAnswer} />)
     expect(screen.getByText('Name')).toBeInTheDocument()
     expect(screen.queryByText(/of 1/)).toBeNull()
     expect(screen.queryByText(/answered$/)).toBeNull()

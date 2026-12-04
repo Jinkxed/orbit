@@ -16,6 +16,8 @@ describe('the orbit MCP server', () => {
     expect(known).toMatchObject({ jsonrpc: '2.0', id: 0 })
     expect(known.result).toMatchObject({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'orbit', version: '1.2.3' } })
     expect(known.result['instructions']).toMatch(/start_side_session/)
+    // Files the user should look at come as Markdown links to their absolute paths, which Orbit shows as images.
+    expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\.$/)
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
   })

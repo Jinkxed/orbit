@@ -1,0 +1,63 @@
+/* Local images an agent linked, embedded or read: a row of thumbnails, and the viewer one opens. */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-lg);
+}
+
+/* A bare button around the image: no fill or frame of its own, so the thumbnail reads as the image. */
+.thumb {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  border-radius: var(--border-radius-sm);
+  cursor: zoom-in;
+}
+
+.thumb:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+}
+
+/* A sent image's thumbnail, so the agent's images and Chad's read alike. */
+.image {
+  composes: image from './images.module.css';
+}
+
+/* On a step line: small enough that a run of reads stays a quiet line. */
+.small .image {
+  max-height: 72px;
+}
+
+.viewer {
+  display: flex;
+  flex-direction: column;
+  max-width: min(1100px, calc(100vw - 2 * var(--padding-4xl)));
+  max-height: calc(100vh - 2 * var(--padding-4xl));
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-lg);
+  min-height: 0;
+}
+
+/* The image whole: as large as the window allows below the name and above the buttons, never past its own size. */
+.full {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  max-height: calc(100vh - 2 * var(--padding-4xl) - 160px);
+  object-fit: contain;
+  border-radius: var(--border-radius-sm);
+}

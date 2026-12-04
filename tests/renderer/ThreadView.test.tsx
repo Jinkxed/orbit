@@ -341,6 +341,44 @@ describe('ThreadView', () => {
     expect(onBack).toHaveBeenCalled()
   })
 
+  it('shows the images a step read on its folded line, and none for a non-image or a path a link would misread', async () => {
+    show(
+      thread({
+        thread: {
+          items: [
+            {
+              kind: 'tools',
+              id: 't1',
+              calls: [
+                { name: 'Read', summary: '/Users/me/icon/orrery.png' },
+                { name: 'Read', summary: 'renders/eclipse.webp' },
+                { name: 'Read', summary: 'README.md' },
+                { name: 'Bash', summary: 'cat /Users/me/icon/planet.png' },
+                // A link would read these as another file: `#` ends it, `%20` is a space.
+                { name: 'Read', summary: '/Users/me/icon/run#2.png' },
+                { name: 'Read', summary: '/Users/me/icon/a%20b.png' },
+              ],
+            },
+          ],
+        },
+      }),
+    )
+    const fold = await screen.findByRole('button', { name: 'Read 5 files, ran 1 command' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    const thumbs = fold.closest('li')!.querySelectorAll<HTMLElement>('button[data-image-href]')
+    expect([...thumbs].map((t) => [t.dataset.imageHref, t.dataset.imageFolder])).toEqual([
+      ['/Users/me/icon/orrery.png', '~/work/vale'],
+      ['renders/eclipse.webp', '~/work/vale'],
+    ])
+  })
+
+  it("shows the image a Codex step viewed (view_image) on its folded line", async () => {
+    show(thread({ provider: 'codex', thread: { items: [{ kind: 'tools', id: 't1', calls: [{ name: 'view_image', summary: '/repo/shot.png' }] }] } }))
+    const fold = await screen.findByRole('button', { name: /Explored 1 file/ })
+    const thumbs = fold.closest('li')!.querySelectorAll<HTMLElement>('button[data-image-href]')
+    expect([...thumbs].map((t) => t.dataset.imageHref)).toEqual(['/repo/shot.png'])
+  })
+
   it("renders the agent's Markdown, keeps Chad's text as typed, and opens web links in the browser", async () => {
     const { fake } = show(
       thread({
@@ -687,6 +725,33 @@ describe('ThreadView', () => {
     // Answered once: every answer locks.
     expect(within(box).getByRole('button', { name: 'No, Google only' })).toBeDisabled()
     expect(fake.sessions.reply).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the images a question names, in its text or its answers, from the session's folder", async () => {
+    const asked = thread({ ref: OUTSIDE_REF, run: null, opensIn: 'claude', reply: { mode: 'continue', message: 'Sends into the session open in Claude' } })
+    asked.thread!.ask = { id: 'toolu_w2', text: 'Pick renders/a.png or /tmp/b.png?', actions: ['renders/c.png', 'Neither'] }
+    show(asked, OUTSIDE_REF)
+    const box = await screen.findByRole('group', { name: 'Needs you' })
+    expect([...box.querySelectorAll<HTMLElement>('button[data-image-href]')].map((b) => [b.dataset.imageHref, b.dataset.imageFolder])).toEqual([
+      ['renders/a.png', '~/work/vale'],
+      ['/tmp/b.png', '~/work/vale'],
+      ['renders/c.png', '~/work/vale'],
+    ])
+  })
+
+  it("gives a question card waiting on Orbit the session's folder for the images it names", async () => {
+    const question = {
+      id: 'p2',
+      runId: 'r1',
+      providerRequestId: '8',
+      kind: 'question',
+      prompt: { input: { questions: [{ question: 'Use out/q.png?', options: [{ label: 'Yes' }] }] } },
+      state: 'open',
+    } as unknown as PendingRequest
+    show(thread({ pending: [question] }))
+    const card = await screen.findByRole('group', { name: 'Needs you' })
+    const thumb = card.querySelector<HTMLElement>('button[data-image-href]')!
+    expect([thumb.dataset.imageHref, thumb.dataset.imageFolder]).toEqual(['out/q.png', '~/work/vale'])
   })
 
   it('a next-step answer that did not send says so and can be picked again; a blocked reply keeps the answers off', async () => {

@@ -43,6 +43,15 @@
   margin: 0 0 var(--padding-md);
 }
 
+/* A paragraph with its images: the paragraph's spacing below the row, the words a small gap above it. */
+.markdown .withImages {
+  margin: 0 0 var(--padding-md);
+}
+
+.markdown .withImages > p {
+  margin-bottom: var(--padding-sm);
+}
+
 .markdown h2,
 .markdown h3,
 .markdown h4,

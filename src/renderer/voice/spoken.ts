@@ -71,9 +71,8 @@ function inlineText(nodes: Inline[]): string {
     if (node.t === 'text') text += node.v.replace(HTML, ' ')
     else if (node.t === 'code') text += node.v
     else if (node.t === 'br') text += ' '
+    else if (node.t === 'image') continue
     else if (node.t !== 'link') text += inlineText(node.c)
-    // An image is a link with a `!` before it.
-    else if (text.endsWith('!')) text = text.slice(0, -1)
     else if (!isBareUrl(node)) text += inlineText(node.c)
   }
   return text

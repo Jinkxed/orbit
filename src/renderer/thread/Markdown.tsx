@@ -1,8 +1,12 @@
 import { Button } from '@orbit/design-system'
 import { Check, ChevronRight, Copy, Play } from 'lucide-react'
-import { memo, useContext, useMemo } from 'react'
+import { Fragment, memo, useContext, useMemo } from 'react'
 import type { ReactNode } from 'react'
+import { localImageRef } from '../../shared/localImages'
+import type { LocalImageRef } from '../../shared/localImages'
+import { basename } from '../../shared/text'
 import { highlight } from './highlight'
+import { LocalImageRow } from './LocalImages'
 import { isOpenableHref, parseInline, parseMarkdown } from './parseMarkdown'
 import type { Block, Inline } from './parseMarkdown'
 import shared from '../goal/shared.module.css'
@@ -68,8 +72,19 @@ function renderBlocks(blocks: Block[], ctx: Ctx): ReactNode[] {
 function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
   const { links, run } = ctx
   switch (b.t) {
-    case 'p':
-      return <p key={key}>{renderInline(b.c, links)}</p>
+    case 'p': {
+      // A paragraph's local images (embedded, or linked by path) show as thumbnails under its words; an embedded one
+      // leaves its place in the words, so a paragraph of images alone is the row.
+      const images = localImages(b.c, links.folder)
+      const words = renderInline(b.c, links, true)
+      if (images.length === 0) return <p key={key}>{words}</p>
+      return (
+        <div key={key} className={styles.withImages}>
+          {hasWords(b.c, links.folder) && <p>{words}</p>}
+          <LocalImageRow images={images} onOpenLink={links.open} />
+        </div>
+      )
+    }
     case 'h': {
       // A message's headings sit inside the thread's own: h1 reads as the thread's section level, never above it.
       const Tag = (`h${Math.min(6, b.level + 1)}` as 'h2')
@@ -174,9 +189,38 @@ export const InlineMarkdown = memo(function InlineMarkdown({ text, onOpenLink, f
   return <span className={styles.inline}>{renderInline(nodes, { open: onOpenLink ?? shellOpen, folder })}</span>
 })
 
-function renderInline(nodes: Inline[], links: Links): ReactNode[] {
+/**
+ * The local images a paragraph embeds or links (localImageRef), in order, inside emphasis too. A link's label holds no
+ * image or link (parseInline), so a link is one entry.
+ */
+function localImages(nodes: Inline[], folder: string | null, out: LocalImageRef[] = []): LocalImageRef[] {
+  for (const n of nodes) {
+    const ref = n.t === 'image' ? localImageRef(n.src, folder) : n.t === 'link' ? localImageRef(n.href, folder) : null
+    // An embedded image's words leave the paragraph for its thumbnail, so they go with it (LocalImageRef.label).
+    if (ref) out.push(n.t === 'image' ? { ...ref, label: n.alt || basename(n.src) } : ref)
+    if (n.t === 'strong' || n.t === 'em' || n.t === 'del') localImages(n.c, folder, out)
+  }
+  return out
+}
+
+/** Whether a paragraph has words once its row takes its embedded local images: `*![a](/a.png)*` has none. */
+function hasWords(nodes: Inline[], folder: string | null): boolean {
+  return nodes.some((n) =>
+    n.t === 'text' ? n.v.trim() !== '' : n.t === 'image' ? localImageRef(n.src, folder) === null : n.t === 'strong' || n.t === 'em' || n.t === 'del' ? hasWords(n.c, folder) : n.t !== 'br',
+  )
+}
+
+/**
+ * Inline nodes as elements. `rowed`: the block shows its local images in a row (a paragraph's), so an embedded one
+ * leaves the words; anywhere else (a heading, a table cell) an embedded image is a link to it, named by its alt text.
+ */
+function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[] {
   return nodes.map((n, i) => {
     switch (n.t) {
+      case 'image':
+        if (rowed && localImageRef(n.src, links.folder)) return null
+        return <Fragment key={i}>{renderInline([{ t: 'link', href: n.src, c: [{ t: 'text', v: n.alt || basename(n.src) }] }], links)}</Fragment>
+
       case 'text':
         return n.v
       case 'br':
@@ -191,7 +235,7 @@ function renderInline(nodes: Inline[], links: Links): ReactNode[] {
       case 'em':
       case 'del': {
         const Tag = n.t
-        return <Tag key={i}>{renderInline(n.c, links)}</Tag>
+        return <Tag key={i}>{renderInline(n.c, links, rowed)}</Tag>
       }
       case 'link':
         // A custom scheme, an in-page anchor or a relative path with no folder has nowhere to open: its text shows.
@@ -208,7 +252,7 @@ function renderInline(nodes: Inline[], links: Links): ReactNode[] {
               links.open(n.href, links.folder)
             }}
           >
-            {renderInline(n.c, links)}
+            {renderInline(n.c, links, rowed)}
           </a>
         ) : (
           <span key={i} className={styles.unlinked} title={n.href}>

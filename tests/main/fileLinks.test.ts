@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { openLink, resolveFileHref } from '../../src/main/fileLinks'
+import { openLink, resolveFileHref, revealLink } from '../../src/main/fileLinks'
 
 const HOME = '/Users/chad'
 
@@ -114,5 +114,41 @@ describe('openLink', () => {
     await expect(openLink('/a.md', null, deps({}, 'No application knows how to open it'))).rejects.toThrow(
       'No application knows how to open it',
     )
+  })
+})
+
+describe('revealLink', () => {
+  const deps = (exists: boolean, links: Record<string, string> = {}) => ({
+    home: HOME,
+    realpath: vi.fn(async (p: string) => links[p] ?? p),
+    stat: vi.fn(async () => {
+      if (!exists) throw new Error('ENOENT')
+      return { isDirectory: () => false }
+    }),
+    reveal: vi.fn(),
+  })
+
+  it('reveals the file a link names in Finder, whatever its type, resolved as a click resolves it', async () => {
+    const d = deps(true)
+    await revealLink('out/chart.png#L1', '~/work', d)
+    expect(d.reveal).toHaveBeenCalledWith('/Users/chad/work/out/chart.png')
+    await revealLink('/Users/chad/drafts/front-door.md', null, d)
+    expect(d.reveal).toHaveBeenLastCalledWith('/Users/chad/drafts/front-door.md')
+  })
+
+  it('reveals the real file behind a symlink', async () => {
+    const d = deps(true, { '/Users/chad/latest.png': '/Users/chad/renders/v3.png' })
+    await revealLink('~/latest.png', null, d)
+    expect(d.reveal).toHaveBeenCalledWith('/Users/chad/renders/v3.png')
+  })
+
+  it('says why when nothing is there or the link names no file, revealing nothing', async () => {
+    const missing = deps(false)
+    await expect(revealLink('/nope/a.png', null, missing)).rejects.toThrow('No file at /nope/a.png')
+    const none = deps(true)
+    await expect(revealLink('a.png', null, none)).rejects.toThrow('Orbit cannot tell which file a.png is')
+    await expect(revealLink('https://x.example/a.png', null, none)).rejects.toThrow('Orbit cannot tell which file https://x.example/a.png is')
+    expect(missing.reveal).not.toHaveBeenCalled()
+    expect(none.reveal).not.toHaveBeenCalled()
   })
 })

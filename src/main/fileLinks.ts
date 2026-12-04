@@ -13,7 +13,7 @@ const OPENS = new Set(
     'md markdown mdx txt text rtf log csv tsv json jsonl ndjson yaml yml toml xml ini ' +
     'html htm css scss less ts tsx mts cts js jsx mjs cjs sql go rs swift kt java c h cc cpp hpp m mm cs php lua ' +
     'dart vue svelte astro graphql gql proto diff patch ipynb ' +
-    'pdf png jpg jpeg gif webp svg heic tiff bmp ico mp4 mov m4v webm mp3 wav m4a aac flac ' +
+    'pdf png jpg jpeg gif webp svg avif heic tiff bmp ico mp4 mov m4v webm mp3 wav m4a aac flac ' +
     'docx doc xlsx xls pptx ppt key pages numbers odt ods odp epub'
   ).split(' '),
 )
@@ -74,13 +74,8 @@ export interface LinkDeps {
  */
 export async function openLink(href: unknown, folder: unknown, deps: LinkDeps): Promise<void> {
   if (typeof href === 'string' && httpUrl(href)) return deps.openWeb(href)
-  const path = resolveFileHref(href, folder, deps.home)
-  // A relative link outside a session's thread has no folder to resolve against.
-  if (!path) throw new Error(`Orbit cannot tell which file ${String(href)} is`)
   // The real file decides: a `notes.md` symlink to an app or script is that app or script, which macOS would open.
-  const real = await deps.realpath(path).catch(() => null)
-  const info = real && (await deps.stat(real).catch(() => null))
-  if (!real || !info) throw new Error(`No file at ${path}`)
+  const { real, info } = await realFile(href, folder, deps)
   const ext = extname(real).slice(1).toLowerCase()
   // macOS picks a file's handler by its type, never its execute bit, so the type alone decides.
   const opens = info.isDirectory() ? ext === '' || OPEN_PACKAGES.has(ext) : OPENS.has(ext)
@@ -90,4 +85,27 @@ export async function openLink(href: unknown, folder: unknown, deps: LinkDeps): 
   }
   const failed = await deps.openPath(real)
   if (failed) throw new Error(failed)
+}
+
+/**
+ * Shows the file a link in an agent's message names in Finder, selected, whatever its type: the real file behind any
+ * symlink, as openLink judges it. Rejects with why when the link names no file or nothing is there.
+ */
+export async function revealLink(href: unknown, folder: unknown, deps: Pick<LinkDeps, 'home' | 'realpath' | 'stat' | 'reveal'>): Promise<void> {
+  deps.reveal((await realFile(href, folder, deps)).real)
+}
+
+/** The real path (every symlink resolved) of the file a link names, and what it is; rejects with why when there is none. */
+async function realFile(
+  href: unknown,
+  folder: unknown,
+  deps: Pick<LinkDeps, 'home' | 'realpath' | 'stat'>,
+): Promise<{ real: string; info: { isDirectory(): boolean } }> {
+  const path = resolveFileHref(href, folder, deps.home)
+  // A relative link outside a session's thread has no folder to resolve against.
+  if (!path) throw new Error(`Orbit cannot tell which file ${String(href)} is`)
+  const real = await deps.realpath(path).catch(() => null)
+  const info = real && (await deps.stat(real).catch(() => null))
+  if (!real || !info) throw new Error(`No file at ${path}`)
+  return { real, info }
 }

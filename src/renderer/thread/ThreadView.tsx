@@ -37,7 +37,11 @@ import { attachmentsTitle, type Attachment } from '../../shared/attachments'
 import { TaskList } from './TaskList'
 import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
-import { toolsSummary, toolView } from './toolViews'
+import { filePath, toolsSummary, toolView } from './toolViews'
+import type { ToolView } from './toolViews'
+import { LocalImageRow } from './LocalImages'
+import { localImageRef } from '../../shared/localImages'
+import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
@@ -321,7 +325,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   useEffect(() => setRunError(null), [key])
 
   return (
-    <div className={styles.view}>
+    // The viewer steps through every image on the page: the thread's, and those in the cards waiting on Chad.
+    <div className={styles.view} data-image-scope="">
       <div className={styles.bar}>
         <div className={styles.measure}>
           <div className={styles.topRow}>
@@ -468,7 +473,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           {open.length > 0 && (
             <section aria-label="Approvals" className={styles.pending}>
               {open.map((p) => (
-                <PendingCard key={p.id} pending={p} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
+                <PendingCard key={p.id} pending={p} folder={data?.folder ?? null} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
             </section>
           )}
@@ -496,6 +501,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                     onPick={(label) => reply(label, [])}
                     disabled={data.reply.mode === 'blocked'}
                     held={data.reply.mode === 'hold'}
+                    folder={data.folder}
                   />
                 )}
               </section>
@@ -670,7 +676,7 @@ const Item = memo(function Item({
   onOpenLink(href: string, folder: string | null): void
   onRunCommand?: ((command: string) => void) | undefined
 }) {
-  if (item.kind === 'tools') return <Tools item={item} provider={provider} />
+  if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {
     return (
@@ -740,13 +746,27 @@ function LeftOffMark() {
 }
 
 /**
+ * The local images a run of tool calls read or viewed (Claude's Read, Codex's view_image, Antigravity's read_file of
+ * an image), each by its file's path (filePath: one cut short names no file, so it shows none). A thumbnail loads a
+ * path as a link (`#` and `?` end it, `%` escapes), so a path holding one of those, which would name another file or
+ * none, shows nothing rather than the wrong image.
+ */
+function viewedImages(views: ToolView[], folder: string | null): LocalImageRef[] {
+  return views.flatMap((v) => {
+    const path = v.kind === 'read' ? filePath(v) : null
+    return (path && !/[#?%]/.test(path) && localImageRef(path, folder)) || []
+  })
+}
+
+/**
  * Tool calls between two texts, as the session's own app shows them: one quiet line in its words ("Read 2 files, ran
  * 1 command" for Claude, "Explored 3 files, 1 search" for Codex) that opens to one line per call (its verb and target).
  */
-function Tools({ item, provider }: { item: Extract<ThreadItem, { kind: 'tools' }>; provider: Provider }) {
+function Tools({ item, provider, folder }: { item: Extract<ThreadItem, { kind: 'tools' }>; provider: Provider; folder: string | null }) {
   const [open, setOpen] = useState(false)
   const views = useMemo(() => item.calls.map((c) => toolView(provider, c)), [item.calls, provider])
   const summary = useMemo(() => toolsSummary(provider, views), [provider, views])
+  const images = useMemo(() => viewedImages(views, folder), [views, folder])
   return (
     <li className={styles.tools}>
       <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -755,6 +775,8 @@ function Tools({ item, provider }: { item: Extract<ThreadItem, { kind: 'tools' }
           {summary}
         </Text>
       </button>
+      {/* The images the agent looked at, shown without opening the line: what it saw is often what it asks about. */}
+      <LocalImageRow images={images} small className={styles.viewed} />
       {open && (
         <ul className={styles.calls} aria-label="Tools">
           {views.map((v, i) => (

@@ -158,6 +158,7 @@ const orbit: OrbitBridge = {
   search: (query) => ipcRenderer.invoke('orbit:search', query),
   openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
   openLink: (href, folder) => ipcRenderer.invoke('orbit:openLink', href, folder),
+  revealLink: (href, folder) => ipcRenderer.invoke('orbit:revealLink', href, folder),
   openPrivacySettings: () => ipcRenderer.invoke('orbit:openPrivacySettings'),
   updates: {
     version: () => ipcRenderer.invoke('orbit:update:version'),

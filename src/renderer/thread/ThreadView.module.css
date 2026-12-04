@@ -220,6 +220,11 @@
   list-style: none;
 }
 
+/* The images a step looked at, lined up with its words past the chevron, as its calls are. */
+.viewed {
+  padding-left: calc(14px + var(--gap-sm));
+}
+
 .call {
   display: flex;
   align-items: baseline;

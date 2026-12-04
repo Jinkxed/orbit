@@ -4,6 +4,8 @@ import { describePending } from '../../shared/pendingPrompt'
 import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { StatusLabel } from '../board/status'
+import { imagesInText } from '../../shared/localImages'
+import { LocalImageRow } from '../thread/LocalImages'
 import { useAnswerOnce } from '../state/useAnswerOnce'
 import styles from './PendingCard.module.css'
 import shared from './shared.module.css'
@@ -12,10 +14,12 @@ export interface PendingCardProps {
   pending: PendingRequest
   /** Resolves with the IPC result. A rejection means the answer was not delivered and may be retried. */
   onAnswer(answer: RequestAnswer): Promise<AnswerResult>
+  /** The folder the asking session runs in, where a relative image path in a question is; null when unknown. */
+  folder: string | null
 }
 
 /** An approval or question the CLI is waiting on. It answers once; every control locks after that. */
-export function PendingCard({ pending, onAnswer }: PendingCardProps) {
+export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
   // Answering locks the card; a failed send unlocks it again.
   const answer = useAnswerOnce((result: AnswerResult) => ({ settled: result.ok ? 'Sent' : result.reason === 'expired' ? 'Expired' : 'Already answered' }))
   const locked = answer.locked || pending.state !== 'open'
@@ -34,7 +38,7 @@ export function PendingCard({ pending, onAnswer }: PendingCardProps) {
       {view.kind === 'approval' ? (
         <ApprovalBody view={view} locked={locked} send={send} />
       ) : (
-        <QuestionBody questions={view.questions} locked={locked} send={send} />
+        <QuestionBody questions={view.questions} locked={locked} send={send} folder={folder} />
       )}
       {answer.status && (
         <Text variant="body-sm" tone={answer.isError ? 'system-destructive' : 'secondary'} role="status">
@@ -105,10 +109,12 @@ function QuestionBody({
   questions,
   locked,
   send,
+  folder,
 }: {
   questions: QuestionView[]
   locked: boolean
   send: (a: RequestAnswer) => void
+  folder: string | null
 }) {
   // Chosen labels per question key, in click order, and typed answers per question key.
   const [chosen, setChosen] = useState<Record<string, string[]>>({})
@@ -185,6 +191,8 @@ function QuestionBody({
                   {q.text}
                 </Text>
               </Stack>
+              {/* The images the question and its answers name, above the answers: a "pick one" shows its choices. */}
+              <LocalImageRow images={imagesInText([q.text, ...q.options.flatMap((o) => [o.label, o.description])], folder)} />
               {rows.length > 0 &&
                 (q.multiSelect ? (
                   <div className={shared.choices}>{rows}</div>

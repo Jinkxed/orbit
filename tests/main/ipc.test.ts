@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -1523,6 +1523,23 @@ describe('orbit:openPrivacySettings', () => {
     registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS })
     await handlers.get('orbit:openPrivacySettings')!({}, 'https://example.com', 'x-apple.systempreferences:anything')
     expect(openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders']])
+  })
+})
+
+describe('orbit:revealLink', () => {
+  it('shows the real file a link names selected in Finder, and says why when there is none', async () => {
+    const { shell } = await import('electron')
+    const showItemInFolder = vi.mocked(shell.showItemInFolder)
+    showItemInFolder.mockClear()
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS })
+    mkdirSync(join(root, 'out'))
+    writeFileSync(join(root, 'out', 'chart.png'), 'png')
+    await handlers.get('orbit:revealLink')!({}, 'out/chart.png', root)
+    expect(showItemInFolder.mock.calls).toEqual([[join(realpathSync(root), 'out', 'chart.png')]])
+    await expect(handlers.get('orbit:revealLink')!({}, 'out/gone.png', root)).rejects.toThrow(`No file at ${join(root, 'out', 'gone.png')}`)
+    await expect(handlers.get('orbit:revealLink')!({}, 'out/chart.png', null)).rejects.toThrow('Orbit cannot tell which file out/chart.png is')
+    expect(showItemInFolder).toHaveBeenCalledTimes(1)
   })
 })
 

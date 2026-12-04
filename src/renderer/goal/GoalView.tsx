@@ -191,7 +191,8 @@ export function GoalView({
   useFocusFlash(scrollRef, hitSelector, focus, onFocused)
 
   return (
-    <div className={styles.view}>
+    // The viewer steps through every image on the goal's page: its questions' and its run log's.
+    <div className={styles.view} data-image-scope="">
       <div ref={scrollRef} className={styles.scroll}>
         <div className={styles.measure}>
           <header className={styles.header}>
@@ -216,7 +217,7 @@ export function GoalView({
           {open.length > 0 && (
             <section aria-label="Needs you" className={styles.pending}>
               {open.map((p) => (
-                <PendingCard key={p.id} pending={p} onAnswer={(a) => onAnswer(p.id, a)} />
+                <PendingCard key={p.id} pending={p} folder={runs.find((r) => r.id === p.runId)?.folder ?? null} onAnswer={(a) => onAnswer(p.id, a)} />
               ))}
             </section>
           )}
