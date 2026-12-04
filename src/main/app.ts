@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, protocol, shell } from 'electron'
 import { savedGround, watchThemes } from './themes'
+import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/approvalHook'
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
@@ -161,7 +162,11 @@ function approvalsChanged(provider: Provider, sessionId: string): void {
 /** The quit's last stage: cleanup gets up to 3 s (see ./quitTeardown). */
 const teardown = new QuitTeardown({
   closeWindows: () => {
-    for (const win of BrowserWindow.getAllWindows()) win.destroy()
+    // Destroyed windows never emit close, so each one's place is saved here for the next launch.
+    for (const win of BrowserWindow.getAllWindows()) {
+      savePlace(db, win)
+      win.destroy()
+    }
   },
   quit: () => app.quit(),
   deadlineMs: 3_000,
@@ -201,9 +206,12 @@ function smokeDb(): boolean {
 }
 
 function createWindow(): void {
+  // Where the window was last (size, position, maximized or full screen), unless that is on no display now.
+  const place = savedPlace(db)
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    ...(place?.bounds ?? DEFAULT_SIZE),
+    // Set only when restoring full screen: an explicit false turns off macOS's full screen button.
+    ...(place?.fullScreen && { fullscreen: true }),
     title: 'Orbit',
     // The page background as the renderer last drew it (its color theme), painted before the page loads.
     backgroundColor: savedGround(db).background,
@@ -227,6 +235,18 @@ function createWindow(): void {
   }
   win.webContents.on('render-process-gone', pageGone)
   win.on('closed', pageGone)
+  if (place?.maximized) win.maximize()
+  // A launch right after quitting from full screen (an update's restart) can open windowed while macOS still removes
+  // the last full screen Space (measured 2026-12-04: 1 in 4 such restarts). Once the page has loaded it is asked again,
+  // which brought back 4 of the 5 windowed restarts in a run of 12; the fifth reported full screen at load, then was not.
+  if (place?.fullScreen) {
+    win.webContents.once('did-finish-load', () => {
+      if (win.isFullScreen()) return
+      console.log('[window] opened windowed instead of full screen, entering full screen now')
+      win.setFullScreen(true)
+    })
+  }
+  keepPlace(db, win)
 
   const devUrl = rendererDevUrl(app.isPackaged, process.env)
   const file = join(__dirname, '../renderer/index.html')
