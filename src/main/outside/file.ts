@@ -6,7 +6,7 @@ import { runDisplayTitle } from '../../shared/runs'
 import { needsYouReason } from '../../shared/status'
 import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
-import { sessionStep } from '../../shared/thread'
+import { sessionStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
 import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
@@ -148,9 +148,9 @@ export function looseRunRows(
   const tickets = ticketsBySession(db)
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
-  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event }) => {
+  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
-    const step = run.outside?.step ?? eventStep(event)
+    const step = run.outside?.step ?? eventStep(event, turnStartedAt)
     const { url, resume } = runOpenWays(sources, run)
     const { lastActivityAt, recordActivityAt } = runActivity(run)
     return {
@@ -197,11 +197,14 @@ export function runActivity(
   return { lastActivityAt, recordActivityAt: stale ? lastActivityAt : record }
 }
 
-/** A driven run's newest tool call or assistant message (LooseRun.eventStep) as a step, the call's summary on one line. */
-function eventStep(json: string | null): SessionStep | null {
+/**
+ * A driven run's newest tool call or assistant message (LooseRun.eventStep) as a step, the call's summary on one line,
+ * with when its turn began (LooseRun.turnStartedAt); a step with only that start while the turn shows none yet.
+ */
+function eventStep(json: string | null, startedAt: string | null): SessionStep | undefined {
   const e = parseJsonObject<{ type: string; name: string; summary: string | null; text: string | null }>(json)
-  if (e?.type === 'tool.started') return sessionStep({ name: e.name, summary: oneLine(e.summary) }, null)
-  return e?.type === 'message' ? sessionStep(null, e.text) : null
+  const step = e?.type === 'tool.started' ? sessionStep({ name: e.name, summary: oneLine(e.summary) }, null) : e?.type === 'message' ? sessionStep(null, e.text) : null
+  return timedStep(step, startedAt)
 }
 
 /** A row's or thread's `tickets` field: present only when the session created any. */

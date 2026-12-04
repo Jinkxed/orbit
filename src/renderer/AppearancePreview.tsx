@@ -76,7 +76,8 @@ const sampleRow = (column: BoardColumn, now: number): OutsideRow => {
     markedDoneAt: column === 'previous' ? at : null,
     parentId: null,
     cardKey: `preview:${column}`,
-    step: step ? { tool: null, text: step } : undefined,
+    // Its turn began a minute and change ago, so its card times it as the board does.
+    step: step ? { tool: null, text: step, startedAt: new Date(now - 72_000).toISOString() } : undefined,
   }
 }
 

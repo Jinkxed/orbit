@@ -435,4 +435,18 @@ describe('jobNames and formatElapsed', () => {
     expect(formatElapsed(null, now)).toBeNull()
     expect(formatElapsed('not a time', now)).toBeNull()
   })
+
+  it("with seconds, times a running turn to the second under an hour, then in hours and minutes", () => {
+    const now = Date.parse('2026-12-01T12:00:00Z')
+    const ago = (ms: number) => new Date(now - ms).toISOString()
+    expect(formatElapsed(ago(0), now, { seconds: true })).toBe('0s')
+    expect(formatElapsed(ago(42_000), now, { seconds: true })).toBe('42s')
+    expect(formatElapsed(ago(60_000), now, { seconds: true })).toBe('1m 0s')
+    expect(formatElapsed(ago(72_000), now, { seconds: true })).toBe('1m 12s')
+    expect(formatElapsed(ago(59 * 60_000 + 59_000), now, { seconds: true })).toBe('59m 59s')
+    expect(formatElapsed(ago(64 * 60_000 + 30_000), now, { seconds: true })).toBe('1h 4m')
+    // A start a skewed clock puts ahead of now reads as just begun.
+    expect(formatElapsed(ago(-5_000), now, { seconds: true })).toBe('0s')
+    expect(formatElapsed('not a time', now, { seconds: true })).toBeNull()
+  })
 })

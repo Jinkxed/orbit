@@ -14,7 +14,7 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
-import { ageText, CardStep, FoldedRows, FoldToggle, FRESH_MS, liveStep, SessionRow, sideCount, SideRows, WaitingLine } from './SessionCard'
+import { ageText, FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 
 export interface GroupCardProps {
@@ -70,8 +70,8 @@ export function GroupCard({
   const edit = useInlineEdit(label, (text) => void run(() => board.rename(group.id, text)), onNamed)
   const fresh = !card.done && now - card.at < FRESH_MS
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
-  // While a member's turn runs live, the group says what it is doing in place of its age, as a session card does.
-  const live = liveStep(card, members.flatMap((m) => [{ row: m.row, placement: m.ownPlacement }, ...m.children]))
+  // While a member's turn runs live, the group times it in place of its age, as a session card does.
+  const live = liveTurn(card, members.flatMap((m) => [{ row: m.row, placement: m.ownPlacement }, ...m.children]))
   const when = live ? null : ageText(new Date(card.at).toISOString(), now, card.lastSeenWorking)
 
   // A group just made opens its label for Chad to type over.
@@ -113,7 +113,7 @@ export function GroupCard({
         <ReasonTag reason={card.reason} />
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           {[placementLook(card).note, when].filter(Boolean).join(' · ')}
-          {live && <CardStep {...live} />}
+          {live && <TurnTimer {...live} />}
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={label} pinned={pinned} disabled={busy} onToggle={() => void run(() => board.pin(card.key, !pinned))} />

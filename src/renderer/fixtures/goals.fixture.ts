@@ -1747,10 +1747,10 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
       o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
       { ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }), git: pricingGit },
-      // Working sessions show their latest step where an idle card shows its age: a tool call, or a line of text.
+      // Working sessions time their turn where an idle card shows its age, their latest step on hover: a tool call, or a line of text.
       {
         ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
-        step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null },
+        step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null, startedAt: ago(1.2) },
         git: researchGit,
       },
       // A detached HEAD: the chip shows the short sha in the branch's place.
@@ -1764,13 +1764,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       o('o7', 'claude', null, 'Quick question about date math', 60 * 30),
       {
         ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
-        step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null },
+        step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null, startedAt: ago(0.7) },
         tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
         git: pricingGit,
       },
       { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions', git: orbitGit },
       side(
-        { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.' } },
+        { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.', startedAt: ago(64) } },
         'Orbit: collapsible Previous work',
         { git: orbitGit },
       ),

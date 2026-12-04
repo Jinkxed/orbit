@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
+import { formatElapsed } from '../../shared/jobs'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
@@ -22,7 +23,7 @@ import { COLUMN_LOOK, placementLook } from '../goal/look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
-import { StepLine } from '../thread/StepLine'
+import { useSecond } from '../state/useNow'
 import { stepLine } from '../thread/toolViews'
 
 /** The parts as one run of text, a middle dot between each, empty parts left out. */
@@ -42,24 +43,53 @@ export const FRESH_MS = 60 * 60_000
 export const ageText = (at: string, now: number, lastSeenWorking: boolean): string =>
   lastSeenWorking ? `last seen working ${formatAgo(at, now).toLowerCase()}` : formatAgo(at, now)
 
+/** A live turn on a card: whose it is (for its step's words) and its step, with when the turn began when known. */
+export interface LiveTurn {
+  provider: OutsideRow['provider']
+  step: SessionStep
+}
+
 /**
- * What a live card (isLive) says in place of its age: the first step among its rows (its own, then its side sessions')
- * that is live too and says something (stepLine). Null when the card is not live or none of them shows a step yet: the
- * card shows its age then.
+ * What a live card (isLive) times in place of its age: the first turn among its rows (its own, then its side
+ * sessions') that is live too and known to have begun or says something (stepLine). Null when the card is not live or
+ * none of them is: the card shows its age then.
  */
-export function liveStep(
+export function liveTurn(
   card: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>,
   rows: readonly { row: OutsideRow; placement: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'> }[],
-): { provider: OutsideRow['provider']; step: SessionStep } | null {
+): LiveTurn | null {
   if (!isLive(card)) return null
-  const live = rows.find(({ row, placement }) => isLive(placement) && stepLine(row.provider, row.step))
+  const live = rows.find(({ row, placement }) => isLive(placement) && (row.step?.startedAt || stepLine(row.provider, row.step)))
   return live ? { provider: live.row.provider, step: live.row.step! } : null
 }
 
-/** A live card's step, cut short to fit its line. */
-export const CardStep = (live: { provider: OutsideRow['provider']; step: SessionStep }) => (
-  <StepLine {...live} short className={styles.step} lineClassName={styles.titleLine} />
-)
+/**
+ * A live card's turn as "Working 1m 12s", counted from when it began ("Working" alone when its start is unknown). Its
+ * latest step shows on hover, and is read out after it to screen readers.
+ */
+export function TurnTimer({ provider, step }: LiveTurn) {
+  const text = (
+    <>
+      Working
+      {step.startedAt && <TurnTime startedAt={step.startedAt} />}
+    </>
+  )
+  // Short, as the card's step line was: a file by its name, not its path.
+  const line = stepLine(provider, step, true)?.line
+  if (!line) return text
+  return (
+    <HoverTooltip content={line} inline focusable={false}>
+      {text}
+      <VisuallyHidden>{`, ${line}`}</VisuallyHidden>
+    </HoverTooltip>
+  )
+}
+
+/** A running turn's time after "Working", moving on every second (useSecond): only a timer with a start ticks. */
+function TurnTime({ startedAt }: { startedAt: string }) {
+  const time = formatElapsed(startedAt, useSecond(), { seconds: true })
+  return time && ` ${time}`
+}
 
 export interface SessionCardProps {
   row: OutsideRow
@@ -150,8 +180,8 @@ export function SessionCard({
   const at = activeAt ?? activityAt(row)
   // A session Chad is done with is never highlighted as fresh, however recent.
   const fresh = !done && now - Date.parse(at) < FRESH_MS
-  // While its turn runs live, the card says what it is doing (its own step, else a working side session's) for its age.
-  const live = liveStep({ column, lastSeenWorking, background }, [{ row, placement: ownPlacement }, ...sideSessions])
+  // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
+  const live = liveTurn({ column, lastSeenWorking, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : ageText(at, now, lastSeenWorking)
   const status = [placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
@@ -221,7 +251,7 @@ export function SessionCard({
             row.folder && <span title={row.folder}>{folderName(row.folder)}</span>,
             row.git && <GitChip git={row.git} density="card" />,
             status,
-            live && <CardStep {...live} />,
+            live && <TurnTimer {...live} />,
           ])}
         </Text>
         <div className={styles.iconActions}>
@@ -397,7 +427,7 @@ export function SessionRow({
 }) {
   const line = rowTitle(row)
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
-  const step = liveStep(placement, [{ row, placement: ownPlacement }])
+  const step = liveTurn(placement, [{ row, placement: ownPlacement }])
   const out = app && (
     <HoverTooltip content={`Open in ${app}`} focusable={false} className={actions ? undefined : styles.outWrap}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${line} in ${app}`} disabled={busy} onClick={() => onOpen(row.id)} />
@@ -414,8 +444,8 @@ export function SessionRow({
           </Text>
         </button>
         {badge}
-        <Text variant="body-xs" tone="tertiary" as="span" className={step ? `${sideStyles.age} ${sideStyles.ageStep}` : sideStyles.age}>
-          {step ? <CardStep {...step} /> : ageText(at, now, placement.lastSeenWorking)}
+        <Text variant="body-xs" tone="tertiary" as="span" className={sideStyles.age}>
+          {step ? <TurnTimer {...step} /> : ageText(at, now, placement.lastSeenWorking)}
         </Text>
         {actions ? (
           <span className={sideStyles.actions}>

@@ -214,7 +214,9 @@ describe('the Appearance preview', () => {
     for (const c of [cards.recent, cards.working, cards.needs_you]) expect(c.className).toMatch(/fresh/)
     expect(cards.previous.className).not.toMatch(/fresh/)
     expect(within(cards.needs_you).getByText('Approval')).toBeTruthy()
-    expect(within(cards.working).getByText('Checking the tier totals')).toBeTruthy()
+    // Working times its turn, its step read after the time (and shown on hover), as the board's card does.
+    expect(within(cards.working).getByText(/^Working 1m 1\ds$/)).toBeTruthy()
+    expect(cards.working).toHaveTextContent(/Working 1m 1\ds, Checking the tier totals/)
     // Inert like the rest: its cards' actions are never the board's.
     expect(cards.working.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
     expect(within(preview).queryByRole('button', { name: /^Mark .* done$/ })).toBeNull()

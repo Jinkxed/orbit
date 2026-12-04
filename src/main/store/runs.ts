@@ -958,6 +958,8 @@ export interface LooseRun {
    * type, name, summary and the start of its text; null when it has none yet, or no turn of Orbit's is running.
    */
   eventStep: string | null
+  /** While Orbit drives a turn on it: when that turn began (ISO, TURN_BEGAN_SQL), from Chad's send when one began it; null otherwise. */
+  turnStartedAt: string | null
 }
 
 /** How much of a step's text or summary is read for its one short line: room for whitespace it collapses. */
@@ -966,6 +968,9 @@ const STEP_READ_CHARS = 1024
 /** SQL for the seq of run `r`'s newest event matching `where` (on events `t`), 0 when none; walked back on the key. */
 const latestSeq = (where: string): string =>
   `coalesce((SELECT t.seq FROM events t WHERE t.run_id = r.id AND ${where} ORDER BY t.seq DESC LIMIT 1), 0)`
+
+/** A message Chad sent as a turn of its own (on events `t`): neither replayed history nor steered into a running turn. */
+const SENT_WHERE = `t.type = 'message' AND json_extract(t.payload, '$.role') = 'user' AND json_extract(t.payload, '$.historical') IS NULL AND json_extract(t.payload, '$.steer') IS NULL`
 
 /**
  * SQL for where run `r`'s running turn begins: the later of its latest `turn.started` and Chad's latest message sent as
@@ -976,7 +981,16 @@ const latestSeq = (where: string): string =>
 const STARTED_SQL = latestSeq("t.type = 'turn.started'")
 // The message walk stops at the latest turn.started: one before it could never be the later of the two.
 const TURN_START_SQL = `max(${STARTED_SQL},
-      ${latestSeq(`t.type = 'message' AND t.seq > ${STARTED_SQL} AND json_extract(t.payload, '$.role') = 'user' AND json_extract(t.payload, '$.historical') IS NULL AND json_extract(t.payload, '$.steer') IS NULL`)})`
+      ${latestSeq(`${SENT_WHERE} AND t.seq > ${STARTED_SQL}`)})`
+
+/**
+ * SQL for when run `r`'s running turn began (epoch ms), as its card times it: Chad's send that began it, or that waits
+ * to begin one (any send since the turn before's `turn.started`), else its own `turn.started` (a turn no send began).
+ * A send counts from when it was sent, so the time never jumps back when the CLI, slow to start, reports the turn
+ * started. Null when the run has neither.
+ */
+const TURN_BEGAN_SQL = `(SELECT t.at FROM events t WHERE t.run_id = r.id AND t.seq = coalesce(nullif(
+      ${latestSeq(`${SENT_WHERE} AND t.seq > ${latestSeq(`t.type = 'turn.started' AND t.seq < ${STARTED_SQL}`)}`)}, 0), ${STARTED_SQL}))`
 
 /**
  * SQL for run `r`'s newest tool call or assistant message since its running turn began (TURN_START_SQL), history
@@ -991,6 +1005,9 @@ const EVENT_STEP_SQL = `(SELECT json_object('type', e.type, 'name', json_extract
       AND json_extract(e.payload, '$.historical') IS NULL
     ORDER BY e.seq DESC LIMIT 1)`
 
+/** SQL true while Orbit drives a turn on run `r`: it is active and no outside session's record is read for it. */
+const DRIVEN_TURN_SQL = `r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT coalesce(${observedSessionSql('es')}, 0)`
+
 /** Every goal-less run, newest activity first. */
 export function listLooseRuns(db: DatabaseSync): LooseRun[] {
   const rows = stmt(
@@ -999,7 +1016,8 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
        -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
-       CASE WHEN r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT coalesce(${observedSessionSql('es')}, 0) THEN ${EVENT_STEP_SQL} END AS event_step
+       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${EVENT_STEP_SQL} END AS event_step,
+       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${TURN_BEGAN_SQL} END AS turn_started_at
      ${RUN_FROM} WHERE r.goal_id IS NULL ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
   ).all() as unknown as (RunRow & {
     step_instruction: string
@@ -1008,6 +1026,7 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
     open_question: number
     parent_ref: string | null
     event_step: string | null
+    turn_started_at: number | null
   })[]
   return rows.map((r) => {
     const run = toRun(r)
@@ -1022,6 +1041,7 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
       ...(waitingReason ? { waitingReason } : {}),
       parentRef: r.parent_ref,
       eventStep: r.event_step,
+      turnStartedAt: iso(r.turn_started_at),
     }
   })
 }

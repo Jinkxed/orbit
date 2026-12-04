@@ -72,9 +72,11 @@ describe('voice in the thread view', () => {
     const mic = await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })
     await act(async () => fireEvent.click(mic))
     expect(voice.bridge.availability).toHaveBeenCalledWith(REF)
+    // Talk only once the mic is open (Listening): speech before then reaches no mic and is dropped, which under load
+    // left the recognizer waiting for words that never came.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Listening$/))
     act(() => env.talk(0.2, 3))
-    // Speech reaches the recognizer through the capture pipeline's timers: past waitFor's default second under load.
-    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled(), { timeout: 5000 })
+    await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled())
     act(() => env.pause())
     await waitFor(() => expect(bridge.sessions.reply).toHaveBeenCalledWith(REF, 'now bump the version', []))
 

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileOutsideSession } from '../../../src/main/outside/file'
-import { applyRecord, OBSERVE_PER_SCAN, observeTrackedSessions, refreshJobs } from '../../../src/main/outside/observe'
+import { applyRecord, OBSERVE_PER_SCAN, observeTrackedSessions, refreshJobs, runningStep } from '../../../src/main/outside/observe'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { watcherDeps } from './fakeSources'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
@@ -855,6 +855,23 @@ describe('tracked sessions (not filed under a goal)', () => {
     expect(getExternalSession(db, id)!.step).toBeNull()
   })
 
+  it("stores when the running turn began with its step, before it shows one too, and drops it once the turn ends", async () => {
+    const id = track()
+    const write = Date.now() - 30_000
+    const begun = iso(write - 90_000)
+    const running = (step?: ProviderHistory['step']) =>
+      deps(async () => ({ ...history('in_progress', write), turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null, startedAt: begun })], ...(step ? { step } : {}) }))
+    // Nothing done yet: the start alone, so the card times the turn from its first second.
+    expect(await observeTrackedSessions(db, running())).toBe(true)
+    expect(getExternalSession(db, id)!.step).toEqual({ tool: null, text: null, startedAt: begun })
+    const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
+    expect(await observeTrackedSessions(db, running(edit))).toBe(true)
+    expect(getExternalSession(db, id)!.step).toEqual({ ...edit, startedAt: begun })
+    expect(await observeTrackedSessions(db, running(edit))).toBe(false)
+    expect(await observeTrackedSessions(db, deps(async () => ({ ...history('completed', write + 1_000), turns: [turn({ startedAt: begun })] })))).toBe(true)
+    expect(getExternalSession(db, id)!.step).toBeNull()
+  })
+
   it('stores the jobs by name with the count, and reports a change when only an agent moved on', async () => {
     const id = track()
     const write = Date.now() - 30_000
@@ -977,4 +994,27 @@ describe('tracked sessions (not filed under a goal)', () => {
     expect(d.readHistory).toHaveBeenCalledTimes(1)
   })
 
+})
+
+describe('runningStep', () => {
+  const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
+  const begun = '2026-12-04T12:00:00.000Z'
+  const running = turn({ status: 'in_progress', assistantFinal: null, endedAt: null, startedAt: begun })
+
+  it("adds the running turn's start to its step, or stands alone before the turn shows a step", () => {
+    expect(runningStep({ turns: [turn(), running], step: edit })).toEqual({ ...edit, startedAt: begun })
+    expect(runningStep({ turns: [running] })).toEqual({ tool: null, text: null, startedAt: begun })
+  })
+
+  it('times a turn read as interrupted that another process still runs (openElsewhere)', () => {
+    const elsewhere = turn({ status: 'interrupted', assistantFinal: null, endedAt: null, startedAt: begun })
+    expect(runningStep({ turns: [elsewhere], openElsewhere: true, step: edit })).toEqual({ ...edit, startedAt: begun })
+    expect(runningStep({ turns: [elsewhere], step: edit })).toEqual(edit)
+  })
+
+  it("leaves the step as read when the turn's start is unknown, or no turn runs", () => {
+    expect(runningStep({ turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null, startedAt: null })], step: edit })).toEqual(edit)
+    expect(runningStep({ turns: [turn({ startedAt: begun })] })).toBeUndefined()
+    expect(runningStep(null)).toBeUndefined()
+  })
 })

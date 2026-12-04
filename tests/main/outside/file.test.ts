@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
@@ -63,6 +63,13 @@ const turn = (over: Partial<ProviderHistoryTurn>): ProviderHistoryTurn => ({
   endedAt: '2026-11-26T11:59:00.000Z',
   ...over,
 })
+
+/** When Orbit stored run `runId`'s newest event of `type` (of `role`, for a message), as a step's turn start reads it. */
+const eventStoredAt = (runId: string, type: string, role?: string): string => {
+  const where = role ? "AND json_extract(payload, '$.role') = ?" : ''
+  const row = db.prepare(`SELECT at FROM events WHERE run_id = ? AND type = ? ${where} ORDER BY seq DESC LIMIT 1`).get(runId, type, ...(role ? [role] : []))
+  return new Date((row as { at: number }).at).toISOString()
+}
 
 /** Calls that would start or drive a CLI. Filing may only read history. */
 const driven = (a: FakeAdapter) => a.calls.filter((c) => c.method !== 'readHistory')
@@ -585,38 +592,43 @@ describe('waiting and seen on the board row', () => {
     const run = createStepAndRun(db, {
       goalId: null, instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
     })
-    // No step yet: nothing since the turn started.
+    const storedAt = (type: string, role?: string) => eventStoredAt(run.id, type, role)
+    // No step yet: only when its turn began, so its card can time it from the start.
     appendEvent(db, run.id, { type: 'turn.started' })
-    expect(loose(run.id).step).toBeUndefined()
+    const begun = storedAt('turn.started')
+    expect(loose(run.id).step).toEqual({ tool: null, text: null, startedAt: begun })
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm\n  test' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     // A child the run moved on from: not this turn's step.
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'old', historical: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'Tests pass.\nWriting it up.', final: false })
-    expect(loose(run.id).step).toEqual({ tool: null, text: 'Tests pass. Writing it up.' })
+    expect(loose(run.id).step).toEqual({ tool: null, text: 'Tests pass. Writing it up.', startedAt: begun })
     // A long answer is one short line, cut with an ellipsis, however much of it there is.
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'All green. '.repeat(500), final: false })
-    expect(loose(run.id).step).toEqual({ tool: null, text: textLine('All green. '.repeat(500)) })
+    expect(loose(run.id).step).toEqual({ tool: null, text: textLine('All green. '.repeat(500)), startedAt: begun })
     expect(loose(run.id).step!.text).toMatch(/^All green\. .{90,}…$/)
     // The turn ended: none.
     appendEvent(db, run.id, { type: 'turn.completed' })
     setRunStatus(db, run.id, 'idle')
     expect(loose(run.id).step).toBeUndefined()
-    // A new message sent and running, before its turn starts: the turn before's answer never stands in.
+    // A new message sent and running, before its turn starts: timed from the send, and the turn before's answer never
+    // stands in.
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'And the board?', final: true })
     setRunStatus(db, run.id, 'running')
-    expect(loose(run.id).step).toBeUndefined()
+    // Timed from the send, which began the turn, before and after the turn reports it started.
+    const second = storedAt('message', 'user')
+    expect(loose(run.id).step).toEqual({ tool: null, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'turn.started' })
     appendEvent(db, run.id, { type: 'tool.started', name: 'file change', summary: '/repo/Board.tsx' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null })
-    // A message steered into the running turn, or one replayed from history, leaves its step as it was.
+    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
+    // A message steered into the running turn, or one replayed from history, leaves its step and start as they were.
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Also the group card.', final: true, steer: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'An older ask.', final: true, historical: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: second })
     // The observed run's step is still its record's.
     expect(loose(observed.id).step).toEqual(edit)
   })
@@ -636,6 +648,36 @@ describe('waiting and seen on the board row', () => {
     expect(loose(observed.id).step).toBeUndefined()
   })
 
+  it("a driven run's turn is timed from Chad's send, never jumping back when the CLI reports the turn started", () => {
+    const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+    const T0 = Date.parse('2026-12-04T12:00:00.000Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(T0)
+      const run = createStepAndRun(db, {
+        goalId: null, instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+      })
+      appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Fix the card', final: true })
+      expect(loose(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
+      // The CLI took 12 s to start: its turn.started lands late, and the time keeps counting from the send.
+      vi.setSystemTime(T0 + 12_000)
+      appendEvent(db, run.id, { type: 'turn.started' })
+      appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
+      expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: new Date(T0).toISOString() })
+      // A steer mid-turn moves nothing.
+      vi.setSystemTime(T0 + 20_000)
+      appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Also the group card.', final: true, steer: true })
+      expect(loose(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
+      // A turn no send began (a loop's wakeup, say) counts from its own start.
+      appendEvent(db, run.id, { type: 'turn.completed' })
+      vi.setSystemTime(T0 + 60_000)
+      appendEvent(db, run.id, { type: 'turn.started' })
+      expect(loose(run.id).step?.startedAt).toBe(new Date(T0 + 60_000).toISOString())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("a driven run's next send shows no step from the turn before, however that turn ended", () => {
     const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const drivenRun = () =>
@@ -644,18 +686,20 @@ describe('waiting and seen on the board row', () => {
       })
     const send = (runId: string) => {
       appendEvent(db, runId, { type: 'message', role: 'user', text: 'Try again.', final: true })
-      setRunStatus(db, runId, 'running')
+      // As a continue does (Supervisor), out of a failed or interrupted run as well.
+      setRunStatus(db, runId, 'running', { allowTerminal: true })
     }
 
     // A failed turn: no turn.completed, only run.failed.
     const failed = drivenRun()
     appendEvent(db, failed.id, { type: 'turn.started' })
     appendEvent(db, failed.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
-    expect(loose(failed.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null })
+    expect(loose(failed.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: eventStoredAt(failed.id, 'turn.started') })
     appendEvent(db, failed.id, { type: 'run.failed', message: 'Codex exited' })
     setRunStatus(db, failed.id, 'failed')
     send(failed.id)
-    expect(loose(failed.id).step).toBeUndefined()
+    // Timed from the send alone: none of the failed turn's step stands in.
+    expect(loose(failed.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(failed.id, 'message', 'user') })
 
     // An interrupted turn: no end event at all.
     const interrupted = drivenRun()
@@ -663,7 +707,7 @@ describe('waiting and seen on the board row', () => {
     appendEvent(db, interrupted.id, { type: 'message', role: 'assistant', text: 'Reading the board.', final: false })
     setRunStatus(db, interrupted.id, 'interrupted')
     send(interrupted.id)
-    expect(loose(interrupted.id).step).toBeUndefined()
+    expect(loose(interrupted.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(interrupted.id, 'message', 'user') })
 
     // A turn a restart recovered: its answer read back from the record, with no turn end.
     const recovered = drivenRun()
@@ -671,11 +715,11 @@ describe('waiting and seen on the board row', () => {
     appendEvent(db, recovered.id, { type: 'message', role: 'assistant', text: 'Done while Orbit was closed.', final: true, recovered: true })
     setRunStatus(db, recovered.id, 'idle')
     send(recovered.id)
-    expect(loose(recovered.id).step).toBeUndefined()
-    // Its own turn starting and working shows its step.
+    expect(loose(recovered.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
+    // Its own turn starting and working shows its step, timed from the send that began it.
     appendEvent(db, recovered.id, { type: 'turn.started' })
     appendEvent(db, recovered.id, { type: 'tool.started', name: 'command', summary: 'ls src' })
-    expect(loose(recovered.id).step).toEqual({ tool: { name: 'command', summary: 'ls src' }, text: null })
+    expect(loose(recovered.id).step).toEqual({ tool: { name: 'command', summary: 'ls src' }, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
   })
 
   it("a replied outside session keeps its own first message searchable as a goal-less run", async () => {

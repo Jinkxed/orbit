@@ -82,6 +82,15 @@ export function sessionStep(tool: ThreadToolCall | null | undefined, text: unkno
   return line ? { tool: null, text: line } : null
 }
 
+/**
+ * A running turn's step with when the turn began, so a card can time it: the step as it is with no start known, and
+ * the start alone (no tool call, no text) while the turn shows no step yet.
+ */
+export function timedStep(step: SessionStep | null | undefined, startedAt: string | null | undefined): SessionStep | undefined {
+  if (!startedAt) return step ?? undefined
+  return { tool: step?.tool ?? null, text: step?.text ?? null, startedAt }
+}
+
 /** The events a run's thread shows as Orbit's own lines, beside the agent's record (each carries a message). */
 export const NOTICE_EVENT_TYPES = ['speed.standard', 'notice'] as const
 

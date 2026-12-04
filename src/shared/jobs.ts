@@ -24,13 +24,16 @@ export function jobNames(count: number, names: readonly string[] = []): string |
   return `${plural(Math.max(count, names.length), 'job', 'jobs')}: ${names.join(', ')}`
 }
 
-/** How long a job has run, briefly: "40s", "12m", "1h 5m"; null when its start is unknown. */
-export function formatElapsed(startedAt: string | null, now: number): string | null {
+/**
+ * How long something has run, briefly: "40s", "12m", "1h 5m"; with `seconds`, to the second under an hour ("3m 12s"),
+ * as a running turn's time ticks. Null when its start is unknown.
+ */
+export function formatElapsed(startedAt: string | null | undefined, now: number, { seconds = false } = {}): string | null {
   if (!startedAt) return null
   const secs = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000))
   if (Number.isNaN(secs)) return null
   if (secs < 60) return `${secs}s`
   const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m`
+  if (mins < 60) return seconds ? `${mins}m ${secs % 60}s` : `${mins}m`
   return `${Math.floor(mins / 60)}h ${mins % 60}m`
 }

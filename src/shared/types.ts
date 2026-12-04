@@ -155,6 +155,8 @@ export interface TodoSuggestion {
 export interface SessionStep {
   tool: ThreadToolCall | null
   text: string | null
+  /** While its turn runs: when that turn began (ISO), when known, so a card can time it; absent otherwise. */
+  startedAt?: string
 }
 
 /**

@@ -21,6 +21,12 @@ const goals = [
 
 type BoardOfProps = Omit<BoardProps, 'families'> & { outside?: OutsideRow[] }
 
+/** Pins the clock at `now` (Date and the timers a turn's time ticks on), so a card's running time reads exactly. */
+function clockAt(now: number) {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(now)
+}
+
 /** The board as the shell feeds it: its rows folded into families, kept by the layout's pins. */
 function BoardOf({ outside = [], ...props }: BoardOfProps) {
   return <Board {...props} families={sessionFamilies(outside, props.now ?? Date.now(), keptOnBoard(props.layout ?? EMPTY_LAYOUT))} />
@@ -86,9 +92,14 @@ describe('Board', () => {
 const memberRow = (member: HTMLElement) => member.firstElementChild as HTMLElement
 
 describe('Board tracks outside sessions', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
   const NOW = Date.parse('2026-11-30T12:00:00Z')
   const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
+  /** A turn that began this many seconds before NOW, as a step's start. */
+  const begun = (secsAgo: number) => new Date(NOW - secsAgo * 1000).toISOString()
   const session = (over: Partial<OutsideRow> & Pick<OutsideRow, 'id'>): OutsideRow =>
     outsideRow({ folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
   const outside = [
@@ -304,62 +315,83 @@ describe('Board tracks outside sessions', () => {
     for (const b of screen.getAllByRole('button')) expect(b.querySelector('button')).toBeNull()
   })
 
-  it("a live working card shows its turn's latest step in place of its age; a stale or finished one keeps its age", () => {
+  it("a live working card times its turn in place of its age, every second, its latest step on hover; a stale or finished one keeps its age", () => {
+    clockAt(NOW)
     render(
       <BoardOf
         goals={[]}
         onOpen={vi.fn()}
         now={NOW}
         outside={[
-          session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress', step: { tool: { name: 'Edit', summary: '/Users/c/work/vale/src/collector.ts' }, text: null } }),
-          session({ id: 'c', provider: 'codex', title: 'Seat counts', lastTurn: 'in_progress', step: { tool: { name: 'shell', summary: 'pnpm test --run' }, text: null } }),
-          session({ id: 't', title: 'Thinking aloud', lastTurn: 'in_progress', step: { tool: null, text: 'Checking the empty state next.' } }),
-          session({ id: 'q', title: 'Quiet ask', lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null } }),
-          session({ id: 'f', title: 'Finished ask', step: { tool: { name: 'Read', summary: 'b.ts' }, text: null } }),
+          session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress', step: { tool: { name: 'Edit', summary: '/Users/c/work/vale/src/collector.ts' }, text: null, startedAt: begun(72) } }),
+          session({ id: 'c', provider: 'codex', title: 'Seat counts', lastTurn: 'in_progress', step: { tool: { name: 'shell', summary: 'pnpm test --run' }, text: null, startedAt: begun(42) } }),
+          session({ id: 'l', title: 'Long haul', lastTurn: 'in_progress', step: { tool: null, text: 'Checking the empty state next.', startedAt: begun(64 * 60 + 30) } }),
+          session({ id: 'n', title: 'Just sent', lastTurn: 'in_progress', step: { tool: null, text: null, startedAt: begun(3) } }),
+          session({ id: 'u', title: 'Start unknown', lastTurn: 'in_progress', step: { tool: null, text: 'Reading the board.' } }),
+          session({ id: 'q', title: 'Quiet ask', lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null, startedAt: begun(50 * 60) } }),
+          session({ id: 'f', title: 'Finished ask', step: { tool: { name: 'Read', summary: 'b.ts' }, text: null, startedAt: begun(5 * 60) } }),
           session({ id: 'p', title: 'Build the feature' }),
-          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null } }),
+          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null, startedAt: begun(9) } }),
         ]}
       />,
     )
     const card = (name: string) => screen.getByRole('listitem', { name })
-    // A file's name, not its path; a command in Codex's words; a line of text as it is. No age beside it.
-    expect(card('Vale development')).toHaveTextContent('vale · Edit collector.ts')
+    // The time in place of the age; the step is read to screen readers after it, never shown on the line.
+    expect(card('Vale development')).toHaveTextContent('vale · Working 1m 12s, Edit collector.ts')
     expect(card('Vale development')).not.toHaveTextContent('2m ago')
-    expect(within(card('Vale development')).getByTitle('Edit collector.ts')).toBeInTheDocument()
-    expect(card('Seat counts')).toHaveTextContent('vale · Ran pnpm test --run')
-    expect(card('Thinking aloud')).toHaveTextContent('vale · Checking the empty state next.')
+    expect(card('Seat counts')).toHaveTextContent('vale · Working 42s, Ran pnpm test --run')
+    // From an hour, hours and minutes.
+    expect(card('Long haul')).toHaveTextContent('vale · Working 1h 4m, Checking the empty state next.')
+    // A turn that has shown no step yet is timed all the same; one whose start is unknown just says it works.
+    expect(card('Just sent')).toHaveTextContent(/vale · Working 3s$/)
+    expect(card('Start unknown')).toHaveTextContent('vale · Working, Reading the board.')
+    // Hover names the step in full, the file's name rather than its path.
+    fireEvent.mouseEnter(within(card('Vale development')).getByText('Working 1m 12s'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Edit collector.ts')
+    fireEvent.mouseLeave(within(card('Vale development')).getByText('Working 1m 12s'))
+    // It moves on every second.
+    act(() => vi.advanceTimersByTime(1000))
+    expect(card('Vale development')).toHaveTextContent('vale · Working 1m 13s')
+    expect(card('Just sent')).toHaveTextContent(/vale · Working 4s$/)
     // Stale: it says when it was last seen working. Finished: its age, whatever step a late read left.
     expect(card('Quiet ask')).toHaveTextContent('last seen working 45m ago')
-    expect(card('Quiet ask')).not.toHaveTextContent('Read a.ts')
+    expect(card('Quiet ask')).not.toHaveTextContent('Working 50m')
     expect(card('Finished ask')).toHaveTextContent('vale · 2m ago')
-    expect(card('Finished ask')).not.toHaveTextContent('Read b.ts')
-    // A card working through a side session says that session's step, and so does the side session's own row.
+    expect(card('Finished ask')).not.toHaveTextContent('Working')
+    // A card working through a side session times that session's turn, and so does the side session's own row.
     const parent = card('Build the feature')
-    expect(parent).toHaveTextContent('vale · Search foldPrevious')
+    expect(parent).toHaveTextContent('vale · Working 10s, Search foldPrevious')
+    // Opened half a second later, the row reads the same clock as its card: the two never show different seconds.
+    act(() => vi.advanceTimersByTime(500))
     fireEvent.click(within(parent).getByRole('button', { name: '1 side session' }))
     const row = within(within(parent).getByRole('list', { name: 'Side sessions' })).getByRole('listitem')
-    expect(row).toHaveTextContent('Collapse previousSearch foldPrevious')
+    expect(row).toHaveTextContent('Collapse previousWorking 10s, Search foldPrevious')
     expect(row).not.toHaveTextContent('2m ago')
+    act(() => vi.advanceTimersByTime(500))
+    expect(parent).toHaveTextContent('vale · Working 11s')
+    expect(row).toHaveTextContent('Collapse previousWorking 11s')
   })
 
-  it("a card working only through a side session says that session's step, not a step its own stale turn left", () => {
+  it("a card working only through a side session times that session's turn, not one its own stale turn left", () => {
+    clockAt(NOW)
     render(
       <BoardOf
         goals={[]}
         onOpen={vi.fn()}
         now={NOW}
         outside={[
-          session({ id: 'p', title: 'Build the feature', lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null } }),
-          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null } }),
+          session({ id: 'p', title: 'Build the feature', lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null, startedAt: begun(50 * 60) } }),
+          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null, startedAt: begun(9) } }),
         ]}
       />,
     )
     const parent = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Build the feature' })
-    expect(parent).toHaveTextContent('vale · Search foldPrevious')
+    expect(parent).toHaveTextContent('vale · Working 9s, Search foldPrevious')
     expect(parent).not.toHaveTextContent('Read a.ts')
   })
 
   it('a card in Needs you keeps its age, though a side session of its own still works', () => {
+    clockAt(NOW)
     render(
       <BoardOf
         goals={[]}
@@ -368,19 +400,20 @@ describe('Board tracks outside sessions', () => {
         outside={[
           session({ id: 'p', title: 'Build the feature' }),
           session({ id: 'a', title: 'Add the hook', parentId: 'p', needsYou: true, waitingReason: 'text' }),
-          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null } }),
+          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null, startedAt: begun(9) } }),
         ]}
       />,
     )
     const parent = within(screen.getByRole('region', { name: 'Needs you' })).getByRole('listitem', { name: 'Build the feature' })
-    expect(parent).not.toHaveTextContent('Search foldPrevious')
+    expect(parent).not.toHaveTextContent('Working')
     expect(parent).toHaveTextContent('2m ago')
-    // The working side session's own row still says its step.
+    // The working side session's own row still times its turn.
     fireEvent.click(within(parent).getByRole('button', { name: '2 side sessions' }))
-    expect(within(parent).getByRole('list', { name: 'Side sessions' })).toHaveTextContent('Search foldPrevious')
+    expect(within(parent).getByRole('list', { name: 'Side sessions' })).toHaveTextContent('Working 9s, Search foldPrevious')
   })
 
-  it('a working card whose step says nothing keeps its age', () => {
+  it('a working card with neither a turn start nor a step that says anything keeps its age', () => {
+    clockAt(NOW)
     render(
       <BoardOf
         goals={[]}
@@ -390,30 +423,31 @@ describe('Board tracks outside sessions', () => {
           session({ id: 'b', title: 'Blank step', lastTurn: 'in_progress', step: { tool: null, text: '  ' } }),
           session({ id: 'e', title: 'Empty step', lastTurn: 'in_progress', step: {} as SessionStep }),
           session({ id: 'p', title: 'Build the feature', lastTurn: 'in_progress', step: { tool: null, text: '   ' } }),
-          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null } }),
+          session({ id: 'k', title: 'Collapse previous', parentId: 'p', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null, startedAt: begun(9) } }),
         ]}
       />,
     )
     const card = (name: string) => screen.getByRole('listitem', { name })
     expect(card('Blank step')).toHaveTextContent('vale · 2m ago')
     expect(card('Empty step')).toHaveTextContent('vale · 2m ago')
-    // A blank step of its own gives way to its working side session's.
-    expect(card('Build the feature')).toHaveTextContent('vale · Search foldPrevious')
+    // A blank step of its own gives way to its working side session's turn.
+    expect(card('Build the feature')).toHaveTextContent('vale · Working 9s, Search foldPrevious')
   })
 
-  it('a card whose turn ended while background jobs run keeps its jobs line, not a step a late read left', () => {
+  it('a card whose turn ended while background jobs run keeps its jobs line, not a turn a late read left', () => {
+    clockAt(NOW)
     render(
       <BoardOf
         goals={[]}
         onOpen={vi.fn()}
         now={NOW}
-        outside={[session({ id: 'bg', title: 'Codex review running', jobs: fakeJobs(2), step: { tool: { name: 'Bash', summary: 'codex review' }, text: null } })]}
+        outside={[session({ id: 'bg', title: 'Codex review running', jobs: fakeJobs(2), step: { tool: { name: 'Bash', summary: 'codex review' }, text: null, startedAt: begun(60) } })]}
       />,
     )
     const card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })
     expect(card).toHaveTextContent('vale · In background · 2m ago')
+    expect(card).not.toHaveTextContent('Working 1m')
     expect(card).not.toHaveTextContent('Bash codex review')
-    expect(within(card).queryByTitle('Bash codex review')).not.toBeInTheDocument()
   })
 
   it('side sessions sit under the session that started them, collapsed to a count until opened', async () => {
@@ -887,6 +921,7 @@ describe('Board folds Previous work away', () => {
 })
 
 describe('Board card tools: pin and group', () => {
+  afterEach(() => vi.useRealTimers())
   const NOW = Date.parse('2026-12-01T12:00:00Z')
   const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
   const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
@@ -1031,30 +1066,33 @@ describe('Board card tools: pin and group', () => {
     await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:b', 'claude:c'], 'vale'))
   })
 
-  it("a working group says its working member's latest step in place of its age; the member's row says it too", () => {
-    const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null }
+  it("a working group times its working member's turn in place of its age; the member's row times it too", () => {
+    clockAt(NOW)
+    const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 75_000).toISOString() }
     const { rerender } = render(
       <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha', { lastTurn: 'in_progress', step }), session('b', 'Beta')]} layout={ops} {...actions()} />,
     )
     const group = screen.getByRole('listitem', { name: 'Ops' })
-    const foot = within(group).getAllByTitle('Bash pnpm test')
-    // The group's line and Alpha's row each say it; Beta's row keeps its age.
-    expect(foot).toHaveLength(2)
+    // The group's line and Alpha's row each time it; Beta's row keeps its age.
+    expect(within(group).getAllByText('Working 1m 15s')).toHaveLength(2)
+    expect(group).toHaveTextContent('Working 1m 15s, Bash pnpm test')
     expect(within(group).getByRole('listitem', { name: 'Beta' })).toHaveTextContent('2m ago')
     // Once the turn ends, the group goes back to its age.
     rerender(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha', { step }), session('b', 'Beta')]} layout={ops} {...actions()} />)
-    expect(within(screen.getByRole('listitem', { name: 'Ops' })).queryByTitle('Bash pnpm test')).not.toBeInTheDocument()
+    expect(screen.getByRole('listitem', { name: 'Ops' })).not.toHaveTextContent('Working')
   })
 
-  it("a group member working only through a side session shows that session's step, not its own stale one", () => {
+  it("a group member working only through a side session times that session's turn, not its own stale one", () => {
+    clockAt(NOW)
+    const begun = (secsAgo: number) => new Date(NOW - secsAgo * 1000).toISOString()
     render(
       <BoardOf
         goals={[]}
         onOpen={vi.fn()}
         now={NOW}
         outside={[
-          session('a', 'Alpha', { lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null } }),
-          session('k', 'Alpha side', { parentId: 'a', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null } }),
+          session('a', 'Alpha', { lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null, startedAt: begun(50 * 60) } }),
+          session('k', 'Alpha side', { parentId: 'a', lastTurn: 'in_progress', step: { tool: { name: 'Grep', summary: 'foldPrevious' }, text: null, startedAt: begun(9) } }),
           session('b', 'Beta'),
         ]}
         layout={ops}
@@ -1062,9 +1100,9 @@ describe('Board card tools: pin and group', () => {
       />,
     )
     const group = screen.getByRole('listitem', { name: 'Ops' })
-    expect(within(group).queryByTitle('Read a.ts')).not.toBeInTheDocument()
-    // The group's line says the side session's step; Alpha's own row, stale itself, keeps its family's age.
-    expect(within(group).getAllByTitle('Search foldPrevious')).toHaveLength(1)
+    expect(group).not.toHaveTextContent('Read a.ts')
+    // The group's line times the side session's turn; Alpha's own row, stale itself, keeps its family's age.
+    expect(within(group).getAllByText('Working 9s')).toHaveLength(1)
     expect(within(group).getByRole('listitem', { name: 'Alpha' })).toHaveTextContent('Alpha+12m ago')
   })
 

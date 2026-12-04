@@ -149,7 +149,6 @@
   min-width: 0;
 }
 
-
 /* Every card's title is one line; the full text is its tooltip. */
 .titleLine {
   min-width: 0;
@@ -350,19 +349,4 @@
 
 .hostOff.hostOff {
   opacity: 0.4;
-}
-
-/* A working card's latest step, in place of its age: its tool's icon, then one line cut short to fit (titleLine). The
-   foot line flows as text, so the step is held to the line's width, or its one line would run past the card. */
-.step {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-xs);
-  min-width: 0;
-  max-width: 100%;
-  vertical-align: bottom;
-}
-
-.step > svg {
-  flex-shrink: 0;
 }

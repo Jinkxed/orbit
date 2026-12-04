@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
+import { timedStep } from '../../shared/thread'
 import { isActive } from '../../shared/status'
-import type { BackgroundJob, Provider, Run } from '../../shared/types'
+import type { BackgroundJob, Provider, Run, SessionStep } from '../../shared/types'
 import { queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
 import { unwrapDelegation } from '../providers/codex/delegation'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
@@ -35,6 +36,14 @@ export const OBSERVE_PER_SCAN = 50
 /** The record's last turn as watching sees it: one still open in another process is in progress. */
 export const watchedLastTurn = (history: Pick<ProviderHistory, 'turns' | 'openElsewhere'> | null): ProviderHistoryTurn['status'] | null =>
   history?.openElsewhere ? 'in_progress' : (history?.turns.at(-1)?.status ?? null)
+
+/**
+ * The step a record's read stores: while its last turn runs (watchedLastTurn), that turn's latest step with when the
+ * turn began, so a card can time it even before it shows a step; the record's step as read otherwise.
+ */
+export const runningStep = (history: Pick<ProviderHistory, 'turns' | 'openElsewhere' | 'step'> | null): SessionStep | undefined =>
+  timedStep(history?.step, watchedLastTurn(history) === 'in_progress' ? history?.turns.at(-1)?.startedAt : null)
+
 /** Records read at once during a scan. */
 const OBSERVE_CONCURRENCY = 4
 
@@ -131,7 +140,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
     const lastTurn = watchedLastTurn(history)
     const jobs = jobsText(history?.jobs)
-    const step = stepText(history?.step)
+    const step = stepText(runningStep(history))
     // A continue Orbit could not deliver left the run failed; that stays in view until the record moves on.
     const keepFailure = run.status === 'failed' && fresh.length === 0 && lastTurn !== 'in_progress'
     const status = lastTurn === 'in_progress' ? 'running' : keepFailure ? 'failed' : 'idle'
@@ -433,7 +442,7 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     const lastTurn = watchedLastTurn(history)
     const awaitingUser = history.awaitingUser === true
     const jobs = jobsText(history.jobs)
-    const step = stepText(history.step)
+    const step = stepText(runningStep(history))
     deps.read?.add(s.id)
     if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText) changed = true
     setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig })
