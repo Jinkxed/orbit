@@ -840,3 +840,101 @@ describe('claudeTranscriptPath', () => {
     expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: join(root, 'none') })).toBeNull()
   })
 })
+
+describe('the next-step question a desktop wrap-up asks', () => {
+  const ASK = { recap: 'Slides 2 and 3 use the 46-week basis.', ask: 'Update the artifact too?', actions: [{ label: 'Yes, update it' }, { label: 'No, Google only' }] }
+  const closing = line({
+    sessionId: SESSION,
+    type: 'assistant',
+    uuid: 'a-close',
+    timestamp: '2026-11-30T10:00:31.000Z',
+    message: { id: 'msg_close', role: 'assistant', content: [{ type: 'text', text: 'Done. Update the artifact too?' }] },
+  })
+  const result = (uuid: string, extra: object = {}): string =>
+    line({
+      sessionId: SESSION,
+      type: 'user',
+      uuid: `r-${uuid}`,
+      message: { role: 'user', content: [{ type: 'tool_result', content: 'Shown in the next-step box.', tool_use_id: `toolu_${uuid}`, ...extra }] },
+    })
+  const typed = (text: string): string => line({ sessionId: SESSION, type: 'user', uuid: `u-${text}`, message: { role: 'user', content: text } })
+  const askOf = async (lines: string[]) => (await readClaudeThread(write(lines.join('\n') + '\n')))!.ask
+
+  it('is the question and its answers, in order, once the turn ends on it', async () => {
+    expect(await askOf([typed('Switch to 46 weeks'), toolLine('w1', WRAP, ASK), result('w1'), closing])).toEqual({
+      id: 'toolu_w1',
+      text: 'Update the artifact too?',
+      actions: ['Yes, update it', 'No, Google only'],
+    })
+  })
+
+  it('keeps a question with no answers to pick, and drops blank or malformed answers', async () => {
+    expect(await askOf([toolLine('w1', WRAP, { ask: '  Which deck?  ' }), result('w1')])).toEqual({ id: 'toolu_w1', text: 'Which deck?', actions: [] })
+    const odd = { ask: 'Ship it?', actions: [{ label: '  ' }, 'Yes', { label: 7 }, { label: ' Ship ' }] }
+    expect(await askOf([toolLine('w1', WRAP, odd), result('w1')])).toEqual({ id: 'toolu_w1', text: 'Ship it?', actions: ['Ship'] })
+  })
+
+  it('is absent when the wrap-up asks nothing, or only a blank question', async () => {
+    expect(await askOf([toolLine('w1', WRAP, { recap: 'Done.' }), result('w1'), closing])).toBeUndefined()
+    expect(await askOf([toolLine('w1', WRAP, { recap: 'Done.', ask: '   ' }), result('w1')])).toBeUndefined()
+  })
+
+  it('goes once Chad replies, in the app or by picking an answer there', async () => {
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, typed('Yes, update it')])).toBeUndefined()
+  })
+
+  it("goes once Orbit's reply reaches the session", async () => {
+    trustOrbitPosters([orbitPoster(4242, ['Yes, update it'])])
+    try {
+      const at = new Date().toISOString()
+      const reply = peerLine('Yes, update it', { pid: 4242, uuid: 'p-1', timestamp: at })
+      expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, reply])).toBeUndefined()
+    } finally {
+      forgetOrbitPosters()
+    }
+  })
+
+  it("goes once another session's message reaches it, or one of Orbit's it can no longer tell is Orbit's", async () => {
+    const at = new Date().toISOString()
+    const peer = peerLine('Please also fix slide 3', { from: 'local_placeholder', pid: 777, uuid: 'p-1', timestamp: at })
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, peer])).toBeUndefined()
+    const untrusted = peerLine('Yes, update it', { pid: 4242, uuid: 'p-2', timestamp: at })
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, untrusted])).toBeUndefined()
+  })
+
+  it('goes once anything but a tool result starts a turn, shown as a message or not: a task notification, a bare command', async () => {
+    const notice = line({ sessionId: SESSION, type: 'user', uuid: 'u-n', isMeta: true, message: { role: 'user', content: '<task-notification>Job done</task-notification>' } })
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, notice])).toBeUndefined()
+    const command = line({ sessionId: SESSION, type: 'user', uuid: 'u-c', message: { role: 'user', content: '<command-name>/compact</command-name>' } })
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1'), closing, command])).toBeUndefined()
+  })
+
+  it('goes once a rename turn Orbit posted runs, though the thread hides it', async () => {
+    const request = renameRequestText('Slides for Greg')
+    trustOrbitPosters([orbitPoster(4242, [request])])
+    try {
+      const rename = peerLine(request, { pid: 4242, uuid: 'p-r', timestamp: new Date().toISOString() })
+      const thread = await readClaudeThread(write([toolLine('w1', WRAP, ASK), result('w1'), closing, rename].join('\n') + '\n'))
+      // Hidden: the thread ends on the closing message, and the question is gone with it.
+      expect(thread!.items.at(-1)).toMatchObject({ kind: 'assistant', id: 'a-close' })
+      expect(thread!.ask).toBeUndefined()
+    } finally {
+      forgetOrbitPosters()
+    }
+  })
+
+  it('goes when more work follows it, and a later wrap-up asks again', async () => {
+    const more = [toolLine('w1', WRAP, ASK), result('w1'), closing, toolLine('b1', 'Bash', { command: 'ls' })]
+    expect(await askOf(more)).toBeUndefined()
+    const again = toolLine('w2', WRAP, { ask: 'Publish now?', actions: [{ label: 'Publish' }] })
+    expect(await askOf([...more, again])).toEqual({ id: 'toolu_w2', text: 'Publish now?', actions: ['Publish'] })
+  })
+
+  it('is absent when the wrap-up call failed, so the app showed no box', async () => {
+    expect(await askOf([toolLine('w1', WRAP, ASK), result('w1', { is_error: true })])).toBeUndefined()
+  })
+
+  it("ignores a sub-agent's wrap-up", async () => {
+    expect(await askOf([toolLine('w1', WRAP, ASK, { isSidechain: true })])).toBeUndefined()
+  })
+})

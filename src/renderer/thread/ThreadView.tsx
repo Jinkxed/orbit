@@ -28,11 +28,12 @@ import { finalAnswer } from '../voice/finalAnswer'
 import { useVoiceFollow } from '../voice/VoiceProvider'
 import { itemSize, markBefore, readLeftOff, saveLeftOff } from './leftOff'
 import { Markdown } from './Markdown'
+import { NextStepCard } from './NextStepCard'
 import { OutsideApprovalCard } from './OutsideApprovalCard'
 import { RunBlock, ShellBlock } from './ShellBlock'
 import { FileChips, ImageRow, SentAttachments } from './SentAttachments'
 import { FolderAccessNotice } from './FolderAccessNotice'
-import { attachmentsTitle } from '../../shared/attachments'
+import { attachmentsTitle, type Attachment } from '../../shared/attachments'
 import { TaskList } from './TaskList'
 import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
@@ -225,6 +226,12 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const agent = runAgent(data?.run, bridge.runs.setFast, bridge.runs.setEffort)
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
+  const reply = async (text: string, images: Attachment[], command?: string) => {
+    const next = await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
+    atBottom.current = true
+    // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
+    if (sessionKey(next) !== key) moveTo(next)
+  }
   const composerProps: SessionComposerProps | null = !data
     ? null
     : child
@@ -253,12 +260,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             model: data.run?.model ?? null,
             provider: data.provider,
             folder: data.folder,
-            onReply: async (text, images, command) => {
-              const next = await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
-              atBottom.current = true
-              // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
-              if (sessionKey(next) !== key) moveTo(next)
-            },
+            onReply: reply,
             onShell: runShell,
             // An Orbit run on a catalog model can change effort (and speed, on a model with fast mode) mid-session; a
             // change applies from the next turn.
@@ -287,6 +289,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
         }
 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
+  // The question the session's last turn ended on, while the composer replies to it (not while it starts a child).
+  const nextStep = child ? undefined : data?.thread?.ask
   // A link that does not open says why under the thread; each click tries again and clears the last failure.
   const [linkError, setLinkError] = useState<string | null>(null)
   const lastLink = useRef(0)
@@ -472,9 +476,10 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
       {composerProps && (
         <div className={styles.dock}>
           <div className={styles.measure}>
-            {data && data.approvals.length > 0 && (
-              // Approvals the session waits on where it runs, answered from here: right above the composer.
-              <section aria-label="Approvals in the session" className={styles.dockApprovals}>
+            {data && (data.approvals.length > 0 || nextStep) && (
+              // What the session waits on where it runs, answered from here, right above the composer: its tool approvals,
+              // then the question its last turn ended on in its app's next-step box, with its one-tap answers.
+              <section aria-label="Waiting on you in the session" className={styles.dockApprovals}>
                 {data.approvals.map((a) => (
                   <OutsideApprovalCard
                     key={a.id}
@@ -483,6 +488,15 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                     loadFull={() => bridge.approvals.full(a.id)}
                   />
                 ))}
+                {nextStep && (
+                  <NextStepCard
+                    key={nextStep.id}
+                    ask={nextStep}
+                    onPick={(label) => reply(label, [])}
+                    disabled={data.reply.mode === 'blocked'}
+                    held={data.reply.mode === 'hold'}
+                  />
+                )}
               </section>
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}

@@ -652,6 +652,65 @@ describe('ThreadView', () => {
     await waitFor(() => expect(onShow).toHaveBeenCalledWith(forked))
   })
 
+  it("shows the question the session's app put in its next-step box, and a picked answer goes as the reply, exactly as written", async () => {
+    const asked = thread({ ref: OUTSIDE_REF, run: null, opensIn: 'claude', reply: { mode: 'continue', message: 'Sends into the session open in Claude' } })
+    asked.thread!.ask = { id: 'toolu_w1', text: 'Update the Claude Slides artifact to the 46-week numbers too?', actions: ['Yes, update it', 'No, Google only'] }
+    const { fake } = show(asked, OUTSIDE_REF)
+    const box = await screen.findByRole('group', { name: 'Needs you' })
+    expect(within(box).getByText('Update the Claude Slides artifact to the 46-week numbers too?')).toBeInTheDocument()
+    const yes = within(box).getByRole('button', { name: 'Yes, update it' })
+    expect(yes).toHaveClass(/verbatim/)
+    fireEvent.click(yes)
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Yes, update it', []))
+    expect(await within(box).findByText('Sent')).toBeInTheDocument()
+    // Answered once: every answer locks.
+    expect(within(box).getByRole('button', { name: 'No, Google only' })).toBeDisabled()
+    expect(fake.sessions.reply).toHaveBeenCalledTimes(1)
+  })
+
+  it('a next-step answer that did not send says so and can be picked again; a blocked reply keeps the answers off', async () => {
+    const asked = thread({ ref: OUTSIDE_REF, run: null })
+    asked.thread!.ask = { id: 'toolu_w1', text: 'Publish now?', actions: ['Publish'] }
+    const { fake } = show(asked, OUTSIDE_REF)
+    fake.sessions.reply.mockRejectedValueOnce(new Error('gone'))
+    const box = await screen.findByRole('group', { name: 'Needs you' })
+    fireEvent.click(within(box).getByRole('button', { name: 'Publish' }))
+    expect(await within(box).findByText('Could not send. Try again.')).toBeInTheDocument()
+    fireEvent.click(within(box).getByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledTimes(2))
+
+    const blocked = thread({ title: 'Blocked one', ref: OUTSIDE_REF, run: null, reply: { mode: 'blocked', message: 'Open in Claude to reply' } })
+    blocked.thread!.ask = { id: 'toolu_w2', text: 'Ship it?', actions: ['Ship'] }
+    show(blocked, OUTSIDE_REF)
+    await screen.findByRole('heading', { name: 'Blocked one' })
+    expect(screen.getByRole('button', { name: 'Ship' })).toBeDisabled()
+  })
+
+  it('a picked answer held until the session is quiet says so, not Sent; the same question asked again can be answered again', async () => {
+    const asked = thread({ ref: OUTSIDE_REF, run: null, reply: { mode: 'hold', message: 'Still working in Claude: your reply sends when it is quiet' } })
+    asked.thread!.ask = { id: 'toolu_w1', text: 'Publish now?', actions: ['Publish'] }
+    const { fake, set, emit } = show(asked, OUTSIDE_REF)
+    const box = await screen.findByRole('group', { name: 'Needs you' })
+    fireEvent.click(within(box).getByRole('button', { name: 'Publish' }))
+    expect(await within(box).findByText('Held: it goes when the session is quiet')).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: 'Publish' })).toBeDisabled()
+
+    // A later wrap-up asks the same words: a new question, answerable again.
+    const again = thread({ ref: OUTSIDE_REF, run: null })
+    again.thread!.ask = { id: 'toolu_w2', text: 'Publish now?', actions: ['Publish'] }
+    set(again)
+    act(() => emit({ kind: 'thread', key: 'outside:o1' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows no next-step box when the session asks nothing', async () => {
+    show(thread({ ref: OUTSIDE_REF, run: null }), OUTSIDE_REF)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('group', { name: 'Needs you' })).toBeNull()
+  })
+
   it('a blocked reply says why; a working run offers Stop', async () => {
     show(thread({ reply: { mode: 'blocked', message: 'Open in the Codex app to reply' } }))
     expect(await screen.findByText('Open in the Codex app to reply')).toBeInTheDocument()
@@ -1207,7 +1266,7 @@ describe('ThreadView: a new session in this card', () => {
 
     it('shows the box above the composer with the exact command, and Always allow spelled out', async () => {
       show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
-      const box = await screen.findByRole('region', { name: 'Approvals in the session' })
+      const box = await screen.findByRole('region', { name: 'Waiting on you in the session' })
       expect(within(box).getByText('rm -rf node_modules')).toBeInTheDocument()
       expect(within(box).getByText('Remove node_modules directory')).toBeInTheDocument()
       expect(within(box).getByTestId('always-scope')).toHaveTextContent('Always allow: Bash(rm -rf node_modules) in this project (local settings)')
@@ -1298,10 +1357,10 @@ describe('ThreadView: a new session in this card', () => {
 
     it('goes when the session moves on (main stops listing it)', async () => {
       const { emit, set } = show(thread({ ref: OUTSIDE_REF, run: null, approvals: [approval()] }), OUTSIDE_REF)
-      expect(await screen.findByRole('region', { name: 'Approvals in the session' })).toBeInTheDocument()
+      expect(await screen.findByRole('region', { name: 'Waiting on you in the session' })).toBeInTheDocument()
       set(thread({ ref: OUTSIDE_REF, run: null, approvals: [] }))
       act(() => emit({ kind: 'sessions' }))
-      await waitFor(() => expect(screen.queryByRole('region', { name: 'Approvals in the session' })).toBeNull())
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Waiting on you in the session' })).toBeNull())
     })
   })
 })

@@ -36,6 +36,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The same for a design-system control's label (a Button, a Dropdown trigger), which title-cases it: doubled to win. */
+.verbatimControl.verbatimControl,
+.verbatimControl.verbatimControl * {
+  text-transform: none;
+}
+
 /* An in-text link: underlined, the text's own color. */
 .link {
   color: inherit;

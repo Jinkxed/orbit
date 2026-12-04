@@ -299,7 +299,7 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
   const parsed = parse(live.lines, path)
   const failed = new Set(parsed.failedCalls)
   const items = boundImages([...folded.items, ...parsed.items])
-  const thread: Thread = { items, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}) }
+  const thread: Thread = { items, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}), ...(parsed.ask ? { ask: parsed.ask } : {}) }
   const tasks = replayTasks([...succeeded(folded.calls, failed), ...succeeded(parsed.taskCalls, failed)])
   const blocked = blockedFolders(parsed.toolOutputs ?? [], home)
   const record: ThreadRecord = { thread, tasks, ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }

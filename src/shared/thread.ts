@@ -158,12 +158,26 @@ export interface WaitingMessage {
 }
 
 /**
+ * The question a session's last turn ended on in its app's next-step box (the Claude desktop app's wrap-up), with the
+ * answers the box offers, each sent as the reply when picked. Untrusted agent text, shown as text only.
+ */
+export interface NextStepAsk {
+  /** The call that asked it: a new ask, even with the same words, is a new question. */
+  id: string
+  text: string
+  /** The one-tap answers, in the box's order; empty when it offers none (the reply is typed). */
+  actions: string[]
+}
+
+/**
  * A session's thread as its provider recorded it, the whole of it. `waiting`: the messages its queue still holds,
- * oldest first (absent when none); not part of the turns, and not shown as they are.
+ * oldest first (absent when none); not part of the turns, and not shown as they are. `ask`: the next-step question its
+ * last turn ended on, until a reply or more work follows it (absent when none).
  */
 export interface Thread {
   items: ThreadItem[]
   waiting?: WaitingMessage[]
+  ask?: NextStepAsk
 }
 
 /** What a provider's parser reads from a record's lines: the thread's items and the calls that change its task list, in order. */
@@ -174,6 +188,8 @@ export interface ParsedThread {
   failedCalls?: string[]
   /** The messages the session's queue still holds at the record's end (Thread.waiting). */
   waiting?: WaitingMessage[]
+  /** The next-step question still open at the record's end (Thread.ask). */
+  ask?: NextStepAsk
   /**
    * The text of each tool output since Chad's last message, as recorded, for readThreadRecord to find the folders macOS
    * kept the session's tools from (blockedFolders); absent when none.

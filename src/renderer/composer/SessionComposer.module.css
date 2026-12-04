@@ -99,12 +99,6 @@
   min-width: 200px;
 }
 
-/* A folder's name reads exactly as on disk: the design system title-cases trigger labels. */
-.verbatim.verbatim,
-.verbatim.verbatim * {
-  text-transform: none;
-}
-
 /* The mic and Send (or Stop), side by side at the row's end. */
 .actions {
   flex: none;

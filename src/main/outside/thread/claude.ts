@@ -2,8 +2,9 @@ import { LEADING_COMMAND_TAG, outsideLine } from '../../../shared/outside'
 import { isRecord } from '../../../shared/guards'
 import { withImages } from '../../../shared/attachments'
 import { readSteps, type TaskCall, type TaskUpdate } from '../../../shared/taskList'
-import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type ParsedThread, type ThreadItem, type WaitingMessage } from '../../../shared/thread'
+import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type NextStepAsk, type ParsedThread, type ThreadItem, type WaitingMessage } from '../../../shared/thread'
 import { exists } from '../../fsErrors'
+import { nonEmpty } from '../sources/util'
 import {
   blocks,
   claudeProjectsDir,
@@ -68,6 +69,19 @@ function claudeTaskUpdate(name: string, input: unknown): TaskUpdate | null {
   const start = Number.isInteger(args['start']) ? (args['start'] as number) : null
   const done = stepNumbers(args['done'])
   return done.length > 0 || start !== null ? { kind: 'mark', done, start } : null
+}
+
+/**
+ * The question a desktop wrap-up call (`callId`) puts in the app's next-step box (`ask`), with the labels of the answers
+ * it offers (`actions`); null when it asks nothing, or the call has no id.
+ */
+function wrapUpAsk(callId: unknown, input: unknown): NextStepAsk | null {
+  if (typeof callId !== 'string' || !isRecord(input)) return null
+  const text = nonEmpty(input['ask'])?.trim()
+  if (!text) return null
+  const raw = input['actions']
+  const actions = Array.isArray(raw) ? raw.flatMap((a: unknown) => nonEmpty(isRecord(a) ? a['label'] : null)?.trim() ?? []) : []
+  return { id: callId, text, actions }
 }
 
 /**
@@ -152,6 +166,12 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
   const queue: Queued[] = []
   /** The turn a rename request Orbit posted starts: exactly its expected lines are hidden (Stop's loop turn shows). */
   const renaming = new OrbitTurns(['rename'])
+  /**
+   * The next-step question the latest wrap-up asked: open until anything but a tool result reaches the session, a later
+   * tool call starts more work, or the call failed. Typed by assertion: the forEach below sets it, and narrowing
+   * does not follow it there.
+   */
+  let ask = null as NextStepAsk | null
   for (const line of lines) {
     const read = parseJsonObject<Entry>(line.text)
     if (!read || read.isSidechain) continue
@@ -160,7 +180,11 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
       continue
     }
     const e = queuedPrompt(read) ?? read
-    if (renaming.hide(e)) continue
+    // A rename turn Orbit posted is hidden, but it is a turn: the question before it is past.
+    if (renaming.hide(e)) {
+      ask = null
+      continue
+    }
     const id = itemId(e.uuid, line)
     const at = isoAt(e.timestamp)
     if (e.type === 'user') {
@@ -168,11 +192,17 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
       for (const b of blocks(e.message?.content)) {
         if (b.type !== 'tool_result') continue
         toolResult = true
-        if ((b as { is_error?: unknown }).is_error === true && typeof b.tool_use_id === 'string') failedCalls.push(b.tool_use_id)
+        if ((b as { is_error?: unknown }).is_error === true && typeof b.tool_use_id === 'string') {
+          failedCalls.push(b.tool_use_id)
+          if (ask?.id === b.tool_use_id) ask = null
+        }
         toolOutputs.push(textOf((b as { content?: unknown }).content))
       }
       const replies = orbitReplies(e)
       if (!toolResult && queue.length > 0) take(queue, recordedTexts(e, replies))
+      // Anything that reaches the session other than a tool's result starts a turn, shown as Chad's or not (another
+      // session's message, a command, a wake-up): the question is past.
+      if (!toolResult) ask = null
       if (replies.length > 0) {
         // Files Orbit sent into the live session went as fileLine lines ending each reply (several may join in one line):
         // they show as files, not as text. The replies' shell commands go ahead of their words (joinShellMessages).
@@ -208,6 +238,7 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
           addToolCall(items, blockId, claudeToolCall(b.name, b.input))
           const update = claudeTaskUpdate(b.name, b.input)
           if (update) taskCalls.push({ id: typeof b.id === 'string' ? b.id : null, update })
+          ask = b.name === WRAP_UP_TOOL ? wrapUpAsk(b.id, b.input) : null
         } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
           const last = items.at(-1)
           if (last?.kind === 'assistant' && typeof messageId === 'string' && messageId === lastMessageId) last.text += `\n\n${b.text.trim()}`
@@ -219,6 +250,13 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
   }
   // Plain text only: a queued task notification or another session's wrapped message is no one's typed reply.
   const waiting = queue.flatMap(({ id, text, at }) => (personTyped(text) ? [{ id, text: text.trim(), at }] : []))
-  return { items, taskCalls, ...(failedCalls.length > 0 ? { failedCalls } : {}), ...(waiting.length > 0 ? { waiting } : {}), ...(toolOutputs.length > 0 ? { toolOutputs } : {}) }
+  return {
+    items,
+    taskCalls,
+    ...(failedCalls.length > 0 ? { failedCalls } : {}),
+    ...(waiting.length > 0 ? { waiting } : {}),
+    ...(toolOutputs.length > 0 ? { toolOutputs } : {}),
+    ...(ask ? { ask } : {}),
+  }
 }
 

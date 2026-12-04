@@ -1941,6 +1941,20 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
           { kind: 'assistant', id: 'o3-5', text: 'Done. `docs/tiers.md` now lists **Starter**, **Team**, **Business** and **Enterprise**.', at: ago(40) },
         ],
       },
+      // A desktop session whose turn ended on a question in the app's next-step box, with its one-tap answers.
+      o11: {
+        items: [
+          { kind: 'user', id: 'o11-1', text: 'Add the approval hook', at: ago(12) },
+          { kind: 'tools', id: 'o11-2', calls: [{ name: 'Edit', summary: 'src/main/hooks/approvalHook.ts' }, { name: 'Bash', summary: 'node --run test' }] },
+          {
+            kind: 'assistant',
+            id: 'o11-3',
+            text: 'The hook forwards Claude approvals to Orbit now, and the tests pass. Codex has no hook yet: should I add one the same way, or leave Codex approvals in its app?',
+            at: ago(8),
+          },
+        ],
+        ask: { id: 'toolu_o11', text: 'Add the same approval hook for Codex?', actions: ['Yes, add it', 'No, Claude only'] },
+      },
       o7: {
         items: [
           { kind: 'user', id: 'o7-1', text: 'Quick question about date math', at: ago(60 * 30) },
