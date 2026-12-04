@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acceptMessage, loadAttachments, requestedAttachment, saveAttachments, sendOrDiscard, serveAttachment } from '../../src/main/attachments'
-import { EMPTY_MESSAGE, fileLine, parseFileLines, UNREADABLE_FILE } from '../../src/shared/attachments'
+import { acceptMessage, loadAttachments, requestedAttachment, saveAttachments, savedId, sendOrDiscard, serveAttachment } from '../../src/main/attachments'
+import { EMPTY_MESSAGE, fileLine, parseFileLines, savedIdsIn, UNREADABLE_FILE } from '../../src/shared/attachments'
 import { attachmentsDir } from '../../src/main/paths'
 
 /** When set, writing the image with this extension fails, the others go through. */
@@ -33,6 +33,32 @@ afterEach(() => {
   failing.ext = null
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
+})
+
+describe('savedId and savedIdsIn', () => {
+  const ID = '0a1b2c3d-0000-4000-8000-00000000abcd'
+
+  it('reads the id of every file saveAttachments writes, with or without an extension, and of nothing else', async () => {
+    const stored = await saveAttachments([
+      { mediaType: 'image/png', data: PNG },
+      { mediaType: 'text/csv', name: 'Q3 numbers.CSV', data: PNG },
+      { mediaType: 'application/octet-stream', name: 'Makefile', data: PNG },
+    ])
+    const names = stored.map((s) => s.path.slice(attachmentsDir().length + 1))
+    expect(stored.map((s) => savedId(s.path))).toEqual(names.map((n) => n.slice(0, 36)))
+    expect(names.map((n) => n.slice(36))).toEqual(['.png', '.csv', ''])
+    for (const other of ['notes.txt', `${ID}.tar.gz`, `.${ID}.png.${ID}.tmp`, `${ID.toUpperCase()}.png`, `x${ID}.png`]) expect(savedId(other)).toBeNull()
+  })
+
+  it('finds the saved files a text names by path, under this data root or any other, and no bare name', () => {
+    const here = `${attachmentsDir()}/${ID}.png`
+    const elsewhere = '/Users/someone/Documents/orbit/attachments/11111111-0000-4000-8000-000000000000'
+    const text = JSON.stringify({ text: `${fileLine({ path: here, name: 'a "quoted" name.png' })}\nAttached image: ${elsewhere}`, images: [{ path: here }] })
+    expect(savedIdsIn(text)).toEqual([ID, '11111111-0000-4000-8000-000000000000', ID])
+    expect(savedIdsIn(`the file ${ID}.png, or /tmp/other/${ID}.png`)).toEqual([])
+    // Beside a real path, a bare name is still not one.
+    expect(savedIdsIn(`${here} and 22222222-0000-4000-8000-000000000000.png`)).toEqual([ID])
+  })
 })
 
 describe('saveAttachments', () => {

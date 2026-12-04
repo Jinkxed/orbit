@@ -11,6 +11,7 @@ export interface TodoInputRow {
   session_title: string | null
   folder: string | null
   goal_id: string | null
+  /** The answer's last characters. Empty, with app_summary and wrap_up null, once consumed longer ago than the retention window (clearConsumedText). */
   final_text: string
   app_summary: string | null
   wrap_up: string | null
@@ -42,6 +43,22 @@ export function pendingInputs(db: DatabaseSync, limit: number): TodoInputRow[] {
 /** Marks a turn ending consumed (never deleted: an accepted suggestion looks up its source later). */
 export function consumeInput(db: DatabaseSync, id: string, at: number): void {
   stmt(db, 'UPDATE todo_inputs SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL').run(at, id)
+}
+
+/**
+ * Clears what the agent and its app wrote of the turn endings consumed before `before` (epoch ms): the answer's text,
+ * the app's summary and its wrap-up; returns how many rows. Only a batch still to send reads them (pendingInputs,
+ * batchMessage); what reads a consumed row later (a todo taken from it, an accepted suggestion, queueInput's duplicate
+ * check) needs its ids and turn key, so the row stays. The text becomes the empty string, not NULL: its column is NOT
+ * NULL, which SQLite cannot drop without rebuilding the table.
+ */
+export function clearConsumedText(db: DatabaseSync, before: number): number {
+  const { changes } = stmt(
+    db,
+    `UPDATE todo_inputs SET final_text = '', app_summary = NULL, wrap_up = NULL
+     WHERE consumed_at IS NOT NULL AND consumed_at < ? AND (final_text != '' OR app_summary IS NOT NULL OR wrap_up IS NOT NULL)`,
+  ).run(before)
+  return Number(changes)
 }
 
 /** The queued turn endings with these ids, keyed by id; an id with no row is left out. */

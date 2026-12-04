@@ -40,6 +40,7 @@ import { PendingConversations, sweepConversations } from './housekeeping/gemini'
 import { removeStaleScratchFolders } from './housekeeping/types'
 import { allCleanup, QuitTeardown } from './quitTeardown'
 import { broadcast, notifyTodos, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } from './ipc'
+import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
@@ -648,6 +649,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     }
     void removeStaleScratchFolders().then((n) => n > 0 && console.log(`[orbit] removed ${n} stale housekeeping folders`))
     void removeEmptyScratchProjects().then((n) => n > 0 && console.log(`[orbit] removed ${n} empty Claude project folders left by housekeeping`))
+    // Not awaited, so `ready` never waits on the retention pass (./retention).
+    void runRetention(db, { stopped: () => quitGuard.quitting })
     // Gemini housekeeping conversations an earlier Orbit's quit or crash left behind (agy is looked up only if any).
     void sweepConversations(new PendingConversations(), resolveGeminiBin).then(
       (n) => n > 0 && console.log(`[orbit] removed ${n} leftover Gemini housekeeping conversations`),

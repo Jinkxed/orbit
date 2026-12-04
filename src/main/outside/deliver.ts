@@ -91,9 +91,9 @@ const queuedLine = (line: string, text: string): boolean => {
 /**
  * Waits until the record at `path` gains, after byte `offset`, a line holding a reply from Orbit (orbitReplies, the
  * text as the CLI recorded it, never the thread view's display text) that is `text` (sameReply). Each read takes only
- * the lines appended since the last; a write wakes it, and it reads again every CONFIRM_BACKSTOP_MS regardless. False
- * when none shows within `timeoutMs`, or within `queuedMs` of the CLI queueing its text, when that comes later (the
- * running turn takes it only at a step's end). Read only.
+ * the lines appended since the last; a write wakes it (one that lands during a read has it read again at once), and it
+ * reads again every CONFIRM_BACKSTOP_MS regardless. False when none shows within `timeoutMs`, or within `queuedMs` of
+ * the CLI queueing its text, when that comes later (the running turn takes it only at a step's end). Read only.
  */
 export async function awaitTurn(
   path: string,
@@ -107,15 +107,22 @@ export async function awaitTurn(
   let watch: { close(): void } | null = null
   let deadline = Date.now() + timeoutMs
   let queued = false
+  // A write since the last read began. One that lands while a read is in flight wakes no one (no wait is open yet) and
+  // may come after what that read took, so the record is read again at once instead of at the backstop.
+  let written = false
   try {
     for (;;) {
       if (!watch) {
         try {
-          watch = (opts.watch ?? watchFile)(path, () => wake())
+          watch = (opts.watch ?? watchFile)(path, () => {
+            written = true
+            wake()
+          })
         } catch {
           watch = null // not there yet: the backstop reads again
         }
       }
+      written = false
       const read = await readLinesFrom(path, next)
       if (read) {
         next = read.next
@@ -131,6 +138,7 @@ export async function awaitTurn(
       }
       const left = deadline - Date.now()
       if (left <= 0) return false
+      if (written) continue
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Math.min(left, opts.backstopMs ?? CONFIRM_BACKSTOP_MS))
         wake = () => {

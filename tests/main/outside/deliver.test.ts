@@ -11,6 +11,20 @@ import { awaitTurn, deliverToClaude, DeliveryError, inboxLine, inboxRefusal, inb
 import type { SessionHolder } from '../../../src/main/outside/liveness'
 import { msg } from '../helpers'
 
+/** When set, runs once a read of a record has finished, before awaitTurn gets what it read. */
+const afterRead = vi.hoisted(() => ({ hook: null as (() => void) | null }))
+vi.mock('../../../src/main/outside/thread/tail', async (original) => {
+  const real = await original<typeof import('../../../src/main/outside/thread/tail')>()
+  return {
+    ...real,
+    readLinesFrom: async (...args: Parameters<typeof real.readLinesFrom>) => {
+      const read = await real.readLinesFrom(...args)
+      afterRead.hook?.()
+      return read
+    },
+  }
+})
+
 const REF = '00000000-0000-4000-8000-0000000000d1'
 let root: string
 let transcript: string
@@ -25,6 +39,7 @@ beforeEach(() => {
   trustOrbitPosters([orbitPoster(process.pid, ['Also fix "the tests"', '/simplify', '! ls', 'Make it <b>tags</b> bold', 'Hello', 'First', 'Second', 'Hi', 'Wake'])])
 })
 afterEach(async () => {
+  afterRead.hook = null
   forgetOrbitPosters()
   // Every connection the fake inbox took has ended before the folder it writes to goes.
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()))
@@ -247,5 +262,19 @@ describe('postToInbox and awaitTurn', () => {
     // Woken by the writes, not the 60 s backstop; the watch is closed after.
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(reads).toEqual([-1])
+  })
+
+  it('a write that lands while the record is being read is read at once, not at the backstop', async () => {
+    let fire: () => void = () => {}
+    const watch = (_path: string, cb: () => void) => ((fire = cb), { close: () => {} })
+    // The first read has taken what the record held when the turn is written and the watch fires: no wait is open
+    // yet for that wake, and the read did not see the turn.
+    afterRead.hook = () => {
+      afterRead.hook = null
+      appendFileSync(transcript, turnOf('Wake'))
+      fire()
+    }
+    // Only another read finds it: one at the backstop would be a minute away.
+    expect(await awaitTurn(transcript, 0, 'Wake', 60_000, { watch, backstopMs: 60_000 })).toBe(true)
   })
 })

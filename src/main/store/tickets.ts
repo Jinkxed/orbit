@@ -206,6 +206,29 @@ export function forgetTicketScans(db: DatabaseSync, provider: Provider, nativeRe
   )
 }
 
+/**
+ * Removes the scans of the sessions no pass reads any more, once the newest of a session's scans was made before
+ * `cutoff` (epoch ms); returns how many rows. A session that is gone (no outside row and no run), or only dismissed,
+ * which ticketScanCandidates below never takes. Judged by session, so its rows go together or not at all: a path marked
+ * to be read again (scanned_at 0) follows its session's last read. They wait out the window because a session can come
+ * back: the watcher drops a listed row that turned out excluded and lists it again later, and its record is then read
+ * on from where it was instead of from the start. Kept in step with that query: a session it does take keeps its scans
+ * however long idle, since one without a scan reads as never scanned, so its whole record would be read again on the
+ * next pass and the rows written back.
+ */
+export function pruneTicketScans(db: DatabaseSync, cutoff: number): number {
+  const { changes } = stmt(
+    db,
+    `DELETE FROM ticket_scans
+     WHERE (SELECT max(s.scanned_at) FROM ticket_scans s WHERE s.provider = ticket_scans.provider AND s.native_ref = ticket_scans.native_ref) < ?
+       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.provider = ticket_scans.provider AND r.native_ref = ticket_scans.native_ref)
+       AND NOT EXISTS (
+         SELECT 1 FROM external_sessions es WHERE es.provider = ticket_scans.provider AND es.native_ref = ticket_scans.native_ref
+           AND es.state != 'dismissed')`,
+  ).run(cutoff)
+  return Number(changes)
+}
+
 type SessionRef = { provider: Provider; nativeRef: string }
 
 /**

@@ -1,15 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-import { ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, attachmentExtension, attachmentKind, imageExtension, parseMessage } from '../shared/attachments'
+import { basename, dirname, extname, join } from 'node:path'
+import { ATTACHMENT_SCHEME, IMAGE_MEDIA_TYPES, SAVED_FILE_PATTERN, attachmentExtension, attachmentKind, imageExtension, parseMessage } from '../shared/attachments'
 import type { Attachment, ImageMediaType, StoredAttachment, UserMessage } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
 import { writeFileAtomic } from './fsAtomic'
 import { attachmentsDir } from './paths'
 
-/** A saved image's file name: the uuid it was saved under and its type's extension, nothing else. */
-const SAVED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.([a-z]+)$/
+/** A saved attachment's file name, whole: the uuid it was saved under (captured: its id) and the extension it kept, if any. */
+const SAVED_NAME = new RegExp(`^${SAVED_FILE_PATTERN}$`)
+
+/** The id of a saved attachment (the uuid in its file name), from its path or name; null for any other file. */
+export const savedId = (path: string): string | null => SAVED_NAME.exec(basename(path))?.[1] ?? null
+
+/** The ids of these saved attachments. */
+export const savedIds = (files: readonly StoredAttachment[]): string[] => files.flatMap((f) => savedId(f.path) ?? [])
 
 /** The image type a saved file's extension names, or null for any other extension. */
 const mediaTypeOf = (ext: string): ImageMediaType | null => IMAGE_MEDIA_TYPES.find((t) => imageExtension(t) === ext) ?? null
@@ -79,8 +85,7 @@ export function requestedAttachment(url: string): { name: string; mediaType: Ima
 
 /** A file name as saveAttachments names one, with the image type its extension names; null for any other name. */
 function savedImage(name: string): { name: string; mediaType: ImageMediaType } | null {
-  const ext = SAVED_NAME.exec(name)?.[1]
-  const mediaType = ext ? mediaTypeOf(ext) : null
+  const mediaType = SAVED_NAME.test(name) ? mediaTypeOf(extname(name).slice(1)) : null
   return mediaType ? { name, mediaType } : null
 }
 

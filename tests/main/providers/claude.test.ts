@@ -71,7 +71,12 @@ function setup(
   const types = () => events.map((x) => x.e.type).filter((t) => t !== 'heartbeat')
   const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 10_000 })
   const child = () => spawned[0]!.child
-  return { adapter, spawned, child, events, types, waitFor }
+  /**
+   * The first message's turn has started and the fake holds its output (holdAfter). Held, not just started: the fake
+   * may write more lines between the two, and a release before the hold is lost.
+   */
+  const heldMidTurn = () => child().received.length === 2 && types().includes('turn.started') && child().holding
+  return { adapter, spawned, child, events, types, waitFor, heldMidTurn }
 }
 
 /** The --settings a normal run's child launches with: its speed, and no edit in its (test) skills folder. */
@@ -422,11 +427,11 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
   })
 
   it('interrupt sends the control request and drops late events of the interrupted turn', async () => {
-    const { adapter, child, events, types, waitFor } = setup('interrupt', {
+    const { adapter, child, events, types, waitFor, heldMidTurn } = setup('interrupt', {
       holdAfter: (m) => m['type'] === 'assistant',
     })
     await adapter.start(cfg(), msg('Write a 600 word essay about orbits.'))
-    await waitFor(() => child().received.length === 2 && types().includes('turn.started'))
+    await waitFor(heldMidTurn)
     await adapter.interrupt('run-1')
     const sent = child().controlRequests('interrupt')
     expect(sent).toHaveLength(1)
@@ -1645,14 +1650,14 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
 
   it('interrupt is best effort: a missing ack resolves, logs, and the turn stays abandoned', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { adapter, child, types, waitFor } = setup(
+    const { adapter, child, types, waitFor, heldMidTurn } = setup(
       'interrupt',
       { holdAfter: (m) => m['type'] === 'assistant' },
       {},
       { controlTimeoutMs: 30 },
     )
     await adapter.start(cfg(), msg('Write a 600 word essay about orbits.'))
-    await waitFor(() => child().received.length === 2 && types().includes('turn.started'))
+    await waitFor(heldMidTurn)
     child().ackInterrupts = false
     expect((await adapter.interrupt('run-1'))?.shortfall).toBeUndefined()
     expect(child().controlRequests('interrupt')).toHaveLength(1)

@@ -17,7 +17,7 @@ import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
-import { acceptMessage, discardAttachments, savedBytes, sendOrDiscard } from './attachments'
+import { acceptMessage, discardAttachments, savedBytes, savedIds, sendOrDiscard } from './attachments'
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
@@ -27,6 +27,7 @@ import { folderFields } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
 import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
@@ -543,7 +544,10 @@ const takesQueued = (s: ExternalSession): boolean => heldLive(s) && s.lastTurn =
  * session's inbox, a Codex thread's queue), never a second writer beside it. When it does not land, the reply is
  * refused with `fallback` (where to reply instead) and the composer keeps Chad's text.
  */
-async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string, deliver: () => Promise<T>): Promise<T> {
+async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string, message: UserMessage, deliver: () => Promise<T>): Promise<T> {
+  // A message handed to another process may be recorded by no event of Orbit's: its files are noted as named before
+  // it goes, so the retention sweep keeps what that session's own record will point at.
+  noteAttachmentRefs(deps.db, savedIds(message.images))
   try {
     return await deliver()
   } catch (err) {
@@ -576,7 +580,7 @@ async function deliveredLive(
   // Its inbox takes text, which would reach the model as typed: refused before posting, so the composer keeps it.
   if (message.command) throw new Error(commandRefusal({ to: 'live', where: whereStarted(s) }))
   // Refused only before it is posted; once posted it is sent, and its record confirms it in the background.
-  const posted = await deliverLive(deps, `Claude session ${s.nativeRef}`, openThere(whereStarted(s)), () => holder.deliver(message))
+  const posted = await deliverLive(deps, `Claude session ${s.nativeRef}`, openThere(whereStarted(s)), message, () => holder.deliver(message))
   deps.deliveries?.track(sessionKey(shownAs), posted.seen, message)
   void posted.seen.then((shown) => {
     if (!shown) (deps.log ?? console.warn)(`[orbit] reply sent into live Claude session ${s.nativeRef} has not shown in its record yet`)
@@ -850,7 +854,7 @@ async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMe
 async function deliverToLiveCodexThread(deps: SessionsDeps, threadId: string, message: UserMessage): Promise<void> {
   const queue = deps.codexQueue
   if (!queue) throw new Error(CODEX_WRITER_HELD)
-  await deliverLive(deps, `Codex thread ${threadId}`, CODEX_WRITER_HELD, () => queue(threadId, message))
+  await deliverLive(deps, `Codex thread ${threadId}`, CODEX_WRITER_HELD, message, () => queue(threadId, message))
 }
 
 /** The model a session's record names when it is one of its provider's in Orbit's catalog, else that provider's default. */

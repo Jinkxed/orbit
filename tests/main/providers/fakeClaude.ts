@@ -84,6 +84,11 @@ export class FakeClaude extends EventEmitter implements ChildLike {
     return this.queue.length > 0 || this.waitingFor !== undefined || this.held
   }
 
+  /** Held after the line `holdAfter` chose: nothing more is written until release(). A release before this does nothing. */
+  get holding(): boolean {
+    return this.held
+  }
+
   release(): void {
     this.held = false
     void this.pump()

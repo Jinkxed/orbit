@@ -324,7 +324,10 @@ CREATE INDEX IF NOT EXISTS idx_session_tickets_session ON session_tickets(provid
 
 -- How far each of a session's records has been read for tickets: its own record and, for Claude, its subagents'
 -- records. Per file: the byte offset the next read starts at, and when it was read (epoch ms; 0 to read it again next
--- pass). A session with no record yet has one row with an empty path.
+-- pass). A session with no record yet has one row with an empty path. The rows of a session no pass reads any more
+-- (gone, or dismissed) are removed together once its newest read is longer ago than the retention window
+-- (pruneTicketScans). Any other session keeps its rows however long idle, since one without a row reads as never
+-- scanned.
 CREATE TABLE IF NOT EXISTS ticket_scans (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
@@ -425,7 +428,9 @@ CREATE INDEX IF NOT EXISTS idx_todo_suggestions_state ON todo_suggestions(state,
 -- Turn endings queued for the Tasks session: one per completed turn of tracked work (outside sessions, filed runs,
 -- Orbit's runs), keyed by the turn key (16 hex characters of SHA-256 over endedAt and the final answer). final_text
 -- is the answer's last 4,000 characters; app_summary (JSON) and wrap_up come from the app's state for the newest
--- turn only. consumed_at is set once a batch carrying the item has been applied.
+-- turn only. consumed_at is set once a batch carrying the item has been applied; the row stays (a todo taken from it
+-- names its session and turn), and its final_text, app_summary and wrap_up are cleared once that was longer ago
+-- than the retention window (clearConsumedText; final_text to the empty string, since the column is NOT NULL).
 CREATE TABLE IF NOT EXISTS todo_inputs (
   id TEXT PRIMARY KEY,
   provider TEXT NOT NULL,
@@ -442,6 +447,15 @@ CREATE TABLE IF NOT EXISTS todo_inputs (
   UNIQUE (native_ref, turn_key)
 );
 CREATE INDEX IF NOT EXISTS idx_todo_inputs_pending ON todo_inputs(consumed_at, queued_at);
+
+-- Saved attachments known to be named, by id (the uuid a file is saved under): those of a reply sent into a live
+-- session, noted as it goes since no event records it, and those the retention sweep found a stored message event to
+-- name, kept so the events are not read for them again. Rows are only ever added. A file with no row here is not yet
+-- unnamed: the sweep reads the message events before it removes one, and never removes one saved before this record
+-- began (attachmentRefs.ts keeps when in settings; retention.ts).
+CREATE TABLE IF NOT EXISTS attachment_refs (
+  id TEXT PRIMARY KEY
+) WITHOUT ROWID;
 
 -- Chad's board arrangement. A group is a stacked card of session cards; a dissolved group is soft deleted
 -- (dissolved_at set) and keeps no members. Times are epoch ms.

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acceptMessage } from '../../src/main/attachments'
+import { acceptMessage, savedIds } from '../../src/main/attachments'
+import { sweepAttachments } from '../../src/main/retention'
+import { attachmentRefsAmong, getOrSetAttachmentRefsSince } from '../../src/main/store/attachmentRefs'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
 import { fileOutsideSession, looseRunRows } from '../../src/main/outside/file'
@@ -1562,6 +1564,25 @@ describe('replyToSession', () => {
       expect(sent).toEqual({ text: 'What broke here?', images: [saved('image/png', 'png'), saved('image/jpeg', 'jpg')] })
       expect(sent.images.map((i) => bytesOf(i.path))).toEqual([png.data, jpg.data])
       expect(claude.calls).toEqual([])
+    })
+
+    it('files sent into a live Claude session are noted as named, so the retention sweep keeps them however old', async () => {
+      const ref = '00000000-0000-4000-8000-0000000000e3'
+      finished(ref)
+      const id = outsideSession('claude', ref, { startedIn: 'terminal' })
+      live.runningNow.mockResolvedValue(true)
+      // The record of named files began before these were saved, so the sweep may take any that nothing names.
+      getOrSetAttachmentRefsSince(db, Date.now() - 60_000)
+      await replyWith(deps, { type: 'outside', id }, 'What broke here?', [png, jpg])
+      const sent = live.deliver.mock.calls[0]![1].images
+      // No event records the reply: only the live session's own transcript will name these files.
+      expect(db.prepare("SELECT count(*) AS n FROM events WHERE type = 'message'").get()).toEqual({ n: 0 })
+      const ids = savedIds(sent)
+      expect(ids).toHaveLength(2)
+      expect([...attachmentRefsAmong(db, ids)].sort()).toEqual([...ids].sort())
+      // With every saved file older than the window, they stay.
+      expect(await sweepAttachments(db, Date.now() + 60_000)).toEqual({ removed: 0, failed: 0 })
+      expect(sent.map((i) => existsSync(i.path))).toEqual([true, true])
     })
 
     it('a filed Claude run a live process holds takes the images into it too', async () => {

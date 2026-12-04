@@ -1,5 +1,6 @@
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { ATTACHMENTS_FOLDER } from '../shared/attachments'
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -82,7 +83,7 @@ export function approvalSocketPath(): string {
 
 /** Where images Chad attaches to messages are saved, one file per image, owner-only. */
 export function attachmentsDir(): string {
-  return join(orbitHome(), 'attachments')
+  return join(orbitHome(), ATTACHMENTS_FOLDER)
 }
 
 /** The database's file name in the data root. */

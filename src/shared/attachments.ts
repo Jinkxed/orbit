@@ -95,6 +95,29 @@ const SAVED_EXTENSION = '[a-z0-9]{1,16}'
 const KEPT_EXTENSION = new RegExp(`\\.(${SAVED_EXTENSION})$`, 'i')
 
 /**
+ * A saved attachment's file name, as a pattern: the uuid it is saved under (the one capture group, its id) and the
+ * extension it keeps, if any. The one definition of that name, read by savedIdsIn below (what a stored event names),
+ * by main's savedId (the files the retention sweep lists) and by the file line that carries a saved path. The first two
+ * must accept the same names: a file the sweep lists under a name the other cannot read would look unnamed.
+ */
+export const SAVED_FILE_PATTERN = `([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\\.${SAVED_EXTENSION})?`
+
+/** The name of the folder saved attachments live in, under the data root: the one definition (main's attachmentsDir is built from it). */
+export const ATTACHMENTS_FOLDER = 'attachments'
+/** What every saved attachment's path contains, wherever the data root is or was: that folder's name between separators. */
+export const SAVED_PATH_FRAGMENT = `/${ATTACHMENTS_FOLDER}/`
+const SAVED_PATH = new RegExp(`${SAVED_PATH_FRAGMENT}${SAVED_FILE_PATTERN}`, 'g')
+
+/**
+ * The ids (the uuid a file is saved under) of the saved attachments a text names by path, under any data root; a bare
+ * file name is not one. A text that names none costs one substring search.
+ */
+export function savedIdsIn(text: string): string[] {
+  if (!text.includes(SAVED_PATH_FRAGMENT)) return []
+  return Array.from(text.matchAll(SAVED_PATH), (m) => m[1]!)
+}
+
+/**
  * The extension a saved attachment gets, without its dot: an image's by its type, a PDF's `pdf`, any other file's from
  * its name (so an agent opening the saved copy sees what it is); empty when the name has none worth keeping.
  */
@@ -161,7 +184,7 @@ export const withFileLines = (text: string, files: readonly StoredAttachment[]):
  * or none, in an attachments folder).
  */
 const FILE_LINE = new RegExp(
-  `^Attached (?:PDF|file) ("(?:[^"\\\\]|\\\\.)*"): (/.*/attachments/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\\.${SAVED_EXTENSION})?)$`,
+  `^Attached (?:PDF|file) ("(?:[^"\\\\]|\\\\.)*"): (/.*/${ATTACHMENTS_FOLDER}/${SAVED_FILE_PATTERN})$`,
 )
 
 /** The name a fileLine carries, or null for any other line. */
