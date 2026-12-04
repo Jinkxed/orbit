@@ -11,6 +11,8 @@ import { mapLimited, realOrResolved, warnOnce } from './common'
 import { discover, foreignSkills, onePerAction, type Skill } from './discover'
 
 const MANIFEST = '.orbit-manifest.json'
+/** The last refresh's verdicts, apart from the manifest's file stamps: the `/` menu reads only these (predictClones). */
+const VERDICTS = '.orbit-verdicts.json'
 
 interface FileStamp {
   size: number
@@ -22,7 +24,16 @@ interface ManifestEntry {
   source: string
   files: Record<string, FileStamp>
 }
-type Manifest = Record<string, ManifestEntry>
+/** The last refresh's verdict on a skill it was given (one within the count cap), by name. */
+interface Verdict {
+  /** The skill folder the verdict is on. */
+  source: string
+  /** The bytes its walk found; null when it is no skill to clone (past its own caps, unreadable, or no SKILL.md inside). */
+  bytes: number | null
+  /** Whether it was cloned; a skill whose walk was fine is not when the skills before it took the byte cap, or the copy failed. */
+  cloned: boolean
+}
+type Verdicts = Record<string, Verdict>
 
 /** Refreshes of one injection folder, one at a time. */
 const oneAtATime = serialByKey<string>()
@@ -143,12 +154,13 @@ async function listFiles(skill: Skill): Promise<{ files: SkillFile[]; dirs: stri
   return { files, dirs }
 }
 
-/** A skill's manifest entry, from the sizes and times its walk read. */
-function stamp(skill: Skill, files: SkillFile[]): ManifestEntry {
+/** A cloned skill's files, from the sizes and times its walk read. */
+function stamp(files: SkillFile[]): Record<string, FileStamp> {
   const stamps: Record<string, FileStamp> = {}
   for (const { rel, size, mtimeMs, exec } of [...files].sort((a, b) => a.rel.localeCompare(b.rel))) stamps[rel] = { size, mtimeMs, exec }
-  return { source: skill.dir, files: stamps }
+  return stamps
 }
+const sizeOf = (files: SkillFile[]): number => files.reduce((sum, f) => sum + f.size, 0)
 
 /** How many skills are walked and cloned at once. */
 const CLONE_CONCURRENCY = 4
@@ -190,69 +202,126 @@ async function clone(dst: string, files: SkillFile[], emptyDirs: string[]): Prom
   for (const d of [...dirs].sort((a, b) => b.length - a.length)) await chmod(d, 0o555)
 }
 
-/** Clones each skill, within the caps, into the Antigravity folder; the names cloned now. */
+/** A JSON object Orbit wrote, as text (to skip writing it unchanged) and parsed; empty when missing or unreadable. */
+async function readRecord<T>(path: string): Promise<{ written: string | null; record: Record<string, T> }> {
+  const written = await readFile(path, 'utf8').catch(() => null)
+  return { written, record: parseJsonObject<Record<string, T>>(written) ?? {} }
+}
+
+/** `entries` as a JSON object in the skills' order (so an unchanged set writes the same text), written when it changed. */
+async function writeInOrder<T>(path: string, written: string | null, skills: Skill[], entries: Map<string, T>): Promise<void> {
+  const next: Record<string, T> = {}
+  for (const skill of skills) if (entries.has(skill.name)) next[skill.name] = entries.get(skill.name)!
+  const text = JSON.stringify(next)
+  if (text !== written) await writeFileAtomic(path, text, 0o644)
+}
+
+/** Clones each skill, within the caps, into the Antigravity folder, recording a verdict on each; the names cloned now. */
 async function syncClones(dir: string, skills: Skill[]): Promise<Set<string>> {
   const root = join(dir, '.agents', 'skills')
   await mkdir(root, { recursive: true })
   const manifestPath = join(dir, MANIFEST)
-  const written = await readFile(manifestPath, 'utf8').catch(() => null)
-  const old = parseJsonObject<Manifest>(written) ?? {}
+  const verdictsPath = join(dir, VERDICTS)
+  const [{ written, record: old }, { written: judged }] = await Promise.all([readRecord<ManifestEntry>(manifestPath), readRecord<Verdict>(verdictsPath)])
   const cloned = new Map<string, ManifestEntry>()
+  const verdicts = new Map<string, Verdict>()
   if (skills.length > MAX_CLONED_SKILLS) {
     warnOnce(`${dir}\0count`, `more than ${MAX_CLONED_SKILLS} skills to clone for Antigravity: only the first ${MAX_CLONED_SKILLS} are`)
   }
   const capped = skills.slice(0, MAX_CLONED_SKILLS)
   const want = new Set(capped.map((s) => s.name))
-  const notCloned = async (skill: Skill, why: string) => {
+  const notCloned = async (skill: Skill, bytes: number | null, why: string) => {
+    verdicts.set(skill.name, { source: skill.dir, bytes, cloned: false })
     warnOnce(`${skill.dir}\0${why}`, `skill ${skill.name} not cloned for Antigravity: ${why}`)
     await removeTree(join(root, skill.name)).catch(() => {})
   }
-  try {
-    for (const entry of await readdir(root)) if (!want.has(entry)) await removeTree(join(root, entry))
-    // Each skill has a folder of its own, so several are walked, and then cloned, at once.
-    const listed = await mapLimited(capped, CLONE_CONCURRENCY, async (skill) => {
-      const found = await listFiles(skill).catch(async (e: unknown) => {
-        await notCloned(skill, (e as Error).message)
-        return null
-      })
-      // A clone without its SKILL.md (one that leaves the skill folder is not copied) is no skill to Antigravity: none
-      // is made, so the catalog never offers it.
-      if (found && !found.files.some((f) => f.rel === 'SKILL.md')) {
-        await notCloned(skill, 'its SKILL.md is not a file inside the skill folder')
-        return null
-      }
-      return found
+  for (const entry of await readdir(root)) if (!want.has(entry)) await removeTree(join(root, entry))
+  // Each skill has a folder of its own, so several are walked, and then cloned, at once.
+  const listed = await mapLimited(capped, CLONE_CONCURRENCY, async (skill) => {
+    const found = await listFiles(skill).catch(async (e: unknown) => {
+      await notCloned(skill, null, (e as Error).message)
+      return null
     })
-    // The byte cap across skills is counted in the skills' order, so which ones fit does not depend on timing.
-    let bytes = 0
-    const fits: { skill: Skill; files: SkillFile[]; dirs: string[] }[] = []
-    for (const [i, skill] of capped.entries()) {
-      const found = listed[i]
-      if (!found) continue
-      bytes += found.files.reduce((sum, f) => sum + f.size, 0)
-      if (bytes <= MAX_CLONED_BYTES) fits.push({ skill, ...found })
-      else await notCloned(skill, `the skills to clone pass ${MAX_CLONED_BYTES / 1024 / 1024} MB together`)
+    // A clone without its SKILL.md (one that leaves the skill folder is not copied) is no skill to Antigravity: none
+    // is made, so the catalog never offers it.
+    if (found && !found.files.some((f) => f.rel === 'SKILL.md')) {
+      await notCloned(skill, null, 'its SKILL.md is not a file inside the skill folder')
+      return null
     }
-    await mapLimited(fits, CLONE_CONCURRENCY, async ({ skill, files, dirs }) => {
-      const dst = join(root, skill.name)
-      try {
-        const entry = stamp(skill, files)
-        const present = await lstat(dst).then((i) => i.isDirectory(), () => false)
-        if (!present || JSON.stringify(old[skill.name]) !== JSON.stringify(entry)) {
-          await removeTree(dst)
-          await clone(dst, files, dirs)
-        }
-        cloned.set(skill.name, entry)
-      } catch (e) {
-        await notCloned(skill, (e as Error).message)
+    return found
+  })
+  // The byte cap across skills is counted in the skills' order, so which ones fit does not depend on timing.
+  let bytes = 0
+  const fits: { skill: Skill; files: SkillFile[]; dirs: string[]; size: number }[] = []
+  for (const [i, skill] of capped.entries()) {
+    const found = listed[i]
+    if (!found) continue
+    const size = sizeOf(found.files)
+    bytes += size
+    if (bytes <= MAX_CLONED_BYTES) fits.push({ skill, ...found, size })
+    else await notCloned(skill, size, `the skills to clone pass ${MAX_CLONED_BYTES / 1024 / 1024} MB together`)
+  }
+  await mapLimited(fits, CLONE_CONCURRENCY, async ({ skill, files, dirs, size }) => {
+    const dst = join(root, skill.name)
+    try {
+      const entry: ManifestEntry = { source: skill.dir, files: stamp(files) }
+      const present = await lstat(dst).then((i) => i.isDirectory(), () => false)
+      if (!present || JSON.stringify(old[skill.name]) !== JSON.stringify(entry)) {
+        await removeTree(dst)
+        await clone(dst, files, dirs)
       }
-    })
-  } finally {
-    // In the skills' order, however the clones finished, so an unchanged set writes the same manifest (skipped).
-    const next: Manifest = {}
-    for (const skill of skills) if (cloned.has(skill.name)) next[skill.name] = cloned.get(skill.name)!
-    const text = JSON.stringify(next)
-    if (text !== written) await writeFileAtomic(manifestPath, text, 0o644)
+      cloned.set(skill.name, entry)
+      verdicts.set(skill.name, { source: skill.dir, bytes: size, cloned: true })
+    } catch (e) {
+      await notCloned(skill, size, (e as Error).message)
+    }
+  })
+  // Only a refresh that judged every skill writes these: one that failed before (its clean-up refused) leaves the last
+  // ones, which still describe the clones it did not reach. Verdicts that may no longer match the clones (a write failed)
+  // are removed, so the menu offers none until a refresh judges again.
+  try {
+    await writeInOrder(manifestPath, written, skills, cloned)
+    await writeInOrder(verdictsPath, judged, skills, verdicts)
+  } catch (e) {
+    await rm(verdictsPath, { force: true }).catch(() => {})
+    throw e
   }
   return new Set(cloned.keys())
+}
+
+/** The last verdict on `skill`: none when it is on another folder, or does not read as one. */
+function verdictOn(verdicts: Verdicts, skill: Skill): Verdict | undefined {
+  const verdict = Object.hasOwn(verdicts, skill.name) ? verdicts[skill.name] : undefined
+  return verdict?.source === skill.dir && (verdict.bytes === null || typeof verdict.bytes === 'number') ? verdict : undefined
+}
+
+/**
+ * The skills a refresh of `folder`'s Antigravity clones would hold now, from `skills` (the ones it would be given, in
+ * order) and the last refresh's verdicts, without walking or copying a tree; and whether a refresh would judge anew
+ * (stale): a skill within the count cap has no verdict (new, moved to another folder, or never refreshed), or a verdict
+ * is on a skill no longer within it (removed, or pushed past the cap), which may have kept another out. The count cap is
+ * applied in order, as a refresh does. A skill without a verdict is never offered, and counts against the byte cap as the
+ * most one skill can bring (MAX_BYTES), so the one it may push out is not offered either. A verdict holds as of its
+ * refresh: a skill that changed inside its folder since is judged anew at the next refresh (each session start and
+ * each message sent runs one).
+ */
+export async function predictClones(folder: string, skills: readonly Skill[]): Promise<{ skills: Skill[]; stale: boolean }> {
+  const { record: verdicts } = await readRecord<Verdict>(join(await injectionDir('gemini', folder), VERDICTS))
+  const capped = skills.slice(0, MAX_CLONED_SKILLS)
+  const held: Skill[] = []
+  // A verdict on a skill no longer given (removed, or past the count cap now) may have kept another out of the byte cap.
+  let stale = Object.keys(verdicts).length > capped.length
+  let bytes = 0
+  for (const skill of capped) {
+    const verdict = verdictOn(verdicts, skill)
+    if (!verdict) {
+      stale = true
+      bytes += MAX_BYTES
+      continue
+    }
+    if (verdict.bytes === null) continue
+    bytes += verdict.bytes
+    if (verdict.cloned && bytes <= MAX_CLONED_BYTES) held.push(skill)
+  }
+  return { skills: held, stale }
 }

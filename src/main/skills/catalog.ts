@@ -10,7 +10,7 @@ import { getSetting, setSetting } from '../store/settings'
 import { parseJsonObject } from '../jsonl'
 import { warnOnce } from './common'
 import { discover, foreignSkills, sourceOf, workspaceWorkflows, type Skill } from './discover'
-import { refreshInjection } from './inject'
+import { predictClones, refreshInjection } from './inject'
 
 /** What a command target names: its provider and working folder, its run when it has one, and whether another app holds it live. */
 export interface ResolvedTarget {
@@ -55,30 +55,40 @@ const SLASH_FIRST = /^\s*\/[^\s/]+(?:\s|$)/
  * Orbit's table of its commands, which its lists carry. Terminal-only commands are never offered.
  */
 export class CommandCatalog {
+  /** The Antigravity folders (by folder and home) whose background refresh this catalog started and has not seen end. */
+  private readonly refreshing = new Set<string>()
+  /** When this catalog's refresh of a folder last failed: it is not started again in the background for a while. */
+  private readonly failedAt = new Map<string, number>()
+
   constructor(private readonly deps: CatalogDeps) {}
 
   async list(target: CommandTarget): Promise<CommandListing> {
+    return (await this.listing(target, false)).listing
+  }
+
+  /**
+   * The list, for the menu (`settle` false: never waits on a refresh; `stale` says Antigravity's verdicts were) or for a
+   * message sent (`settle` true: stale verdicts are refreshed first, in the send's user action, so its session start
+   * shares that refresh, and judged again: a skill added since is a command the moment the session would load it).
+   */
+  private async listing(target: CommandTarget, settle: boolean): Promise<{ listing: CommandListing; stale: boolean }> {
     const { provider, folder, runId, heldElsewhere } = await this.deps.resolve(target)
-    if (heldElsewhere) return { commands: [], heldElsewhere: true }
+    if (heldElsewhere) return { listing: { commands: [], heldElsewhere: true }, stale: false }
     const adapter = this.deps.adapters[provider]
     const home = this.deps.home ?? homedir()
     const saved = savedBuiltins(this.deps.db, provider)
     // A foreign skill named like a built-in is never offered or injected: the built-in wins (K4).
     const builtin = namesOf(provider, saved)
-    // Read together: a live Codex list refreshes the folder's injection, which shares this discovery in one action, and
-    // with no live list the skills only other providers read are made ready meanwhile (Antigravity's clones). Codex's
-    // are only needed when its folder list fails, so they wait for that (below).
-    const discovered = folder ? discover(folder, home) : Promise.resolve([])
-    const listed = this.liveList(adapter, runId)
-    const [skills, live, workflows, ready] = await Promise.all([
-      discovered,
-      listed,
+    // Read together: a live Codex list refreshes the folder's injection, which shares this discovery in one action.
+    const [skills, live, workflows] = await Promise.all([
+      folder ? discover(folder, home) : [],
+      this.liveList(adapter, runId),
       provider === 'gemini' && folder ? workspaceWorkflows(folder, home) : new Set<string>(),
-      listed.then((l) => (l || provider === 'codex' ? null : this.foreign(provider, folder, discovered, home, builtin))),
     ])
     let terminal = new Set(saved.terminal)
     const reported = live ?? (await this.folderList(adapter, folder))
     const commands: SlashCommand[] = []
+    let stale = false
     if (reported) {
       // Labeled where the provider loads each skill from: its own, then the foreign ones it is given (never one named
       // like a built-in, so a built-in reported beside them stays one).
@@ -96,33 +106,68 @@ export class CommandCatalog {
       commands.push(...offered.map((c) => ({ name: c.name, description: c.description, source: where.get(c.name) ?? ('builtin' as const) })))
     } else {
       const own = skills.filter((s) => s.source.natives.includes(provider))
-      const foreign = ready ?? foreignSkills(provider, skills, builtin)
+      let foreign = foreignSkills(provider, skills, builtin)
+      if (provider === 'gemini' && folder) ({ skills: foreign, stale } = await this.cloned(folder, home, foreign, settle))
       commands.push(...[...own, ...foreign].map((s) => ({ name: s.name, description: s.description, source: sourceOf(s, provider) })))
       // Ones named like a workspace workflow are left out (Antigravity's).
       const kept = saved.commands.filter((c) => !workflows.has(c.name))
       commands.push(...kept.map((c) => ({ name: c.name, description: c.description, source: 'builtin' as const })))
     }
     const seen = new Set<string>()
-    return { commands: commands.filter((c) => !terminal.has(c.name) && !seen.has(c.name) && seen.add(c.name)), heldElsewhere: false }
-  }
-
-  /** The command a message calls, against the same list the menu shows; null for text, a path, or an unknown `/word`. */
-  async call(target: CommandTarget, text: string): Promise<SlashCall | null> {
-    if (!SLASH_FIRST.test(text)) return null
-    return commandCall(text, (await this.list(target)).commands)
+    return { listing: { commands: commands.filter((c) => !terminal.has(c.name) && !seen.has(c.name) && seen.add(c.name)), heldElsewhere: false }, stale }
   }
 
   /**
-   * The other providers' skills a session in `folder` would load. Antigravity's are clones with caps (count and size),
-   * so its folder is brought up to date and only what it holds is offered; one that cannot be is said, and none offered.
+   * The command a message calls, against the list the menu shows; null for text, a path, or an unknown `/word`. A name
+   * not on it while Antigravity's verdicts are stale is looked up again once they are refreshed (listing's `settle`), so
+   * a skill added since the menu opened is a command if the session will load it; any other message waits on nothing.
    */
-  private async foreign(provider: Provider, folder: string, skills: Promise<readonly Skill[]>, home: string, builtin: readonly string[]): Promise<Skill[]> {
-    if (provider !== 'gemini' || !folder) return foreignSkills(provider, await skills, builtin)
+  async call(target: CommandTarget, text: string): Promise<SlashCall | null> {
+    if (!SLASH_FIRST.test(text)) return null
+    const shown = await this.listing(target, false)
+    const call = commandCall(text, shown.listing.commands)
+    return call || !shown.stale ? call : commandCall(text, (await this.listing(target, true)).listing.commands)
+  }
+
+  /**
+   * Of the other providers' skills (`found`), the ones an Antigravity session in `folder` would load: they are clones
+   * with caps (count and size), so only those the last refresh's verdicts say a session would hold (predictClones), never
+   * walking a tree. When those verdicts are stale (a skill new or moved, one removed), the menu starts a refresh in the
+   * background and does not wait for it: the first open after it ends offers what it cloned. A send (`settle`) runs the
+   * refresh in its own user action, so the session start shares it (onePerAction), waits for it, and judges again.
+   */
+  private async cloned(folder: string, home: string, found: Skill[], settle: boolean): Promise<{ skills: Skill[]; stale: boolean }> {
+    const key = `${folder}\0${home}`
     try {
-      return (await refreshInjection('gemini', folder, home, () => builtinNames(this.deps.db, 'gemini'))).skills
+      const predicted = await predictClones(folder, found)
+      if (!predicted.stale) return predicted
+      if (!settle) {
+        if (!this.refreshing.has(key) && Date.now() - (this.failedAt.get(key) ?? -Infinity) >= RETRY_MS) {
+          this.refreshing.add(key)
+          void this.refresh(key, folder, home).finally(() => this.refreshing.delete(key))
+        }
+        return predicted
+      }
+      await this.refresh(key, folder, home)
+      return { skills: (await predictClones(folder, found)).skills, stale: false }
     } catch (err) {
-      console.warn(`[orbit] could not prepare the Antigravity skills for ${folder}, so none from other providers are offered: ${errorMessage(err)}`)
-      return []
+      // The rest of the menu (the provider's own skills and built-ins) is still offered.
+      console.warn(couldNotPrepare(folder, err))
+      return { skills: [], stale: false }
+    }
+  }
+
+  /**
+   * Refreshes the folder's Antigravity clones, started from a resolved promise so a throw before its first await is a
+   * failure like any other; never rejects. A failure is said, and the menu starts none again in the background for RETRY_MS.
+   */
+  private async refresh(key: string, folder: string, home: string): Promise<void> {
+    try {
+      await Promise.resolve().then(() => refreshInjection('gemini', folder, home, () => builtinNames(this.deps.db, 'gemini')))
+      this.failedAt.delete(key)
+    } catch (err) {
+      this.failedAt.set(key, Date.now())
+      console.warn(couldNotPrepare(folder, err))
     }
   }
 
@@ -150,6 +195,10 @@ export class CommandCatalog {
     if (getSetting(this.deps.db, builtinsKey(provider)) !== value) setSetting(this.deps.db, builtinsKey(provider), value)
   }
 }
+
+/** How long after a failed refresh of an Antigravity folder the menu starts none again. */
+const RETRY_MS = 60_000
+const couldNotPrepare = (folder: string, err: unknown): string => `[orbit] could not prepare the Antigravity skills for ${folder}: ${errorMessage(err)}`
 
 /** Saved built-ins, and whether the provider has reported a usable command list (Codex's table always counts as one). */
 type Saved = Builtins & { reported: boolean }

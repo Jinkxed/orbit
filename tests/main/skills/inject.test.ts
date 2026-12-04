@@ -4,8 +4,21 @@ import { lstat, readdir, readFile, realpath, stat, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { oneDiscoveryPerAction } from '../../../src/main/skills/discover'
-import { injectionDir, refreshInjection } from '../../../src/main/skills/inject'
+import { discover, foreignSkills, oneDiscoveryPerAction, type Skill } from '../../../src/main/skills/discover'
+import { injectionDir, MAX_CLONED_SKILLS, predictClones, refreshInjection } from '../../../src/main/skills/inject'
+
+/** Writes to a path ending in this fail (a full disk), when set. */
+const failing: { suffix?: string } = {}
+vi.mock('../../../src/main/fsAtomic', async (original) => {
+  const real = await original<typeof import('../../../src/main/fsAtomic')>()
+  return {
+    ...real,
+    writeFileAtomic: async (path: string, data: string | Uint8Array, mode: number) => {
+      if (failing.suffix && path.endsWith(failing.suffix)) throw new Error('disk full')
+      return real.writeFileAtomic(path, data, mode)
+    },
+  }
+})
 
 /** No built-ins: every foreign skill is injected. */
 const none = (): string[] => []
@@ -349,7 +362,7 @@ describe('gemini clone robustness', () => {
     expect(await readdir(base)).toEqual(expect.arrayContaining(['dangling', 'other']))
   })
 
-  it('a clone failing midway is left out of the manifest and re-cloned on the next refresh', async () => {
+  it('a clone failing midway is left out of the manifest, judged not cloned with its size, and re-cloned on the next refresh', async () => {
     const bad = claudeSkill('bad', 'b', { 'z.md': 'z' })
     claudeSkill('good')
     chmodSync(join(bad, 'z.md'), 0o000)
@@ -357,6 +370,8 @@ describe('gemini clone robustness', () => {
     const base = join(dir, '.agents/skills')
     expect(await readdir(base)).toEqual(['good'])
     expect(Object.keys(await manifestOf(dir))).toEqual(['good'])
+    const verdicts = JSON.parse(await readFile(join(dir, '.orbit-verdicts.json'), 'utf8'))
+    expect(verdicts.bad).toEqual({ source: realpathSync(bad), bytes: expect.any(Number), cloned: false })
     chmodSync(join(bad, 'z.md'), 0o644)
     await refreshInjection('gemini', work, home, none)
     expect(await readFile(join(base, 'bad/z.md'), 'utf8')).toBe('z')
@@ -409,5 +424,120 @@ describe('injectionDir', () => {
     expect(await injectionDir('claude', link)).toBe(a)
     expect(a).toMatch(/\/skills\/claude\/[0-9a-f]{16}$/)
     expect(await injectionDir('codex', work)).not.toBe(a)
+  })
+})
+
+describe('predictClones', () => {
+  const MB = 1024 * 1024
+  /** The skills a gemini refresh is given for the folder, in order. */
+  const candidates = async () => foreignSkills('gemini', await discover(work, home))
+  const names = (skills: Skill[]) => skills.map((s) => s.name)
+  /** Writes the folder's verdicts by hand: each skill cloned at the given size, unless `cloned` is false or it has none. */
+  async function verdicts(entries: [Skill, number | null, boolean?][]): Promise<void> {
+    const dir = await injectionDir('gemini', work)
+    mkdirSync(dir, { recursive: true })
+    const judged = Object.fromEntries(entries.map(([s, bytes, cloned = true]) => [s.name, { source: s.dir, bytes, cloned: cloned && bytes !== null }]))
+    await writeFile(join(dir, '.orbit-verdicts.json'), JSON.stringify(judged))
+  }
+
+  it('offers exactly what the last refresh cloned, in order, and knows every skill', async () => {
+    for (const n of ['a', 'b', 'c']) claudeSkill(n)
+    const bad = claudeSkill('bad', 'b', { 'z.md': 'z' })
+    chmodSync(join(bad, 'z.md'), 0o000)
+    const { skills } = await refreshInjection('gemini', work, home, none)
+    expect(names(skills)).toEqual(['a', 'b', 'c'])
+    const predicted = await predictClones(work, await candidates())
+    expect(names(predicted.skills)).toEqual(['a', 'b', 'c'])
+    expect(predicted.stale).toBe(false)
+  })
+
+  it('a skill with no verdict, one whose verdict is from another folder, or one with only a manifest is not offered, and is stale', async () => {
+    claudeSkill('kept')
+    const moved = claudeSkill('moved')
+    await refreshInjection('gemini', work, home, none)
+    // `moved` now comes from another folder under the same name; `fresh` is new.
+    rmSync(moved, { recursive: true })
+    const elsewhere = join(home, '.codex/skills/moved')
+    mkdirSync(elsewhere, { recursive: true })
+    writeFileSync(join(elsewhere, 'SKILL.md'), '---\nname: moved\n---\nx')
+    claudeSkill('fresh')
+    const predicted = await predictClones(work, await candidates())
+    expect(names(predicted.skills)).toEqual(['kept'])
+    expect(predicted.stale).toBe(true)
+    // A manifest of clones with no verdicts beside it (written before them) says nothing about a skill.
+    const [kept] = await candidates()
+    rmSync(join(await injectionDir('gemini', work), '.orbit-verdicts.json'))
+    expect(await predictClones(work, [kept!])).toEqual({ skills: [], stale: true })
+  })
+
+  it('counts the byte cap in order, and a skill without a verdict as the most one skill can bring', async () => {
+    for (const n of ['s1', 's2', 's3', 's4', 's5']) claudeSkill(n)
+    const all = await candidates()
+    const [s1, s2, s3, s4, s5] = all as [Skill, Skill, Skill, Skill, Skill]
+    // 4 x 40 MB fit under 200 MB; s5 was left out by the cap, s2 could not be walked (it counts nothing).
+    await verdicts([[s1, 40 * MB], [s2, null], [s3, 40 * MB], [s4, 40 * MB], [s5, 45 * MB, false]])
+    expect(await predictClones(work, all)).toEqual({ skills: [s1, s3, s4], stale: false })
+    // s2 unknown instead: it may bring up to 50 MB, so 40 + 50 + 40 + 40 = 170 MB still fits s4.
+    await verdicts([[s1, 40 * MB], [s3, 40 * MB], [s4, 40 * MB], [s5, 45 * MB, false]])
+    expect(await predictClones(work, all)).toEqual({ skills: [s1, s3, s4], stale: true })
+    // s5 cloned at 40 MB last time: 170 + 40 = 210 MB if the unknown s2 brings its most, so s5 is held back until a
+    // refresh knows.
+    await verdicts([[s1, 40 * MB], [s3, 40 * MB], [s4, 40 * MB], [s5, 40 * MB]])
+    expect(await predictClones(work, all)).toEqual({ skills: [s1, s3, s4], stale: true })
+  })
+
+  it('a verdict on a skill no longer given (removed) is stale: the one it kept out of the byte cap is judged again', async () => {
+    for (const n of ['big', 'small']) claudeSkill(n)
+    const [big, small] = (await candidates()) as [Skill, Skill]
+    // `small` was left out because `big` filled the cap; `big` is gone now.
+    await verdicts([[big, 190 * MB], [small, 20 * MB, false]])
+    expect(await predictClones(work, [small])).toEqual({ skills: [], stale: true })
+    // Once a refresh judged it alone, nothing is stale.
+    await verdicts([[small, 20 * MB]])
+    expect(await predictClones(work, [small])).toEqual({ skills: [small], stale: false })
+  })
+
+  it('a refresh that fails before judging the skills leaves the last verdicts', async () => {
+    claudeSkill('kept')
+    const { dir } = await refreshInjection('gemini', work, home, none)
+    const written = async () => [await readFile(join(dir, '.orbit-manifest.json'), 'utf8'), await readFile(join(dir, '.orbit-verdicts.json'), 'utf8')]
+    const before = await written()
+    // A leftover the clean-up cannot remove (its folder will not give it up).
+    const skills = join(dir, '.agents/skills')
+    mkdirSync(join(skills, 'leftover/inner'), { recursive: true })
+    writeFileSync(join(skills, 'leftover/inner/f'), 'f')
+    chmodSync(skills, 0o555)
+    await expect(refreshInjection('gemini', work, home, none)).rejects.toThrow()
+    chmodSync(skills, 0o755)
+    expect(await written()).toEqual(before)
+    expect(names((await predictClones(work, await candidates())).skills)).toEqual(['kept'])
+  })
+
+  it('a refresh whose manifest cannot be written leaves no verdicts: the menu offers nothing it cannot back', async () => {
+    claudeSkill('kept')
+    const edit = claudeSkill('edit', 'v1')
+    const { dir } = await refreshInjection('gemini', work, home, none)
+    expect(names((await predictClones(work, await candidates())).skills)).toEqual(['edit', 'kept'])
+    writeFileSync(join(edit, 'SKILL.md'), '---\nname: edit\ndescription: d\n---\nv2-longer')
+    failing.suffix = '.orbit-manifest.json'
+    try {
+      await expect(refreshInjection('gemini', work, home, none)).rejects.toThrow('disk full')
+    } finally {
+      delete failing.suffix
+    }
+    await expect(stat(join(dir, '.orbit-verdicts.json'))).rejects.toThrow()
+    expect(await predictClones(work, await candidates())).toEqual({ skills: [], stale: true })
+  })
+
+  it('applies the count cap in order: a skill pushed past it by new ones is not offered', async () => {
+    for (let i = 0; i <= MAX_CLONED_SKILLS; i++) claudeSkill(`c${String(i).padStart(3, '0')}`)
+    const all = await candidates()
+    await verdicts(all.slice(1).map((s) => [s, 1] as [Skill, number]))
+    // c000 is new and first; c200, known and cloned before, is now 201st.
+    const predicted = await predictClones(work, all)
+    expect(predicted.stale).toBe(true)
+    expect(predicted.skills).toHaveLength(MAX_CLONED_SKILLS - 1)
+    expect(names(predicted.skills)).not.toContain('c000')
+    expect(names(predicted.skills)).not.toContain('c200')
   })
 })

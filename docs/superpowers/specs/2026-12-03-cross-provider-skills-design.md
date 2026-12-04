@@ -122,8 +122,14 @@ foreign set (adds new, removes stale), so a removed or renamed skill disappears 
   - No process yet (a new session, or a session not resumed since Orbit started): `discover(folder)` for that
     provider (native and foreign) plus the provider's built-ins as it last reported them, kept per provider in the
     settings table. Codex calls `skills/list` directly; its server is always up. For Antigravity the foreign skills
-    are the ones its clone folder holds once brought up to date (the 200-skill and byte caps applied), the set a session
-    would load; a message is checked against the same list.
+    are the ones a session would load, judged without walking a skill tree (TOOL-44): each refresh records a verdict
+    per skill in `.orbit-verdicts.json` beside the clones' manifest (whether it was cloned, and its size), and the menu
+    applies the 200-skill cap in discovery order and the byte cap from those verdicts. A skill with no verdict yet (new,
+    or moved to another folder) is not offered and counts as the most one skill can bring against the byte cap; stale
+    verdicts (such a skill, or one removed) start a background refresh the menu never waits on, and the first open
+    after it ends offers what it cloned. A message is checked against the same list; a name not on it while the
+    verdicts are stale is checked again once a refresh in the send's own action (the one its session start shares)
+    has judged it.
 - Orbit's own entries: `/model` in a composer that has the model picker opens it (reply mode has no picker, so it is
   not offered there); `/clear` starts a new session in the same folder with the same agent. They are offered whenever
   the target is not held elsewhere, even beside an empty or failed provider list, and are resolved at send time even if

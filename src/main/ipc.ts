@@ -207,7 +207,8 @@ export function registerIpc(
   // A page reads its outside sessions, its goal-less sessions and its todos again on this one event.
   const outsideChanged: ChangeEvent = { kind: 'outside' }
   // Where Chad's typed text enters main, it is classified once, against the list the composer's `/` menu showed for the
-  // same target; no later layer looks it up again. Messages Orbit builds itself are never marked.
+  // same target (or, for a name not on it, that list once Antigravity's stale skill verdicts are refreshed:
+  // CommandCatalog.call); no later layer looks it up again. Messages Orbit builds itself are never marked.
   // A message whose command a menu row completed (`picked`) and that no longer calls it (gone since) is refused, never
   // sent as text; words typed without the menu are classified alone.
   const typed: TypedMessage = async (target, message, picked) => {

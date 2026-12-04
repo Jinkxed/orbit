@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -12,9 +12,21 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import type { InjectSkills } from '../../../src/main/providers/types'
 import { CommandCatalog, skillInjector, type ResolvedTarget } from '../../../src/main/skills/catalog'
+import { oneDiscoveryPerAction } from '../../../src/main/skills/discover'
+import { refreshInjection } from '../../../src/main/skills/inject'
 import { openDb } from '../../../src/main/store/db'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { CODEX_COMMANDS, type CommandListing, type CommandTarget, type SlashCommand } from '../../../src/shared/commands'
+
+// Every refresh of an injection folder (the only path to walking and cloning a skill tree) goes through this spy.
+vi.mock('../../../src/main/skills/inject', async (original) => {
+  const actual = await original<typeof import('../../../src/main/skills/inject')>()
+  return { ...actual, refreshInjection: vi.fn(actual.refreshInjection) }
+})
+const refresh = vi.mocked(refreshInjection)
+const { refreshInjection: actualRefresh } = await vi.importActual<typeof import('../../../src/main/skills/inject')>('../../../src/main/skills/inject')
+/** Every refresh started (a background one too) has ended, so nothing writes into the folder a test removes. */
+const refreshesEnded = () => Promise.allSettled(refresh.mock.results.map((r) => r.value))
 
 let root: string
 let home: string
@@ -41,6 +53,7 @@ beforeEach(() => {
   mkdirSync(home)
   mkdirSync(folder)
   db = openDb(dbPath())
+  refresh.mockClear()
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }
   resolved = { provider: 'claude', folder, runId: 'run-1', heldElsewhere: false }
   resolve = vi.fn(async () => resolved)
@@ -48,7 +61,8 @@ beforeEach(() => {
   // One skill only Codex reads natively.
   skill(join(home, '.codex/skills'), 'probe-alpha')
 })
-afterEach(() => {
+afterEach(async () => {
+  await refreshesEnded()
   db.close()
   delete process.env['ORBIT_HOME']
   // Antigravity's clones are read-only.
@@ -170,6 +184,8 @@ describe('CommandCatalog', () => {
     skill(join(folder, '.agents/skills'), 'probe-gamma')
     setSetting(db, 'commands.builtins.3.gemini', JSON.stringify({ commands: [{ name: 'status', description: 'Show status' }, { name: 'quit', description: 'Quit' }], terminal: ['quit'] }))
     resolved = { provider: 'gemini', folder, runId: null, heldElsewhere: false }
+    // A session start's refresh cloned the skills only other providers read.
+    await skillInjector(db, 'gemini', home)(folder)
     // Natives (the repo's), the skills only other providers read, the cached built-ins.
     expect(rows(await catalog.list({ provider: 'gemini', folder }))).toEqual([
       ['probe-gamma', 'repo'],
@@ -279,18 +295,6 @@ describe('CommandCatalog', () => {
     expect(JSON.parse(getSetting(db, 'commands.builtins.3.gemini')!).commands).toEqual([{ name: 'plan', description: 'Plan' }])
   })
 
-  it('before an Antigravity session exists, lists only the skills its clone folder takes, and checks a message against them (R11)', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // 202 skills only Codex reads: Antigravity clones 200 at most, in discovery order.
-    for (let i = 1; i < 202; i++) skill(join(home, '.codex/skills'), `probe-${String(i).padStart(3, '0')}`)
-    resolved = { provider: 'gemini', folder, runId: null, heldElsewhere: false }
-    const names = rows(await catalog.list({ provider: 'gemini', folder })).map(([n]) => n)
-    expect(names).toHaveLength(200)
-    expect(names).not.toContain('probe-201')
-    expect(await catalog.call({ provider: 'gemini', folder }, '/probe-201 hi')).toBeNull()
-    expect(await catalog.call({ provider: 'gemini', folder }, '/probe-001 hi')).toEqual({ name: 'probe-001', args: 'hi' })
-  }, 30_000)
-
   it("a foreign skill named like a provider's built-in is neither offered nor injected there, and the built-in stays known (K4)", async () => {
     // Claude reported a built-in `review` earlier; Codex reads a skill of the same name (and Claude one named like Codex's /goal).
     setSetting(db, 'commands.builtins.3.claude', JSON.stringify({ commands: [{ name: 'review', description: 'Review a pull request' }], terminal: [] }))
@@ -353,4 +357,146 @@ describe('CommandCatalog', () => {
     expect(await catalog.call({ runId: 'run-1' }, '/compact')).toEqual({ name: 'compact', args: '' })
     expect(resolve).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('the Antigravity menu before a session (TOOL-44)', () => {
+  const target = (): CommandTarget => ({ provider: 'gemini', folder })
+  const names = async () => rows(await catalog.list(target())).map(([n]) => n)
+  /** A session start's refresh of the folder's clones, as the Gemini adapter runs it. */
+  const sessionLoads = async () => (await skillInjector(db, 'gemini', home)(folder)).skills.map((s) => s.name)
+  beforeEach(() => {
+    resolved = { provider: 'gemini', folder, runId: null, heldElsewhere: false }
+  })
+
+  it('lists and classifies from the last refresh, without walking or copying a skill tree', async () => {
+    skill(join(home, '.claude/skills'), 'probe-beta')
+    expect(await sessionLoads()).toEqual(['probe-beta', 'probe-alpha'])
+    refresh.mockClear()
+    expect(await names()).toEqual(['probe-beta', 'probe-alpha'])
+    expect(await catalog.call(target(), '/probe-beta hi')).toEqual({ name: 'probe-beta', args: 'hi' })
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('a skill added since is offered on the first open after the background refresh it starts; no open waits for it, a send does', async () => {
+    await sessionLoads()
+    refresh.mockClear()
+    skill(join(home, '.claude/skills'), 'probe-new')
+    // The refresh is held: a menu that waited on it would never open.
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    refresh.mockImplementationOnce(async (...args) => {
+      await held
+      return actualRefresh(...args)
+    })
+    expect(await names()).toEqual(['probe-alpha'])
+    // Opens while it runs start no second one.
+    expect(await names()).toEqual(['probe-alpha'])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    // A message sent meanwhile runs its own refresh (the one its session start shares), after the menu's, and is judged
+    // on it.
+    const sent = oneDiscoveryPerAction(async () => {
+      const call = await catalog.call(target(), '/probe-new go')
+      await skillInjector(db, 'gemini', home)(folder)
+      return call
+    })
+    release()
+    expect(await sent).toEqual({ name: 'probe-new', args: 'go' })
+    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(new Set(refresh.mock.results.slice(1).map((r) => r.value)).size).toBe(1)
+    expect(await names()).toEqual(['probe-new', 'probe-alpha'])
+    // Every skill has its verdict now: no further refresh.
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('a refresh that fails is said, and the menu does not start another for a while; a send still tries', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // It fails before its first await: the folder is still not left marked as refreshing.
+    refresh.mockImplementationOnce(() => {
+      throw new Error('disk gone')
+    })
+    expect(await names()).toEqual([])
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('disk gone')))
+    expect(await names()).toEqual([])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(await catalog.call(target(), '/probe-alpha')).toEqual({ name: 'probe-alpha', args: '' })
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(await names()).toEqual(['probe-alpha'])
+    // The send's refresh worked, so the menu refreshes again at once when a skill is added.
+    skill(join(home, '.claude/skills'), 'probe-new')
+    expect(await names()).toEqual(['probe-alpha'])
+    expect(refresh).toHaveBeenCalledTimes(3)
+    await refreshesEnded()
+    expect(await names()).toEqual(['probe-new', 'probe-alpha'])
+  })
+
+  it('after a failed refresh, the menu tries again once a minute has passed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      refresh.mockImplementationOnce(async () => {
+        throw new Error('disk gone')
+      })
+      expect(await names()).toEqual([])
+      await refreshesEnded()
+      vi.setSystemTime(Date.now() + 59_000)
+      expect(await names()).toEqual([])
+      expect(refresh).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + 2_000)
+      expect(await names()).toEqual([])
+      expect(refresh).toHaveBeenCalledTimes(2)
+      await refreshesEnded()
+      expect(await names()).toEqual(['probe-alpha'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a message naming a built-in or a skill on the menu waits on no refresh, stale or not', async () => {
+    setSetting(db, 'commands.builtins.3.gemini', JSON.stringify({ commands: [{ name: 'status', description: 'Show status' }], terminal: [] }))
+    // The menu's refresh is held for good: a message that waited on any refresh would never be classified.
+    refresh.mockImplementationOnce(() => new Promise(() => {}))
+    expect(await catalog.call(target(), '/status now')).toEqual({ name: 'status', args: 'now' })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    refresh.mockClear()
+  })
+
+  it('a removed skill is gone from the next open, which starts one refresh to judge the rest again', async () => {
+    skill(join(home, '.claude/skills'), 'probe-beta')
+    await sessionLoads()
+    refresh.mockClear()
+    rmSync(join(home, '.claude/skills/probe-beta'), { recursive: true })
+    expect(await names()).toEqual(['probe-alpha'])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await refreshesEnded()
+    expect(await names()).toEqual(['probe-alpha'])
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('never offers a skill past the 200 cap, one that failed to clone, one over its own caps, or one whose SKILL.md is not inside it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // 201 more skills only Codex reads: by name, probe-201 and probe-alpha are past the cap.
+    for (let i = 1; i < 202; i++) skill(join(home, '.codex/skills'), `probe-${String(i).padStart(3, '0')}`)
+    const unreadable = join(home, '.codex/skills/probe-002/z.md')
+    writeFileSync(unreadable, 'z')
+    chmodSync(unreadable, 0o000)
+    let deep = join(home, '.codex/skills/probe-003')
+    for (let d = 0; d < 18; d++) deep = join(deep, `d${d}`)
+    mkdirSync(deep, { recursive: true })
+    const outside = join(root, 'outside.md')
+    writeFileSync(outside, '---\nname: probe-004\n---\nx')
+    rmSync(join(home, '.codex/skills/probe-004/SKILL.md'))
+    symlinkSync(outside, join(home, '.codex/skills/probe-004/SKILL.md'))
+
+    // Nothing is known of them yet, so none is offered; the open starts the refresh that learns them.
+    expect(await names()).toEqual([])
+    await refreshesEnded()
+    const offered = await names()
+    expect(offered).toHaveLength(197)
+    for (const out of ['probe-002', 'probe-003', 'probe-004', 'probe-201', 'probe-alpha']) expect(offered).not.toContain(out)
+    expect(await catalog.call(target(), '/probe-002 hi')).toBeNull()
+    expect(await catalog.call(target(), '/probe-201 hi')).toBeNull()
+    expect(await catalog.call(target(), '/probe-001 hi')).toEqual({ name: 'probe-001', args: 'hi' })
+    // Exactly what the next session start loads.
+    expect(await sessionLoads()).toEqual(offered)
+  }, 30_000)
 })
