@@ -6,12 +6,13 @@
   container-type: inline-size;
 }
 
-/* The bottom-right corner, in the gutter beside the centred 800px composer and level with its control row. No surface
-   of its own: the marks and figures sit on the view's background. */
+/* The bottom-right corner, in the gutter beside the centred 800px composer, its bottom on the composer box's bottom
+   edge (the dock's bottom padding, App.module.css and ThreadView.module.css). No surface of its own: the marks and
+   figures sit on the view's background. */
 .corner {
   position: absolute;
   right: var(--padding-xl);
-  bottom: calc(var(--padding-xl) + var(--padding-lg));
+  bottom: var(--padding-xl);
   display: flex;
   align-items: center;
   gap: var(--padding-lg);
@@ -43,7 +44,6 @@
     align-items: flex-end;
     gap: var(--gap-sm);
     right: var(--padding-md);
-    bottom: var(--padding-xl);
   }
 }
 
