@@ -2,6 +2,7 @@ import { DropdownSelect, type DropdownSelectProps, Text } from '@orbit/design-sy
 import { useRef } from 'react'
 import { APPEARANCE_KEY, type Appearance, type ThemeLevel } from '../shared/themes'
 import type { OrbitBridge } from '../shared/types'
+import { AppearancePreview } from './AppearancePreview'
 import styles from './Settings.module.css'
 import { SettingsError } from './HousekeepingPicker'
 import { useSettingsChoice } from './state/useSettingsChoice'
@@ -66,33 +67,36 @@ export function AppearanceSettings({ settings }: { settings: OrbitBridge['settin
     write(next, [[APPEARANCE_KEY, JSON.stringify(next)]])
   }
   return (
-    <div role="group" aria-label="Appearance" className={styles.group}>
-      {levels.map(({ level, label, defaultId, themes }) => {
-        const listed = byKind(offered(level, themes, ground))
-        // A stored id no theme has any more, or one for the other ground, shows as the default: how it is drawn.
-        const chosen = value[level]
-        const shown = chosen !== undefined && listed.some((t) => t.id === chosen) ? chosen : defaultId
-        return (
-          <div key={level} className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
-              {label}
-            </Text>
-            <ThemeSelect
-              name={label}
-              options={listed.map((t) => ({ value: t.id, label: t.label }))}
-              value={shown}
-              // Against the stored choice, not what is shown: picking the shown default replaces a hidden choice.
-              onValueChange={(next) => next !== chosen && pick(level, next)}
-              size="xs"
-              hierarchy="secondary"
-            />
-          </div>
-        )
-      })}
-      {error && <SettingsError error={error} />}
-      {fileErrors.map(({ file, message }) => (
-        <SettingsError key={`${file}:${message}`} error={`Theme file ${file}: ${message}`} />
-      ))}
-    </div>
+    <>
+      <div role="group" aria-label="Appearance" className={styles.group}>
+        {levels.map(({ level, label, defaultId, themes }) => {
+          const listed = byKind(offered(level, themes, ground))
+          // A stored id no theme has any more, or one for the other ground, shows as the default: how it is drawn.
+          const chosen = value[level]
+          const shown = chosen !== undefined && listed.some((t) => t.id === chosen) ? chosen : defaultId
+          return (
+            <div key={level} className={styles.row}>
+              <Text variant="body-sm" tone="secondary">
+                {label}
+              </Text>
+              <ThemeSelect
+                name={label}
+                options={listed.map((t) => ({ value: t.id, label: t.label }))}
+                value={shown}
+                // Against the stored choice, not what is shown: picking the shown default replaces a hidden choice.
+                onValueChange={(next) => next !== chosen && pick(level, next)}
+                size="xs"
+                hierarchy="secondary"
+              />
+            </div>
+          )
+        })}
+        {error && <SettingsError error={error} />}
+        {fileErrors.map(({ file, message }) => (
+          <SettingsError key={`${file}:${message}`} error={`Theme file ${file}: ${message}`} />
+        ))}
+      </div>
+      <AppearancePreview />
+    </>
   )
 }

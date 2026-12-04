@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { execFileSync } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -37,10 +36,13 @@ import {
 } from '../../../src/main/providers/codex/watcher'
 import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
+import { sleep } from '../../../src/main/timeout'
 import { alive, killAll, shortOrbitHome } from '../../processes'
+import { fakeCodexBin } from '../../fixtures/nodeLauncher'
+import { ps } from '../../../src/main/outside/liveness'
 
 const ROOT = resolve(__dirname, '../../..')
-const FAKE = join(ROOT, 'tests/fixtures/codex/fake-codex.mjs')
+const FAKE = fakeCodexBin()
 const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
 /** TypeScript scripts under Node, as `pnpm acceptance` runs them. */
 const TS_NODE = ['--experimental-transform-types', '--no-warnings', '--import', join(ROOT, 'scripts/ts-resolve.mjs')]
@@ -66,7 +68,11 @@ beforeEach(async () => {
   pids.add(serverPid)
 })
 
+/** Counts finished tests, so a wait knows when its own test is over. */
+let testsEnded = 0
+
 afterEach(async () => {
+  testsEnded++
   for (const c of controls.splice(0)) {
     c.rpc.close(new Error('test over'))
     c.lines.close()
@@ -175,12 +181,12 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     pids.add(pid)
     expect(JSON.parse(readFileSync(codexWatcherPidPath(), 'utf8'))).toMatchObject({ pid })
     // The run titles go to a file only this user reads, never onto its command line.
-    const command = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+    const command = (await ps(['-ww', '-o', 'command=', '-p', String(pid)]) ?? '').trim()
     expect(command).toBe([LAUNCH.command, ...LAUNCH.args, '--orbit-keeper', 'codex-watch'].join(' '))
     expect(JSON.parse(readFileSync(codexWatchTitlesPath(), 'utf8'))).toEqual({ 't-run': 'Long task' })
     for (const path of [codexWatchTitlesPath(), codexWatcherPidPath(), codexWatcherLogPath()]) expect(statSync(path).mode & 0o777).toBe(0o600)
     // Its own process group, so it is not stopped with Orbit's.
-    expect(execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim()).toBe(String(pid))
+    expect((await ps(['-o', 'pgid=', '-p', String(pid)]) ?? '').trim()).toBe(String(pid))
     // Connected and resumed: the status change reaches it.
     await vi.waitFor(() => expect(readFileSync(join(home, 'codex-watcher.log'), 'utf8')).toMatch(/watching 1 thread/), { timeout: 10_000 })
     expect(alive(serverPid)).toBe(true)
@@ -286,9 +292,19 @@ describe('codex watcher (keeper codex-watch mode)', () => {
   it('started before the recorded server publishes its socket, it connects once the socket is there, and stops the idle server', async () => {
     await stopCodexServer()
     // Recorded before it answers; its socket comes after the quit's wait for it (DISPOSE_CONNECT_MS) would have ended.
-    const ensured = ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_DELAY_MS: '3500' } }).catch(() => null)
-    // Written only after the fake's --version run, a node start that can pass a second under load.
-    await vi.waitFor(() => expect(existsSync(codexServerRecordPath())).toBe(true), { timeout: 5000 })
+    // Its failure is kept, not thrown: the watcher may stop the server before this start sees it answer.
+    const start: { settled: boolean; failure?: unknown } = { settled: false }
+    const ensured = ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_DELAY_MS: '3500' } })
+      .catch((err: unknown) => void (start.failure = err))
+      .finally(() => (start.settled = true))
+    // The record is written once the fake's --version run (a node start, seconds under load, which the server bounds
+    // itself) and its spawn are done. Wait for the record, or for the start to end without one, never a guessed while.
+    const test = testsEnded
+    while (!start.settled && !existsSync(codexServerRecordPath())) {
+      if (test !== testsEnded) throw new Error('its test is over')
+      await sleep(20)
+    }
+    expect(existsSync(codexServerRecordPath()), `the server start ended unrecorded: ${String(start.failure)}`).toBe(true)
     const pid = (JSON.parse(readFileSync(codexServerRecordPath(), 'utf8')) as { pid: number }).pid
     pids.add(pid)
     expect(existsSync(codexServerSocket())).toBe(false)
@@ -389,9 +405,9 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     // A run keeper whose config happens to hold the mode's name, under a reused pid.
     const keeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', '--orbit-keeper', 'claude', '{"title":" codex-watch "}'], { stdio: 'ignore' })
     pids.add(keeper.pid!)
-    await vi.waitFor(() => expect(execFileSync('ps', ['-o', 'command=', '-p', String(keeper.pid)], { encoding: 'utf8' })).toContain('codex-watch'))
+    await vi.waitFor(async () => expect((await ps(['-o', 'command=', '-p', String(keeper.pid)]) ?? '')).toContain('codex-watch'))
     const now = new Date().toISOString()
-    const command = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(keeper.pid)], { encoding: 'utf8' }).trim()
+    const command = (await ps(['-ww', '-o', 'command=', '-p', String(keeper.pid)]) ?? '').trim()
     for (const record of [
       { pid: keeper.pid, startedAt: now, command: `${process.execPath} --orbit-keeper codex-watch` },
       { pid: keeper.pid, startedAt: '2001-01-01T00:00:00.000Z', command },
@@ -437,8 +453,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     // The last watcher, slow to stop (it ignores SIGTERM, so the stop waits until its SIGKILL).
     const old = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)", '--', '--orbit-keeper', 'codex-watch'], { stdio: 'ignore' })
     pids.add(old.pid!)
-    await vi.waitFor(() => expect(execFileSync('ps', ['-o', 'command=', '-p', String(old.pid)], { encoding: 'utf8' })).toContain('codex-watch'))
-    const command = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(old.pid)], { encoding: 'utf8' }).trim()
+    await vi.waitFor(async () => expect((await ps(['-o', 'command=', '-p', String(old.pid)]) ?? '')).toContain('codex-watch'))
+    const command = (await ps(['-ww', '-o', 'command=', '-p', String(old.pid)]) ?? '').trim()
     writeFileSync(codexWatcherPidPath(), JSON.stringify({ pid: old.pid, startedAt: new Date().toISOString(), command }))
     const stopping = stopCodexWatcher()
     const ensured = ensureCodexWatcher({ 't-run': 'A' }, { launch: LAUNCH })

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { ApprovalServer, type ApprovalServerDeps } from '../../../src/main/approvals/server'
 import { forwarderCommand } from '../../../src/main/hooks/claudeSettings'
 import { mkdirSync } from 'node:fs'
@@ -75,6 +75,29 @@ const until = async (check: () => boolean) => {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 10))
   expect(check()).toBe(true)
 }
+
+/** Resolves once `event` has been called `n` times: on its call, not by a deadline. */
+const called = (event: Mock, n = 1) =>
+  new Promise<void>((resolve) => {
+    const check = () => {
+      if (event.mock.calls.length >= n) resolve()
+    }
+    event.mockImplementation(check)
+    check()
+  })
+
+/**
+ * Waits for the server to hold the request a spawned forwarder sent, on the onChange it calls as one arrives rather than
+ * by a deadline: how soon a shell and perl start depends on the machine's load, which is not what is tested. A
+ * forwarder that ends first fails at once, with what it said.
+ */
+const heldFrom = (onChange: Mock, run: Promise<{ code: number | null; stdout: string }>) =>
+  Promise.race([
+    called(onChange),
+    run.then((r) => {
+      if (!onChange.mock.calls.length) throw new Error(`the forwarder ended before Orbit held its request: exit ${r.code}, ${JSON.stringify(r.stdout)}`)
+    }),
+  ])
 
 describe('ApprovalServer', () => {
   it('listens owner-only: the folder 0700 and the socket 0600', async () => {
@@ -317,7 +340,7 @@ describe('ApprovalServer', () => {
 
 describe('the forwarder script with the server', () => {
   it('runs from Codex\'s hook command line through the shell, a trust epoch after the tag ignored, and prints Orbit\'s answer', async () => {
-    const { server } = await start()
+    const { server, onChange } = await start()
     const command = `${forwarderCommand(FORWARDER, socketPath, 'codex', { approve: 20 })} trust-0123abcd`
     const run = new Promise<{ code: number | null; stdout: string }>((r) => {
       const child = spawn('/bin/sh', ['-c', command])
@@ -326,7 +349,8 @@ describe('the forwarder script with the server', () => {
       child.on('close', (code) => r({ code, stdout }))
       child.stdin.end(JSON.stringify(request()))
     })
-    await until(() => server.list().length === 1)
+    await heldFrom(onChange, run)
+    expect(server.list()).toHaveLength(1)
     expect(server.list()[0]).toMatchObject({ provider: 'codex' })
     server.answer(server.list()[0]!.id, 'deny')
     const { code, stdout } = await run
@@ -335,9 +359,10 @@ describe('the forwarder script with the server', () => {
   })
 
   it('prints Orbit\'s answer as the hook output and exits 0', async () => {
-    const { server } = await start()
+    const { server, onChange } = await start()
     const run = forward('claude', 20, JSON.stringify(request(), null, 2))
-    await until(() => server.list().length === 1)
+    await heldFrom(onChange, run)
+    expect(server.list()).toHaveLength(1)
     server.answer(server.list()[0]!.id, 'deny')
     const { code, stdout } = await run
     expect(code).toBe(0)
@@ -387,9 +412,10 @@ describe('the forwarder script with the server', () => {
   })
 
   it('sends the provider and wait it was given, so Orbit holds the box exactly that long', async () => {
-    const { server } = await start()
+    const { server, onChange } = await start()
     const run = forward('codex', 7, JSON.stringify(request()))
-    await until(() => server.list().length === 1)
+    await heldFrom(onChange, run)
+    expect(server.list()).toHaveLength(1)
     const [view] = server.list()
     expect(view!.provider).toBe('codex')
     expect(Date.parse(view!.expiresAt) - Date.parse(view!.at)).toBe(7000)
@@ -408,7 +434,7 @@ describe('the forwarder\'s notify mode', () => {
     const { code, stdout } = await forward('claude', signals(), JSON.stringify(NOTIFY), socketPath, 'notify')
     expect(code).toBe(0)
     expect(stdout).toBe('')
-    await until(() => onNotify.mock.calls.length === 1)
+    await called(onNotify)
     expect(onNotify).toHaveBeenCalledWith({ sessionId: 'fa241ef6-2160', transcriptPath: NOTIFY.transcript_path })
     expect(existsSync(signals())).toBe(false)
   })

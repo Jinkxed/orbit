@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, byPinThenNewest, EMPTY_LAYOUT, goalCardKey, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byPinThenNewest, EMPTY_LAYOUT, goalCardKey, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import type { BoardLayout, Goal, OutsideRow } from '../../src/shared/types'
@@ -58,6 +58,13 @@ describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
     const rows = [row('old', ancient), row('older', ancient), row('new')]
     expect(sessionFamilies(rows, NOW).map((f) => f.row.id)).toEqual(['new'])
     expect(sessionFamilies(rows, NOW, (r) => r.id === 'old').map((f) => f.row.id).sort()).toEqual(['new', 'old'])
+  })
+
+  it('boardCardKey is the group card for a grouped session, else the session card', () => {
+    const l = grouped(['m1'], { groupOf: { 'claude:m1': 'g', 'claude:m2': 'gone' } })
+    expect(boardCardKey(l, 'claude:m1')).toBe(groupCardKey('g'))
+    expect(boardCardKey(l, 'claude:m2')).toBe('claude:m2')
+    expect(boardCardKey(l, 'claude:solo')).toBe('claude:solo')
   })
 
   it('keptOnBoard holds a pinned session and every session in a pinned group', () => {

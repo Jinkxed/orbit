@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { run } from './run'
 
 vi.setConfig({ testTimeout: 30_000 }) // each case starts node and stand-in CLIs as subprocesses, slow under a loaded parallel suite
 const SCRIPT = resolve(__dirname, '../../scripts/release-secrets.mjs')
@@ -50,40 +50,39 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const runScript = (env: Record<string, string> = {}, extra: string[] = []) =>
-  spawnSync(process.execPath, [SCRIPT, '--cer', join(root, 'cert.cer'), '--p8', join(root, 'AuthKey.p8'), '--key-id', 'KEYID', '--issuer', 'ISSUER', ...extra], {
-    encoding: 'utf8',
+  run(process.execPath, [SCRIPT, '--cer', join(root, 'cert.cer'), '--p8', join(root, 'AuthKey.p8'), '--key-id', 'KEYID', '--issuer', 'ISSUER', ...extra], {
     env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, ...env },
   })
 const secretCalls = () => readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('gh secret set '))
 
 describe('release-secrets', () => {
-  it("sets the secrets on origin's GitHub repo (a fork's own repo in a fork)", () => {
-    const result = runScript({ ORIGIN_URL: 'git@github.com:someone/orbit-fork.git' })
+  it("sets the secrets on origin's GitHub repo (a fork's own repo in a fork)", async () => {
+    const result = await runScript({ ORIGIN_URL: 'git@github.com:someone/orbit-fork.git' })
     expect(result.status).toBe(0)
     expect(secretCalls()).toHaveLength(5)
     for (const call of secretCalls()) expect(call).toMatch(/ -R someone\/orbit-fork$/)
     expect(result.stdout).toContain("only in someone/orbit-fork's secrets")
   })
 
-  it('--repo names the repo instead of origin', () => {
-    const result = runScript({}, ['--repo', 'other/orbit'])
+  it('--repo names the repo instead of origin', async () => {
+    const result = await runScript({}, ['--repo', 'other/orbit'])
     expect(result.status).toBe(0)
     for (const call of secretCalls()) expect(call).toMatch(/ -R other\/orbit$/)
   })
 
-  it('refuses, setting nothing and keeping the key, when origin is not on GitHub and no --repo is given, or --repo is malformed', () => {
-    const fromOrigin = runScript({ ORIGIN_URL: '/srv/git/orbit.git' })
+  it('refuses, setting nothing and keeping the key, when origin is not on GitHub and no --repo is given, or --repo is malformed', async () => {
+    const fromOrigin = await runScript({ ORIGIN_URL: '/srv/git/orbit.git' })
     expect(fromOrigin.status).toBe(1)
     expect(fromOrigin.stderr).toContain('origin (/srv/git/orbit.git) is not a GitHub repository; name the repo with --repo owner/name')
-    const malformed = runScript({}, ['--repo', 'orbit'])
+    const malformed = await runScript({}, ['--repo', 'orbit'])
     expect(malformed.status).toBe(1)
     expect(malformed.stderr).toContain('--repo must look like owner/name, got orbit')
     expect(secretCalls()).toHaveLength(0)
     expect(existsSync(join(home, '.orbit-signing', 'developer-id.key'))).toBe(true)
   })
 
-  it('passes the .p12 password to openssl in its environment, never imports into a keychain, and deletes the key once set', () => {
-    const result = runScript()
+  it('passes the .p12 password to openssl in its environment, never imports into a keychain, and deletes the key once set', async () => {
+    const result = await runScript()
     expect(result.status).toBe(0)
     const calls = readFileSync(log, 'utf8')
     expect(calls).toContain('-passout env:ORBIT_P12_PASSWORD')
@@ -96,8 +95,8 @@ describe('release-secrets', () => {
     expect(result.stdout).toContain('Deleted')
   })
 
-  it('says only which step failed, with no secret in its output, and keeps the key for another try', () => {
-    const result = runScript({ FAIL_SECRET: 'APPLE_API_KEY_P8' })
+  it('says only which step failed, with no secret in its output, and keeps the key for another try', async () => {
+    const result = await runScript({ FAIL_SECRET: 'APPLE_API_KEY_P8' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('release-secrets: setting APPLE_API_KEY_P8 failed (exit 3)')
     expect(`${result.stdout}${result.stderr}`).not.toContain('P8 SECRET')

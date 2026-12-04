@@ -6,7 +6,7 @@ import { declaredVars, HIGHLIGHTS } from '../../src/renderer/theme/color/light'
 import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { EDITOR_TEXT } from '../../src/renderer/theme/text/editors'
 import { TEXT_VARS, type TextVar, textVar } from '../../src/shared/textTheme'
-import { contrast, deltaE, over, painted, parse, ratio, resolve, rootBlock, tokensOf } from './contrast'
+import { contrast, deltaE, onGround, over, painted, parse, ratio, resolve, rootBlock, tokensOf } from './contrast'
 
 const byId = (id: string) => COLOR_THEMES.find((t) => t.id === id)!
 const EDITOR = [...EDITOR_DARK, ...EDITOR_LIGHT]
@@ -157,6 +157,58 @@ describe('editor themes', () => {
     // The text level draws these on the theme's own ground.
     const def = TEXT_THEMES.find((t) => t.id === text.id)!
     for (const name of TEXT_VARS) expect(def.data[textVar(name)]).toContain(text.colors[name])
+  })
+})
+
+/**
+ * Pairings of an editor text theme with another editor's color theme whose user or link color reads under 4.5:1 on that
+ * color theme's raised surface, where the prompt box and the thread's sent turns sit: a palette drawn for one ground on
+ * another. Each color is held to what it reads today (rounded down), so none gets worse, until the editor themes are
+ * tuned for each other's grounds. Orbit's own text themes, and a text theme on its own color theme, meet 4.5:1.
+ */
+const SHORT_TODAY: Record<string, { user?: number; link?: number }> = {
+  'atom-one-light + ayu-light': { user: 3.99, link: 3.99 },
+  'atom-one-light + cursor-light': { user: 3.93 },
+  'atom-one-light + github-light': { user: 4.10, link: 4.31 },
+  'ayu-light + cursor-light': { user: 4.48 },
+  'catppuccin-latte + atom-one-light': { link: 4.47 },
+  'catppuccin-latte + ayu-light': { user: 3.95, link: 3.95 },
+  'catppuccin-latte + cursor-light': { user: 3.88 },
+  'catppuccin-latte + github-light': { user: 4.05, link: 4.26 },
+  'catppuccin-mocha + solarized-dark': { link: 4.36 },
+  'dracula + solarized-dark': { link: 4.09 },
+  'nord + github-dark': { link: 3.98 },
+  'nord + night-owl': { link: 4.37 },
+  'nord + one-dark-pro': { user: 4.24, link: 4.25 },
+  'nord + solarized-dark': { link: 3.49 },
+  'solarized-light + atom-one-light': { user: 4.47, link: 4.44 },
+  'solarized-light + ayu-light': { user: 3.92, link: 3.92 },
+  'solarized-light + catppuccin-latte': { user: 4.49 },
+  'solarized-light + cursor-light': { user: 3.85 },
+  'solarized-light + github-light': { user: 4.02, link: 4.23 },
+}
+
+describe('every color theme with every text theme', () => {
+  const pairings = COLOR_THEMES.flatMap((color) => TEXT_THEMES.map((text) => [`${color.id} + ${text.id}`, color, text] as const))
+
+  // The user color is what is typed in the prompt box and the sent turn in the thread; the link color is the prompt
+  // box's controls and the thread's links.
+  it.each(pairings)('%s keeps its user and link colors readable on the raised surface', (pair, color, text) => {
+    const tokens = { ...tokensOf(color), ...onGround(text.data, color.kind ?? 'dark') }
+    const short = SHORT_TODAY[pair] ?? {}
+    const user = contrast(tokens, '--text-user', '--bg-elevation-1')
+    const link = contrast(tokens, '--text-link', '--bg-elevation-1')
+    expect(user).toBeGreaterThanOrEqual(short.user ?? 4.5)
+    expect(link).toBeGreaterThanOrEqual(short.link ?? 4.5)
+    // A listed color that now reads at 4.5:1 comes off the list.
+    if (short.user !== undefined) expect(user).toBeLessThan(4.5)
+    if (short.link !== undefined) expect(link).toBeLessThan(4.5)
+  })
+
+  it('lists only editor text themes on another editor color theme', () => {
+    const editors = new Set(EDITOR_TEXT.map((t) => t.id))
+    const listed = Object.keys(SHORT_TODAY).map((pair) => pair.split(' + ') as [string, string])
+    expect(listed.filter(([color, text]) => !editors.has(text) || color === text || !hasColorTheme(color))).toEqual([])
   })
 })
 

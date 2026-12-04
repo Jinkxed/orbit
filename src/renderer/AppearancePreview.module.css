@@ -1,0 +1,6 @@
+/* The label, then the thread slice straight on the page: no box of its own. */
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+}

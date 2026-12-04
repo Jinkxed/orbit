@@ -103,6 +103,26 @@ export function contrast(tokens: Record<string, string>, fg: string, bg: string)
   return ratio(parse(fg.startsWith('--') ? resolve(tokens, fg) : fg), painted(tokens, bg))
 }
 
+/** One side of a text theme value: a token, `var(--a)`, or an editor theme's own color, `#rrggbb`. */
+const SIDE = String.raw`var\(--[\w-]+\)|#[0-9a-f]{6}`
+
+/** A text theme value's light and dark sides: `light-dark(<light>, <dark>)`, or one side for both; undefined when it is neither. */
+export function sides(value: string): [light: string, dark: string] | undefined {
+  if (new RegExp(`^(?:${SIDE})$`).test(value)) return [value, value]
+  const pair = new RegExp(`^light-dark\\((${SIDE}), (${SIDE})\\)$`).exec(value)
+  return pair ? [pair[1]!, pair[2]!] : undefined
+}
+
+/** A text theme's values as drawn on a light or dark ground, the side the page's color-scheme picks. */
+export const onGround = (data: Record<string, string>, kind: 'light' | 'dark'): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(data).map(([name, value]) => {
+      const both = sides(value)
+      if (!both) throw new Error(`${name}: ${value} is not a token, a lowercase #rrggbb or a light-dark() of them`)
+      return [name, both[kind === 'light' ? 0 : 1]]
+    }),
+  )
+
 /** CIE76 color difference between two painted colors: about 2 is barely seen, 15 and up reads as a different color. */
 export function deltaE(a: Rgba, b: Rgba): number {
   const lab = ([r, g, bl]: Rgba) => {

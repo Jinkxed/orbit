@@ -12,10 +12,11 @@ import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { fakeJobs } from '../../fakeJobs'
 import { alive, killAll, shortOrbitHome } from '../../processes'
+import { fakeClaudeBin } from '../../fixtures/nodeLauncher'
 
 const ROOT = resolve(__dirname, '../../..')
 /** The fake claude as the executable a keeper runs as its claude CLI. */
-const FAKE_BIN = join(ROOT, 'tests/fixtures/keeper/claude')
+const FAKE_BIN = fakeClaudeBin()
 /** TypeScript scripts under Node, as `pnpm acceptance` runs them. */
 const TS_NODE = ['--experimental-transform-types', '--no-warnings', '--import', join(ROOT, 'scripts/ts-resolve.mjs')]
 /** The keeper run from its TypeScript source. */

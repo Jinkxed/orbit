@@ -69,17 +69,19 @@ export function groupIdOf(layout: BoardLayout, cardKey: string): string | null {
   return id !== undefined && layout.groups.some((g) => g.id === id) ? id : null
 }
 
+/** The key of the board card a session sits on: its group's card when it is in a group, else its own. */
+export function boardCardKey(layout: BoardLayout, cardKey: string): string {
+  const group = groupIdOf(layout, cardKey)
+  return group === null ? cardKey : groupCardKey(group)
+}
+
 /**
  * Which rows stay on the board past PREVIOUS_MS of quiet (sessionFamilies' keep): a session Chad pinned, or one in a
  * group he pinned.
  */
 export function keptOnBoard(layout: BoardLayout): (row: OutsideRow) => boolean {
   const pinned = new Set(layout.pinned)
-  return (row) => {
-    if (pinned.has(row.cardKey)) return true
-    const group = groupIdOf(layout, row.cardKey)
-    return group !== null && pinned.has(groupCardKey(group))
-  }
+  return (row) => pinned.has(row.cardKey) || pinned.has(boardCardKey(layout, row.cardKey))
 }
 
 /** One card on the board: where it sits, its key, its newest activity (epoch ms) and whether Chad pinned it. */

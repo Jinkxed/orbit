@@ -39,7 +39,7 @@
   outline: none;
   resize: none;
   background: transparent;
-  color: var(--fg-primary);
+  color: var(--text-user);
   font-family: var(--font-font-family-body);
   font-size: var(--type-body-md-size);
   line-height: var(--type-body-md-line-height);
@@ -110,18 +110,19 @@
   flex: none;
 }
 
-/* The row's controls (attach, model, folder, permissions, mic) take the theme's accent at rest; Send and Stop are filled
-   with it. Hovered, open and disabled keep the design system's colors: the accent misses 4.5:1 on its tints. Set on the
-   controls, not the row, so the menus and the Fresh/Fork toggle keep the theme's text. See composerTheme.test.ts. */
+/* The prompt box takes the text theme: what is typed reads in its user color, as the sent turn will in the thread, and
+   the row's controls (attach, model, folder, permissions, mic) in its link color at rest; Send and Stop are filled with
+   it. Hovered, open and disabled keep the design system's colors: the link color misses 4.5:1 on their tints. Set on
+   the controls, not the row, so the menus and the Fresh/Fork toggle keep the theme's text. See composerTheme.test.ts. */
 .row :is([data-hierarchy='ghost'], [data-hierarchy='secondary']):not(:hover, [aria-expanded='true'], :disabled) {
-  --fg-primary: var(--fg-accent-blue);
-  --border-interactive-secondary-enabled: var(--fg-accent-blue);
+  --fg-primary: var(--text-link);
+  --border-interactive-secondary-enabled: var(--text-link);
 }
 
 /* Send's hover leans toward the theme's text (lighter on a dark theme, darker on a light one), so its glyph only gains
    contrast. */
 .actions [data-hierarchy='primary'] {
-  --bg-interactive-primary-enabled: var(--fg-accent-blue);
-  --bg-interactive-primary-hover: color-mix(in srgb, var(--fg-accent-blue) 80%, var(--fg-primary));
+  --bg-interactive-primary-enabled: var(--text-link);
+  --bg-interactive-primary-hover: color-mix(in srgb, var(--text-link) 80%, var(--fg-primary));
   --fg-inverse-primary: var(--bg-elevation-1);
 }

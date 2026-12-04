@@ -6,7 +6,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as cli from '../../../src/main/git/cli'
 import { landedAfterRemoval, probeGit, probeGitAt } from '../../../src/main/git/probe'
-import { commitIn, git, tempRepo } from './repo'
+import { commitIn, git, repoTemplate, tempRepo } from './repo'
+
+// Every case's repository, made while the file loads rather than inside the first case's hook.
+await repoTemplate('main')
 
 // The probe's own git calls and squash checks are recorded (each still runs for real), so a case can tell which
 // commits a read walked.

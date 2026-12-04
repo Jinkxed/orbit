@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
@@ -27,9 +28,11 @@ import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import { alive, killAll, shortOrbitHome } from '../../processes'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
+import { fakeCodexBin } from '../../fixtures/nodeLauncher'
+import { ps } from '../../../src/main/outside/liveness'
 import { letRunsGo } from '../../../src/main/supervisor'
 
-const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
+const FAKE = fakeCodexBin()
 const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
 
 /**
@@ -59,17 +62,21 @@ async function ensure(env: Record<string, string> = {}, args = ARGS): Promise<Co
 }
 
 beforeEach(() => {
-  chmodSync(FAKE, 0o755)
   home = shortOrbitHome()
   process.env['ORBIT_HOME'] = home
 })
 
 afterEach(async () => {
-  await stopCodexServer()
-  await killAll(started)
+  // This test's own home and servers, taken before anything is awaited, so a cleanup that outlives its hook never
+  // touches the next test's: its servers are killed first, and the stop (which reads ORBIT_HOME) and the unset run only
+  // while ORBIT_HOME is still its own.
+  const mine = home
+  const pids = [...started]
   started.clear()
-  rmSync(home, { recursive: true, force: true })
-  delete process.env['ORBIT_HOME']
+  await killAll(pids)
+  if (process.env['ORBIT_HOME'] === mine) await stopCodexServer()
+  if (process.env['ORBIT_HOME'] === mine) delete process.env['ORBIT_HOME']
+  rmSync(mine, { recursive: true, force: true })
 })
 
 describe('ensureCodexServer', () => {
@@ -83,7 +90,7 @@ describe('ensureCodexServer', () => {
     expect(JSON.parse(readFileSync(codexServerRecordPath(), 'utf8'))).toEqual(record)
     expect(readFileSync(codexServerLogPath(), 'utf8')).toContain(`fake codex listening on ${record.sock} in /\n`)
     // Its own process group, so it is not stopped with Orbit's.
-    expect(execFileSync('ps', ['-o', 'pgid=', '-p', String(record.pid)], { encoding: 'utf8' }).trim()).toBe(String(record.pid))
+    expect((await ps(['-o', 'pgid=', '-p', String(record.pid)]))?.trim()).toBe(String(record.pid))
   })
 
   it('tightens a run folder that already exists with a looser mode to 0700', async () => {
@@ -548,9 +555,10 @@ describe('CodexAdapter dispose and activeThreads', () => {
 
 describe("Orbit's server around a quit and a stop", () => {
   /** Server processes listening on this test's socket, by pid, found by their command line. */
-  const serversOnSocket = (): number[] => {
+  const serversOnSocket = async (): Promise<number[]> => {
     try {
-      return execFileSync('pgrep', ['-f', join(home, 'run', 'codex.sock')], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number)
+      const { stdout } = await promisify(execFile)('pgrep', ['-f', join(home, 'run', 'codex.sock')], { encoding: 'utf8' })
+      return stdout.trim().split('\n').filter(Boolean).map(Number)
     } catch {
       return []
     }
@@ -587,7 +595,7 @@ describe("Orbit's server around a quit and a stop", () => {
     await call
     // Give a server the quit did not wait for the time to come up.
     await new Promise((r) => setTimeout(r, 1500))
-    const left = serversOnSocket()
+    const left = await serversOnSocket()
     for (const pid of left) started.add(pid)
     expect(left).toEqual([])
     expect(readCodexServerRecord()).toBeNull()
@@ -607,7 +615,7 @@ describe("Orbit's server around a quit and a stop", () => {
     await call
     // Give a server the smoke did not wait for the time to come up.
     await new Promise((r) => setTimeout(r, 1500))
-    const left = serversOnSocket()
+    const left = await serversOnSocket()
     for (const pid of left) started.add(pid)
     expect(left).toEqual([])
     expect(readCodexServerRecord()).toBeNull()
@@ -634,12 +642,12 @@ describe("Orbit's server around a quit and a stop", () => {
   }, RESTART_MS)
 
   it('a quit whose server check is slow hands the server to the watcher within the quit bound, rather than leave it', async () => {
-    // A server that comes up late (most of the connect wait), then answers its check slowly: a check that would end
-    // after the quit bound decides nothing.
+    // A server that comes up late (most of the connect wait), then answers its check only once Codex's time at the quit
+    // (CODEX_DISPOSE_MS) is over, however fast it came up: a check that would end after the quit bound decides nothing.
     const env = { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_DELAY_MS: '2500' }
     const steps = {
       watch: vi.fn(),
-      busyThreads: vi.fn(() => new Promise<string[] | null>((r) => setTimeout(() => r([]), 4000))),
+      busyThreads: vi.fn(() => new Promise<string[] | null>((r) => setTimeout(() => r([]), CODEX_DISPOSE_MS))),
       stopServer: vi.fn(async () => {}),
       leave: vi.fn(),
     }

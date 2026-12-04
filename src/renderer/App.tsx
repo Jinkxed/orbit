@@ -10,7 +10,7 @@ import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { keptOnBoard, oneRowPerCard } from '../shared/board'
+import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard } from '../shared/board'
 import { familyOf, rowTitle, sessionFamilies } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
@@ -36,6 +36,7 @@ import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
 import { BOARD, goalView, sessionView, viewKey } from './views'
+import { inertWhen } from './inert'
 import styles from './App.module.css'
 
 /** The fixture bridge marks itself; checked here so the fixture module stays out of the production bundle. */
@@ -69,9 +70,6 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     </ClaudeVersionProvider>
   )
 }
-
-/** Marks a part of the shell inert (no pointer, focus or keys) while setup shows. React 18 has no `inert` prop. */
-const inertWhen = (on: boolean) => (on ? ({ inert: '' } as object) : {})
 
 const HIDDEN: CSSProperties = { visibility: 'hidden' }
 /** A covered layer: still mounted and laid out, but unseen and inert. */
@@ -133,6 +131,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const sessionTitle = viewedRow ? rowTitle(viewedRow) : joining && joining.id === viewedId ? joining.title : undefined
   // Only a card with side sessions (or one about to join) shows tabs.
   const tabbed = family !== null && (family.children.length > 0 || pending !== null)
+  // The card the open session sits on, as the board pins it: its group's when the session is grouped, named by the group.
+  const pinKey = family && boardCardKey(orbit.boardLayout, family.row.cardKey)
+  const pinGroup = orbit.boardLayout.groups.find((g) => groupCardKey(g.id) === pinKey)
 
   // Pinned cards as tabs, from the same cards the board shows; the one standing for what shows is the selected tab.
   const pins = useMemo(() => pinnedTabs(orbit.goals, families, orbit.boardLayout, now), [orbit.goals, families, orbit.boardLayout, now])
@@ -378,10 +379,20 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             }}
                             // Marking the card done goes back to the board once saved; reopening stays on the thread.
                             card={
-                              family
+                              family && pinKey
                                 ? {
                                     done: family.ownDone,
                                     onSetDone: (done) => orbit.setRowDone(family.row, done, done ? () => void orbit.select(BOARD) : undefined),
+                                    pinTitle: pinGroup?.label,
+                                    // Pinned as the board keeps it: by its card's key, or by its own from before it was
+                                    // grouped. Unpinning clears both, so the thread can always undo what it shows.
+                                    pinned: keptOnBoard(orbit.boardLayout)(family.row),
+                                    onPin: async (pinned) => {
+                                      await orbit.board.pin(pinKey, pinned)
+                                      if (!pinned && family.row.cardKey !== pinKey && orbit.boardLayout.pinned.includes(family.row.cardKey)) {
+                                        await orbit.board.pin(family.row.cardKey, false)
+                                      }
+                                    },
                                   }
                                 : null
                             }

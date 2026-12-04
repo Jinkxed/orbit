@@ -1388,3 +1388,74 @@ describe('ThreadView rename', () => {
     expect(await screen.findByText('Renamed in Orbit only: Gemini takes no renames from Orbit')).toBeInTheDocument()
   })
 })
+
+describe('ThreadView: pinning its card', () => {
+  const TOP: SessionRef = { type: 'outside', id: 'top' }
+  function showWithCard(pinned: boolean, onPin = vi.fn(async (_pinned: boolean) => {})) {
+    const f = fakeBridge(thread())
+    const card = { done: false, onSetDone: vi.fn(async () => {}), pinned, onPin }
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    return { card, onPin }
+  }
+
+  it('sits between New child session and the done check', async () => {
+    showWithCard(false)
+    const child = await screen.findByRole('button', { name: 'New child session' })
+    const pin = screen.getByRole('button', { name: 'Pin Tidy the release script' })
+    const done = screen.getByRole('button', { name: 'Mark done' })
+    expect(child.compareDocumentPosition(pin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(pin.compareDocumentPosition(done) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('pins an unpinned card', async () => {
+    const { onPin } = showWithCard(false)
+    const pin = await screen.findByRole('button', { name: 'Pin Tidy the release script' })
+    expect(pin).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(pin)
+    await waitFor(() => expect(onPin).toHaveBeenCalledWith(true))
+  })
+
+  it('shows a pinned card as pressed and unpins it', async () => {
+    const { onPin } = showWithCard(true)
+    const pin = await screen.findByRole('button', { name: 'Unpin Tidy the release script' })
+    expect(pin).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(pin)
+    await waitFor(() => expect(onPin).toHaveBeenCalledWith(false))
+  })
+
+  it('says why a pin failed', async () => {
+    showWithCard(false, vi.fn(async () => Promise.reject(new Error('Could not save the board'))))
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Tidy the release script' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the board')
+  })
+
+  it('shows the latest failure: a done check that fails after a failed pin says its own reason', async () => {
+    const f = fakeBridge(thread())
+    const card = {
+      done: false,
+      onSetDone: vi.fn(async () => Promise.reject(new Error('Could not mark it done'))),
+      pinned: false,
+      onPin: vi.fn(async () => Promise.reject(new Error('Could not save the board'))),
+    }
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Tidy the release script' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the board')
+    fireEvent.click(screen.getByRole('button', { name: 'Mark done' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not mark it done'))
+  })
+
+  it("names the group when the pin is its group's card", async () => {
+    const f = fakeBridge(thread())
+    const card = { done: false, onSetDone: vi.fn(async () => {}), pinTitle: 'Ops', pinned: false, onPin: vi.fn(async () => {}) }
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    expect(await screen.findByRole('button', { name: 'Pin Ops' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pin Tidy the release script' })).not.toBeInTheDocument()
+  })
+
+  it('shows no pin when the session is on no card', async () => {
+    const f = fakeBridge(thread())
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('button', { name: /^(Un)?[Pp]in / })).not.toBeInTheDocument()
+  })
+})

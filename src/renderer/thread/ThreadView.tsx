@@ -10,7 +10,7 @@ import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
-import { ACCENT_ICON, DoneCheck } from '../board/status'
+import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
 import { folderName } from '../board/folders'
 import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
@@ -55,7 +55,10 @@ export interface ThreadViewProps {
    * `voice` when it was started by voice and voice carries on there.
    */
   onStarted?(ref: SessionRef, title: string, voice?: VoiceStart): void
-  /** The board card this session sits on, marked done (or reopened) from here as from its check; null (no button) when on none. */
+  /**
+   * The board card this session sits on, pinned (or unpinned) and marked done (or reopened) from here as from its pin and
+   * check; null (no buttons) when on none.
+   */
   card?: ThreadCard | null
   /**
    * Whether Chad opened this view himself (a click, a link), not the view restored at launch: only then does its first
@@ -67,6 +70,10 @@ export interface ThreadViewProps {
 interface ThreadCard {
   done: boolean
   onSetDone(done: boolean): Promise<unknown>
+  /** What the pin names when it is not this session: the group whose card the session sits on. */
+  pinTitle?: string
+  pinned: boolean
+  onPin(pinned: boolean): Promise<unknown>
 }
 
 /**
@@ -193,8 +200,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const newSession = useAction()
   // Starts as Fresh; `/clear` in the composer opens it too.
   const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
-  const setDone = useAction()
-  const barError = newSession.error ?? setDone.error
+  // The card's pin and done check share one action, so its error is always the latest of the two.
+  const cardAction = useAction()
+  const barError = newSession.error ?? cardAction.error
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
   // A run Orbit drives with a loop scheduled: Stop ends it, between its turns too.
@@ -324,12 +332,21 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               </HoverTooltip>
             )}
             {card && (
-              <DoneCheck
-                done={card.done}
-                disabled={setDone.busy}
-                onToggle={() => void setDone.run(() => card.onSetDone(!card.done))}
-                accent
-              />
+              <>
+                <PinButton
+                  title={card.pinTitle ?? data?.title ?? 'this session'}
+                  pinned={card.pinned}
+                  disabled={cardAction.busy}
+                  onToggle={() => void cardAction.run(() => card.onPin(!card.pinned))}
+                  accent
+                />
+                <DoneCheck
+                  done={card.done}
+                  disabled={cardAction.busy}
+                  onToggle={() => void cardAction.run(() => card.onSetDone(!card.done))}
+                  accent
+                />
+              </>
             )}
           </div>
           {barError && (
@@ -672,7 +689,7 @@ const Item = memo(function Item({
  * Chad's words on the composer's surface, without the blank lines around them (a first line's indent stays, as he typed
  * it); nothing when he sent only files.
  */
-function UserText({ text }: { text: string | null | undefined }) {
+export function UserText({ text }: { text: string | null | undefined }) {
   const trimmed = text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd()
   if (!trimmed) return null
   return (

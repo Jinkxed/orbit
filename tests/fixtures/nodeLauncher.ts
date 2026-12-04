@@ -1,0 +1,55 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/**
+ * `text` as an executable named `name`, written once to a path named by its content and reused by every later run.
+ * macOS scans a newly written executable on its first run, one at a time for the whole machine, so a fresh copy per
+ * test file could wait seconds behind every other new executable before it started. Written under a unique name and
+ * renamed into place, so workers writing it at once never run a half-written file.
+ */
+function executable(name: string, text: string): string {
+  const dir = join(tmpdir(), 'orbit-test-bin', createHash('sha256').update(text).digest('hex').slice(0, 16))
+  const bin = join(dir, name)
+  if (existsSync(bin)) return bin
+  mkdirSync(dir, { recursive: true })
+  const partial = `${bin}.${randomUUID()}`
+  writeFileSync(partial, text, { mode: 0o755 })
+  renameSync(partial, bin)
+  return bin
+}
+
+/** `s` quoted for the shell. */
+const sh = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`
+
+/**
+ * A fake CLI script (`script`, an .mjs) as an executable named `name` that starts the node running the tests by its
+ * absolute path. A fixture's own `#!/usr/bin/env node` looks node up on the user's PATH (an nvm shim, say): a dependency
+ * on the machine's shell, and two execs per start (env, then node), which on a loaded machine took half a second or
+ * more each.
+ */
+export function nodeLauncher(script: string, name = basename(script)): string {
+  return executable(name, `#!${process.execPath}\nimport(${JSON.stringify(pathToFileURL(script).href)})\n`)
+}
+
+/** The fake claude a keeper runs (keeper/fake-claude.mjs), launched as `claude`. */
+export const fakeClaudeBin = (): string => nodeLauncher(join(__dirname, 'keeper/fake-claude.mjs'), 'claude')
+
+/**
+ * The fake codex CLI (codex/fake-codex.mjs). Its `--version`, which Orbit runs before every server start, is answered
+ * by the shell as the fixture answers it (FAKE_CODEX_VERSION, else 0.0.0), so the check costs a shell's start, not a
+ * node's: under load a node start could outrun the check's own 5 s limit. Anything else execs node on the fixture, so
+ * the server's command line keeps the arguments Orbit recognizes it by.
+ */
+export const fakeCodexBin = (): string =>
+  executable(
+    'fake-codex.mjs',
+    [
+      '#!/bin/sh',
+      'if [ "$1" = --version ]; then echo "codex-cli ${FAKE_CODEX_VERSION-0.0.0}"; exit 0; fi',
+      `exec ${sh(process.execPath)} ${sh(join(__dirname, 'codex/fake-codex.mjs'))} "$@"`,
+      '',
+    ].join('\n'),
+  )

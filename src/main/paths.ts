@@ -1,4 +1,4 @@
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -13,10 +13,31 @@ export const defaultOrbitHome = (home: string = homedir()): string => join(home,
 /** Where the data root was before it moved to Application Support; moved once by `pnpm move-data-root`, never read by Orbit. */
 export const legacyOrbitHome = (home: string = homedir()): string => join(home, 'Documents', 'orbit')
 
-/** Data root. ORBIT_HOME overrides the default ~/Library/Application Support/Orbit/Data (tests always set it). */
-export function orbitHome(): string {
-  const override = process.env['ORBIT_HOME']
+/** The account's own home folder whatever HOME says; HOME itself when the account has no passwd entry (so refused). */
+function accountHome(): string {
+  try {
+    return userInfo().homedir
+  } catch {
+    return homedir()
+  }
+}
+
+/** The data root `env` names: its ORBIT_HOME, else the default. A path only: Orbit's data goes through orbitHome(). */
+export const dataRootIn = (env: NodeJS.ProcessEnv): string => {
+  const override = env['ORBIT_HOME']
   return override ? resolve(override) : defaultOrbitHome()
+}
+
+/**
+ * Data root. ORBIT_HOME overrides the default ~/Library/Application Support/Orbit/Data. In a test run (vitest sets
+ * VITEST) the default may only fall under a HOME of the test's own: one that reached the account's real home would read
+ * and write the user's real data, as a timed-out test's cleanup that ran on into the next test once did, so it throws.
+ */
+export function orbitHome(): string {
+  if (!process.env['ORBIT_HOME'] && process.env['VITEST'] && homedir() === accountHome()) {
+    throw new Error("ORBIT_HOME is unset in a test run: Orbit will not use the account's real data root")
+  }
+  return dataRootIn(process.env)
 }
 
 /** Where comparison runs work, one folder per run: never a goal's folder for suggestions, never an outside session. */

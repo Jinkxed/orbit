@@ -21,7 +21,10 @@ import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { type StoredGit, forgetGitProgress, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from '../../../src/main/store/gitProgress'
-import { commitIn, git, tempRepo } from './repo'
+import { commitIn, git, repoTemplate, tempRepo } from './repo'
+
+// The real-git cases' repository, made while the file loads rather than inside the first case's hook.
+await repoTemplate('feat')
 
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01'
 const reading = (over: Partial<GitReading> = {}): GitReading => ({
@@ -597,12 +600,12 @@ describe('GitProgressPoller with real git', { timeout: 120_000 }, () => {
   let db: DatabaseSync
 
   beforeEach(async () => {
-    ;({ root, repo } = await tempRepo('orbit-git-poller-'))
+    // A worktree on feat, which already holds its own commit (feat-0): one git launch per case.
+    ;({ root, repo } = await tempRepo('orbit-git-poller-', 'feat'))
     wt = join(root, 'wt')
     process.env['ORBIT_HOME'] = join(root, 'orbit')
     db = openDb(dbPath())
-    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
-    await commitIn(wt, 'feat-0')
+    await git(repo, 'worktree', 'add', '-q', wt, 'feat')
   })
   afterEach(() => {
     db.close()

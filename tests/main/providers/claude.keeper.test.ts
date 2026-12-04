@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, KeptChild, markReleased, releasedAs, sourceKeeperLaunch } from '../../../src/main/keeper/client'
@@ -17,10 +17,10 @@ import { fakeJobs } from '../../fakeJobs'
 import { alive, killAll, shortOrbitHome } from '../../processes'
 import { noSkills } from './fakeAppServer'
 import { msg } from '../helpers'
+import { fakeClaudeBin } from '../../fixtures/nodeLauncher'
 
-const ROOT = resolve(__dirname, '../../..')
 /** The fake claude as the executable a keeper runs as its claude CLI. */
-const FAKE_BIN = join(ROOT, 'tests/fixtures/keeper/claude')
+const FAKE_BIN = fakeClaudeBin()
 /** The keeper run from its TypeScript source, as the keeper tests run it. */
 const LAUNCH = sourceKeeperLaunch()
 const TITLE = 'Fix login'
@@ -45,6 +45,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  testsEnded++
   for (const c of kept) await c.detach()
   await killAll(pids)
   await Promise.race([Promise.all(exits), new Promise((r) => setTimeout(r, 3000))])
@@ -53,7 +54,29 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true })
 })
 
-const waitFor = (fn: () => void, timeout = 8000) => vi.waitFor(fn, { timeout, interval: 20 })
+/** The real clock's timer, as it was before any test faked timers. */
+const realSetTimeout = globalThis.setTimeout
+/** Counts finished tests, so a poll knows when its own test is over. */
+let testsEnded = 0
+/**
+ * Polls `fn` every 20 ms on the real clock until it stops throwing, failing with its last error after `timeout` ms.
+ * Not vi.waitFor: that advances a faked clock on each poll, so the poll of a test that timed out, still running, moved
+ * the faked timers of a later test (the open-requests wait ended early). This one never touches a faked clock, and
+ * stops once its test is over.
+ */
+async function waitFor(fn: () => void, timeout = 8000): Promise<void> {
+  const test = testsEnded
+  const until = performance.now() + timeout
+  for (;;) {
+    try {
+      return fn()
+    } catch (err) {
+      if (test !== testsEnded) throw new Error('its test is over')
+      if (performance.now() >= until) throw err
+    }
+    await new Promise((r) => realSetTimeout(r, 20))
+  }
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** The generations of a run's keepers with a folder, oldest first. */
 const gensOf = (runId: string): string[] => {

@@ -1,7 +1,9 @@
 /**
  * Text themes: the thread viewer's Markdown and code coloring, the "editor" level under the color theme. Each theme
- * sets the same `--text-*` custom properties, which only the thread viewer reads. Values point at the design
- * system's data scales (`--fg-data-*`), which every color theme keeps, plus the color theme's own foreground tokens
+ * sets the same `--text-*` custom properties, which the thread viewer reads, and the prompt box its user and link
+ * colors (SessionComposer.module.css); colorThemes.test.ts holds those two at 4.5:1 on every color theme but the editor
+ * pairings it lists. Values point at the
+ * design system's data scales (`--fg-data-*`), which every color theme keeps, plus the color theme's own foreground tokens
  * for body text and comments. Themes are data only, the shape a theme file has.
  */
 import { TEXT_VARS, textVar, type TextVar } from '../../../shared/textTheme'
@@ -68,7 +70,7 @@ const orbitDark: Palette = {
   strong: 'fg-data-amber-4',
   em: 'fg-data-lilac-4',
   del: 'fg-tertiary',
-  link: 'fg-data-blue-3',
+  link: 'fg-data-sky-3', // fg-data-blue-3 read under 4.5:1 on Nord
   code: 'fg-data-orange-4',
   'code-block': 'fg-primary',
   quote: 'fg-data-pink-4',
@@ -133,7 +135,7 @@ const paperDark: Palette = {
   strong: 'fg-data-pink-4',
   em: 'fg-data-sky-4',
   del: 'fg-tertiary',
-  link: 'fg-data-blue-3',
+  link: 'fg-data-sky-3', // fg-data-blue-3 read under 4.5:1 on Nord
   code: 'fg-data-orange-4',
   'code-block': 'fg-primary',
   quote: 'fg-data-amber-4',
@@ -255,7 +257,7 @@ export function register(): void {
     level: 'text',
     label: 'Text',
     defaultId: orbit.id,
-    // A theme file may set only some variables; the rest keep Orbit's, so nothing in the viewer goes uncolored.
+    // A theme file may set only some variables; the rest keep Orbit's, so nothing in the viewer or the prompt box goes uncolored.
     apply: (def) => applyVars('text', { ...orbit.data, ...def.data }),
   })
 }

@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { githubRepo } from '../../scripts/githubRepo.mjs'
+import { run } from './run'
 
 vi.setConfig({ testTimeout: 30_000 }) // each case starts node and stand-in CLIs as subprocesses, slow under a loaded parallel suite
 const SCRIPT = resolve(__dirname, '../../scripts/release.mjs')
@@ -49,13 +49,12 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-const runScript = (env: Record<string, string> = {}) =>
-  spawnSync(process.execPath, [SCRIPT, 'patch'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, ...env } })
+const runScript = (env: Record<string, string> = {}) => run(process.execPath, [SCRIPT, 'patch'], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, ...env } })
 const calls = () => readFileSync(log, 'utf8').trim().split('\n')
 
 describe('release', () => {
-  it("tags origin's commit with the next version, pushes it and starts origin's workflow for it", () => {
-    const result = runScript()
+  it("tags origin's commit with the next version, pushes it and starts origin's workflow for it", async () => {
+    const result = await runScript()
     expect(result.status).toBe(0)
     expect(calls()).toContain('git tag -a v0.3.2 fedcba9876543210 -m Orbit 0.3.2')
     expect(calls()).toContain('git push origin v0.3.2')
@@ -63,43 +62,43 @@ describe('release', () => {
     expect(result.stdout).toContain('Tagged v0.3.2 at fedcba9 and started the Release workflow on Jinkxed/orbit')
   })
 
-  it("a fork's checkout starts the workflow on the fork, read from origin's URL", () => {
-    const result = runScript({ ORIGIN_URL: 'https://github.com/someone/orbit-fork.git' })
+  it("a fork's checkout starts the workflow on the fork, read from origin's URL", async () => {
+    const result = await runScript({ ORIGIN_URL: 'https://github.com/someone/orbit-fork.git' })
     expect(result.status).toBe(0)
     expect(calls()).toContain('gh workflow run release.yml -R someone/orbit-fork -f tag=v0.3.2')
   })
 
-  it("refuses, tagging nothing, when origin/main's tree is not main's (main is not published)", () => {
-    const result = runScript({ ORIGIN_TREE: 'tree2222' })
+  it("refuses, tagging nothing, when origin/main's tree is not main's (main is not published)", async () => {
+    const result = await runScript({ ORIGIN_TREE: 'tree2222' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('main and origin/main have different trees')
     expect(calls().some((c) => c.startsWith('git tag -a') || c.startsWith('git push') || c.startsWith('gh '))).toBe(false)
   })
 
-  it("refuses, tagging nothing, when origin/main is part of local main's history (origin still holds the private history)", () => {
-    const result = runScript({ ORIGIN_IN_HISTORY: '1' })
+  it("refuses, tagging nothing, when origin/main is part of local main's history (origin still holds the private history)", async () => {
+    const result = await runScript({ ORIGIN_IN_HISTORY: '1' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain("is part of local main's history")
     expect(calls().some((c) => c.startsWith('git tag -a') || c.startsWith('git push') || c.startsWith('gh '))).toBe(false)
   })
 
-  it('refuses when origin is not on GitHub', () => {
-    const result = runScript({ ORIGIN_URL: '/srv/git/orbit.git' })
+  it('refuses when origin is not on GitHub', async () => {
+    const result = await runScript({ ORIGIN_URL: '/srv/git/orbit.git' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('origin (/srv/git/orbit.git) is not a GitHub repository')
     expect(calls().some((c) => c.startsWith('git tag -a') || c.startsWith('gh '))).toBe(false)
   })
 
-  it('a push that fails deletes the local tag and starts nothing, saying why', () => {
-    const result = runScript({ FAIL_PUSH: '1' })
+  it('a push that fails deletes the local tag and starts nothing, saying why', async () => {
+    const result = await runScript({ FAIL_PUSH: '1' })
     expect(result.status).toBe(1)
     expect(calls()).toContain('git tag -d v0.3.2')
     expect(calls().some((c) => c.startsWith('gh '))).toBe(false)
     expect(result.stderr).toContain('Pushing v0.3.2 failed, so nothing was released and the local tag was deleted: remote: permission denied')
   })
 
-  it('a workflow start that fails after the push prints the command to start it for the same tag', () => {
-    const result = runScript({ FAIL_GH: '1' })
+  it('a workflow start that fails after the push prints the command to start it for the same tag', async () => {
+    const result = await runScript({ FAIL_GH: '1' })
     expect(result.status).toBe(1)
     expect(calls()).not.toContain('git tag -d v0.3.2')
     expect(result.stderr).toContain('v0.3.2 is pushed, but starting the Release workflow failed: HTTP 422: workflow not found')

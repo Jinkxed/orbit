@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LSOF_TIMEOUT_MS, processExecutable } from '../../../src/main/detached'
@@ -15,9 +15,9 @@ import { QUIT_LET_GO_MS } from '../../../src/main/providers/types'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { claudeBinRefusal } from '../../../src/main/providers/claude/binary'
 import { killAll, shortOrbitHome } from '../../processes'
+import { fakeClaudeBin } from '../../fixtures/nodeLauncher'
 
-const ROOT = resolve(__dirname, '../../..')
-const FAKE_BIN = join(ROOT, 'tests/fixtures/keeper/claude')
+const FAKE_BIN = fakeClaudeBin()
 const SESSION = '0f0f0f0f-0000-4000-8000-000000000002'
 
 let home: string
@@ -68,16 +68,12 @@ function makeConfig(over: Partial<ClaudeKeeperConfig> & Record<string, unknown> 
 }
 
 /**
- * A stand-in lsof that answers for `pid` with `exe` after `delaySec` (on every call, or only the first: `once`). It is
- * run once (a warm-up call it answers at once) before it is returned: macOS checks a new executable on its first run,
- * which can take seconds under load and would count against the timeouts the tests measure.
+ * A stand-in lsof that never answers: it blocks until killed (exec, so the sleeper itself is killed and none is left).
+ * A script that answers can't stand in for a fast lsof: exec'ing a shell script takes up to ~1.7s under load.
  */
-function fakeLsof(exe: string, delaySec: number, once: boolean): string {
+function hangingLsof(): string {
   const path = join(home, `lsof-${randomUUID().slice(0, 8)}`)
-  const mark = `${path}.called`
-  const wait = once ? `if [ ! -e '${mark}' ]; then touch '${mark}'; sleep ${delaySec}; fi` : `sleep ${delaySec}`
-  writeFileSync(path, `#!/bin/sh\n[ "$1" = warm ] && exit 0\n${wait}\nprintf 'p%s\\nftxt\\nn%s\\n' "$5" '${exe}'\n`, { mode: 0o755 })
-  execFileSync(path, ['warm'])
+  writeFileSync(path, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 })
   return path
 }
 
@@ -120,16 +116,17 @@ describe('the launcher check', () => {
   })
 
   it('kills an lsof that is slower than its timeout, and goes on when the retry answers in time', async () => {
-    // The first call hangs past the timeout (killed, null); the second answers at once.
+    // The first call hangs past the timeout (killed, null); the retry is the real lsof, which answers at once.
     const TIMEOUT = 1500
-    const slowOnce = fakeLsof(process.execPath, 10, true)
+    const slow = hangingLsof()
+    const lsofs = [slow, '/usr/sbin/lsof']
     const started = Date.now()
-    const viaSlowOnce = { pid: process.pid, executableOf: (pid: number) => processExecutable(pid, { lsof: slowOnce, timeoutMs: TIMEOUT }) }
-    expect(await launcherRefusal({ parent: process.execPath }, viaSlowOnce)).toBeNull()
+    const viaSlowThenReal = { pid: process.pid, executableOf: (pid: number) => processExecutable(pid, { lsof: lsofs.shift(), timeoutMs: TIMEOUT }) }
+    expect(await launcherRefusal({ parent: process.execPath }, viaSlowThenReal)).toBeNull()
+    expect(lsofs).toEqual([])
     expect(Date.now() - started).toBeGreaterThanOrEqual(TIMEOUT)
     expect(Date.now() - started).toBeLessThan(2 * TIMEOUT + 1000)
     // Always slower than the timeout: refused, after two bounded tries, not after the hang.
-    const slow = fakeLsof(process.execPath, 10, false)
     const at = Date.now()
     const viaSlow = { pid: process.pid, executableOf: (pid: number) => processExecutable(pid, { lsof: slow, timeoutMs: TIMEOUT }) }
     expect(await launcherRefusal({ parent: process.execPath }, viaSlow)).toMatch(/could not read what its parent/)

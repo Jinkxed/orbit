@@ -21,7 +21,14 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
 
 ## Commands
 
-- `pnpm typecheck` and `pnpm test` (vitest) are the verification floor for every change.
+- `pnpm typecheck` and `node --run test` (vitest) are the verification floor for every change. Run the suite with
+  `node --run test`, not `pnpm test`: on Chad's Mac an endpoint-security agent adds most of a second to every process
+  started under a `#!` script and everything below it, and pnpm is one, so `pnpm test` makes every real-process test
+  (git, shells, stand-in CLIs) tens of times slower. `node --run` starts the same script with no `#!` in the chain.
+  Pass files after `--` (`node --run test -- tests/main/shell.test.ts`).
+- A flaky test, or one that is not testing the right thing, is fixed at its root in the branch that meets it, whatever
+  the branch's change is: no rerunning until green, no longer timeouts, no skipping, no handing it back as "unrelated".
+  Find why it fails (a dependency on the machine, its load, the user's shell or data, timing) and remove that cause.
 - `pnpm build`, `pnpm dev` build and run the app.
 - `pnpm test:live`, `pnpm acceptance`, `pnpm bakeoff` hit real CLIs and are slow; run them when the change
   touches what they cover, not as a dev-loop gate.
@@ -89,7 +96,7 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    node scripts/worktree.mjs new <slug>      # .claude/worktrees/<slug> on claude/<slug> from local main, deps installed
    ```
 
-2. **Build and verify** in the worktree: `pnpm typecheck && pnpm test` green, plus the real behavior
+2. **Build and verify** in the worktree: `pnpm typecheck && node --run test` green, plus the real behavior
    exercised (for UI, run the app and look at it). Pick up newer `main` with `git merge main`, not a rebase.
 
 3. **Pass the quality gate** on the final diff (`git diff main...HEAD`), in this order:

@@ -8,6 +8,7 @@ import { TEXT_VAR_NAMES, TOKEN_KINDS } from '../../src/shared/textTheme'
 import { Markdown } from '../../src/renderer/thread/Markdown'
 import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { EDITOR_TEXT } from '../../src/renderer/theme/text/editors'
+import { sides } from './contrast'
 
 const root = resolve(__dirname, '../..')
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8')
@@ -16,18 +17,8 @@ const expectedNames = [...TEXT_VAR_NAMES].sort()
 const theme = (id: string) => TEXT_THEMES.find((t) => t.id === id)!
 const rootVar = (name: string) => document.documentElement.style.getPropertyValue(name)
 
-/** One side of a value: a token, `var(--a)`, or an editor theme's own color, `#rrggbb`. */
-const SIDE = String.raw`var\((--[\w-]+)\)|(#[0-9a-f]{6})`
-/**
- * What a value draws from, light ground first: `var(--a)`, or `light-dark(<light>, <dark>)` for a theme that follows
- * its ground. A token comes back as its name, a color as itself.
- */
-function tokensOf(value: string): string[] | undefined {
-  const one = new RegExp(`^(?:${SIDE})$`).exec(value)
-  if (one) return [one[1] ?? one[2]]
-  const pair = new RegExp(`^light-dark\\((?:${SIDE}), (?:${SIDE})\\)$`).exec(value)
-  return pair ? [pair[1] ?? pair[2], pair[3] ?? pair[4]] : undefined
-}
+/** What a value draws from, light ground first (sides() in contrast.ts): a token comes back as its name, a color as itself. */
+const tokensOf = (value: string): string[] | undefined => sides(value)?.map((side) => /^var\((--[\w-]+)\)$/.exec(side)?.[1] ?? side)
 
 describe('text themes', () => {
   it('ships Orbit (the default) first, then Paper, Dusk and the editor themes; an editor theme names the ground its colors are for', () => {

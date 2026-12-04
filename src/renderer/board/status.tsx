@@ -113,9 +113,22 @@ export function DoneCheck({
 
 /**
  * A card's pin: pinned cards sit first in their column and never age off the board. The pin is filled and stays lit
- * while the card is pinned; clicking again unpins it. The tooltip says what a click will do.
+ * while the card is pinned; clicking again unpins it. The tooltip says what a click will do. `accent` is a page's own pin
+ * (the thread's bar), in the theme's accent until pinned like its neighbors.
  */
-export function PinButton({ title, pinned, disabled, onToggle }: { title: string; pinned: boolean; disabled?: boolean; onToggle(): void }) {
+export function PinButton({
+  title,
+  pinned,
+  disabled,
+  onToggle,
+  accent = false,
+}: {
+  title: string
+  pinned: boolean
+  disabled?: boolean
+  onToggle(): void
+  accent?: boolean
+}) {
   return (
     <HoverTooltip content={pinned ? 'Unpin' : 'Pin to top'} focusable={false}>
       <Button
@@ -125,7 +138,7 @@ export function PinButton({ title, pinned, disabled, onToggle }: { title: string
         startIcon={<Pin fill={pinned ? 'currentColor' : 'none'} />}
         aria-label={`${pinned ? 'Unpin' : 'Pin'} ${title}`}
         aria-pressed={pinned}
-        className={pinned ? styles.pinned : undefined}
+        className={pinned ? styles.pinned : accent ? ACCENT_ICON : undefined}
         disabled={disabled}
         onClick={onToggle}
       />

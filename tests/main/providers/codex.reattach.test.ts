@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { chmodSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
@@ -9,8 +9,9 @@ import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { noSkills } from './fakeAppServer'
 import { killAll, shortOrbitHome } from '../../processes'
+import { fakeCodexBin } from '../../fixtures/nodeLauncher'
 
-const FAKE = join(__dirname, '../../fixtures/codex/fake-codex.mjs')
+const FAKE = fakeCodexBin()
 const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
 const ENV = { FAKE_CODEX_VERSION: '1.0.0' }
 
@@ -23,7 +24,6 @@ const controls: { rpc: JsonRpcClient; lines: WsLines }[] = []
 
 // One server for the file: each test scripts threads of its own on it, so no test waits on a server start.
 beforeAll(async () => {
-  chmodSync(FAKE, 0o755)
   home = shortOrbitHome()
   process.env['ORBIT_HOME'] = home
   started.add((await ensureCodexServer({ bin: FAKE, args: ARGS, env: ENV })).pid)

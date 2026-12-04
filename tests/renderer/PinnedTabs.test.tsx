@@ -283,6 +283,46 @@ describe('The pinned row in the app', () => {
     })
   })
 
+  describe("the pin in a thread's bar", () => {
+    it('pins and unpins the session card, which joins and leaves the pinned row', async () => {
+      const bridge = createFixtureBridge(seed([], { 'ui.selected': 'session:outside:s1' }))
+      render(<App bridge={bridge} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Pin Vendor review' }))
+      await findPinTab(/Vendor review/)
+      expect(await bridge.board.layout()).toMatchObject({ pinned: ['claude:s1'] })
+      const unpin = await screen.findByRole('button', { name: 'Unpin Vendor review' })
+      expect(unpin).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(unpin)
+      await waitFor(() => expect(queryPinRow()).not.toBeInTheDocument())
+      expect(await screen.findByRole('button', { name: 'Pin Vendor review' })).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it("pins a grouped session's group card, named by the group", async () => {
+      const bridge = createFixtureBridge(seed([], { 'ui.selected': 'session:outside:q1' }))
+      render(<App bridge={bridge} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Pin Quiet work' }))
+      await findPinTab('Quiet work')
+      expect(await bridge.board.layout()).toMatchObject({ pinned: ['group:quiet'] })
+      expect(await screen.findByRole('button', { name: 'Unpin Quiet work' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('shows a session pinned before it was grouped as pinned, and unpinning clears that pin too', async () => {
+      const bridge = createFixtureBridge(seed(['claude:q1'], { 'ui.selected': 'session:outside:q1' }))
+      render(<App bridge={bridge} />)
+      const unpin = await screen.findByRole('button', { name: 'Unpin Quiet work' })
+      expect(unpin).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(unpin)
+      await waitFor(async () => expect((await bridge.board.layout()).pinned).toEqual([]))
+      expect(await screen.findByRole('button', { name: 'Pin Quiet work' })).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it('shows a card pinned elsewhere as pinned', async () => {
+      const bridge = createFixtureBridge(seed(['group:quiet'], { 'ui.selected': 'session:outside:q2' }))
+      render(<App bridge={bridge} />)
+      expect(await screen.findByRole('button', { name: 'Unpin Quiet work' })).toHaveAttribute('aria-pressed', 'true')
+    })
+  })
+
   it('clicking a group tab with a member waiting opens that member', async () => {
     const bridge = createFixtureBridge(seed(['group:asks']))
     render(<App bridge={bridge} />)

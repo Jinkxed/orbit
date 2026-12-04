@@ -18,8 +18,7 @@ describe('storage locations', () => {
   })
 
   it('follow the same overrides the providers and Orbit read', () => {
-    process.env['ORBIT_HOME'] = '/Users/chad/orbit-dev'
-    const env = { CLAUDE_PROJECTS_DIR: '/Users/chad/alt/claude', CODEX_HOME: '/Volumes/work/codex' }
+    const env = { CLAUDE_PROJECTS_DIR: '/Users/chad/alt/claude', CODEX_HOME: '/Volumes/work/codex', ORBIT_HOME: '/Users/chad/orbit-dev' }
     expect(storageDir('claude', env)).toBe('/Users/chad/alt/claude')
     expect(storageDir('codex', env)).toBe('/Volumes/work/codex/sessions')
     expect(storageLocations(env, '/Users/chad')).toEqual([

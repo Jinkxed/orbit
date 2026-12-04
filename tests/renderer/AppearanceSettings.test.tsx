@@ -157,3 +157,22 @@ describe('Color theme in the app', () => {
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toContain('Ink')
   })
 })
+
+describe('the Appearance preview', () => {
+  it("shows a sent turn with its files, an agent's answer and the prompt box under the pickers, inert and unseen by assistive tech", async () => {
+    render(<App bridge={createFixtureBridge({ settings: {} })} />)
+    const panel = await openSettingsSection('Appearance')
+    const preview = within(panel).getByRole('region', { name: 'Preview' })
+    expect(within(preview).getByText('Can you tighten the pricing summary before Thursday?')).toBeTruthy()
+    expect(within(preview).getByText('pricing.pdf')).toBeTruthy()
+    expect(within(preview).getByRole('heading', { name: 'Pricing summary', hidden: true })).toBeTruthy()
+    expect(within(preview).getByRole('textbox', { name: 'Message', hidden: true })).toHaveProperty('value', 'Draft the Thursday update from this thread')
+    // The pickers come first, the preview after them.
+    const group = within(panel).getByRole('group', { name: 'Appearance' })
+    expect(group.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // A picture of the app: nothing in it takes focus or a click, and its Send is never taken for the composer's.
+    const send = within(preview).getByRole('button', { name: 'Send', hidden: true })
+    expect(send.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(within(preview).queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+})
