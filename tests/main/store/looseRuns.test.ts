@@ -146,6 +146,8 @@ describe('looseRunRows', () => {
       markedDoneAt: null,
       parentId: null,
       cardKey: `run:${run.id}`,
+      // Running with no native ref yet: nothing read so far, so its card waits on its cost (rowCost).
+      cost: { usd: 0, unpriced: [], partial: true },
     })
   })
 

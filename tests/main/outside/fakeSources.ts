@@ -87,3 +87,26 @@ export function watcherDeps(over: Partial<Omit<WatcherDeps, 'sources'>> & Provid
   })
   return { ...rest, sources: [claude, codex] }
 }
+
+let recordRefs = 0
+
+/**
+ * Sessions for the tests that read records (the ticket and usage scans): each a minute older than `now`, under a native
+ * ref of its own, unless `over` says otherwise.
+ */
+export const recordSessions =
+  (now: number) =>
+  (over: Partial<OutsideSession> = {}): OutsideSession => ({
+    provider: 'claude',
+    nativeRef: `0000000${recordRefs}-0000-4000-8000-${String(++recordRefs).padStart(12, '0')}`,
+    folder: null,
+    title: 'Placeholder record ask',
+    firstMessage: 'Placeholder record ask',
+    lastActivityAt: now - 60_000,
+    ...over,
+  })
+
+/** A Claude source whose records are files, by native ref. */
+export const recordSources = (paths: Map<string, string>, over: Partial<SessionSource> = {}): SessionSource[] => [
+  fakeSource('claude', { recordPath: async (ref) => paths.get(ref) ?? null, ...over }),
+]

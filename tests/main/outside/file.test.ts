@@ -341,6 +341,8 @@ describe('outsideRows', () => {
       markedDoneAt: null,
       parentId: null,
       cardKey: `codex:${getExternalSession(db, newer)!.nativeRef}`,
+      // Its record not read for usage yet: nothing so far.
+      cost: { usd: 0, unpriced: [], partial: true },
     })
     expect(rows[0]!.cardKey).toBe(sessionRefKey('codex', getExternalSession(db, newer)!.nativeRef))
     expect(rows[1]!.folder).toBe('/Users/placeholderx/app')

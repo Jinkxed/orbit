@@ -13,6 +13,7 @@ import type { AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
 import type { WeekHours } from './schedule'
+import type { SessionCost } from './cost'
 
 export type GoalStatus = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
 
@@ -386,6 +387,8 @@ export interface OutsideRow {
    * read from its record or, for a run Orbit drives, its events. Absent when the turn has ended or shows no step yet.
    */
   step?: SessionStep
+  /** What its work would cost at API list prices, from its record's token usage; absent until read or when none. */
+  cost?: SessionCost
 }
 
 /** Which board row: an outside session or a goal-less run, by id. */

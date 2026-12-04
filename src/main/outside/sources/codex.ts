@@ -99,6 +99,51 @@ function codexCwdFilter(env: NodeJS.ProcessEnv): string[] | null {
   return folders.length ? folders : null
 }
 
+/** Codex source kinds of the threads a session spawns to do its work: its sub-agents, reviews and compactions. */
+export const SUBAGENT_CODEX_SOURCES: ThreadSourceKind[] = ['subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther']
+
+/**
+ * Read-only: the rollouts of the sub-agent threads session `nativeRef` spawned, at any depth, through thread/list's
+ * `ancestorThreadId` from the sub-agent sources alone, sorted by path (a rollout's path carries its start time). A
+ * thread spawned under a descendant that is not a sub-agent (an interactive thread with a parent, which has its own
+ * card and cost) is that thread's, not this session's, so it is left out; one with no parent named is kept, as the
+ * server listed it under this session. A thread with no rollout path, and the session's own record, are left out.
+ * thread/list returns archived threads only when asked for them alone, and Codex archives a session's sub-agents with
+ * the session, so both are listed (two listings, the same filters) and taken together, each thread once: an archived
+ * session's cost keeps its sub-agents', and a rescan never forgets usage it had counted.
+ */
+export async function listCodexSubRecords(codex: CodexCaller, recordPath: string, nativeRef: string): Promise<string[]> {
+  const listing = async (archived: boolean): Promise<Thread[]> => {
+    const threads: Thread[] = []
+    const params: Omit<ThreadListParams, 'cursor'> = {
+      limit: CODEX_PAGE_SIZE,
+      sortKey: 'created_at',
+      sortDirection: 'asc',
+      sourceKinds: SUBAGENT_CODEX_SOURCES,
+      ancestorThreadId: nativeRef,
+      archived,
+    }
+    for await (const page of codexThreadPages(codex, params)) threads.push(...page)
+    return threads
+  }
+  const byId = new Map((await Promise.all([listing(false), listing(true)])).flat().map((t) => [t.id, t]))
+  const threads = [...byId.values()]
+  // The session's own sub-agent lineage, grown until it takes in no more threads: a thread joins once its parent has.
+  const lineage = new Set([nativeRef])
+  const paths: string[] = []
+  let left = threads
+  for (;;) {
+    const joined = left.filter((t) => t.parentThreadId === null || lineage.has(t.parentThreadId))
+    if (!joined.length) break
+    for (const t of joined) {
+      lineage.add(t.id)
+      if (t.path && t.path !== recordPath) paths.push(t.path)
+    }
+    left = left.filter((t) => !lineage.has(t.id))
+  }
+  return [...new Set(paths)].sort()
+}
+
 /** At most this many thread ids per archived check (thread/list's includedThreadIds limit). */
 export const CODEX_ARCHIVED_CHECK = 100
 
@@ -154,6 +199,7 @@ export function codexSource(deps: {
     // listing that fails keeps the jobs given.
     refreshJobs: async (ref, jobs) => (await codexSubagentJobs(deps.codex, ref)) ?? [...jobs],
     recordPath: (ref) => findRollout(ref, env),
+    subRecords: (own, ref) => listCodexSubRecords(deps.codex, own, ref),
     parseThread: parseCodexThread,
     open: (s) => ({
       url: codexThreadLink(s.nativeRef),

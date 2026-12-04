@@ -107,6 +107,11 @@ const SMOKE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+
 const MANAGES_USER_HOOKS = managesUserHooks(process.env)
 /** Run changes for one goal within this window reach the renderer as one broadcast. */
 const GOAL_BROADCAST_MS = 75
+/**
+ * Scan passes that changed only costs reach the renderer as one broadcast per this window: a working agent adds tokens
+ * every pass, and each broadcast rebuilds every board row, so a cost the hover shows may lag this much.
+ */
+const COST_BROADCAST_MS = 5_000
 // Smoke runs against a temp ORBIT_HOME so it never touches real data.
 if (SMOKE) process.env['ORBIT_HOME'] = mkdtempSync(join(tmpdir(), 'orbit-smoke-'))
 // One Orbit on the real data root, dev or packaged (see instanceLock): a second launch hands its link (or just the
@@ -448,12 +453,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     watches?.refresh()
   }, GOAL_BROADCAST_MS)
   const broadcastGoal = (goalId: string | null): void => (goalId === null ? throttledSessions() : throttledGoal(goalId))
-  // What rows carry from beside their sessions changed (Linear tickets, git progress): the board lists reload on
+  // What rows carry from beside their sessions changed (Linear tickets, cost, git progress): the board lists reload on
   // 'outside', a run's open thread view on 'sessions'.
   const broadcastRowData = (): void => {
     broadcast({ kind: 'outside' })
     throttledSessions()
   }
+  const throttledCosts = throttle(broadcastRowData, COST_BROADCAST_MS)
   // The guarded folders (~/Documents and the like) Orbit holds macOS's grant for: until Chad's own session or thread
   // view got into one, work Orbit does on its own (git progress, worktree badges, artifact scans and checks, the
   // composer's recent folders) leaves it alone, so a launch never sets off a privacy prompt.
@@ -722,8 +728,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           void heldReplies.sendDue()
         },
         onRunChange: broadcastGoal,
-        // Both lists carry tickets; 'sessions' also reloads a run's open thread view.
-        onTicketsChange: broadcastRowData,
+        // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
+        // a pass that changed only costs waits out the cost window, folded with the passes after it.
+        onRowDataChange: ({ tickets }) => (tickets ? broadcastRowData() : throttledCosts()),
+        // Routines show at once, as tickets do.
         onRoutinesChange: () => void hub.invalidate('claude-cloud'),
         // Fire and forget: the scan never waits on git or the Agents tab. Claude desktop's scheduled tasks and runs may
         // have moved: read again from this scan's Claude app state, so a run waits on Chad there as on the Board; and

@@ -326,7 +326,7 @@ CREATE INDEX IF NOT EXISTS idx_session_tickets_session ON session_tickets(provid
 -- records. Per file: the byte offset the next read starts at, and when it was read (epoch ms; 0 to read it again next
 -- pass). A session with no record yet has one row with an empty path. The rows of a session no pass reads any more
 -- (gone, or dismissed) are removed together once its newest read is longer ago than the retention window
--- (pruneTicketScans). Any other session keeps its rows however long idle, since one without a row reads as never
+-- (pruneScans). Any other session keeps its rows however long idle, since one without a row reads as never
 -- scanned.
 CREATE TABLE IF NOT EXISTS ticket_scans (
   provider TEXT NOT NULL,
@@ -335,6 +335,43 @@ CREATE TABLE IF NOT EXISTS ticket_scans (
   scanned_to INTEGER NOT NULL,
   scanned_at INTEGER NOT NULL,
   PRIMARY KEY (provider, native_ref, path)
+);
+
+-- How far each of a session's records has been read for token usage, kept as ticket_scans is (the same rules for an
+-- empty path, a read again, and pruning: pruneScans), with the usage reader's state where the read stopped
+-- (reader_state, JSON: the last request counted, so one whose lines straddle two reads counts once, and the model a
+-- record named before lines that do not; null for a fresh reader).
+CREATE TABLE IF NOT EXISTS usage_scans (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  path TEXT NOT NULL,
+  scanned_to INTEGER NOT NULL,
+  scanned_at INTEGER NOT NULL,
+  reader_state TEXT,
+  PRIMARY KEY (provider, native_ref, path)
+);
+
+-- The tokens each of a session's records used, read up to its usage_scans row's scanned_to: summed per model and
+-- variant (a sorted, comma-joined set such as 'fast' or 'long,us'; '' for none) in the units each provider bills, input
+-- not counting the cached part. Tokens, not dollars, so a price change in a release reprices every session, and a model
+-- the price table learns later is counted back to its first use. Only the long-context line is fixed when read (per
+-- provider, LONG_PROMPT_ABOVE): a tier a provider later draws elsewhere needs its records read again. Every row belongs to its record's usage_scans row,
+-- written first, and goes with it (a record no longer listed, or a session whose scans were pruned); a record read
+-- again from its start (replaced, or a path seen first) has its rows replaced.
+CREATE TABLE IF NOT EXISTS record_usage (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  path TEXT NOT NULL,
+  model TEXT NOT NULL,
+  variant TEXT NOT NULL,
+  input INTEGER NOT NULL DEFAULT 0,
+  cache_write_5m INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h INTEGER NOT NULL DEFAULT 0,
+  cache_read INTEGER NOT NULL DEFAULT 0,
+  output INTEGER NOT NULL DEFAULT 0,
+  web_searches INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (provider, native_ref, path, model, variant),
+  FOREIGN KEY (provider, native_ref, path) REFERENCES usage_scans (provider, native_ref, path) ON DELETE CASCADE
 );
 
 -- Claude cloud routines, read from sessions' own RemoteTrigger calls and results by the ticket scan (Orbit has no

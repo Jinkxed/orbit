@@ -19,6 +19,7 @@ import {
   inBatches, noteSessionChange, OBSERVE_PER_SCAN, observeFiledRuns, observeOwnRuns, observeTrackedSessions, refreshJobs, watchedLastTurn,
   type OrbitHold, type ScanChanges,
 } from './observe'
+import { scanSessionUsage } from '../cost/scan'
 import { comparisonsRoot } from '../paths'
 import { scanSessionTickets } from '../tickets/scan'
 import type { AppState, AppTitles, OutsideSession, SessionSource } from './sources/types'
@@ -69,6 +70,12 @@ const watchInFolder: FileWatch = (file, onChange) => {
   })
 }
 
+/** Which row data a scan pass changed (WatcherDeps.onRowDataChange): at least one is true. */
+export interface RowDataChange {
+  tickets: boolean
+  costs: boolean
+}
+
 export interface WatcherDeps {
   /**
    * One per provider: how its sessions are listed, which folders mean they changed, its app state and archived
@@ -79,11 +86,16 @@ export interface WatcherDeps {
   housekeeper: () => Housekeeper | null
   /** Runs one housekeeping call in the shared model-call slots (HousekeeperJobs.limited). Default: unlimited. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
-  /** New rows or new suggestions landed. */
+  /** New rows or new suggestions landed, or a tracked session moved (told as soon as its record was read). */
   onChange: () => void
-  /** A session's Linear tickets changed (a new one, or a state). */
-  onTicketsChange?: () => void
-  /** A session's RemoteTrigger results changed what Orbit knows of the Claude cloud routines. */
+  /**
+   * What rows carry from their records changed, saying which: a session's Linear tickets (a new one, or a state) or
+   * its cost (more tokens used, a record replaced or forgotten, or read through). Told once per scan pass however many
+   * of them changed, after a tracked session's onChange, never in its place: a moved session reaches the board without
+   * waiting on these reads. A working agent moves its cost on every pass, so the caller may hold cost-only changes back.
+   */
+  onRowDataChange?: (changed: RowDataChange) => void
+  /** A session's RemoteTrigger results changed what Orbit knows of the Claude cloud routines (told after onRowDataChange). */
   onRoutinesChange?: () => void
   /**
    * A scan pass finished (every minute, on focus, and when a watched session folder changed), with the app state it read
@@ -399,11 +411,16 @@ export class SessionWatcher {
     this.judging ??= this.judgeWaitingPass()
       .catch((err: unknown) => this.log(`[orbit] judging whether outside sessions wait on you failed: ${errorMessage(err)}`))
       .finally(() => (this.judging = null))
-    // The Linear tickets sessions created and the cloud routines they saw, read forward from where each record was
-    // last read for them.
-    const scanned = this.disposed ? null : await scanSessionTickets(this.db, sources, { log: this.log })
-    if (scanned?.tickets) this.deps.onTicketsChange?.()
-    if (scanned?.routines) this.deps.onRoutinesChange?.()
+    // What rows carry from their records, each read forward from where its scan last read it and failing alone: the
+    // Linear tickets sessions created and the cloud routines they saw, then the tokens they used (what each card says
+    // its work cost). Told once for tickets and costs, routines on their own. Each ends where it is once the watcher is
+    // disposed (Orbit quits), between sessions or records.
+    const opts = { log: this.log, stopped: () => this.disposed }
+    const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false })
+    const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, opts), false)
+    const { tickets, routines } = records
+    if (!this.disposed && (tickets || costs)) this.deps.onRowDataChange?.({ tickets, costs })
+    if (!this.disposed && routines) this.deps.onRoutinesChange?.()
     if (!this.disposed) this.deps.onScanned?.(appStates)
     return created
   }
@@ -439,7 +456,8 @@ export class SessionWatcher {
 
   /**
    * Refreshes filed outside runs Orbit only observes from their records (observeFiledRuns); read only. Records of the
-   * providers `listed` this scan are read only when their listed activity moved.
+   * providers `listed` this scan are read only when their listed activity moved. Tells each goal whose runs changed, and
+   * onChange when a tracked session did.
    */
   private async observe(listed: ReadonlySet<Provider>, sources: SessionSource[], appStates: ReadonlyMap<Provider, Map<string, AppState>>): Promise<void> {
     if (this.disposed) return
@@ -474,6 +492,20 @@ export class SessionWatcher {
     // each still running whose record this scan did not read is read again, so the board and thread view follow it.
     await refreshJobs(this.db, deps, changes, () => this.disposed)
     this.announce(changes)
+  }
+
+  /**
+   * One of the scans that read row data from session records, unless disposed: what it changed, `none` when disposed.
+   * A failure is logged and reads as `none` (no change), so the other scan still runs and the next pass tries again.
+   */
+  private async readRowData<T>(what: string, scan: () => Promise<T>, none: T): Promise<T> {
+    if (this.disposed) return none
+    try {
+      return await scan()
+    } catch (err) {
+      this.log(`[orbit] reading session ${what} failed: ${errorMessage(err)}`)
+      return none
+    }
   }
 
   /** One broadcast per goal whose runs changed, and one for tracked sessions. */

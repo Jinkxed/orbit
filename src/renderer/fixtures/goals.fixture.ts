@@ -2196,10 +2196,20 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         createdAt: ago(10),
       },
     ],
+    // Costs at API prices: o3 a sum so far (its long record is still being read); o13's card adds its side session
+    // o14's; o1 used a model the price table has no price for beside priced ones, o5 only such a model; o7 came to
+    // under a cent.
     outside: [
-      o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
+      {
+        ...o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
+        cost: { usd: 2.37, unpriced: ['claude-sonnet-5-preview'], partial: false },
+      },
       o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
-      { ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }), git: pricingGit },
+      {
+        ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }),
+        git: pricingGit,
+        cost: { usd: 4.12, unpriced: [], partial: true },
+      },
       // Working sessions time their turn where an idle card shows its age, their latest step on hover: a tool call, or a line of text.
       {
         ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
@@ -2207,14 +2217,18 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         git: researchGit,
       },
       // A detached HEAD: the chip shows the short sha in the branch's place.
-      { ...o('o5', 'codex', '~/work/pricing-pages', 'Pull the public pricing pages into a table', 200), git: gitAt({ branch: null, head: 'e7d41b0', state: 'clean' }) },
+      {
+        ...o('o5', 'codex', '~/work/pricing-pages', 'Pull the public pricing pages into a table', 200),
+        git: gitAt({ branch: null, head: 'e7d41b0', state: 'clean' }),
+        cost: { usd: 0, unpriced: ['gpt-5.5-codex-mini'], partial: false },
+      },
       // o6 ran in a worktree since shipped and removed, so its chip keeps the last state, merged, dimmed.
       {
         ...o('o6', 'claude', cardTree.path, 'Which of these flows asks for a credit card first?', 260),
         worktree: cardTree,
         git: gitAt({ branch: 'claude/card-check', head: 'c51a8e3', state: 'merged', gone: true }),
       },
-      o('o7', 'claude', null, 'Quick question about date math', 60 * 30),
+      { ...o('o7', 'claude', null, 'Quick question about date math', 60 * 30), cost: { usd: 0.003, unpriced: [], partial: false } },
       {
         ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
         step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null, startedAt: ago(0.7) },
@@ -2237,6 +2251,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         ...o('o13', 'claude', valeTree.path, 'Run the review gate on the collector branch', 6),
         title: 'Vale: review gate',
         jobs: [FIXTURE_JOBS[1]!],
+        cost: { usd: 5.2, unpriced: [], partial: false },
         worktree: valeTree,
         git: gitAt({ branch: 'claude/collector', head: '9d2e5f1', state: 'committed', ahead: 4 }),
         tickets: [
@@ -2247,7 +2262,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
           linearTicket('INT-2552', 'Review gate on the collector branch', 'unstarted', 'Todo', 'Run simplify and code review on the final diff before merge.'),
         ],
       },
-      { ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4), title: 'Vale: integration suite', parentId: 'o13', jobs: [FIXTURE_JOBS[0]!] },
+      {
+        ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4),
+        title: 'Vale: integration suite',
+        parentId: 'o13',
+        jobs: [FIXTURE_JOBS[0]!],
+        cost: { usd: 1.6, unpriced: [], partial: false },
+      },
       // o16's turn ended while the review workflow it launched runs on, so the Agents tab's Running now lists it.
       {
         ...o('o16', 'claude', '~/work/orbit', 'Run the gate on the agents tab', 3),

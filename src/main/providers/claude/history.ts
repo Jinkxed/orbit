@@ -45,7 +45,7 @@ export const SESSION_ID_RE = /^[A-Za-z0-9-]+$/
 /** How the CLI marks an interrupted turn: a user line it writes itself, never a prompt. */
 export const INTERRUPTED_PREFIX = '[Request interrupted by user'
 /** The model the CLI records on messages it writes itself. */
-const SYNTHETIC_MODEL = '<synthetic>'
+export const SYNTHETIC_MODEL = '<synthetic>'
 /** The newline byte records are split on. */
 export const NEWLINE = 0x0a
 

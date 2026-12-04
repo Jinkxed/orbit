@@ -133,10 +133,11 @@ export interface SessionSource {
   /** The file the provider records the session in (what its thread is read from and watched at), or null when none exists yet. */
   recordPath(nativeRef: string): Promise<string | null>
   /**
-   * The records the session's subagents keep beside its own record (at `recordPath`), oldest name first; read only.
-   * Their work is the session's: a ticket one creates is the session's. Optional: a provider without it has none.
+   * The records the subagents of session `nativeRef` keep (Claude: beside its own record at `recordPath`; Codex: the
+   * rollouts of the threads it spawned), in a stable order, never its own; read only. Their work is the session's: a
+   * ticket one creates, and the tokens it uses, are the session's. Optional: a provider without it has none.
    */
-  subRecords?(recordPath: string): Promise<string[]>
+  subRecords?(recordPath: string, nativeRef: string): Promise<string[]>
   /** A record's lines as the thread view's messages and tool calls; pure. */
   parseThread: ThreadParser
   /** How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. */

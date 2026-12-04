@@ -129,7 +129,7 @@ export function responseText(step: GeminiStep): string | null {
 }
 
 /** agy records the model with its thinking level (`gemini-4-hydrogen-high`); Orbit's catalog names it without. */
-const THOUGHT_LEVEL_SUFFIX = new RegExp(`-(${PROVIDER_EFFORTS.gemini.join('|')})$`)
+export const THOUGHT_LEVEL_SUFFIX = new RegExp(`-(${PROVIDER_EFFORTS.gemini.join('|')})$`)
 
 /** At most this much of the record's end is read for its history at first. */
 export const GEMINI_TAIL_BYTES = 4 * 1024 * 1024

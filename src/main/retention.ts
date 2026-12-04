@@ -10,7 +10,7 @@ import { attachmentsDir } from './paths'
 import { attachmentRefsAmong, getOrSetAttachmentRefsSince, messagesNaming, noteAttachmentRefs } from './store/attachmentRefs'
 import { transaction } from './store/db'
 import { clearConsumedText } from './store/followups'
-import { pruneTicketScans } from './store/tickets'
+import { pruneScans } from './store/scans'
 
 /** The window: how long dead data is kept. What is exactly this old stays, anything older goes. The one window of every rule below. */
 export const RETENTION_MS = 90 * 24 * 3_600_000
@@ -29,9 +29,11 @@ export const EVENTS_PER_SLICE = 2_000
  *
  * 1. What the agent and its app wrote of a consumed task input (its answer's text, the app's summary and wrap-up), once
  *    its batch was applied longer ago than the window (clearConsumedText).
- * 2. The ticket scan offsets of a session no pass reads any more (gone, or dismissed), once the newest of them was read
- *    longer ago than the window (pruneTicketScans). A session that exists and is not dismissed keeps its offsets
- *    however long idle: without them it would be read again from the start on the next pass, every launch.
+ * 2. The ticket and usage scan offsets of a session no pass reads any more (gone, or dismissed), once the newest of them
+ *    was read longer ago than the window (pruneScans on ticket_scans and usage_scans), each scan's judged on its own; the
+ *    token usage read from a record goes with its usage scan, so a session read again from the start never counts twice. A
+ *    session that exists and is not dismissed keeps its offsets however long idle: without them it would be read again
+ *    from the start on the next pass, every launch.
  * 3. Saved attachment files older than the window that nothing names (sweepAttachments). Never one saved before Orbit
  *    began noting what it sends into live sessions: a reply sent into one before then is named nowhere Orbit can read,
  *    so such a file is kept whatever its age.
@@ -52,9 +54,11 @@ export async function runRetention(
   // Each half fails on its own: logged, never thrown, and never undoing or holding up the other. Counts only are
   // logged: no text, no file name.
   try {
-    const { taskInputTexts, ticketScans } = pruneDatabase(db, cutoff)
-    if (taskInputTexts + ticketScans > 0) {
-      log(`[orbit] retention: cleared ${taskInputTexts} consumed task input texts, removed ${ticketScans} ticket scan rows`)
+    const { taskInputTexts, ticketScans, usageScans } = pruneDatabase(db, cutoff)
+    if (taskInputTexts + ticketScans + usageScans > 0) {
+      log(
+        `[orbit] retention: cleared ${taskInputTexts} consumed task input texts, removed ${ticketScans} ticket scan rows and ${usageScans} usage scan rows`,
+      )
     }
   } catch (err) {
     log(`[orbit] retention: the database rules failed: ${why(err)}`)
@@ -79,8 +83,12 @@ function why(err: unknown): string {
  * The database rules (1 and 2 above) in one transaction; returns how many rows each changed. `cutoff` is the window's
  * edge (epoch ms). A second call changes nothing.
  */
-export function pruneDatabase(db: DatabaseSync, cutoff: number): { taskInputTexts: number; ticketScans: number } {
-  return transaction(db, () => ({ taskInputTexts: clearConsumedText(db, cutoff), ticketScans: pruneTicketScans(db, cutoff) }))
+export function pruneDatabase(db: DatabaseSync, cutoff: number): { taskInputTexts: number; ticketScans: number; usageScans: number } {
+  return transaction(db, () => ({
+    taskInputTexts: clearConsumedText(db, cutoff),
+    ticketScans: pruneScans(db, 'ticket_scans', cutoff),
+    usageScans: pruneScans(db, 'usage_scans', cutoff),
+  }))
 }
 
 /**

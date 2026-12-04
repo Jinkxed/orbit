@@ -2,6 +2,8 @@ import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '
 import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
+import { addCosts, formatUsd } from '../../shared/cost'
+import type { SessionCost } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { formatElapsed } from '../../shared/jobs'
 import { formatAgo } from '../../shared/status'
@@ -34,6 +36,24 @@ function dotted(parts: ReactNode[]): ReactNode {
       {part}
     </Fragment>
   ))
+}
+
+/**
+ * The lines a card's host tooltip adds under "Hosted by ...": what the card's work (`own`, and its `sides` sessions')
+ * would cost at API list prices ("$4.12 at API prices", "so far" after it while any of their costs is partial: not
+ * read through, or not read yet; then ", side sessions included" when a side session added dollars or an unpriced
+ * model), then the models left out of that sum for want of a price. When nothing was priced at all, one line names the
+ * models instead. None when nothing was priced and no model is unpriced, so far or not. A session with no cost has no
+ * record to read (main's rowCost) and adds nothing.
+ */
+export function costLines(own: SessionCost | undefined, sides: readonly (SessionCost | undefined)[]): string[] {
+  const cost = addCosts([own, ...sides])
+  if (!cost) return []
+  const models = cost.unpriced.join(', ')
+  if (cost.usd === 0) return models ? [`Cost not known for ${models}`] : []
+  const sidesAdd = sides.some((s) => s && (s.usd > 0 || s.unpriced.length > 0))
+  const total = `${formatUsd(cost.usd)} at API prices${cost.partial ? ' so far' : ''}${sidesAdd ? ', side sessions included' : ''}`
+  return models ? [total, `Not counted, no price yet: ${models}`] : [total]
 }
 
 /** A card active this recently shows its title on a band of its column's color. */
@@ -141,7 +161,8 @@ export interface SessionCardProps {
  * A session Orbit tracks without a goal (started in a terminal, Claude desktop or the Codex app, or a goal-less run
  * Orbit drives), in its live column. Its column shows as an icon and color, new output as a filled dot, its recency as
  * a band on its title while fresh, and in Needs you why it waits as a chip on its foot; where it is hosted is the
- * Anthropic or OpenAI mark at the title bar's right. The card body opens its thread in Orbit, or the side session's
+ * Anthropic or OpenAI mark at the title bar's right, whose tooltip also gives what the card's work would cost at API
+ * prices (costLines) once its record's usage is read. The card body opens its thread in Orbit, or the side session's
  * when one waits on Chad; the out-arrow beside it opens it in its own app. The actions are icons (Pin, Add to goal,
  * Mark done) that name themselves on hover and to screen readers. Every control is its own button: none nests. Rename,
  * in the Add to goal menu, turns the title into a field (Enter or leaving it saves, Escape cancels). The card drags
@@ -186,6 +207,8 @@ export function SessionCard({
   const status = [placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
+  // The card's cost is its own and its side sessions' together.
+  const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
 
   return (
     // While its title is a field the card does not drag, so a drag inside the field selects text.
@@ -223,8 +246,15 @@ export function SessionCard({
         )}
         <span className={styles.host}>
           {row.worktree && <WorktreeBadge worktree={row.worktree} />}
-          <HoverTooltip content={`Hosted by ${HOST[row.provider]}`} focusable={false} data-host={row.provider}>
+          <HoverTooltip
+            content={[`Hosted by ${HOST[row.provider]}`, ...costs].map((text) => (
+              <div key={text}>{text}</div>
+            ))}
+            focusable={false}
+            data-host={row.provider}
+          >
             <HostBadge provider={row.provider} />
+            {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
           </HoverTooltip>
         </span>
         {app && (

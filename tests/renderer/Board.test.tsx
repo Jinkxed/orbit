@@ -153,6 +153,68 @@ describe('Board tracks outside sessions', () => {
     expect(within(codex).getByTitle('Finished ask')).toHaveTextContent('Finished ask')
   })
 
+  it("the host mark's tooltip gives the card's cost at API prices, its side sessions' included", () => {
+    const { col } = setup({
+      outside: [
+        ...outside,
+        session({ id: 'p', firstMessage: 'Priced ask', cost: { usd: 5.2, unpriced: ['claude-next'], partial: false } }),
+        session({ id: 'pc', firstMessage: 'Priced side', parentId: 'p', cost: { usd: 1.6, unpriced: [], partial: false } }),
+        session({ id: 'u', firstMessage: 'Unpriced ask', cost: { usd: 0, unpriced: ['claude-next'], partial: false } }),
+        // Only its side session used a model with no price.
+        session({ id: 's', firstMessage: 'Side model ask', cost: { usd: 2, unpriced: [], partial: false } }),
+        session({ id: 'sc', firstMessage: 'Side model side', parentId: 's', cost: { usd: 0.5, unpriced: ['side-model'], partial: false } }),
+        // Its side session's records are not read yet: nothing so far.
+        session({ id: 'r', firstMessage: 'Unread side ask', cost: { usd: 3, unpriced: [], partial: false } }),
+        session({ id: 'rc', firstMessage: 'Unread side side', parentId: 'r', cost: { usd: 0, unpriced: [], partial: true } }),
+        // Its side run never started (no native ref), so it has no cost and never will.
+        session({ id: 'n', firstMessage: 'Unstarted side ask', cost: { usd: 3, unpriced: [], partial: false } }),
+        session({ id: 'nc', firstMessage: 'Unstarted side side', parentId: 'n' }),
+        // Its long record is still being read.
+        session({ id: 'l', firstMessage: 'Long record ask', cost: { usd: 4.12, unpriced: [], partial: true } }),
+        // Read through, to no cost at all.
+        session({ id: 'z', firstMessage: 'Free ask', cost: { usd: 0, unpriced: [], partial: false } }),
+      ],
+    })
+    /** What hovering a card's host mark shows, the tooltip's lines run together. */
+    const hostTip = (name: string): string | null => {
+      const card = col('Recent · Idle').getByRole('listitem', { name })
+      fireEvent.mouseEnter(card.querySelector('[data-host]')!)
+      const text = screen.getByRole('tooltip').textContent
+      fireEvent.mouseLeave(card.querySelector('[data-host]')!)
+      return text
+    }
+    const priced = col('Recent · Idle').getByRole('listitem', { name: 'Priced ask' })
+    fireEvent.mouseEnter(priced.querySelector('[data-host]')!)
+    const tip = within(screen.getByRole('tooltip'))
+    expect(tip.getByText('Hosted by Anthropic')).toBeInTheDocument()
+    expect(tip.getByText('$6.80 at API prices, side sessions included')).toBeInTheDocument()
+    expect(tip.getByText('Not counted, no price yet: claude-next')).toBeInTheDocument()
+    fireEvent.mouseLeave(priced.querySelector('[data-host]')!)
+    // Screen readers hear the cost after the host's name.
+    expect(within(priced).getByText(', $6.80 at API prices, side sessions included, Not counted, no price yet: claude-next')).toBeInTheDocument()
+
+    const unpriced = col('Recent · Idle').getByRole('listitem', { name: 'Unpriced ask' })
+    fireEvent.mouseEnter(unpriced.querySelector('[data-host]')!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Hosted by AnthropicCost not known for claude-next$/)
+    fireEvent.mouseLeave(unpriced.querySelector('[data-host]')!)
+
+    // A model only a side session used is named too.
+    expect(hostTip('Side model ask')).toBe('Hosted by Anthropic$2.50 at API prices, side sessions includedNot counted, no price yet: side-model')
+    // A side session not read yet: the total is so far, and no side session is in it yet.
+    expect(hostTip('Unread side ask')).toBe('Hosted by Anthropic$3.00 at API prices so far')
+    // A side run that can never be read: the total is final.
+    expect(hostTip('Unstarted side ask')).toBe('Hosted by Anthropic$3.00 at API prices')
+    expect(hostTip('Long record ask')).toBe('Hosted by Anthropic$4.12 at API prices so far')
+    // Read through to no cost: nothing to say.
+    expect(hostTip('Free ask')).toBe('Hosted by Anthropic')
+
+    // A card with no cost read says only where it is hosted.
+    const vale = col('Working').getByRole('listitem', { name: 'Vale development' })
+    fireEvent.mouseEnter(vale.querySelector('[data-host]')!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Hosted by Anthropic$/)
+    expect(within(vale).queryByText(/API prices/)).toBeNull()
+  })
+
   it('a session started in a worktree shows a branch mark left of its host mark, naming the worktree and its folder', () => {
     const { col } = setup({
       outside: [...outside, session({ id: 't', firstMessage: 'Tree ask', worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' } })],

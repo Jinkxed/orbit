@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CODEX_ARCHIVED_CHECK, codexSource } from '../../../../src/main/outside/sources/codex'
+import { CODEX_ARCHIVED_CHECK, codexSource, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
 import { readThread } from '../../../../src/main/outside/thread/tail'
 import type { Thread } from '../../../../src/main/providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../../../src/main/providers/codex/protocol/v2/ThreadListParams'
@@ -147,5 +147,83 @@ describe('codexSource thread', () => {
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
+  })
+})
+
+describe('codexSource subRecords', () => {
+  const OWN = '/codex/sessions/2026/12/01/rollout-2026-12-01T09-00-00-session.jsonl'
+  const rollout = (id: string) => `/codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-${id}.jsonl`
+  const spawned = (id: string, parent: string | null, path: string | null = rollout(id)): Thread => ({
+    ...thread(id, 1_000),
+    source: { subAgent: 'review' },
+    parentThreadId: parent,
+    path,
+  })
+
+  /**
+   * A fake app-server answering a descendants listing with `threads`, two to a page: the unarchived ones unless asked
+   * for archived ones (`archived: true`), which are `archived` alone, as thread/list does.
+   */
+  function descendants(threads: Thread[], archived: Thread[] = []) {
+    const calls: ThreadListParams[] = []
+    const codex = {
+      async call<T>(_method: string, params: unknown): Promise<T> {
+        const p = params as ThreadListParams
+        calls.push(p)
+        const listed = p.archived ? archived : threads
+        const start = p.cursor ? Number(p.cursor) : 0
+        const next = start + 2 < listed.length ? String(start + 2) : null
+        return { data: listed.slice(start, start + 2), nextCursor: next, backwardsCursor: null, readStates: null } as ThreadListResponse as T
+      },
+    }
+    return { calls, source: make(codex as unknown as ReturnType<typeof fakeCodex>) }
+  }
+
+  it("lists the session's sub-agent rollouts across pages, sorted, without its own or a thread with no rollout", async () => {
+    const { calls, source } = descendants([
+      spawned('sub-b', 'session'),
+      spawned('sub-a', 'session'),
+      spawned('sub-none', 'session', null),
+      spawned('sub-own', 'session', OWN),
+      // A sub-agent's own sub-agent, at depth two.
+      spawned('sub-c', 'sub-a'),
+    ])
+    expect(await source.subRecords!(OWN, 'session')).toEqual([rollout('sub-a'), rollout('sub-b'), rollout('sub-c')])
+    // The unarchived threads over three pages, the archived ones (none) on one.
+    expect(calls.filter((c) => !c.archived).map((c) => c.cursor)).toEqual([null, '2', '4'])
+    expect(calls.filter((c) => c.archived).map((c) => c.cursor)).toEqual([null])
+    for (const c of calls) {
+      expect(c.ancestorThreadId).toBe('session')
+      expect(c.sourceKinds).toEqual(SUBAGENT_CODEX_SOURCES)
+      expect(c.sourceKinds).not.toContain('cli')
+      expect(c.sourceKinds).not.toContain('vscode')
+    }
+  })
+
+  it('leaves out the sub-agents of a descendant that is not a sub-agent (it has its own card), at any depth, and keeps one with no parent named', async () => {
+    const { source } = descendants([
+      // Under an interactive thread the session started: that thread's work, not this session's.
+      spawned('side-sub', 'side-session'),
+      spawned('side-sub-child', 'side-sub'),
+      spawned('sub-a', 'session'),
+      spawned('orphan', null),
+    ])
+    expect(await source.subRecords!(OWN, 'session')).toEqual([rollout('orphan'), rollout('sub-a')])
+  })
+
+  it("lists an archived session's archived sub-agents beside its unarchived ones, each rollout once, the lineage taken across both", async () => {
+    const { calls, source } = descendants(
+      [spawned('sub-a', 'session'), spawned('sub-both', 'session'), spawned('sub-under-archived', 'sub-arch')],
+      [spawned('sub-arch', 'session'), spawned('sub-both', 'session'), spawned('arch-child', 'sub-arch'), spawned('arch-side', 'side-session')],
+    )
+    expect(await source.subRecords!(OWN, 'session')).toEqual([rollout('arch-child'), rollout('sub-a'), rollout('sub-arch'), rollout('sub-both'), rollout('sub-under-archived')])
+    // The archived listing has the same filters as the other.
+    const [open, archived] = [calls.find((c) => !c.archived)!, calls.find((c) => c.archived)!]
+    expect(open.archived).toBe(false)
+    expect(archived).toEqual({ ...open, archived: true })
+  })
+
+  it('lists none when the session spawned none', async () => {
+    expect(await descendants([]).source.subRecords!(OWN, 'session')).toEqual([])
   })
 })

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey, sessionRefKey } from '../../shared/board'
+import type { SessionCost } from '../../shared/cost'
 import { errorMessage } from '../../shared/errors'
 import { LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
 import { runDisplayTitle } from '../../shared/runs'
@@ -13,6 +14,7 @@ import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
+import { costsBySession, rowCost } from '../store/costs'
 import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
@@ -98,6 +100,7 @@ export function outsideRows(
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
+  const costs = costsBySession(db)
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
   return listExternalSessions(db, 'new').map((s) => {
@@ -125,6 +128,7 @@ export function outsideRows(
       parentId: (s.parentRef && rowByRef.get(sessionRefKey(s.provider, s.parentRef))) || null,
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
+      ...costField(rowCost(costs, s.provider, s.nativeRef)),
       ...gitField(at ? git.get(at) : undefined),
     }
   })
@@ -146,6 +150,7 @@ export function looseRunRows(
   { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
+  const costs = costsBySession(db)
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
   return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
@@ -175,6 +180,8 @@ export function looseRunRows(
       ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      // A run with no native ref yet may still be starting (its provider has not answered): its card waits on it.
+      ...costField(rowCost(costs, run.provider, run.nativeRef, run.status === 'starting' || run.status === 'running')),
       ...gitField(at ? git.get(at) : undefined),
     }
   })
@@ -209,6 +216,9 @@ function eventStep(json: string | null, startedAt: string | null): SessionStep |
 
 /** A row's or thread's `tickets` field: present only when the session created any. */
 export const ticketsField = (tickets: LinearTicket[] | undefined): { tickets?: LinearTicket[] } => (tickets?.length ? { tickets } : {})
+
+/** A row's `cost` field (rowCost): present for any session with a record to read, nothing so far until it is read. */
+export const costField = (cost: SessionCost | undefined): { cost?: SessionCost } => (cost ? { cost } : {})
 
 /** A row's or thread's `git` field: present only once its folder was read in a repository. */
 export const gitField = (git: GitProgress | null | undefined): { git?: GitProgress } => (git ? { git } : {})

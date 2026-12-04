@@ -9,11 +9,13 @@ import { applyBatch } from '../../src/main/foryou/ops'
 import { attachmentsDir, dbPath } from '../../src/main/paths'
 import { pruneDatabase, RETENTION_MS, runRetention, sweepAttachments } from '../../src/main/retention'
 import { ATTACHMENT_REFS_SINCE_KEY, attachmentRefsAmong, getOrSetAttachmentRefsSince, noteAttachmentRefs } from '../../src/main/store/attachmentRefs'
+import { addRecordUsage, costsBySession } from '../../src/main/store/costs'
 import { openDb } from '../../src/main/store/db'
 import { consumeInput, pendingInputs, queueInput } from '../../src/main/store/followups'
 import { appendEvent, createStepAndRun } from '../../src/main/store/runs'
 import { getSetting } from '../../src/main/store/settings'
-import { recordTickets, setTicketScan, ticketScanCandidates, ticketScans, ticketsForSession } from '../../src/main/store/tickets'
+import { scanCandidates, scansOf, setScan } from '../../src/main/store/scans'
+import { recordTickets, ticketsForSession } from '../../src/main/store/tickets'
 import { ATTACHMENTS_FOLDER, fileLine } from '../../src/shared/attachments'
 import type { Provider } from '../../src/shared/types'
 
@@ -87,7 +89,7 @@ function run(nativeRef: string, lastEventAt: number | null, provider: Provider =
 
 /** Marks a session's record read for tickets, at one path, at `at`: longer ago than the window unless a test says otherwise. */
 const scan = (nativeRef: string, path = `/records/${nativeRef}.jsonl`, provider: Provider = 'claude', at = EDGE - DAY): void =>
-  setTicketScan(db, provider, nativeRef, path, 1234, at)
+  setScan(db, 'ticket_scans', provider, nativeRef, path, 1234, at)
 const scannedRefs = () => (db.prepare('SELECT DISTINCT native_ref FROM ticket_scans ORDER BY native_ref').all() as { native_ref: string }[]).map((r) => r.native_ref)
 
 let files = 0
@@ -110,16 +112,16 @@ describe('consumed task input text', () => {
     const id = input('gone', { consumedAt: EDGE - 1 })
     const before = row('todo_inputs', id)
     expect([before['final_text'], before['app_summary'], before['wrap_up']]).toEqual([SECRET, JSON.stringify({ category: 'completed' }), 'Wrapped up'])
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 1, ticketScans: 0 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 1, ticketScans: 0, usageScans: 0 })
     expect(row('todo_inputs', id)).toEqual({ ...before, final_text: '', app_summary: null, wrap_up: null })
     // Nothing left to clear: counted once.
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 0 })
   })
 
   it('clears a summary or a wrap-up left on a row whose text is already empty', () => {
     const id = input('half', { consumedAt: EDGE - 1 })
     db.prepare("UPDATE todo_inputs SET final_text = '', app_summary = NULL WHERE id = ?").run(id)
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 1, ticketScans: 0 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 1, ticketScans: 0, usageScans: 0 })
     expect(row('todo_inputs', id)['wrap_up']).toBeNull()
   })
 
@@ -128,7 +130,7 @@ describe('consumed task input text', () => {
     input('edge', { consumedAt: EDGE })
     input('waiting', { queuedAt: NOW - 400 * DAY })
     const before = rows('todo_inputs')
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 0 })
     expect(rows('todo_inputs')).toEqual(before)
   })
 
@@ -158,10 +160,10 @@ describe('ticket scans no pass reads any more', () => {
     scan('dismissed-long-ago', '/records/dismissed-long-ago/subagents/agent-1.jsonl')
     scan('gone', '')
     // Dismissed sessions are never candidates, before or after.
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 5 })
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 5, usageScans: 0 })
     expect(rows('ticket_scans')).toEqual([])
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
   })
 
   it('judges a session by its newest read: its scans stay together inside the window and go together past it', () => {
@@ -180,17 +182,17 @@ describe('ticket scans no pass reads any more', () => {
     at('gone-long-ago', 'own', EDGE - 1)
     at('gone-long-ago', 'agent-1', EDGE - 200 * DAY)
     at('gone-long-ago', 'agent-2', 0)
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 3 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 3, usageScans: 0 })
     expect(rows('ticket_scans')).toEqual(kept)
   })
 
   it('keeps the place of a session the watcher dropped and lists again within the window', () => {
     scan('dropped', '/records/dropped.jsonl', 'claude', NOW - DAY)
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 0 })
     // Listed again, not written since: nothing to read, and it reads on from where it was.
     session('dropped', NOW - 2 * DAY)
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
-    expect(ticketScans(db, 'claude', 'dropped')).toEqual([{ path: '/records/dropped.jsonl', scannedTo: 1234, scannedAt: NOW - DAY }])
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
+    expect(scansOf(db, 'ticket_scans', 'claude', 'dropped')).toEqual([{ path: '/records/dropped.jsonl', scannedTo: 1234, scannedAt: NOW - DAY }])
   })
 
   it('leaves the scans of every session that exists and is not dismissed, however long idle', () => {
@@ -208,7 +210,7 @@ describe('ticket scans no pass reads any more', () => {
     for (const ref of kept) if (ref !== 'shared-ref') scan(ref)
     const before = rows('ticket_scans')
     scan('shared-ref', '/records/shared-ref.jsonl', 'claude')
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 1 })
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 1, usageScans: 0 })
     expect(scannedRefs()).toEqual(kept)
     expect(rows('ticket_scans')).toEqual(before)
   })
@@ -220,10 +222,10 @@ describe('ticket scans no pass reads any more', () => {
     for (const ref of ['idle-tracked', 'idle-run']) scan(ref)
     const before = rows('ticket_scans')
     // Read since they last moved: neither is due.
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
-    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0 })
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 0 })
     // With its scans gone a session would read as never scanned, and be read from byte 0 after every launch.
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
     expect(rows('ticket_scans')).toEqual(before)
   })
 
@@ -248,13 +250,49 @@ describe('ticket scans no pass reads any more', () => {
     expect(pruneDatabase(db, EDGE).ticketScans).toBe(1)
     // Listed again: with no scan it is a candidate, read from byte 0.
     session('back-again', NOW)
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'back-again' }])
-    expect(ticketScans(db, 'claude', 'back-again')).toEqual([])
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'back-again' }])
+    expect(scansOf(db, 'ticket_scans', 'claude', 'back-again')).toEqual([])
     const stored = [rows('linear_tickets'), rows('session_tickets')]
     // The whole record read again finds the same creation: nothing changes and nothing is added.
     expect(recordTickets(db, 'claude', 'back-again', finds, NOW)).toBe(false)
     expect([rows('linear_tickets'), rows('session_tickets')]).toEqual(stored)
     expect(ticketsForSession(db, 'claude', 'back-again').map((t) => t.id)).toEqual(['TOOL-2'])
+  })
+})
+
+describe('usage scans no pass reads any more', () => {
+  const TOKENS = { input: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5, webSearches: 0 }
+  /** A record read for usage at `at` (longer ago than the window unless a test says otherwise) that used some tokens. */
+  const used = (nativeRef: string, path = `/records/${nativeRef}.jsonl`, at = EDGE - DAY): void => {
+    setScan(db, 'usage_scans', 'claude', nativeRef, path, 1234, at, { lastKey: 'msg_0001' })
+    addRecordUsage(db, 'claude', nativeRef, path, [{ model: 'model-a', variant: '', tokens: TOKENS }])
+  }
+  const usageRefs = (table: 'usage_scans' | 'record_usage') =>
+    (db.prepare(`SELECT DISTINCT native_ref FROM ${table} ORDER BY native_ref`).all() as { native_ref: string }[]).map((r) => r.native_ref)
+
+  it("removes a gone or dismissed session's usage scans past the window with the usage read from them, and keeps the rest", () => {
+    session('dismissed', EDGE - 300 * DAY, { state: 'dismissed' })
+    used('dismissed')
+    used('dismissed', '/records/dismissed/subagents/agent-1.jsonl')
+    used('gone')
+    // Gone, but read inside the window: kept with its usage.
+    used('gone-read-lately', undefined, NOW - DAY)
+    // Tracked, however long idle: kept.
+    session('tracked', EDGE - 300 * DAY)
+    used('tracked')
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 3 })
+    expect(usageRefs('usage_scans')).toEqual(['gone-read-lately', 'tracked'])
+    expect(usageRefs('record_usage')).toEqual(['gone-read-lately', 'tracked'])
+    expect(costsBySession(db).has('claude:dismissed')).toBe(false)
+    // A second call changes nothing.
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 0, usageScans: 0 })
+  })
+
+  it('judges ticket and usage scans each on their own', () => {
+    scan('gone-tickets-old')
+    used('gone-tickets-old', undefined, NOW - DAY)
+    expect(pruneDatabase(db, EDGE)).toEqual({ taskInputTexts: 0, ticketScans: 1, usageScans: 0 })
+    expect(usageRefs('record_usage')).toEqual(['gone-tickets-old'])
   })
 })
 
@@ -549,7 +587,7 @@ describe('runRetention', () => {
     const { kept, gone } = seed()
     const lines = await pass()
     expect(lines).toEqual([
-      '[orbit] retention: cleared 1 consumed task input texts, removed 1 ticket scan rows',
+      '[orbit] retention: cleared 1 consumed task input texts, removed 1 ticket scan rows and 0 usage scan rows',
       '[orbit] retention: removed 1 unreferenced attachment files',
     ])
     expect(row('todo_inputs', 'old-input')['final_text']).toBe('')
@@ -583,7 +621,7 @@ describe('runRetention', () => {
     chmodSync(attachmentsDir(), 0o000)
     const lines = await pass()
     expect(lines).toEqual([
-      '[orbit] retention: cleared 1 consumed task input texts, removed 1 ticket scan rows',
+      '[orbit] retention: cleared 1 consumed task input texts, removed 1 ticket scan rows and 0 usage scan rows',
       '[orbit] retention: the attachment sweep failed: EACCES',
     ])
     expect(row('todo_inputs', 'old-input')['final_text']).toBe('')

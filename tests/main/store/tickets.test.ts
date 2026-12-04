@@ -10,18 +10,8 @@ import type { Provider } from '../../../src/shared/types'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
-import {
-  applyTicketStates,
-  forgetTicketScans,
-  keepTicketScans,
-  openTicketIds,
-  recordTickets as storeTickets,
-  setTicketScan,
-  ticketScanCandidates,
-  ticketScans,
-  ticketsBySession,
-  ticketsForSession,
-} from '../../../src/main/store/tickets'
+import { forgetScans, keepScans, scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
+import { applyTicketStates, openTicketIds, recordTickets as storeTickets, ticketsBySession, ticketsForSession } from '../../../src/main/store/tickets'
 
 let root: string
 let db: DatabaseSync
@@ -272,31 +262,31 @@ describe('ticket store', () => {
   })
 
   it('stores a scan per record of a session, keeps them, and forgets those no longer listed', () => {
-    expect(ticketScans(db, 'claude', PARENT)).toEqual([])
-    setTicketScan(db, 'claude', PARENT, '/records/a.jsonl', 120, 1_000)
-    setTicketScan(db, 'claude', PARENT, '/records/a/subagents/agent-1.jsonl', 40, 1_000)
-    setTicketScan(db, 'claude', PARENT, '/records/a.jsonl', 200, 2_000)
-    expect(ticketScans(db, 'claude', PARENT)).toEqual([
+    expect(scansOf(db, 'ticket_scans', 'claude', PARENT)).toEqual([])
+    setScan(db, 'ticket_scans', 'claude', PARENT, '/records/a.jsonl', 120, 1_000)
+    setScan(db, 'ticket_scans', 'claude', PARENT, '/records/a/subagents/agent-1.jsonl', 40, 1_000)
+    setScan(db, 'ticket_scans', 'claude', PARENT, '/records/a.jsonl', 200, 2_000)
+    expect(scansOf(db, 'ticket_scans', 'claude', PARENT)).toEqual([
       { path: '/records/a.jsonl', scannedTo: 200, scannedAt: 2_000 },
       { path: '/records/a/subagents/agent-1.jsonl', scannedTo: 40, scannedAt: 1_000 },
     ])
-    expect(ticketScans(db, 'codex', PARENT)).toEqual([])
+    expect(scansOf(db, 'ticket_scans', 'codex', PARENT)).toEqual([])
 
-    keepTicketScans(db, 'claude', PARENT, 3_000)
-    expect(ticketScans(db, 'claude', PARENT).map((s) => [s.scannedTo, s.scannedAt])).toEqual([
+    keepScans(db, 'ticket_scans', 'claude', PARENT, 3_000)
+    expect(scansOf(db, 'ticket_scans', 'claude', PARENT).map((s) => [s.scannedTo, s.scannedAt])).toEqual([
       [200, 3_000],
       [40, 3_000],
     ])
     // A session with no scan yet gets an empty-path mark.
-    keepTicketScans(db, 'claude', FORK, 3_000)
-    expect(ticketScans(db, 'claude', FORK)).toEqual([{ path: '', scannedTo: 0, scannedAt: 3_000 }])
+    keepScans(db, 'ticket_scans', 'claude', FORK, 3_000)
+    expect(scansOf(db, 'ticket_scans', 'claude', FORK)).toEqual([{ path: '', scannedTo: 0, scannedAt: 3_000 }])
 
-    forgetTicketScans(db, 'claude', PARENT, ['/records/b.jsonl', '/records/a/subagents/agent-1.jsonl'])
-    expect(ticketScans(db, 'claude', PARENT).map((s) => s.path)).toEqual(['/records/a/subagents/agent-1.jsonl'])
-    expect(ticketScans(db, 'claude', FORK)).toHaveLength(1)
+    forgetScans(db, 'ticket_scans', 'claude', PARENT, ['/records/b.jsonl', '/records/a/subagents/agent-1.jsonl'])
+    expect(scansOf(db, 'ticket_scans', 'claude', PARENT).map((s) => s.path)).toEqual(['/records/a/subagents/agent-1.jsonl'])
+    expect(scansOf(db, 'ticket_scans', 'claude', FORK)).toHaveLength(1)
   })
 
-  it('ticketScanCandidates orders by activity and skips sessions scanned since their last activity', () => {
+  it('scanCandidates (ticket_scans) orders by activity and skips sessions scanned since their last activity', () => {
     const outside = (nativeRef: string, lastActivityAt: number) =>
       upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt })
     outside('old', 1_000)
@@ -312,22 +302,22 @@ describe('ticket store', () => {
       ('r4', 's', 'codex', 'idle', 'started-only', 3_000, NULL)`)
     db.exec(`PRAGMA foreign_keys = ON`)
     // Scanned at its last activity: not newer, so passed over.
-    setTicketScan(db, 'claude', 'scanned', '/p', 10, 5_000)
-    setTicketScan(db, 'claude', 'rescan', '/p', 10, 5_500)
+    setScan(db, 'ticket_scans', 'claude', 'scanned', '/p', 10, 5_000)
+    setScan(db, 'ticket_scans', 'claude', 'rescan', '/p', 10, 5_500)
 
-    expect(ticketScanCandidates(db, 10, [...BOTH], NOW)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 10, [...BOTH], NOW)).toEqual([
       { provider: 'codex', nativeRef: 'run-ref' },
       { provider: 'claude', nativeRef: 'rescan' },
       { provider: 'codex', nativeRef: 'started-only' },
       { provider: 'claude', nativeRef: 'old' },
     ])
-    expect(ticketScanCandidates(db, 2, [...BOTH], NOW)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 2, [...BOTH], NOW)).toEqual([
       { provider: 'codex', nativeRef: 'run-ref' },
       { provider: 'claude', nativeRef: 'rescan' },
     ])
   })
 
-  it('ticketScanCandidates filters by provider before the limit', () => {
+  it('scanCandidates (ticket_scans) filters by provider before the limit', () => {
     db.exec(`PRAGMA foreign_keys = OFF`)
     db.exec(`INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES
       ('r1', 's', 'codex', 'idle', 'codex-new', 1_000, 9_000),
@@ -335,25 +325,25 @@ describe('ticket store', () => {
       ('r3', 's', 'claude', 'idle', 'claude-old', 1_000, 2_000)`)
     db.exec(`PRAGMA foreign_keys = ON`)
     // The two newer Codex sessions would fill a limit of 2 were they not filtered out first.
-    expect(ticketScanCandidates(db, 2, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'claude-old' }])
-    expect(ticketScanCandidates(db, 1, ['codex'], NOW)).toEqual([{ provider: 'codex', nativeRef: 'codex-newer' }])
-    expect(ticketScanCandidates(db, 5, [], NOW)).toEqual([])
+    expect(scanCandidates(db, 'ticket_scans', 2, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'claude-old' }])
+    expect(scanCandidates(db, 'ticket_scans', 1, ['codex'], NOW)).toEqual([{ provider: 'codex', nativeRef: 'codex-newer' }])
+    expect(scanCandidates(db, 'ticket_scans', 5, [], NOW)).toEqual([])
   })
 
-  it('ticketScanCandidates counts record activity, and the oldest scan among a session records', () => {
+  it('scanCandidates (ticket_scans) counts record activity, and the oldest scan among a session records', () => {
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'quiet', folder: null, title: null, firstMessage: 'Q', lastActivityAt: 1_000 })
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'sub', folder: null, title: null, firstMessage: 'S', lastActivityAt: 1_000 })
-    setTicketScan(db, 'claude', 'quiet', '/q.jsonl', 10, 2_000)
-    setTicketScan(db, 'claude', 'sub', '/s.jsonl', 10, 2_000)
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([])
+    setScan(db, 'ticket_scans', 'claude', 'quiet', '/q.jsonl', 10, 2_000)
+    setScan(db, 'ticket_scans', 'claude', 'sub', '/s.jsonl', 10, 2_000)
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([])
 
     // The record moved after the scan though the listing's activity did not.
     db.prepare("UPDATE external_sessions SET record_activity_at = 3_000 WHERE native_ref = 'quiet'").run()
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'quiet' }])
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'quiet' }])
 
     // One of the session's records is to be read again (scanned_at 0): the session is a candidate.
-    setTicketScan(db, 'claude', 'sub', '/s/subagents/agent-1.jsonl', 10, 0)
-    expect(ticketScanCandidates(db, 10, ['claude'], NOW)).toEqual([
+    setScan(db, 'ticket_scans', 'claude', 'sub', '/s/subagents/agent-1.jsonl', 10, 0)
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], NOW)).toEqual([
       { provider: 'claude', nativeRef: 'quiet' },
       { provider: 'claude', nativeRef: 'sub' },
     ])
@@ -364,10 +354,10 @@ describe('ticket store', () => {
     upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: null, firstMessage: nativeRef, lastActivityAt: 1_000 })
     db.prepare('UPDATE external_sessions SET background_job_list = ?, record_activity_at = ? WHERE native_ref = ?').run(JSON.stringify(jobs), recordAt, nativeRef)
     // Scanned after everything it did: a candidate only for its jobs.
-    setTicketScan(db, 'claude', nativeRef, `/${nativeRef}.jsonl`, 10, 1e15)
+    setScan(db, 'ticket_scans', 'claude', nativeRef, `/${nativeRef}.jsonl`, 10, 1e15)
   }
 
-  it('ticketScanCandidates counts background jobs only while their record or an agent was written within the staleness cutoff', () => {
+  it('scanCandidates (ticket_scans) counts background jobs only while their record or an agent was written within the staleness cutoff', () => {
     const HOUR = 3_600_000
     const now = 100 * HOUR
     withJobs('fresh', now - HOUR)
@@ -379,15 +369,15 @@ describe('ticket store', () => {
     ])
     withJobs('unreadable', now - HOUR, [])
     db.prepare("UPDATE external_sessions SET background_job_list = 'not json' WHERE native_ref = 'unreadable'").run()
-    expect(ticketScanCandidates(db, 10, ['claude'], now)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], now)).toEqual([
       { provider: 'claude', nativeRef: 'fresh' },
       { provider: 'claude', nativeRef: 'agent-busy' },
     ])
     // Just inside the cutoff still counts; the stale one counts again as of an earlier clock.
-    expect(ticketScanCandidates(db, 10, ['claude'], now - 2)).toContainEqual({ provider: 'claude', nativeRef: 'stale' })
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], now - 2)).toContainEqual({ provider: 'claude', nativeRef: 'stale' })
   })
 
-  it('ticketScanCandidates puts sessions that moved since their scan before sessions there only for running jobs', () => {
+  it('scanCandidates (ticket_scans) puts sessions that moved since their scan before sessions there only for running jobs', () => {
     const HOUR = 3_600_000
     const now = 100 * HOUR
     // Job sessions with the newest activity of all.
@@ -396,12 +386,12 @@ describe('ticket store', () => {
     // Sessions never scanned or moved since their scan, all quieter than the job sessions.
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'unscanned', folder: null, title: null, firstMessage: 'U', lastActivityAt: 3_000 })
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'moved', folder: null, title: null, firstMessage: 'M', lastActivityAt: 5_000 })
-    setTicketScan(db, 'claude', 'moved', '/moved.jsonl', 10, 4_000)
+    setScan(db, 'ticket_scans', 'claude', 'moved', '/moved.jsonl', 10, 4_000)
     // A job session that also moved since its scan is in the first group, once.
     withJobs('jobs-moved', now - 3_000)
-    setTicketScan(db, 'claude', 'jobs-moved', '/jobs-moved.jsonl', 10, 0)
+    setScan(db, 'ticket_scans', 'claude', 'jobs-moved', '/jobs-moved.jsonl', 10, 0)
 
-    expect(ticketScanCandidates(db, 10, ['claude'], now)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 10, ['claude'], now)).toEqual([
       { provider: 'claude', nativeRef: 'jobs-moved' },
       { provider: 'claude', nativeRef: 'moved' },
       { provider: 'claude', nativeRef: 'unscanned' },
@@ -409,11 +399,11 @@ describe('ticket store', () => {
       { provider: 'claude', nativeRef: 'jobs-b' },
     ])
     // With few slots, job polling cannot take them from sessions waiting to be read.
-    expect(ticketScanCandidates(db, 2, ['claude'], now)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 2, ['claude'], now)).toEqual([
       { provider: 'claude', nativeRef: 'jobs-moved' },
       { provider: 'claude', nativeRef: 'moved' },
     ])
-    expect(ticketScanCandidates(db, 4, ['claude'], now)).toEqual([
+    expect(scanCandidates(db, 'ticket_scans', 4, ['claude'], now)).toEqual([
       { provider: 'claude', nativeRef: 'jobs-moved' },
       { provider: 'claude', nativeRef: 'moved' },
       { provider: 'claude', nativeRef: 'unscanned' },

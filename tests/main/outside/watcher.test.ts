@@ -11,7 +11,7 @@ import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sour
 import type { AppState, OutsideSession } from '../../../src/main/outside/sources/types'
 import { loadSuggestContext, suggestGoal } from '../../../src/main/outside/suggest'
 import {
-  cursorKey, FIRST_SCAN_WINDOW_MS, SessionWatcher, SUGGEST_PER_SCAN, SUGGEST_RETRY_MS, SUGGEST_WINDOW_MS, WAITING_PER_SCAN, type WatcherDeps,
+  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, SUGGEST_PER_SCAN, SUGGEST_RETRY_MS, SUGGEST_WINDOW_MS, WAITING_PER_SCAN, type WatcherDeps,
 } from '../../../src/main/outside/watcher'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { RECENT_MS } from '../../../src/shared/outside'
@@ -22,8 +22,10 @@ import { getExternalSession, listExternalSessions, markDismissed, markFiled, ups
 import { createGoal, markDone } from '../../../src/main/store/goals'
 import { createStepAndRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
-import { ticketScans, ticketsForSession } from '../../../src/main/store/tickets'
+import { costsBySession } from '../../../src/main/store/costs'
 import { storedRoutines } from '../../../src/main/store/routines'
+import { scansOf, setScan } from '../../../src/main/store/scans'
+import { ticketsForSession } from '../../../src/main/store/tickets'
 import { http, listBody, trigger, TRIGGER_ID, triggerCall, triggerResult } from '../tickets/routineFixtures'
 
 const NOW = Date.parse('2026-11-26T12:00:00Z')
@@ -964,14 +966,14 @@ describe('SessionWatcher tickets', () => {
 
   /** A watcher listing `sessions`, each Claude session's record at `records[nativeRef]`. */
   function ticketWatcher(sessions: OutsideSession[], records: Record<string, string>) {
-    const ticketChanges: number[] = []
+    const ticketChanges: RowDataChange[] = []
     const routineChanges: number[] = []
     const deps = watcherDeps({
       listClaude: async () => sessions,
       listCodex: async () => [],
       housekeeper: () => null,
       onChange: () => {},
-      onTicketsChange: () => ticketChanges.push(1),
+      onRowDataChange: (changed) => ticketChanges.push(changed),
       onRoutinesChange: () => routineChanges.push(1),
       now: () => NOW,
       log: () => {},
@@ -986,7 +988,8 @@ describe('SessionWatcher tickets', () => {
     writeFileSync(ticketRecord, createdLines('INT-2548'))
     const tickets = ticketWatcher([withTicket], { [withTicket.nativeRef]: ticketRecord })
     await tickets.w.scan()
-    expect([tickets.ticketChanges.length, tickets.routineChanges.length]).toEqual([1, 0])
+    // The ticket, beside the session's first cost (a total of nothing), and no routine.
+    expect([tickets.ticketChanges, tickets.routineChanges.length]).toEqual([[{ tickets: true, costs: true }], 0])
 
     const withRoutine = claude()
     const routineRecord = join(root, 'routine.jsonl')
@@ -999,65 +1002,112 @@ describe('SessionWatcher tickets', () => {
     const routines = ticketWatcher([withRoutine], { [withRoutine.nativeRef]: routineRecord })
     await routines.w.scan()
     expect(storedRoutines(db).map((r) => r.id)).toEqual([TRIGGER_ID])
-    expect([routines.ticketChanges.length, routines.routineChanges.length]).toEqual([0, 1])
+    // No ticket changed: the only row data told is the session's first cost.
+    expect([routines.ticketChanges, routines.routineChanges.length]).toEqual([[{ tickets: false, costs: true }], 1])
     // Read through already: the next scan changes nothing and says nothing.
     await routines.w.scan()
     expect(routines.routineChanges).toHaveLength(1)
+    expect(routines.ticketChanges).toHaveLength(1)
   })
 
-  it('a scan reads the tickets listed sessions created and tells onTicketsChange once when one lands', async () => {
+  it('a scan reads the tickets listed sessions created and tells onRowDataChange once when one lands, beside its first cost', async () => {
     const s = claude()
     const record = join(root, 'with-ticket.jsonl')
     writeFileSync(record, createdLines('INT-2548') + createdLines('INT-2549'))
     const { w, ticketChanges } = ticketWatcher([s], { [s.nativeRef]: record })
     await w.scan()
     expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-2548', 'INT-2549'])
-    expect(ticketChanges).toHaveLength(1)
+    // The session's usage was read too, for the first time, to nothing: its cost is now a total of nothing.
+    expect(ticketChanges).toEqual([{ tickets: true, costs: true }])
     // Read through already: the next scan changes nothing and says nothing.
     await w.scan()
     expect(ticketChanges).toHaveLength(1)
   })
 
-  it('a scan whose sessions created no ticket does not call onTicketsChange', async () => {
+  it('a scan reads the tokens listed sessions used and tells onRowDataChange once, as costs alone, and not again when nothing was added', async () => {
+    const s = claude()
+    const record = join(root, 'with-usage.jsonl')
+    const usage = { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 }
+    writeFileSync(record, JSON.stringify({ type: 'assistant', message: { id: 'msg_0001', model: 'claude-sonnet-4-5', content: [], usage } }) + '\n')
+    const costChanges: RowDataChange[] = []
+    const deps = watcherDeps({
+      listClaude: async () => [s],
+      listCodex: async () => [],
+      housekeeper: () => null,
+      onChange: () => {},
+      onRowDataChange: (changed) => costChanges.push(changed),
+      now: () => NOW,
+      log: () => {},
+    })
+    const sources = deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath: async () => record } : src))
+    const w = new SessionWatcher(db, { ...deps, sources })
+    await w.scan()
+    // 1,000 input tokens at $3/M and 100 output at $15/M (Sonnet 4.5).
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.0045, 10), unpriced: [], partial: false })
+    expect(costChanges).toEqual([{ tickets: false, costs: true }])
+    await w.scan()
+    expect(costChanges).toHaveLength(1)
+  })
+
+  it('a scan in which both a ticket and a cost changed calls onRowDataChange once, saying both', async () => {
+    const s = claude()
+    const record = join(root, 'ticket-and-usage.jsonl')
+    const usage = { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 }
+    const usageLine = JSON.stringify({ type: 'assistant', message: { id: 'msg_0002', model: 'claude-sonnet-4-5', content: [], usage } }) + '\n'
+    writeFileSync(record, createdLines('INT-2550') + usageLine)
+    const { w, ticketChanges } = ticketWatcher([s], { [s.nativeRef]: record })
+    await w.scan()
+    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-2550'])
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.0045, 10)
+    expect(ticketChanges).toEqual([{ tickets: true, costs: true }])
+  })
+
+  it('a scan whose sessions created no ticket and used no tokens tells onRowDataChange only of their first cost, then nothing', async () => {
     const s = claude()
     const record = join(root, 'no-ticket.jsonl')
     writeFileSync(record, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Nothing filed' }] } }) + '\n')
     const { w, ticketChanges } = ticketWatcher([s], { [s.nativeRef]: record })
     await w.scan()
     expect(ticketsForSession(db, 'claude', s.nativeRef)).toEqual([])
-    expect(ticketScans(db, 'claude', s.nativeRef).map((x) => x.path)).toEqual([record])
-    expect(ticketChanges).toHaveLength(0)
+    expect(scansOf(db, 'ticket_scans', 'claude', s.nativeRef).map((x) => x.path)).toEqual([record])
+    // Its first usage scan turns its cost from nothing so far into a total of nothing.
+    expect(ticketChanges).toEqual([{ tickets: false, costs: true }])
+    await w.scan()
+    expect(ticketChanges).toHaveLength(1)
   })
 
   /**
-   * A watcher listing `s` whose ticket read records 'tickets' in `order` (the read asks the source for the session's
-   * record path), running `during` inside that read.
+   * A watcher listing `sessions`, each of whose record reads puts 'record <title>' in `order` (the ticket read, then the
+   * usage read, each asks the source for the session's record path), running `during` inside each; onChange,
+   * onRowDataChange and onScanned go in `order` too. Each session's record shows one ticket created.
    */
-  function scannedWatcher(s: OutsideSession, order: string[], during: (w: SessionWatcher) => void = () => {}) {
+  function scannedWatcher(sessions: OutsideSession[], order: string[], during: (w: SessionWatcher) => void = () => {}) {
     const record = join(root, 'scanned.jsonl')
     writeFileSync(record, createdLines('INT-2550'))
     const deps = watcherDeps({
-      listClaude: async () => [s],
+      listClaude: async () => sessions,
       listCodex: async () => [],
       housekeeper: () => null,
       onChange: () => order.push('change'),
+      onRowDataChange: () => order.push('row data'),
       onScanned: () => order.push('scanned'),
       now: () => NOW,
       log: () => {},
     })
     let w!: SessionWatcher
-    const recordPath = async (ref: string) => (order.push('tickets'), during(w), ref === s.nativeRef ? record : null)
+    const titleOf = (ref: string) => sessions.find((s) => s.nativeRef === ref)?.title
+    const recordPath = async (ref: string) => (order.push(`record ${titleOf(ref)}`), during(w), titleOf(ref) ? record : null)
     w = new SessionWatcher(db, { ...deps, sources: deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath } : src)) })
     return w
   }
 
-  it('tells onScanned once per scan pass, after the ticket read, whether or not anything changed', async () => {
+  it('tells onScanned once per scan pass, after the ticket and usage reads, whether or not anything changed', async () => {
     const order: string[] = []
-    const w = scannedWatcher(claude(), order)
+    const w = scannedWatcher([claude({ title: 'A' })], order)
     await w.scan()
-    expect(order).toEqual(['change', 'tickets', 'scanned'])
+    expect(order).toEqual(['change', 'record A', 'record A', 'row data', 'scanned'])
     order.length = 0
-    // Read through already: no ticket read, nothing changed, and onScanned is still told.
+    // Read through already: no record read, nothing changed, and onScanned is still told.
     await w.scan()
     expect(order).toEqual(['scanned'])
   })
@@ -1082,13 +1132,91 @@ describe('SessionWatcher tickets', () => {
     expect(scanned).toEqual([new Map([['claude', state]]), new Map([['claude', state]])])
   })
 
-  it('tells onScanned nothing once disposed, even when disposed during the pass', async () => {
+  it('tells nothing once disposed, even when disposed during the pass, and stops the pass before the next session', async () => {
     const order: string[] = []
-    const w = scannedWatcher(claude(), order, (watcher) => watcher.dispose())
+    // A is the most recently active, so the ticket scan reads it first.
+    const sessions = [claude({ title: 'A', lastActivityAt: NOW - 1_000 }), claude({ title: 'B', lastActivityAt: NOW - 2_000 })]
+    const w = scannedWatcher(sessions, order, (watcher) => watcher.dispose())
     await w.scan()
-    expect(order).toEqual(['change', 'tickets'])
+    // Disposed during the ticket read of A: B is never read, A's read is not stored, and the usage read never starts.
+    expect(order).toEqual(['change', 'record A'])
+    for (const s of sessions) expect(scansOf(db, 'ticket_scans', 'claude', s.nativeRef)).toEqual([])
+    expect(ticketsForSession(db, 'claude', sessions[0]!.nativeRef)).toEqual([])
     await w.scan()
-    expect(order).toEqual(['change', 'tickets'])
+    expect(order).toEqual(['change', 'record A'])
+  })
+
+  /**
+   * A watcher over `s`, already a row (so a scan creates nothing), whose record observation reads as a turn under way
+   * and whose record file holds `text`: every record read, onChange and onRowDataChange put in `told`, in order.
+   */
+  function trackedWatcher(s: OutsideSession, text: string, told: string[]) {
+    upsertExternalSession(db, s)
+    const path = join(root, 'tracked.jsonl')
+    writeFileSync(path, text)
+    const turn: ProviderHistory = {
+      turns: [{ userText: 'Placeholder ask', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }],
+      lastActivityAt: new Date(s.lastActivityAt).toISOString(),
+      precision: 'ms',
+    }
+    const deps = watcherDeps({
+      listClaude: async () => [s],
+      listCodex: async () => [],
+      housekeeper: () => null,
+      readHistory: async () => turn,
+      onChange: () => told.push('change'),
+      onRowDataChange: () => told.push('row data'),
+      now: () => NOW,
+      log: () => {},
+    })
+    const recordPath = async () => (told.push('record'), path)
+    return new SessionWatcher(db, { ...deps, sources: deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath } : src)) })
+  }
+
+  it('a pass in which a tracked session moved tells the board at once, before its record reads, and its cost after them', async () => {
+    const told: string[] = []
+    const usage = { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 }
+    const s = claude()
+    const w = trackedWatcher(s, JSON.stringify({ type: 'assistant', message: { id: 'msg_0003', model: 'claude-sonnet-4-5', content: [], usage } }) + '\n', told)
+    await w.scan()
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.0045, 10)
+    // The moved session reaches the board without waiting on the ticket and usage reads; their change follows once.
+    expect(told).toEqual(['change', 'record', 'record', 'row data'])
+  })
+
+  it('a pass in which a tracked session moved and no row data changed tells onChange alone, before its record reads', async () => {
+    const told: string[] = []
+    const s = claude()
+    const w = trackedWatcher(s, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Nothing billed' }] } }) + '\n', told)
+    // An earlier pass read its usage scan through (to the start of an empty record), so this one is not its first.
+    setScan(db, 'usage_scans', 'claude', s.nativeRef, join(root, 'tracked.jsonl'), 0, NOW - 3_600_000)
+    await w.scan()
+    expect(told).toEqual(['change', 'record', 'record'])
+  })
+
+  it('a ticket read that fails is logged and the usage read still runs and is told', async () => {
+    const told: string[] = []
+    const logged: string[] = []
+    const usage = { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 }
+    const s = claude()
+    const record = join(root, 'failing-tickets.jsonl')
+    writeFileSync(record, JSON.stringify({ type: 'assistant', message: { id: 'msg_0004', model: 'claude-sonnet-4-5', content: [], usage } }) + '\n')
+    const deps = watcherDeps({
+      listClaude: async () => [s],
+      listCodex: async () => [],
+      housekeeper: () => null,
+      onChange: () => {},
+      onRowDataChange: () => told.push('row data'),
+      now: () => NOW,
+      log: (m) => logged.push(m),
+    })
+    // The ticket scan's own table is gone from this test's database, so its candidates query throws.
+    db.exec('DROP TABLE ticket_scans')
+    const w = new SessionWatcher(db, { ...deps, sources: deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath: async () => record } : src)) })
+    await w.scan()
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.0045, 10)
+    expect(told).toEqual(['row data'])
+    expect(logged.some((m) => m.startsWith('[orbit] reading session tickets failed'))).toBe(true)
   })
 })
 

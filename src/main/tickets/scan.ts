@@ -1,21 +1,12 @@
-import { stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
-import { errorMessage } from '../../shared/errors'
 import type { TicketFinds } from '../../shared/tickets'
+import { readForward, type RecordRead, scanRecords, type ScanOptions } from '../outside/sources/records'
 import type { SessionSource } from '../outside/sources/types'
-import { readLinesFrom } from '../outside/thread/tail'
-import { transaction } from '../store/db'
+import { afterCommit, transaction } from '../store/db'
 import { recordRoutines } from '../store/routines'
+import { rewindTicketScans } from '../store/scans'
 import { getSetting, setSetting } from '../store/settings'
-import {
-  forgetTicketScans,
-  keepTicketScans,
-  recordTickets,
-  rewindTicketScans,
-  setTicketScan,
-  ticketScanCandidates,
-  ticketScans,
-} from '../store/tickets'
+import { recordTickets } from '../store/tickets'
 import { TICKET_PROVIDERS, ToolCallLineReader } from './parse'
 import { noRoutineFinds, type RoutineFinds } from './routines'
 
@@ -57,6 +48,12 @@ export interface RecordScanChanges {
   routines: boolean
 }
 
+/** What one read of a record found: the Linear tickets, and the Claude cloud routines its RemoteTrigger results showed. */
+interface RecordFinds {
+  tickets: TicketFinds
+  routines: RoutineFinds
+}
+
 /** The providers whose records hold what RECORD_SCAN_VERSION 1 learned to find: RemoteTrigger is a Claude Code tool, so
  *  its routines appear only in Claude records, and re-reading Codex's would find nothing new. */
 const RESCAN_PROVIDERS = ['claude'] as const
@@ -76,116 +73,50 @@ function rescanForNewFinds(db: DatabaseSync, now: number): void {
 }
 
 /**
- * Reads what each candidate session's records (ticketScanCandidates, for the providers of `sources`) gained since
- * their last ticket scan, and stores the Linear tickets the session created and the states it saw, and the Claude
- * cloud routines its RemoteTrigger results showed (newest per routine). A session's records are its own (its source's
- * recordPath) and its subagents' (subRecords), each read forward from its own offset; a ticket a subagent created is
- * the session's. A record whose size is its offset (nothing new) is not opened. A record smaller than its offset was
- * replaced and is read again from its start; one at a new path is read from its start, and the old path forgotten. A
- * record with more to read, held before a Linear or RemoteTrigger call still waiting for its result, or not read
- * because the pass's remaining `passBytes` did not cover the read, is read again next pass. Subagent records that cannot be listed keep their offsets, marked read now,
- * and are read once the session moves and they can be listed. Read only on the records, after rescanForNewFinds.
+ * Reads what each candidate session's records gained since their last ticket scan (scanRecords over ticket_scans), and
+ * stores the Linear tickets the session created and the states it saw, and the Claude cloud routines its RemoteTrigger
+ * results showed (newest per routine); a ticket a subagent created is the session's. A record held before a Linear or
+ * RemoteTrigger call still waiting for its result is read again next pass, as is one whose wide re-read the pass's
+ * remaining budget did not cover. Read only on the records, after rescanForNewFinds.
  */
-export async function scanSessionTickets(
-  db: DatabaseSync,
-  sources: SessionSource[],
-  opts: { limit?: number; now?: () => number; log?: (message: string) => void; readBytes?: number; passBytes?: number } = {},
-): Promise<RecordScanChanges> {
-  const now = opts.now ?? Date.now
-  const log = opts.log ?? console.warn
-  const step = opts.readBytes ?? TICKET_READ_BYTES
-  const budget = opts.passBytes ?? TICKET_PASS_BYTES
-  const byProvider = new Map(sources.filter((s) => TICKET_PROVIDERS.includes(s.provider)).map((s) => [s.provider, s]))
+export async function scanSessionTickets(db: DatabaseSync, sources: SessionSource[], opts: ScanOptions = {}): Promise<RecordScanChanges> {
   const changed: RecordScanChanges = { tickets: false, routines: false }
-  rescanForNewFinds(db, now())
-  let spent = 0
-  // A read starts only when the rest of the budget covers a step, or when nothing has been read yet this pass (so every
-  // pass makes progress).
-  const roomForStep = () => spent === 0 || budget - spent >= step
-  const candidates = ticketScanCandidates(db, opts.limit ?? TICKET_SCANS_PER_PASS, [...byProvider.keys()], now())
-  for (const { provider, nativeRef } of candidates) {
-    // The pass's budget is spent: sessions not reached stay candidates, untouched.
-    if (!roomForStep()) break
-    const source = byProvider.get(provider)!
-    // Stamped before the reads, so a write landing meanwhile is newer than this scan; and floored to the second, less
-    // a millisecond, so activity a record stamps in whole seconds (a Codex rollout) within this second is newer too.
-    const at = Math.floor(now() / 1000) * 1000 - 1
-    const scanned = new Map(ticketScans(db, provider, nativeRef).map((s) => [s.path, s.scannedTo]))
-    let paths: string[]
-    // Paths whose scans are kept though not read this pass: a subagent listing that failed keeps the ones it had.
-    let kept: string[] = []
-    try {
-      const own = await source.recordPath(nativeRef)
-      paths = own ? [own] : []
-      if (own && source.subRecords) {
-        try {
-          paths.push(...(await source.subRecords(own)))
-        } catch (err) {
-          log(`[orbit] listing the subagent records of ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
-          kept = [...scanned.keys()].filter((p) => p !== '')
-        }
+  rescanForNewFinds(db, (opts.now ?? Date.now)())
+  await scanRecords<RecordFinds>(db, sources, opts, {
+    table: 'ticket_scans',
+    what: 'tickets',
+    providers: TICKET_PROVIDERS,
+    limit: TICKET_SCANS_PER_PASS,
+    readBytes: TICKET_READ_BYTES,
+    passBytes: TICKET_PASS_BYTES,
+    // The wide re-read only when the rest of the budget covers it, or when this is the pass's first read.
+    read: ({ provider, nativeRef }, path, prior, { step, room, now }) =>
+      readRecord(path, prior?.scannedTo ?? 0, step, () => new ToolCallLineReader(provider, now, nativeRef), (read) => room - read >= step * TICKET_WIDE_READ_STEPS),
+    commit: ({ provider, nativeRef }, finds, { at }) => {
+      let tickets = false
+      let routines = false
+      for (const { found } of finds) {
+        if (recordTickets(db, provider, nativeRef, found.tickets, at)) tickets = true
+        if (recordRoutines(db, found.routines)) routines = true
       }
-    } catch (err) {
-      log(`[orbit] reading tickets from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
-      paths = []
-    }
-    // No record (yet), or none could be found: marked read where it was, so it gives its place to others until it moves.
-    if (paths.length === 0) {
-      keepTicketScans(db, provider, nativeRef, at)
-      continue
-    }
-    const reader = () => new ToolCallLineReader(provider, now, nativeRef)
-    // Every record's size up front, in parallel (null when it cannot be had: the read then finds out why).
-    const sizes = await Promise.all(paths.map((path) => stat(path).then((s) => s.size, () => null)))
-    // Each record's scan, [path, read to, read at (0: read it again next pass)], written together after the reads.
-    const scans: [string, number, number][] = []
-    for (const [i, path] of paths.entries()) {
-      const from = scanned.get(path) ?? 0
-      // Not reached within the pass's budget: kept where it was and read again next pass.
-      if (!roomForStep()) {
-        scans.push([path, from, 0])
-        continue
-      }
-      // Nothing written past where it was read to: marked read without opening it, as a read of nothing would be.
-      if (sizes[i] === from) {
-        scans.push([path, from, at])
-        continue
-      }
-      // The wide re-read only when the rest of the budget covers it, or when this is the pass's first read.
-      const first = spent === 0
-      const room = budget - spent
-      const canWiden = (read: number) => first || room - read >= step * TICKET_WIDE_READ_STEPS
-      try {
-        const read = await readRecord(path, from, step, reader, canWiden)
-        if (read) {
-          spent += read.bytes
-          if (recordTickets(db, provider, nativeRef, read.finds, at)) changed.tickets = true
-          if (recordRoutines(db, read.routines)) changed.routines = true
-        }
-        // Gone since it was listed: marked read where it was.
-        scans.push([path, read?.next ?? from, read?.again ? 0 : at])
-      } catch (err) {
-        log(`[orbit] reading tickets from ${provider} session ${nativeRef} (${path}) failed: ${errorMessage(err)}`)
-        scans.push([path, from, at])
-      }
-    }
-    // Subagent records that could not be listed: kept where they were but marked read now, so a listing that keeps
-    // failing waits for the session to move instead of putting it back in line (and logging) every pass.
-    for (const path of kept) if (!paths.includes(path)) scans.push([path, scanned.get(path) ?? 0, at])
-    transaction(db, () => {
-      for (const [path, to, when] of scans) setTicketScan(db, provider, nativeRef, path, to, when)
-      forgetTicketScans(db, provider, nativeRef, [...paths, ...kept])
-    })
-  }
+      // Counted once the session's transaction commits: one rolled back changed nothing.
+      afterCommit(db, () => {
+        if (tickets) changed.tickets = true
+        if (routines) changed.routines = true
+      })
+      return tickets || routines
+    },
+  })
   return changed
 }
 
 /**
- * One record read forward from `scannedTo`, at most `step` bytes: what it showed (tickets and routines), where the next read starts, whether
- * it must be read again next pass (`again`: cut short by the step, or held before a call still waiting for its result,
- * which the reader stops holding after PENDING_HOLD_MS, or deferred), and how many bytes were read. `canWiden(bytes)`,
- * given what was read so far, says whether the pass can afford the wide re-read; when it cannot, the record is deferred
- * whole: nothing found, read again next pass from where it was. Null when the record does not exist.
+ * One record read forward from `scannedTo`, at most `step` bytes (readForward): what it showed (tickets and routines),
+ * where the next read starts, whether it must be read again next pass (`again`: cut short by the step, or held before
+ * a call still waiting for its result, which the reader stops holding after PENDING_HOLD_MS, or deferred), and how many
+ * bytes were read. `canWiden(bytes)`, given what was read so far, says whether the pass can afford the wide re-read;
+ * when it cannot, the record is deferred whole: nothing found, read again next pass from where it was. Null when the
+ * record does not exist.
  */
 async function readRecord(
   path: string,
@@ -193,31 +124,27 @@ async function readRecord(
   step: number,
   reader: () => ToolCallLineReader,
   canWiden: (bytes: number) => boolean,
-): Promise<{ finds: TicketFinds; routines: RoutineFinds; next: number; again: boolean; bytes: number } | null> {
+): Promise<RecordRead<RecordFinds> | null> {
   let from = scannedTo
   let window = step
   let bytes = 0
   for (;;) {
-    let read = await readLinesFrom(path, from, window)
-    // Shorter than where it was read to: replaced, so read from its start.
-    if (read && read.size < from) read = await readLinesFrom(path, (from = 0), window)
+    const read = await readForward(path, from, window)
     if (!read) return null
-    bytes += Math.min(window, read.size - from)
+    from = read.from
+    bytes += read.bytes
     const lines = reader()
     for (const line of read.lines) lines.feed(line.text, line.offset)
-    const cut = read.size - from > window
     // A call waiting at `from` itself cannot be held (that would read the same window again), so a cut-short read
     // whose earliest waiting call is there reads once more, wider, before passing it. Asked as of a byte before
     // `from`, resumeAt holds that call, so it returns `from` exactly when the call is there.
-    if (cut && window === step && read.next > from && lines.resumeAt(read.next, { from: from - 1 }) === from) {
-      if (!canWiden(bytes)) return { finds: { created: [], seen: [] }, routines: noRoutineFinds(), next: from, again: true, bytes }
+    if (read.cut && window === step && read.next > from && lines.resumeAt(read.next, { from: from - 1 }) === from) {
+      if (!canWiden(bytes)) return { found: { tickets: { created: [], seen: [] }, routines: noRoutineFinds() }, next: from, again: true, bytes }
       window = step * TICKET_WIDE_READ_STEPS
       continue
     }
-    // A single line longer than the window is passed over rather than read forever.
-    const stuck = read.lines.length === 0 && read.size - read.next > window
     // Cut short: a call whose result lies beyond the window is read again with that result next pass.
-    const next = stuck ? read.next + window : lines.resumeAt(read.next, cut ? { from } : undefined)
-    return { finds: lines.finds(), routines: lines.routineFinds(), next, again: cut || next < read.next, bytes }
+    const next = lines.resumeAt(read.next, read.cut ? { from } : undefined)
+    return { found: { tickets: lines.finds(), routines: lines.routineFinds() }, next, again: read.cut || next < read.next, bytes }
   }
 }
