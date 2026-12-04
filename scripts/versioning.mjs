@@ -1,0 +1,34 @@
+// The arithmetic behind release-version.mjs, apart from it so tests can call it without starting a process.
+// .github/workflows/release.yml says why releases are versioned this way.
+
+export const BUMPS = ['patch', 'minor', 'major']
+
+/** Whether `tag` names a release (vX.Y.Z). */
+export const isVersionTag = (tag) => /^v\d+\.\d+\.\d+$/.test(tag)
+
+const parts = (tag) => tag.slice(1).split('.').map(Number)
+
+/**
+ * The highest version tag among `tags`, or null when none is one (before the first release). Every version tag
+ * counts, released or not: a tag that never became a release is skipped, never reused.
+ */
+export function highestVersion(tags) {
+  const [highest] = tags
+    .filter(isVersionTag)
+    .map(parts)
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])
+  return highest ? `v${highest.join('.')}` : null
+}
+
+/** The version (without the v) that raising version tag `tag` by `bump` gives. */
+export function raise(tag, bump) {
+  const [major, minor, patch] = parts(tag)
+  return bump === 'major' ? `${major + 1}.0.0` : bump === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`
+}
+
+/**
+ * The version tag `head` (a commit) is already released as, or null: the highest of origin's `tags` ({ name, sha })
+ * on that commit that is also among the `released` tag names. A tag alone is not a release: one can be pushed by
+ * hand, or outlive a deleted release.
+ */
+export const releasedAt = (head, tags, released) => highestVersion(tags.filter((tag) => tag.sha === head && released.includes(tag.name)).map((tag) => tag.name))

@@ -63,9 +63,10 @@ the way this repository does, through `.github/workflows/release.yml`:
    fork, read from your `origin` (or `--repo owner/name`).
 3. Change `owner` and `repo` under `publish` in `electron-builder.yml` to your fork, so your copies update from your
    releases.
-4. Run `pnpm release`, which tags your `origin/main` and starts the workflow there.
+4. Run `pnpm release`, which starts the workflow there. It builds your `origin/main` and tags the version when the
+   release is published.
 
-Without the secrets, a release stops at its first step and publishes nothing. A dry run (start the workflow by hand
+Without the secrets, a release stops before it builds and publishes nothing. A dry run (start the workflow by hand
 with `dry_run` checked) needs no secrets and builds an unsigned dmg and zip.
 
 ## Where your data lives

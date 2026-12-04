@@ -4,53 +4,106 @@
 # one else can start it or reach its secrets. The logs are public: nothing secret may be printed. Actions are pinned to
 # commit SHAs because the signing step holds the Developer ID certificate.
 #
+# Why the version and the tag are made here and not by `pnpm release`: a run can fail, never get a runner, or be
+# replaced while it waits (the queue below holds one running and one pending release, and a newer one replaces the
+# pending one). Tagged up front, each of those left a tag with no release. So a release builds main as it stands when
+# its job starts, picks the next version then (origin's highest version tag raised by the bump), and
+# creates the tag only with the published release, on the commit it built: a run that publishes nothing leaves no tag
+# and uses up no version. A patch run that published nothing loses nothing, since the next one builds main's head. A
+# minor or major run that fails or is replaced is simply not released: run `pnpm release minor|major` again.
+#
 # Forks: README's "Signed builds from a fork" has the steps to sign and publish your own releases.
 name: Release
+run-name: ${{ inputs.dry_run && 'Dry run' || format('Release {0}', inputs.bump) }} # a label for the run list
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Tag to build (vX.Y.Z); with dry_run, any branch or tag
-        required: true
+      bump:
+        description: The part of the version a release raises (the version itself is picked when the run starts)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
       dry_run:
         description: Build an unsigned dmg and zip without publishing (checks the pipeline; needs no secrets)
         type: boolean
         default: false
+      ref:
+        description: Dry run only, the branch or tag to build (main when empty); a release always builds main
+        type: string
+        default: ''
 
 permissions:
-  contents: write # the publish step creates the release and uploads the dmg, zip and latest-mac.yml here
+  contents: write # the publish step creates the release and its tag, and uploads the dmg, zip and latest-mac.yml here
 
+# Dry runs queue apart from releases: one must neither replace a pending release nor hold the slot a release waits for.
 concurrency:
-  group: release
+  group: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}
   cancel-in-progress: false
 
 jobs:
-  mac:
-    runs-on: macos-26 # the speech helper uses the macOS 26 SDK (SpeechAnalyzer)
-    timeout-minutes: 60
+  # A run that waited for a runner builds main's head, which the release ahead of it may already have published (two
+  # ships in a row: the first run starts after the second merge and builds both). A patch run would then publish the
+  # same tree again under a new version, so it stops here. What this finds cannot go stale before the build: the queue
+  # holds whole runs, so no other release publishes in between, and main moving on only means there is more to build.
+  # It also checks the inputs and secrets, so a run that cannot release says so in seconds, not after waiting for a Mac.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      released: ${{ steps.head.outputs.released }}
     steps:
       - name: Check the inputs and secrets
         env:
-          TAG: ${{ inputs.tag }}
+          REF: ${{ inputs.ref }}
           DRY_RUN: ${{ inputs.dry_run }}
           HAVE_CSC: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' }}
           HAVE_NOTARY: ${{ secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
         run: |
           if [[ "$DRY_RUN" == "true" ]]; then
-            [[ "$TAG" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::not a ref name: $TAG"; exit 1; }
-            echo "VERSION=0.0.0-dryrun" >> "$GITHUB_ENV"
+            [[ -z "$REF" || "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::not a ref name: $REF"; exit 1; }
           else
-            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must look like v1.2.3, got $TAG"; exit 1; }
+            [[ -z "$REF" ]] || { echo "::error::ref is for dry runs: a release always builds main"; exit 1; }
             [[ "$HAVE_CSC" == "true" ]] || { echo "::error::the CSC_LINK and CSC_KEY_PASSWORD secrets are not set, so this repo cannot sign a release (see the comment at the top of release.yml; a dry run needs no secrets)"; exit 1; }
             [[ "$HAVE_NOTARY" == "true" ]] || { echo "::error::the APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER secrets are not set, so this repo cannot notarize a release (see the comment at the top of release.yml)"; exit 1; }
-            echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
           fi
 
-      - name: Check out the source at the tag
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ !inputs.dry_run }}
+        with:
+          ref: main # for scripts/release-version.mjs; what it reports comes from the API
+          persist-credentials: false
+
+      - name: See whether main's head is already released
+        id: head
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }} # reads origin's main, tags and releases
+        run: |
+          tag=$(node scripts/release-version.mjs released)
+          echo "released=$tag" >> "$GITHUB_OUTPUT"
+          if [[ -n "$tag" ]]; then
+            echo "::notice::main's head is already released as $tag: a patch run stops here, a minor or major run releases it again under its new version"
+          else
+            echo "::notice::main's head is not released yet"
+          fi
+
+  mac:
+    needs: plan
+    # `released` is the version tag main's head is released as, empty when it is not. A minor or major run is never
+    # stopped: giving a released commit a new version is asked for by hand. Nor is a dry run, which the plan does not
+    # look at.
+    if: ${{ inputs.dry_run || inputs.bump != 'patch' || needs.plan.outputs.released == '' }}
+    runs-on: macos-26 # the speech helper uses the macOS 26 SDK (SpeechAnalyzer)
+    timeout-minutes: 60
+    steps:
+      # A release checks out main as it stands now, not as it stood when the run was asked for (github.sha).
+      - name: Check out the source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.dry_run && inputs.ref || 'main' }}
           fetch-depth: 0 # every commit and tag, so the notes can list the changes since the previous release
           persist-credentials: false
 
@@ -61,9 +114,34 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # SHA is the commit being built: the tag goes on it even if main moves during the build.
+      - name: Work out the version
+        env:
+          GH_TOKEN: ${{ github.token }} # reads origin's main, tags and releases
+          BUMP: ${{ inputs.bump }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            version=0.0.0-dryrun
+          else
+            # Asked again here: this job run again by hand keeps the plan's old answer, and main's head may have been
+            # released since.
+            released=$(node scripts/release-version.mjs released)
+            if [[ "$BUMP" == "patch" && -n "$released" ]]; then
+              echo "::error::main's head is already released as $released, so there is nothing for a patch release to publish"
+              exit 1
+            fi
+            version=$(node scripts/release-version.mjs next "$BUMP")
+          fi
+          sha=$(git rev-parse HEAD)
+          echo "Building $version from $sha"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+
       - run: pnpm install --frozen-lockfile
 
-      - name: Stamp the version from the tag
+      - name: Stamp the version
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - run: pnpm build
@@ -130,20 +208,34 @@ jobs:
           test -f dist/latest-mac.yml
           cat dist/latest-mac.yml
 
-      # The release body: the public commit messages (ship summaries) since the previous published release.
+      # The release body: the public commit messages (ship summaries) since the previous published release. A dry run
+      # asks the way the script on any older branch or tag also understands, so it can still build any of them.
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ github.token }} # lists the published releases
-          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          node scripts/release-notes.mjs "$TAG" "$VERSION" > "$RUNNER_TEMP/notes.md"
+          if [[ "$DRY_RUN" == "true" ]]; then
+            node scripts/release-notes.mjs HEAD "$VERSION" > "$RUNNER_TEMP/notes.md"
+          else
+            node scripts/release-notes.mjs "$TAG" "$VERSION" "$SHA" > "$RUNNER_TEMP/notes.md"
+          fi
           cat "$RUNNER_TEMP/notes.md"
 
+      # gh creates the tag with the release, on SHA. A tag of that name made during the build is refused first: gh
+      # would publish onto it and ignore --target. One failure gh cannot explain: GitHub answers 404 or 403 when a
+      # change under .github/workflows reached main during the build, because this token may not tag a commit whose
+      # workflow files differ from the default branch's (the note under "Create a release" in
+      # https://docs.github.com/en/rest/releases/releases). It cannot be seen before the build, when main and SHA are
+      # the same commit. Nothing is tagged then, and the merge that changed the workflow started a release of its own.
       - name: Publish
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Orbit $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml
+          node scripts/release-version.mjs unused "$TAG"
+          if ! gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$SHA" --title "Orbit $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml; then
+            echo "::error::Publishing $TAG failed for the reason gh gave above. If it is a 404 or 403, main changed a file under .github/workflows during this build and GitHub will not let this run tag the commit it built: nothing was tagged, and the next release run has the change. Otherwise look for a draft of $TAG among the releases and delete it before the next run."
+            exit 1
+          fi

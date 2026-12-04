@@ -141,6 +141,110 @@ describe('release notes', () => {
   it('fails with usage when no tag is given', async () => {
     const result = await release([])
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('usage: node scripts/release-notes.mjs <tag> [version]')
+    expect(result.stderr).toContain('usage: node scripts/release-notes.mjs <tag> [version] [commit]')
+  })
+
+  it('fails when the tag does not exist and no commit says where it will be', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Shipped')
+
+    const result = await release(['v0.1.1'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toBe('release-notes: v0.1.1 names no commit in this checkout\n')
+  })
+
+  it('lists the first commit alone for a release tagged on it, which has nothing before it', async () => {
+    await ship('Initial import')
+    await git('tag', 'v0.1.0')
+    await ship('Shipped later')
+
+    expect(await notes(['v0.1.0'])).toBe(['Orbit 0.1.0 for macOS 26 on Apple silicon.', '## Changes', '- Initial import'].join('\n\n'))
+  })
+})
+
+// The release workflow writes the notes before the release exists: the tag is created with the release, on `commit`.
+describe('release notes for a tag that does not exist yet', () => {
+  const head = () => git('rev-parse', 'HEAD')
+
+  it('lists the public commits since the previous release up to the commit being released, and links to the tag to come', async () => {
+    await ship('First release')
+    await git('tag', 'v0.1.0')
+    await ship('Search stays anchored at the far right')
+    await ship('Tooltips fit their content')
+    const commit = await head()
+    await ship('Shipped while the release was building')
+
+    expect(await notes(['v0.1.1', '0.1.1', commit])).toBe(
+      [
+        'Orbit 0.1.1 for macOS 26 on Apple silicon.',
+        '## Changes',
+        '- Search stays anchored at the far right\n- Tooltips fit their content',
+        '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.0...v0.1.1',
+      ].join('\n\n'),
+    )
+  })
+
+  it('starts at the previous published release, past tags that never got one, even one on the commit itself', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.9')
+    await ship('Its release run was cancelled')
+    await git('tag', 'v0.1.10')
+    await ship('Its release run never got a runner')
+    await git('tag', 'v0.1.11')
+
+    expect(await notes(['v0.1.12', '0.1.12', await head()], { RELEASED: 'v0.1.9' })).toContain(
+      '- Its release run was cancelled\n- Its release run never got a runner\n\n**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.9...v0.1.12',
+    )
+  })
+
+  it('says there are no changes when the commit was already released', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Shipped')
+    await git('tag', 'v0.1.1')
+
+    expect(await notes(['v0.1.2', '0.1.2', await head()])).toBe(
+      [
+        'Orbit 0.1.2 for macOS 26 on Apple silicon.',
+        '## Changes',
+        'No changes since the previous release.',
+        '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.1...v0.1.2',
+      ].join('\n\n'),
+    )
+  })
+
+  it('lists the whole history up to the commit for the first release, with no compare link', async () => {
+    await ship('Initial import')
+    await ship('Orbit: a macOS app that runs your sessions')
+    const commit = await head()
+    await ship('Shipped while the release was building')
+
+    expect(await notes(['v0.1.0', '0.1.0', commit])).toBe(
+      ['Orbit 0.1.0 for macOS 26 on Apple silicon.', '## Changes', '- Initial import\n- Orbit: a macOS app that runs your sessions'].join('\n\n'),
+    )
+  })
+
+  it('writes no notes for a release about to be published when the releases cannot be listed', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Shipped')
+
+    const result = await release(['v0.1.1', '0.1.1', await head()], { FAIL_GH: '1' })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain("listing Jinkxed/orbit's releases failed, so no notes were written: HTTP 401: Bad credentials")
+  })
+
+  it('fails when the commit does not exist', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+
+    // Not the first release: a mistyped commit must fail, not read as a history with no release before it.
+    const result = await release(['v0.1.1', '0.1.1', '0123456789abcdef0123456789abcdef01234567'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toBe('release-notes: 0123456789abcdef0123456789abcdef01234567 names no commit in this checkout\n')
   })
 })

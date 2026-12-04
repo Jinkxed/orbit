@@ -58,15 +58,23 @@ Orbit ships as a signed, notarized Mac app (`com.jinkxed.orbit`, config in `elec
 itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builder.yml`).
 
 - `pnpm release [patch|minor|major]` (default patch) refuses unless `origin/main`'s tree is local `main`'s (main is
-  published), tags `origin/main` (the public commit) with the next version and starts `.github/workflows/release.yml`
-  on origin's repo (read from origin's URL, so a fork releases to itself). The workflow checks out this repo at the
-  tag, stamps the version, builds, signs, notarizes, verifies the signature and notarization, then publishes the dmg,
-  zip, blockmap and `latest-mac.yml` as a GitHub Release here, with notes listing the public commits (ship summaries)
-  since the previous published release (`scripts/release-notes.mjs <tag>` prints them). Runners are free because the
-  repo is public; its logs are public, so nothing secret may be printed by the build. The version lives only in the tag: nothing is committed
-  for a release.
-- Without the signing secrets (a fork), a real release fails at its first step and publishes nothing; a dry run
-  (`dry_run`) needs no secrets and builds an unsigned dmg and zip.
+  published), then starts `.github/workflows/release.yml` on origin's repo (read from origin's URL, so a fork releases
+  to itself) with that bump. It tags nothing and cannot name the version: the run does both. Once it has a runner it
+  checks out origin's `main` as it stands then, takes the next version (origin's highest `vX.Y.Z` tag raised by the bump, or
+  `package.json`'s version when there is no tag), stamps it, builds, signs, notarizes, verifies the signature and
+  notarization, then publishes the dmg, zip, blockmap and `latest-mac.yml` as a GitHub Release here, creating the tag
+  with it on the commit it built. The notes list the public commits (ship summaries) since the previous published
+  release (`scripts/release-notes.mjs <tag>` prints a past release's, after `git fetch --tags origin`). Runners are
+  free because the repo is public; its logs are public, so nothing secret may be printed by the build. The version
+  lives only in the tag: nothing is committed for a release.
+- A run that publishes nothing (it failed, was cancelled, never got a runner, or was replaced while it waited: the
+  queue holds one running and one pending release) leaves no tag and uses up no version. For a patch run nothing is
+  lost: the next one builds main's head. A minor or major run that published nothing is run again by hand
+  (`pnpm release minor|major`). A patch run whose main head is already released stops before it builds. Tags the
+  old tag-first flow left without a release are skipped, never reused. The workflow's header has the reasoning.
+- Without the signing secrets (a fork), a real release fails before it builds and publishes nothing; a dry run
+  (`dry_run`) needs no secrets and builds an unsigned dmg and zip of `main`, or of the branch or tag in `ref`. Dry runs
+  queue apart from releases.
 - Every merge that changes more than docs is released: `ship` runs `scripts/release.mjs patch` after publishing (a
   merge that touches only Markdown or `docs/` is not released). No one needs to ask Chad first. If that release fails
   or is skipped, run `pnpm release` from the main checkout; never ship again to get one. Minor and major bumps
