@@ -3,7 +3,8 @@
  * its turns outlive an Orbit quit, recorded in $ORBIT_HOME/codex-server.json. See the detached runs spec. Electron-free.
  */
 import { type ChildProcess, execFile } from 'node:child_process'
-import { lstatSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
 import { pidAlive } from '../../outside/liveness'
@@ -360,20 +361,80 @@ export function codexServerLogSince(from: number): string[] {
  */
 const versions = new Map<string, { read: Promise<string>; child: ChildProcess; waiting: number }>()
 
+/** Where the versions read by earlier launches are kept, by the same key: a launch reads its binary's version there. */
+export const codexVersionsPath = (): string => join(orbitHome(), 'codex-versions.json')
+/** How many binaries' versions are kept: an upgrade adds one, so only the last few matter. */
+const VERSIONS_KEPT = 8
+
 /**
- * The binary's version. No time limit: on a Mac whose endpoint-security agent queues every program's start, a healthy
- * codex can take many seconds just to begin. A codex that exits says why at once; `signal` ends this start's wait on
- * one that does not, and once no start waits on it, it is killed, so the next start runs it afresh.
+ * Which file `bin` is now, when its version may be remembered across launches: its real path, inode, change time and
+ * size. The change time, not the modified time, which an installer may set (npm gives every file the same one):
+ * replacing or rewriting the file always changes its inode or its change time. '' (never remembered) when it cannot be
+ * read, or is a script (`#!`): a wrapper or a version manager's shim stays the same file while the codex it runs changes.
  */
-function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
-  let installed = ''
+export function binIdentity(bin: string): string {
   try {
-    const st = statSync(bin)
-    installed = `${st.mtimeMs}:${st.size}`
+    const real = realpathSync(bin)
+    const st = statSync(real)
+    const head = Buffer.alloc(2)
+    const fd = openSync(real, 'r')
+    try {
+      readSync(fd, head, 0, 2, 0)
+    } finally {
+      closeSync(fd)
+    }
+    return head.toString('latin1') === '#!' ? '' : `${real}:${st.ino}:${st.ctimeMs}:${st.size}`
   } catch {
-    // Not a path to stat (or gone): execFile says what is wrong with it.
+    return ''
   }
-  const key = JSON.stringify([bin, installed, added ?? {}])
+}
+
+/** The versions earlier launches read, by key, oldest first; none when the file is missing or cannot be read. */
+function readVersions(): Record<string, string> {
+  try {
+    const raw = readTextSync(codexVersionsPath())
+    const parsed = raw === null ? null : parseJsonObject<Record<string, unknown>>(raw)
+    return Object.fromEntries(Object.entries(parsed ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'))
+  } catch (err) {
+    console.warn(`[orbit] could not read the remembered codex versions: ${(err as Error).message}`)
+    return {}
+  }
+}
+
+/** Remembers `version` for `key` as the newest, keeping VERSIONS_KEPT. Best effort: a failed write costs a later run. */
+function rememberVersion(key: string, version: string): void {
+  try {
+    const kept = Object.entries(readVersions()).filter(([k]) => k !== key)
+    const next = Object.fromEntries([...kept.slice(-(VERSIONS_KEPT - 1)), [key, version]])
+    writeFileAtomicSync(codexVersionsPath(), `${JSON.stringify(next)}\n`, 0o600)
+  } catch (err) {
+    console.warn(`[orbit] could not remember the codex version: ${(err as Error).message}`)
+  }
+}
+
+/**
+ * The binary's version: what an earlier launch read for this very file (binIdentity), else `codex --version`, whose
+ * start can wait many seconds behind an endpoint-security agent. No time limit: a codex that exits says why at once;
+ * `signal` ends this start's wait on one that does not, and once no start waits on it, it is killed, so the next start
+ * runs it afresh.
+ */
+export function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
+  const identity = binIdentity(bin)
+  // Only what the added environment changes from Orbit's own can change what --version says, and it counts as a
+  // digest: the key is written to a file, and that environment may hold keys or tokens. Orbit's own (all of it, as the
+  // app passes it) differs every launch (launchd numbers its service, a boot changes SSH_AUTH_SOCK) and is left out.
+  const changed = Object.entries(added ?? {}).filter(([k, v]) => process.env[k] !== v)
+  const digest = createHash('sha256').update(JSON.stringify(changed.sort(([a], [b]) => a.localeCompare(b)))).digest('hex')
+  const key = JSON.stringify([bin, identity, digest])
+  if (identity && !versions.has(key)) {
+    const kept = readVersions()
+    const remembered = kept[key]
+    if (remembered !== undefined) {
+      // Newest again, so the binary in use is never the one a later upgrade's entry pushes out.
+      if (Object.keys(kept).at(-1) !== key) rememberVersion(key, remembered)
+      return Promise.resolve(remembered)
+    }
+  }
   let run = versions.get(key)
   if (!run) {
     let child!: ChildProcess
@@ -385,7 +446,10 @@ function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.Process
     })
     const made = { read, child, waiting: 0 }
     versions.set(key, made)
-    read.catch(() => versions.get(key) === made && versions.delete(key))
+    read.then(
+      (version) => identity && rememberVersion(key, version),
+      () => versions.get(key) === made && versions.delete(key),
+    )
     run = made
   }
   const current = run

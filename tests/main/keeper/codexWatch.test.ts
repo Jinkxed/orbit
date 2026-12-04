@@ -286,9 +286,13 @@ describe('codex watcher (keeper codex-watch mode)', () => {
 
   it('started before the recorded server publishes its socket, it connects once the socket is there, and stops the idle server', async () => {
     await stopCodexServer()
-    // Recorded before it answers; its socket comes after the quit's wait for it (DISPOSE_CONNECT_MS) would have ended.
-    // Its failure is not the test's: the watcher may stop the server before this start sees it answer.
-    const ensuring = ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_DELAY_MS: '3500' } })
+    // Gone before the next starts: one still answering on the socket would be taken back (adopted) instead of started.
+    await waitUntil(() => expect(alive(serverPid)).toBe(false))
+    // Recorded before it answers, its socket held until the watcher has started: the socket comes only after the watcher
+    // began waiting for it, with no time guessed. Its failure is not the test's: the watcher may stop the server before
+    // this start sees it answer.
+    const hold = join(home, 'listen-hold')
+    const ensuring = ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LISTEN_HOLD: hold } })
     // The record is written once the fake's --version run and its spawn are done: waited for, failing at once if the
     // start ends without one.
     await waitUntil(() => expect(existsSync(codexServerRecordPath())).toBe(true), ensuring)
@@ -296,7 +300,9 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     pids.add(pid)
     expect(existsSync(codexServerSocket())).toBe(false)
     const { state, deps } = inProcess()
-    await startCodexWatch({ pollMs: 50 }, deps)
+    const watching = startCodexWatch({ pollMs: 50 }, deps)
+    writeFileSync(hold, '')
+    await watching
     await waitUntil(() => expect(state.exitCode).toBe(0))
     await waitUntil(() => expect(alive(pid)).toBe(false))
     await ensuring.catch(() => {})

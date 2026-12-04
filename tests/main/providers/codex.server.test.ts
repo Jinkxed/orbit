@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -199,6 +199,68 @@ describe('ensureCodexServer', () => {
       })
       await starting
       expect(outcome).toBe('started')
+    })
+  })
+
+  describe('the codex version, remembered across launches', () => {
+    const SERVER = '../../../src/main/providers/codex/server'
+    type Server = typeof import('../../../src/main/providers/codex/server')
+    const kept = () => join(home, 'codex-versions.json')
+    /** The version as a new launch reads it: a fresh copy of the module, so nothing is remembered in memory. */
+    const atLaunch = async (bin: string, added: NodeJS.ProcessEnv): Promise<string> => {
+      vi.resetModules()
+      const server = (await import(SERVER)) as Server
+      return server.codexVersion(bin, { ...process.env, ...added }, added)
+    }
+
+    it("a later launch takes the version an earlier one read for the same binary, whatever of Orbit's own environment changed", async () => {
+      // A real binary (this worker's own, which prints its version), passed Orbit's whole environment as the app does,
+      // with a variable that differs every launch (launchd numbers Orbit's service each time) and a secret.
+      const bin = process.execPath
+      process.env['ORBIT_TEST_LAUNCH'] = 'first'
+      process.env['ORBIT_TEST_SECRET'] = 'sk-orbit-test-secret'
+      try {
+        const first = await atLaunch(bin, { ...process.env })
+        expect(first).toMatch(/^v\d+\./)
+        // What the file holds is what a later launch returns, so this one never ran the binary.
+        writeFileSync(kept(), readFileSync(kept(), 'utf8').replace(first, 'codex-cli remembered'))
+        process.env['ORBIT_TEST_LAUNCH'] = 'second'
+        expect(await atLaunch(bin, { ...process.env })).toBe('codex-cli remembered')
+        expect(readFileSync(kept(), 'utf8')).not.toContain('sk-orbit-test-secret')
+      } finally {
+        delete process.env['ORBIT_TEST_LAUNCH']
+        delete process.env['ORBIT_TEST_SECRET']
+      }
+    })
+
+    it('never remembers a script, which may run a codex that changed behind it, nor reads an unreadable file', async () => {
+      const log = join(home, 'versions.log')
+      const added = { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_VERSION_LOG: log }
+      expect(await atLaunch(FAKE, added)).toBe('codex-cli 1.0.0')
+      expect(await atLaunch(FAKE, added)).toBe('codex-cli 1.0.0')
+      expect(readFileSync(log, 'utf8').split('\n').filter(Boolean)).toHaveLength(2)
+      expect(existsSync(kept())).toBe(false)
+      // A versions file that cannot be read is no failure: the binary is asked.
+      mkdirSync(kept())
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      expect(await atLaunch(process.execPath, { ...process.env })).toMatch(/^v\d+\./)
+      warn.mockRestore()
+    })
+
+    it("a binary's identity changes when it is rewritten in place, whatever its modified time; a script has none", async () => {
+      const { binIdentity } = (await import(SERVER)) as Server
+      // npm gives every file it installs one fixed time, so an upgrade can leave the modified time as it was.
+      const NPM_TIME = new Date('1985-10-26T08:15:00Z')
+      const bin = join(home, 'codex')
+      writeFileSync(bin, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 1, 2, 3]))
+      utimesSync(bin, NPM_TIME, NPM_TIME)
+      const before = binIdentity(bin)
+      expect(before).not.toBe('')
+      writeFileSync(bin, readFileSync(bin))
+      utimesSync(bin, NPM_TIME, NPM_TIME)
+      expect(binIdentity(bin)).not.toBe(before)
+      writeFileSync(bin, '#!/bin/sh\nexec codex "$@"\n')
+      expect(binIdentity(bin)).toBe('')
     })
   })
 

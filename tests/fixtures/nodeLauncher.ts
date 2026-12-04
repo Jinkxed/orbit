@@ -51,6 +51,8 @@ export const fakeCodexBin = (): string =>
       'if [ "$1" = --version ]; then',
       // FAKE_CODEX_VERSION_HOLD names a file to wait for first, as a codex whose start is held up.
       '  while [ -n "$FAKE_CODEX_VERSION_HOLD" ] && [ ! -e "$FAKE_CODEX_VERSION_HOLD" ]; do sleep 0.1; done',
+      // FAKE_CODEX_VERSION_LOG gets a line per run, so a test can count them.
+      '  [ -n "$FAKE_CODEX_VERSION_LOG" ] && echo ran >> "$FAKE_CODEX_VERSION_LOG"',
       '  echo "codex-cli ${FAKE_CODEX_VERSION-0.0.0}"; exit 0',
       'fi',
       `exec ${sh(process.execPath)} ${sh(join(__dirname, 'codex/fake-codex.mjs'))} "$@"`,
