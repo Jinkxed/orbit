@@ -42,8 +42,8 @@ export function spokenSummary(markdown: string): string {
 }
 
 /**
- * The speakable text of blocks into `out`; true when something was left out (code or a table). A paragraph inside a
- * list item (`inItem`) reads as a sentence, like a heading.
+ * The speakable text of blocks into `out`; true when something was left out (code, a table, a collapsible block's
+ * body). A paragraph inside a list item (`inItem`) reads as a sentence, like a heading.
  */
 function walk(blocks: Block[], inItem: boolean, out: string[]): boolean {
   let cut = false
@@ -53,6 +53,13 @@ function walk(blocks: Block[], inItem: boolean, out: string[]): boolean {
     else if (block.t === 'p') out.push(inItem ? sentence(inlineText(block.c).replace(TASK_BOX, '')) : inlineText(block.c))
     else if (block.t === 'quote') cut = walk(block.c, inItem, out) || cut
     else if (block.t === 'list') for (const item of block.items) cut = walk(item, true, out) || cut
+    // A collapsible block reads as its summary line, when it has one, then its body when it shows open; a folded body
+    // stays on screen.
+    else if (block.t === 'details') {
+      out.push(sentence(inlineText(block.summary)))
+      if (block.open) cut = walk(block.c, inItem, out) || cut
+      else if (block.c.length > 0) cut = true
+    }
   }
   return cut
 }

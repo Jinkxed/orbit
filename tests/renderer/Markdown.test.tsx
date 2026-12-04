@@ -1,0 +1,73 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { Markdown } from '../../src/renderer/thread/Markdown'
+
+const RULINGS = '<details><summary>Rulings I made, in order</summary>\n\n1. First **item**\n2. Second item\n   - a detail\n</details>'
+
+const md = (text: string) => <Markdown text={text} onOpenLink={() => {}} />
+const show = (text: string) => render(md(text))
+
+describe('Markdown collapsible blocks', () => {
+  it('draws <details> as a closed disclosure: its summary shows, its Markdown body waits inside', () => {
+    const { container } = show(`Before.\n\n${RULINGS}\n\nAfter.`)
+    const details = container.querySelector('details')!
+    expect(details).not.toBeNull()
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')).toHaveTextContent('Rulings I made, in order')
+    // The body is Markdown, nested list included; no tag shows as text.
+    expect(details.querySelector('ol > li > p > strong')).toHaveTextContent('item')
+    expect(details.querySelector('ol > li > ul > li')).toHaveTextContent('a detail')
+    expect(container).not.toHaveTextContent(/<\/?(details|summary)>/)
+    expect(screen.getByText('After.').closest('details')).toBeNull()
+  })
+
+  it('starts open with the open attribute, and names a block without a summary as a browser does', () => {
+    const { container } = show('<details open>\n<summary>Shown</summary>\n\nBody\n</details>\n\n<details>\nBare\n</details>')
+    const [shown, bare] = container.querySelectorAll('details')
+    expect(shown!.open).toBe(true)
+    expect(bare!.querySelector('summary')).toHaveTextContent('Details')
+  })
+
+  it('keeps the disclosure as the reader left it while the turn streams on', () => {
+    const { container, rerender } = show(RULINGS)
+    fireEvent.click(container.querySelector('summary')!)
+    expect(container.querySelector('details')!.open).toBe(true)
+    rerender(md(`${RULINGS}\n\nMore text`))
+    rerender(md(`${RULINGS}\n\nMore text arriving, then a list:\n\n- one`))
+    expect(container.querySelector('details')!.open).toBe(true)
+    expect(screen.getByText('one')).toBeInTheDocument()
+
+    fireEvent.click(container.querySelector('summary')!)
+    rerender(md(`${RULINGS}\n\nMore text arriving, then a list:\n\n- one\n- two`))
+    expect(container.querySelector('details')!.open).toBe(false)
+  })
+
+  it('shows an unclosed block as text until it closes, the rest of the message still readable', () => {
+    const { container, rerender } = show('<details><summary>Rulings</summary>\n\n1. First\n2. Sec')
+    expect(container.querySelector('details')).toBeNull()
+    expect(container).toHaveTextContent('<details><summary>Rulings</summary>')
+    expect(screen.getByText('Sec')).toBeVisible()
+    rerender(md('<details><summary>Rulings</summary>\n\n1. First\n2. Second\n</details>'))
+    expect(container.querySelector('details > summary')).toHaveTextContent('Rulings')
+  })
+
+  it('keeps every other tag escaped, as text', () => {
+    const html = '<script>window.hacked = 1</script>\n\n<img src=x onerror="window.hacked = 1">\n\n<div>boxed</div>\n\n<details class="x"><summary>S</summary>\nBody\n</details>'
+    const { container } = show(html)
+    expect(container.querySelector('script, img, details, summary')).toBeNull()
+    expect(container.querySelectorAll('div')).toHaveLength(1) // the message's own wrapper
+    expect((window as { hacked?: number }).hacked).toBeUndefined()
+    expect(container).toHaveTextContent('<script>window.hacked = 1</script>')
+    expect(container).toHaveTextContent('<img src=x onerror="window.hacked = 1">')
+    expect(container).toHaveTextContent('<div>boxed</div>')
+    expect(container).toHaveTextContent('<details class="x"><summary>S</summary>')
+  })
+
+  it('escapes HTML inside a summary and a body too', () => {
+    const { container } = show('<details><summary><img src=x onerror=alert(1)> title</summary>\n\n<b>bold?</b>\n</details>')
+    const details = container.querySelector('details')!
+    expect(details.querySelector('img, b')).toBeNull()
+    expect(details.querySelector('summary')).toHaveTextContent('<img src=x onerror=alert(1)> title')
+    expect(details).toHaveTextContent('<b>bold?</b>')
+  })
+})

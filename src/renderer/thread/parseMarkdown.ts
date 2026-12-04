@@ -1,7 +1,8 @@
 /**
  * A small Markdown reader for an agent's messages: the GitHub-flavoured subset Claude and Codex write (headings,
  * paragraphs, bullet and numbered lists, block quotes, fenced code, tables, rules; bold, italic, strikethrough, code
- * spans, links). It yields a tree the thread view renders as React elements, so no HTML in a message is ever run.
+ * spans, links), plus the one piece of HTML they write, a `<details>` block with its `<summary>`. It yields a tree the
+ * thread view renders as React elements, so no HTML in a message is ever run: every other tag shows as its text.
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
 import { basename } from '../../shared/text'
@@ -25,6 +26,8 @@ export type Block =
   | { t: 'quote'; c: Block[] }
   | { t: 'hr' }
   | { t: 'table'; align: Align[]; head: Inline[][]; rows: Inline[][][] }
+  /** A `<details>` block: its `<summary>` line (empty without one), its body (Markdown), and whether it starts open. */
+  | { t: 'details'; open: boolean; summary: Inline[]; c: Block[] }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/
 const HEADING_RE = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/
@@ -39,22 +42,90 @@ const BLANK_RE = /^\s*$/
  * draws as its own element rather than text.
  */
 const DIRECTIVE_RE = /^\s*::[\w-]+\{(.*)\}\s*$/
-/** Lines that open a block and so end a paragraph. */
-const BLOCK_STARTS = [FENCE_RE, HEADING_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE]
+/**
+ * A `<details>` opening tag at a line's start, bare or `open` (no other attribute), alone or followed by its
+ * `<summary>`, and the rest of its line. A sentence that starts with the tag opens nothing.
+ */
+const DETAILS_RE = /^ {0,3}<details(\s+open(?:=(?:""|''|"open"|'open'))?)?\s*>(\s*(?:<summary>.*)?)$/i
+/** A `</details>` on a line of its own, indented as an opening tag may be. */
+const DETAILS_CLOSE_RE = /^ {0,3}<\/details>\s*$/i
+/** A `</details>` ending a one-line block's opening line. */
+const DETAILS_END_RE = /<\/details>\s*$/i
+/** A `<summary>` (on one line or over several), and what follows it on its last line. */
+const SUMMARY_RE = /^\s*<summary>([\s\S]*?)<\/summary>(.*)$/i
+/** Lines that open a block and so end a paragraph (a `<details>` tag, opening or closing, as in CommonMark). */
+const BLOCK_STARTS = [FENCE_RE, HEADING_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
+/** How deep `<details>` blocks nest; an opening tag deeper still reads as text, and so does the closing tag it pairs with. */
+const MAX_DETAILS_DEPTH = 16
+/** How many lines a `<summary>` may run over; GitHub's own form takes three. */
+const MAX_SUMMARY_LINES = 8
 
 /** A message's Markdown as blocks. */
 export function parseMarkdown(source: string): Block[] {
   return parseBlocks(source.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'))
 }
 
-function parseBlocks(lines: string[]): Block[] {
+/** A `<details>` block still open: what it will hold starts at `out[at]`; `written` is its tag as written. */
+interface OpenDetails {
+  open: boolean
+  summary: Inline[]
+  written: string[]
+  at: number
+}
+
+/**
+ * Lines as blocks. A `<details>` tag is read in the same walk as every other block, so it pairs with the `</details>`
+ * at its own level (a list item's or a quote's tags pair inside it) in one pass: the opening tag starts collecting the
+ * blocks after it, the closing tag folds them into a details block, and a tag that never closes (a reply still
+ * streaming, or one that forgot to) reads as text with the blocks after it, rather than hiding the rest of the message.
+ * Every caller hands it lines of its own, which a summary's line is rewritten in.
+ */
+function parseBlocks(lines: string[], depth = 0): Block[] {
   const out: Block[] = []
+  const opened: OpenDetails[] = []
+  /** Opening tags past the depth cap, read as text: as many closing tags read as text too. */
+  let skipped = 0
   let i = 0
   while (i < lines.length) {
     const line = lines[i]!
     if (BLANK_RE.test(line)) {
       i++
       continue
+    }
+
+    const level = depth + opened.length
+    let tag = DETAILS_RE.exec(line)
+    if (tag && level >= MAX_DETAILS_DEPTH) {
+      skipped++
+      tag = null
+    }
+    if (tag) {
+      const rest = tag[2]!
+      const oneLine = rest.replace(DETAILS_END_RE, '')
+      if (oneLine !== rest) {
+        const { summary, tail } = readSummary([oneLine], 0, oneLine)
+        const c = BLANK_RE.test(tail) ? [] : parseBlocks([tail], level + 1)
+        out.push({ t: 'details', open: Boolean(tag[1]), summary, c })
+        i++
+        continue
+      }
+      const { summary, end, tail } = readSummary(lines, i, rest)
+      const last = lines[end]!
+      opened.push({ open: Boolean(tag[1]), summary, written: [...lines.slice(i, end), last.slice(0, last.length - tail.length)], at: out.length })
+      // What follows the summary on its line is the body's first line.
+      lines[end] = tail
+      i = end
+      continue
+    }
+
+    if (DETAILS_CLOSE_RE.test(line)) {
+      if (skipped > 0) skipped--
+      else if (opened.length > 0) {
+        const { open, summary, at } = opened.pop()!
+        out.push({ t: 'details', open, summary, c: out.splice(at) })
+        i++
+        continue
+      }
     }
 
     const fence = FENCE_RE.exec(line)
@@ -110,10 +181,15 @@ function parseBlocks(lines: string[]): Block[] {
 
     const para: string[] = []
     while (i < lines.length && !BLANK_RE.test(lines[i]!) && (para.length === 0 || !startsBlock(lines, i))) para.push(lines[i++]!)
-    out.push({ t: 'p', c: parseInline(para.map((l) => l.trim()).join('\n')) })
+    out.push(paragraph(para))
   }
+  // A tag still open reads as its text, in front of what it would have held; the innermost first, so each still finds
+  // its place.
+  for (let d = opened.pop(); d; d = opened.pop()) out.splice(d.at, 0, paragraph(d.written))
   return out
 }
+
+const paragraph = (lines: string[]): Block => ({ t: 'p', c: parseInline(lines.map((l) => l.trim()).join('\n')) })
 
 function isClosingFence(line: string, mark: string): boolean {
   const trimmed = line.trim()
@@ -160,6 +236,28 @@ function parseList(lines: string[], i: number, out: Block[]): number {
   }
   out.push({ t: 'list', ordered, start, items })
   return i
+}
+
+/**
+ * The summary of a block whose tag is at line i, `rest` following the tag there: a `<summary>` starting `rest`, or the
+ * next line with words when `rest` has none, and closing within a few lines and before a blank one. Its words, the line
+ * it ends on (i when it has none), and what follows it there.
+ */
+function readSummary(lines: string[], i: number, rest: string): { summary: Inline[]; end: number; tail: string } {
+  const text = (k: number) => (k === i ? rest : lines[k]!)
+  const none = { summary: [], end: i, tail: rest }
+  let first = i
+  if (BLANK_RE.test(rest)) {
+    do first++
+    while (first < lines.length && BLANK_RE.test(lines[first]!))
+  }
+  if (first >= lines.length || !/^\s*<summary>/i.test(text(first))) return none
+  const stop = Math.min(lines.length, first + MAX_SUMMARY_LINES)
+  let last = first
+  while (last < stop && !BLANK_RE.test(text(last)) && !/<\/summary>/i.test(text(last))) last++
+  if (last >= stop || BLANK_RE.test(text(last))) return none
+  const m = SUMMARY_RE.exec([text(first), ...lines.slice(first + 1, last + 1)].join('\n'))!
+  return { summary: parseInline(m[1]!.trim()), end: last, tail: m[2]! }
 }
 
 const leading = (line: string): number => line.length - line.trimStart().length

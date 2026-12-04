@@ -1,5 +1,5 @@
 import { Button } from '@orbit/design-system'
-import { Check, Copy, Play } from 'lucide-react'
+import { Check, ChevronRight, Copy, Play } from 'lucide-react'
 import { memo, useContext, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { highlight } from './highlight'
@@ -93,6 +93,19 @@ function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
       return <blockquote key={key}>{renderBlocks(b.c, ctx)}</blockquote>
     case 'hr':
       return <hr key={key} />
+    case 'details':
+      // The browser's own disclosure: it keeps the reader's open or closed as the message grows, since React sets
+      // `open` only when the block's own attribute changes.
+      return (
+        <details key={key} className={styles.details} open={b.open}>
+          <summary>
+            <ChevronRight size={14} aria-hidden className={styles.disclosure} />
+            {/* Without a summary of its own, the name a browser gives one. */}
+            <span>{b.summary.length > 0 ? renderInline(b.summary, links) : 'Details'}</span>
+          </summary>
+          {renderBlocks(b.c, ctx)}
+        </details>
+      )
     case 'table':
       return (
         <div key={key} className={styles.tableScroll} tabIndex={0} role="region" aria-label="Table">

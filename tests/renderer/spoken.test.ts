@@ -48,6 +48,16 @@ describe('spokenSummary', () => {
     expect(spokenSummary(md)).toBe('See the PR and now at today.')
   })
 
+  it('says a collapsible block as its summary, its folded body left on screen', () => {
+    expect(spokenSummary('Done.\n\n<details><summary>Rulings I made</summary>\n\n1. Kept the cap\n</details>')).toBe(`Done. Rulings I made. ${REST_ON_SCREEN}`)
+    // Without a summary, nothing of it is said.
+    expect(spokenSummary('Done.\n\n<details>\nThe detail\n</details>')).toBe(`Done. ${REST_ON_SCREEN}`)
+    // With nothing folded away, nothing is left on screen.
+    expect(spokenSummary('<details><summary>No changes needed.</summary></details>')).toBe('No changes needed.')
+    // One that shows open reads on into its body.
+    expect(spokenSummary('<details open>\n<summary>Answer</summary>\n\nThe build passes.\n</details>')).toBe('Answer. The build passes.')
+  })
+
   it('takes markdown syntax off: headings, emphasis, inline code, quotes, rules', () => {
     const md = '## Summary\n\n> **Bold** and *italic* and __strong__ and ~~gone~~ and `pnpm test` ran.\n\n---\n'
     expect(spokenSummary(md)).toBe('Summary. Bold and italic and strong and gone and pnpm test ran.')

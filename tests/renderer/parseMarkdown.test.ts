@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isOpenableHref, parseInline, parseMarkdown } from '../../src/renderer/thread/parseMarkdown'
+import type { Block } from '../../src/renderer/thread/parseMarkdown'
 
 describe('parseMarkdown', () => {
   it('reads headings, paragraphs, rules and fenced code (an unclosed fence runs to the end)', () => {
@@ -199,5 +200,185 @@ describe('Codex directives', () => {
     expect(parseMarkdown('Use ::x{title="a"} here')).toEqual([{ t: 'p', c: [{ t: 'text', v: 'Use ::x{title="a"} here' }] }])
     expect(parseMarkdown('::browser-complete{title="Opened dr')).toEqual([{ t: 'p', c: [{ t: 'text', v: '::browser-complete{title="Opened dr' }] }])
     expect(parseMarkdown('```\n::x{title="a"}\n```')).toEqual([{ t: 'code', lang: '', v: '::x{title="a"}' }])
+  })
+})
+
+describe('collapsible blocks', () => {
+  const text = (v: string) => ({ t: 'text', v })
+  const para = (v: string) => ({ t: 'p', c: [text(v)] })
+  const item = (v: string) => [para(v)]
+
+  it('reads <details> with its <summary> as a closed block whose body is Markdown', () => {
+    expect(parseMarkdown('<details><summary>Rulings I made, in order</summary>\n\n1. First **item**\n2. Second item\n</details>\n\nAfter.')).toEqual([
+      {
+        t: 'details',
+        open: false,
+        summary: [text('Rulings I made, in order')],
+        c: [{ t: 'list', ordered: true, start: 1, items: [[{ t: 'p', c: [text('First '), { t: 'strong', c: [text('item')] }] }], item('Second item')] }],
+      },
+      para('After.'),
+    ])
+  })
+
+  it('keeps nested lists inside the body, and reads a summary on its own line with inline Markdown', () => {
+    const [details] = parseMarkdown('<details>\n<summary>The `plan`</summary>\n\n- one\n  - one a\n  - one b\n- two\n\n</details>')
+    expect(details).toEqual({
+      t: 'details',
+      open: false,
+      summary: [text('The '), { t: 'code', v: 'plan' }],
+      c: [
+        {
+          t: 'list',
+          ordered: false,
+          start: 1,
+          items: [[para('one'), { t: 'list', ordered: false, start: 1, items: [item('one a'), item('one b')] }], item('two')],
+        },
+      ],
+    })
+  })
+
+  it('opens with the open attribute, and leaves a block without a summary an empty one', () => {
+    expect(parseMarkdown('<details open>\n<summary>Shown</summary>\n\nBody\n</details>')).toEqual([{ t: 'details', open: true, summary: [text('Shown')], c: [para('Body')] }])
+    expect(parseMarkdown('<DETAILS OPEN="">\nBody\n</DETAILS>')).toEqual([{ t: 'details', open: true, summary: [], c: [para('Body')] }])
+    expect(parseMarkdown('<details><summary>S</summary>Body</details>')).toEqual([{ t: 'details', open: false, summary: [text('S')], c: [para('Body')] }])
+  })
+
+  it('nests, ends a paragraph above it, and is not closed by a </details> inside fenced code', () => {
+    expect(parseMarkdown('Intro\n<details><summary>Outer</summary>\n\n<details><summary>Inner</summary>\nDeep\n</details>\n\n```html\n</details>\n```\n</details>')).toEqual([
+      para('Intro'),
+      {
+        t: 'details',
+        open: false,
+        summary: [text('Outer')],
+        c: [
+          { t: 'details', open: false, summary: [text('Inner')], c: [para('Deep')] },
+          { t: 'code', lang: 'html', v: '</details>' },
+        ],
+      },
+    ])
+  })
+
+  it('closes only on a </details> line at its own level, as it opens', () => {
+    // A nested block deep in a sublist opens and closes inside the item; quoted and in-sentence tags close nothing.
+    const [outer, ...rest] = parseMarkdown(
+      '<details><summary>Outer</summary>\n\n- step\n  - sub\n\n    <details><summary>Inner</summary>\n    x\n    </details>\n- two\n\n> </details>\n\nTo close one, end with </details>\n</details>\n\nAfter',
+    )
+    expect(rest).toEqual([para('After')])
+    expect(outer).toMatchObject({ t: 'details', summary: [text('Outer')] })
+    const [list, quote, sentence] = (outer as Extract<(typeof rest)[number], { t: 'details' }>).c
+    expect(list).toMatchObject({ t: 'list', items: [[para('step'), { t: 'list' }], [para('two')]] })
+    const sub = (list as { items: unknown[][] }).items[0]![1] as { items: unknown[][] }
+    expect(sub.items[0]).toEqual([para('sub'), { t: 'details', open: false, summary: [text('Inner')], c: [para('x')] }])
+    expect(quote).toEqual({ t: 'quote', c: [para('</details>')] })
+    expect(sentence).toEqual(para('To close one, end with </details>'))
+  })
+
+  it('nests a one-line block', () => {
+    expect(parseMarkdown('<details><summary>Outer</summary>\n\n<details><summary>Inner</summary>x</details>\n</details>\n\nAfter')).toEqual([
+      { t: 'details', open: false, summary: [text('Outer')], c: [{ t: 'details', open: false, summary: [text('Inner')], c: [para('x')] }] },
+      para('After'),
+    ])
+  })
+
+  it('counts only nested blocks that close, and sees fences inside a list item', () => {
+    // A sentence that starts with the tag opens nothing.
+    expect(parseMarkdown('<details><summary>S</summary>\n\n<details> blocks fold content.\n\nmore\n</details>')).toEqual([
+      { t: 'details', open: false, summary: [text('S')], c: [para('<details> blocks fold content.'), para('more')] },
+    ])
+    // Tags inside a list item pair inside it, and a </details> in an item's fenced code closes nothing.
+    const [block, ...rest] = parseMarkdown(
+      '<details>\n<summary>Outer</summary>\n\n- ```html\n  </details>\n  ```\n- <details><summary>Inner</summary>\n  inner body\n  </details>\n- open\n  <details>\n- an item fence\n  ```js\n  foo\n\n</details>\n\nAfter',
+    )
+    expect(rest).toEqual([para('After')])
+    expect(block).toEqual({
+      t: 'details',
+      open: false,
+      summary: [text('Outer')],
+      c: [
+        {
+          t: 'list',
+          ordered: false,
+          start: 1,
+          items: [
+            [{ t: 'code', lang: 'html', v: '</details>' }],
+            [{ t: 'details', open: false, summary: [text('Inner')], c: [para('inner body')] }],
+            [para('open'), para('<details>')],
+            [para('an item fence'), { t: 'code', lang: 'js', v: 'foo' }],
+          ],
+        },
+      ],
+    })
+  })
+
+  it('reads a summary only when it closes before a blank line', () => {
+    expect(parseMarkdown('<details>\n<summary>Outer\n\nbody\n\n<details><summary>Inner</summary>\ny\n</details>\n</details>')).toEqual([
+      {
+        t: 'details',
+        open: false,
+        summary: [],
+        c: [para('<summary>Outer'), para('body'), { t: 'details', open: false, summary: [text('Inner')], c: [para('y')] }],
+      },
+    ])
+  })
+
+  it('reads thousands of unclosed openers as text in linear time', () => {
+    const kinds = (blocks: { t: string }[]) => new Set(blocks.map((b) => b.t))
+    const openers = Array.from({ length: 2000 }, () => '<details>').join('\n')
+    const withFences = Array.from({ length: 2000 }, (_, k) => (k % 2 ? '```' : '<details>')).join('\n')
+    const unclosedSummaries = '<details><summary>x\n</details>\n'.repeat(2000)
+    const unclosedNextLine = '<details>\n<summary>x\n</details>\n'.repeat(2000)
+    const oneLineNest = `${'<details><summary>a</summary>'.repeat(2000)}x${'</details>'.repeat(2000)}`
+    for (const source of [openers, withFences, `${openers}\n</details>`.replace('<details>', 'Intro'), unclosedSummaries, unclosedNextLine, oneLineNest]) {
+      // The fastest of three, so one pause on a shared machine does not decide it.
+      let fastest = Infinity
+      for (let run = 0; run < 3; run++) {
+        const started = performance.now()
+        parseMarkdown(source)
+        fastest = Math.min(fastest, performance.now() - started)
+      }
+      expect(fastest).toBeLessThan(100)
+    }
+    expect(kinds(parseMarkdown(openers))).toEqual(new Set(['p']))
+    expect(kinds(parseMarkdown(withFences))).toEqual(new Set(['p', 'code']))
+  })
+
+  it('nests at most 16 deep; a deeper opening tag reads as text', () => {
+    const depth = (blocks: Block[]): number => Math.max(0, ...blocks.map((b) => (b.t === 'details' ? 1 + depth(b.c) : 0)))
+    const nested = (n: number) => `${'<details>\n'.repeat(n)}core\n${'</details>\n'.repeat(n)}`
+    expect(depth(parseMarkdown(nested(16)))).toBe(16)
+    const deep = parseMarkdown(nested(40))
+    expect(depth(deep)).toBe(16)
+    expect(JSON.stringify(deep)).toContain('<details>')
+    // Each closing tag past the cap reads as text with its opening one, so the nesting still matches what was written.
+    const capped = parseMarkdown(nested(17))
+    expect(capped).toHaveLength(1)
+    let inner = capped[0] as Extract<Block, { t: 'details' }>
+    while (inner.c[0]?.t === 'details') inner = inner.c[0]
+    expect(inner.c).toEqual([{ t: 'p', c: [{ t: 'text', v: '<details> core' }] }, { t: 'p', c: [{ t: 'text', v: '</details>' }] }])
+    // A line of one-line blocks nests no deeper, and never overflows the stack.
+    const oneLine = parseMarkdown(`${'<details><summary>a</summary>'.repeat(20000)}x${'</details>'.repeat(20000)}`)
+    expect(depth(oneLine)).toBe(16)
+  })
+
+  it("reads GitHub's multi-line summary", () => {
+    expect(parseMarkdown('<details>\n<summary>\nThe **title**\n</summary>\n\nBody\n</details>')).toEqual([
+      { t: 'details', open: false, summary: [text('The '), { t: 'strong', c: [text('title')] }], c: [para('Body')] },
+    ])
+  })
+
+  it('shows an unclosed block as text, so a streaming one never swallows the rest of the message', () => {
+    expect(parseMarkdown('<details><summary>Rulings</summary>\n\n1. First\n2. Sec')).toEqual([
+      para('<details><summary>Rulings</summary>'),
+      { t: 'list', ordered: true, start: 1, items: [item('First'), item('Sec')] },
+    ])
+  })
+
+  it('reads any other attribute, and stray tags, as text', () => {
+    // A stray closing tag still ends a paragraph, as an HTML block does in CommonMark.
+    expect(parseMarkdown('<details onclick="x()"><summary>S</summary>\nBody\n</details>')).toEqual([
+      para('<details onclick="x()"><summary>S</summary> Body'),
+      para('</details>'),
+    ])
+    expect(parseMarkdown('<summary>S</summary>\n\n</details>')).toEqual([para('<summary>S</summary>'), para('</details>')])
   })
 })

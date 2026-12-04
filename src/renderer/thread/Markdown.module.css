@@ -38,7 +38,8 @@
 .markdown ol,
 .markdown blockquote,
 .markdown .pre,
-.markdown .tableScroll {
+.markdown .tableScroll,
+.markdown .details {
   margin: 0 0 var(--padding-md);
 }
 
@@ -132,6 +133,51 @@
   border-top: var(--border-width-thin) solid var(--border-primary);
 }
 
+/* A `<details>` block as a quiet fold, like the thread's tool steps: a chevron before its summary line, no frame or
+   fill, its body under the summary's words. */
+.details > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-sm);
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+
+.details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The tool steps' chevron, its turn and reduced-motion rule included, centered on the summary's first line. */
+.disclosure {
+  composes: chevron from './ThreadView.module.css';
+  margin-top: calc((1lh - 14px) / 2);
+  color: var(--text-list-marker);
+}
+
+.details[open] > summary .disclosure {
+  transform: rotate(90deg);
+}
+
+.details > summary:hover .disclosure {
+  color: var(--text-body);
+}
+
+/* The body lines up under the summary's words; the block's own margin spaces it from what follows. Prefixed to outrank
+   the block margins above (a table or a nested block in the body), as .markdown li > p does. */
+.markdown .details > :not(summary) {
+  margin-left: calc(14px + var(--gap-sm));
+}
+
+.markdown .details > summary + * {
+  margin-top: var(--padding-xs);
+}
+
+.markdown .details > :last-child {
+  margin-bottom: 0;
+}
+
+.details > summary:focus-visible,
 .pre:focus-visible,
 .tableScroll:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
