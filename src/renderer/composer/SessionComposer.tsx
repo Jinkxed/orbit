@@ -27,6 +27,8 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
+import { composing } from './keys'
+import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { RunSettings, type RunAgent } from './RunSettings'
 import { choiceForModel, newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
 import styles from './SessionComposer.module.css'
@@ -91,6 +93,8 @@ export type ComposerMode =
        * (RunSettings). Absent: the model's words alone.
        */
       agent?: RunAgent
+      /** The session's earlier prompts, oldest first, read when Up is pressed: what Up and Down step through. */
+      prompts?(): readonly string[]
     }
 
 export interface SessionComposerProps {
@@ -235,6 +239,7 @@ function ReplyComposer({ mode, onClear, ...shell }: ShellProps & { mode: ReplyCo
       warmShell={mode.warmShell}
       session={mode.session ?? null}
       answer={mode.answer ?? null}
+      prompts={mode.prompts}
       pickers={<ReplyFacts mode={mode} />}
     />
   )
@@ -264,6 +269,8 @@ interface ComposerShellProps extends ShellProps {
   answer?: VoiceAnswer | null
   /** A new-session box: what is said (after anything typed) starts the session, as Send would, and voice carries on there. */
   onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
+  /** What Up and Down step through, oldest first; absent: the prompts sent from any composer. */
+  prompts?: (() => readonly string[]) | undefined
 }
 
 function ComposerShell({
@@ -286,6 +293,7 @@ function ComposerShell({
   session = null,
   answer = null,
   onVoiceStart,
+  prompts = sentPrompts,
 }: ComposerShellProps) {
   const [text, setText] = useState('')
   const attachments = useAttachments()
@@ -297,6 +305,7 @@ function ComposerShell({
   const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
   const slash = useSlashMenu({ text, setText, target: commands.target, orbit: commands.orbit, canSend, list: useContext(CommandList) })
+  const history = usePromptHistory(prompts, text, setText)
 
   /**
    * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
@@ -361,16 +370,21 @@ function ComposerShell({
         return
       }
       const picked = slash.pickedFor(text)
-      void submit(message, (m, images) => (picked === undefined ? onSend(m, images) : onSend(m, images, picked)))
+      // Typed prompts only: Up recalls what was typed, never dictation.
+      void submit(message, async (m, images) => {
+        await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
+        recordSent(m)
+      })
     })
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // While the `/` menu is open, its keys are its own: Enter and Tab complete, not send.
-    if (slash.onKeyDown(e)) return
+    // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
+    // recalled prompt shows.
+    if (history(e, slash.open) || slash.onKeyDown(e)) return
     if (e.key !== 'Enter' || e.shiftKey) return
     // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (composing(e)) return
     e.preventDefault()
     send()
   }

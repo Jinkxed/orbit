@@ -104,6 +104,22 @@ const show = (t: SessionThread, ref: SessionRef = t.ref) => {
 }
 
 describe('ThreadView', () => {
+  it("Up in the reply box recalls the session's own earlier messages", async () => {
+    show(thread())
+    const box = await screen.findByRole('combobox', { name: 'Message' })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    expect(box).toHaveValue('Tidy the release script')
+  })
+
+  it('a reply still queued is the first Up recalls', async () => {
+    show(thread({ queued: [{ id: 'q1', text: 'also update the changelog', at: null }] }))
+    const box = await screen.findByRole('combobox', { name: 'Message' })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    expect(box).toHaveValue('also update the changelog')
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    expect(box).toHaveValue('Tidy the release script')
+  })
+
   it('names each folder macOS blocked and opens Privacy settings through main; none shows without blocks', async () => {
     const { fake, view } = show(thread({ blockedFolders: ['~/Documents', '~/Downloads'] }))
     const notice = await screen.findByRole('region', { name: 'Folder access' })

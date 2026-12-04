@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { sentPrompts } from '../../src/renderer/composer/promptHistory'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode, SessionComposerProps } from '../../src/renderer/composer/SessionComposer'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
@@ -149,6 +150,8 @@ describe('the composer mic: Mute and End voice', () => {
     await waitFor(() => expect(line()).toHaveTextContent('Starting the session with what you said. Voice picks up there.'))
     await act(async () => start.resolve())
     expect(screen.queryByText(/Starting the session/)).not.toBeInTheDocument()
+    // Up recalls typed prompts, never dictation.
+    expect(sentPrompts()).toEqual([])
   })
 })
 
@@ -179,6 +182,7 @@ describe('the composer mic', () => {
     await waitFor(() => expect(mode.onReply).toHaveBeenCalledWith('ship the release', []))
     await waitFor(() => expect(line()).toHaveTextContent(/· Listening$/))
     expect(box()).toHaveValue('')
+    expect(sentPrompts()).toEqual([])
   })
 
   it('a spoken reply that cannot go now waits in the box, after what was typed', async () => {

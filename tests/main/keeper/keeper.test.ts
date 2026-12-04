@@ -115,7 +115,9 @@ async function attach(k: Kept): Promise<Attached> {
 const userLine = (text: string) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`
 const fakeLine = (m: Json) => `${JSON.stringify({ type: 'fake', ...m })}\n`
 const types = (a: Attached) => a.lines.map((l) => l.m['type'])
-const waitFor = (fn: () => void, timeout = 5000) => vi.waitFor(fn, { timeout, interval: 20 })
+// Most waits here include starting the keeper's child, which queues on the endpoint-security agent like every start (the
+// processes stage's 30 s limit, vitest.config.ts): they wait for the event inside that limit instead of timing the queue.
+const waitFor = (fn: () => void, timeout = 25_000) => vi.waitFor(fn, { timeout, interval: 20 })
 
 describe('claude keeper', () => {
   it("passes the child's stdout lines through, numbered from 1", async () => {

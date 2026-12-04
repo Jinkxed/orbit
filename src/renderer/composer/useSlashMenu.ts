@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import { commandCall, filterCommands } from '../../shared/commands'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../shared/commands'
 import { errorMessage } from '../../shared/errors'
+import { composing } from './keys'
 
 export type ListCommands = (target: CommandTarget) => Promise<CommandListing>
 
@@ -180,7 +181,7 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
   /** The menu's keys while it is open; true when it took the key (the composer then does nothing with it). */
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     // An input method confirms its candidate with Enter; that key is the input method's.
-    if (!open || e.nativeEvent.isComposing || e.keyCode === 229) return false
+    if (!open || composing(e)) return false
     if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()

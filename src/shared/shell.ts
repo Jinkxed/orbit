@@ -12,6 +12,9 @@ export function shellCommand(text: string): string | null {
   return t.startsWith('!') ? t.slice(1).trim() : null
 }
 
+/** A shell command as Chad types it to run one: shellCommand's inverse. */
+export const shellText = (command: string): string => `!${command}`
+
 /** A shell command Chad ran from a session's composer, kept by Orbit until his next message carries it. */
 export interface ShellRun {
   id: string

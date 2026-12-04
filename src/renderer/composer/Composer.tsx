@@ -9,6 +9,7 @@ import type { AgentChoice, HandoffPacket, HandoffRequest, Run } from '../../shar
 import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { HandoffPreview } from './HandoffPreview'
 import { ModelPicker } from './ModelPicker'
+import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { PROVIDER_LABEL, continueChoice, initialChoice, useShownChoice } from './send'
 import type { SendAction } from './send'
 import { useAction } from '../state/useAction'
@@ -91,6 +92,7 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
     canSend,
     list: useContext(CommandList),
   })
+  const history = usePromptHistory(sentPrompts, text, setText)
 
   const send = () => {
     if (!canSend) return
@@ -105,6 +107,7 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
       void run(async () => {
         const picked = slash.pickedFor(text)
         await (picked === undefined ? onSend(action, text.trim(), images) : onSend(action, text.trim(), images, picked))
+        recordSent(text)
         setText('')
         done()
       })
@@ -117,6 +120,7 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
     if (busy) throw new Error('A run in this goal is still working')
     const { images, done } = attachments.take()
     await onSend({ kind: 'start', ...choice, handoff }, text.trim(), images)
+    recordSent(text)
     setPreview(null)
     setText('')
     done()
@@ -137,8 +141,9 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
         onChange={(e) => setText(e.target.value)}
         onBlur={slash.close}
         onKeyDown={(e) => {
-          // While the `/` menu is open, its keys are its own: Enter and Tab complete.
-          if (slash.onKeyDown(e)) return
+          // While the `/` menu is open, its keys are its own (Enter and Tab complete), but for the arrows while a
+          // recalled prompt shows.
+          if (history(e, slash.open) || slash.onKeyDown(e)) return
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault()
             send()

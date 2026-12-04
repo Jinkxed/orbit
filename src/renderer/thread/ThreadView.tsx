@@ -14,6 +14,7 @@ import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
 import { folderName } from '../board/folders'
 import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
+import { threadPrompts } from '../composer/promptHistory'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
 import { opensStarted, PROVIDER_LABEL } from '../composer/send'
@@ -263,6 +264,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             warmShell: () => void bridge.sessions.warmShell().catch(() => {}),
             session: sessionRef,
             answer,
+            // Replies still queued or held count too: the one just sent is the first Up recalls.
+            prompts: () =>
+              threadPrompts(data.thread?.items ?? [], [...data.queued.map((q) => shellsOf(q.id, q.text).text), ...data.held.map((h) => h.text)]),
           },
           // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
           // otherwise it stops the shell commands running here.

@@ -30,8 +30,12 @@ export const CODEX_INITIALIZE: InitializeParams = {
   capabilities: { experimentalApi: true, requestAttestation: false },
 }
 
-/** How long a new server may take to answer on its socket. */
-export const START_TIMEOUT_MS = 15_000
+/**
+ * How long a new server may take to answer on its socket. On a Mac with an endpoint-security agent, starting a program
+ * that is not Apple's waits in the agent's queue with every other start on the machine: measured 2026-12-04 at p90 12 s
+ * and worst 17.6 s under load (5 to 34 ms quiet), so 15 s gave up on servers that were only queued.
+ */
+export const START_TIMEOUT_MS = 30_000
 /** How long the recorded server may take to answer a check (connect, initialize, a thread read). */
 const CHECK_TIMEOUT_MS = 5000
 const POLL_MS = 50
