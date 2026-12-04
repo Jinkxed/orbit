@@ -5,14 +5,15 @@ import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thr
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { startedIn } from '../../shared/outside'
-import { isFinalAnswer } from '../../shared/runs'
+import { isFinalAnswer, runDisplayTitle } from '../../shared/runs'
+import type { GoalRunJobs } from '../../shared/standing'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { dropCard, rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
-import { liveJobs, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { liveJobs, recordRead, recordReadSql, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -848,6 +849,41 @@ export function listRunsByGoals(db: DatabaseSync, goalIds: string[]): Map<string
     out.set(goalId, list)
   }
   return out
+}
+
+/**
+ * Every run filed under a goal whose session's record, while it is read (recordReadSql), last showed background jobs
+ * not known dead (liveJobs), whatever its goal's status: a goal marked done keeps its sessions' jobs running. One query
+ * from the session rows that hold a job list, with only what Running now shows of each, oldest run first.
+ */
+export function goalRunJobs(db: DatabaseSync): GoalRunJobs[] {
+  const rows = stmt(
+    db,
+    `SELECT r.id, r.goal_id, r.provider, r.native_ref, r.title, r.generated_title, st.title AS session_title,
+       es.background_job_list, es.desktop_running, es.driven_at, es.record_activity_at
+     FROM external_sessions es JOIN runs r ON r.id = es.run_id
+     LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref
+     WHERE es.background_job_list IS NOT NULL AND r.goal_id IS NOT NULL AND ${RUN_SESSION_JOIN} AND ${recordReadSql('es', 'r')}
+     ORDER BY r.started_at, r.rowid`,
+  ).all() as {
+    id: string
+    goal_id: string
+    provider: Provider
+    native_ref: string | null
+    title: string | null
+    generated_title: string | null
+    session_title: string | null
+    background_job_list: string
+    desktop_running: number | null
+    driven_at: number | null
+    record_activity_at: number | null
+  }[]
+  return rows.flatMap((r) => {
+    const jobs = liveJobs(r.background_job_list, r.desktop_running, r.driven_at !== null)
+    if (jobs.length === 0) return []
+    const title = runDisplayTitle({ title: r.title ?? '', generatedTitle: r.generated_title, sessionTitle: r.session_title })
+    return [{ runId: r.id, goalId: r.goal_id, provider: r.provider, nativeRef: r.native_ref, title, jobs, recordActivityAt: iso(r.record_activity_at) }]
+  })
 }
 
 /** One query for the last stored final assistant message of each of `runIds` (finalAnswer's), by run id; none when it has none. */

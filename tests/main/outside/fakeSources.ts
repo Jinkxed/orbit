@@ -59,10 +59,13 @@ export type DesktopFields = Omit<AppState, 'summary' | 'wrapUp'>
 const asAppState = (meta: Map<string, DesktopFields>): Map<string, AppState> =>
   new Map([...meta].map(([ref, m]) => [ref, { summary: null, wrapUp: null, ...m }]))
 
-/** Of these refs, the ones the desktop metadata has archived or scheduled: the real Claude source's archived rule. */
+/**
+ * Of these refs, the ones the desktop metadata has archived, or as a scheduled task's run that does not wait on Chad:
+ * the real Claude source's archived rule.
+ */
 const archivedIn = (desktopMeta: () => Promise<Map<string, DesktopFields>>) => async (refs: string[]): Promise<Set<string>> => {
   const meta = await desktopMeta()
-  return new Set(refs.filter((ref) => meta.get(ref)?.archived || meta.get(ref)?.scheduled))
+  return new Set(refs.filter((ref) => meta.get(ref)?.archived || (meta.get(ref)?.scheduled && !meta.get(ref)?.awaitingPerson)))
 }
 
 /** WatcherDeps with a Claude and a Codex fake source built from the per-provider dependencies. */

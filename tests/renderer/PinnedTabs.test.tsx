@@ -64,7 +64,7 @@ const seed = (pinned: string[], settings: Record<string, string> = {}) => ({
   settings: { 'ui.layout': 'top', 'ui.selected': 'board', ...settings },
 })
 
-/** The top navigation: Home, Tasks and the goal tabs. */
+/** The top navigation: Home, Tasks, Agents and the goal tabs. */
 const goalStrip = () => screen.getByRole('tablist', { name: 'Goals' })
 /** The pinned tabs in the row under it. */
 const pinRow = () => screen.getByRole('tablist', { name: 'Pinned' })
@@ -97,11 +97,12 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/** The navigation in the window's top strip holds only Home, Tasks and the goal tabs, whatever is pinned. */
+/** The navigation in the window's top strip holds only Home, Tasks, Agents and the goal tabs, whatever is pinned. */
 const expectGoalStripUntouched = () => {
   expect(namesIn(goalStrip())).toEqual([
     'Home',
     'Tasks',
+    'Agents',
     expect.stringMatching(/^RFP response/),
     expect.stringMatching(/^Pricing model/),
     expect.stringMatching(/^Board deck/),
@@ -117,7 +118,7 @@ const expectRowAboveMain = (list: HTMLElement) => {
 
 describe('The pinned row in the app', () => {
   it.each(['top', 'left'] as const)(
-    'the top navigation keeps only Home, Tasks and the goal tabs; pinned cards are the row tabs, in pin order (%s)',
+    'the top navigation keeps only Home, Tasks, Agents and the goal tabs; pinned cards are the row tabs, in pin order (%s)',
     async (layout) => {
       const bridge = createFixtureBridge(seed(['group:quiet', 'claude:s1', 'goal:g2'], { 'ui.layout': layout }))
       render(<App bridge={bridge} />)

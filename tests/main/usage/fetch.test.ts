@@ -25,7 +25,7 @@ interface Call {
   bin: string
   args: string[]
   cwd: string
-  timeoutMs: number
+  timeoutMs?: number
   env: NodeJS.ProcessEnv
   signal?: AbortSignal
   cwdExisted: boolean
@@ -435,6 +435,18 @@ describe('runCli', () => {
     await new Promise((r) => setTimeout(r, 100))
     expect(existsSync(marker)).toBe(false)
     rmSync(dirname(marker), { recursive: true, force: true })
+  })
+
+  it('with no timeout runs no clock: it waits on the process, and its signal still stops it', async () => {
+    expect(await runCli('/bin/sh', ['-c', 'echo waited'], { cwd: tmpdir(), env: process.env })).toBe('waited\n')
+    const controller = new AbortController()
+    const running = runCli('/bin/sleep', ['10'], { cwd: tmpdir(), env: process.env, signal: controller.signal })
+    setTimeout(() => controller.abort(), 50)
+    await expect(running).rejects.toMatchObject({ code: 'ABORTED' })
+  })
+
+  it('says a process a signal ended exited with a signal', async () => {
+    await expect(runCli('/bin/sh', ['-c', 'kill -9 $$'], opts())).rejects.toMatchObject({ code: 'EXIT', message: '/bin/sh exited with a signal' })
   })
 
   it('rejects with EXIT carrying stdout and stderr on a non-zero exit', async () => {

@@ -11,6 +11,7 @@ import { watcherDeps } from './fakeSources'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
 import type { Housekeeper } from '../../../src/main/housekeeping'
 import { dbPath } from '../../../src/main/paths'
+import { SUBAGENT_QUIET_MS } from '../../../src/main/providers/codex/subagents'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
@@ -279,6 +280,23 @@ describe('observing filed outside sessions', () => {
     ).toBe(false)
     expect(getRun(db, run)).toEqual(before.run)
     expect(observedRecord(db, run)).toEqual(before.record)
+  })
+
+  it('a failed Codex child lookup keeps the stored jobs still heard from, never one that had aged out', () => {
+    const run = createObserved()
+    const now = Date.now()
+    const agent = (id: string, startedAt: number, activityAt: number | null): BackgroundJob => ({
+      id, kind: 'agent', name: id, startedAt: iso(startedAt),
+      activity: activityAt === null ? null : { tool: null, text: null, at: iso(activityAt) },
+    })
+    const fresh = agent('fresh', now - 2 * SUBAGENT_QUIET_MS, now - 60_000)
+    const freshStart = agent('fresh-start', now - 60_000, null)
+    const quiet = agent('quiet', now - 60_000, now - SUBAGENT_QUIET_MS - 60_000)
+    const quietStart = agent('quiet-start', now - SUBAGENT_QUIET_MS - 60_000, null)
+    setObservedRecord(db, run, { lastTurn: 'completed', recordActivityAt: null, importedThrough: null, jobsText: JSON.stringify([fresh, freshStart, quiet, quietStart]) })
+    // The parent wrote just now, but its children could not be listed.
+    applyRecord(db, run, { precision: 'ms', turns: [turn()], lastActivityAt: iso(now), jobsUnread: true })
+    expect(JSON.parse(observedRecord(db, run)!.jobsText!)).toEqual([fresh, freshStart])
   })
 
   it('an in-progress record shows working and goes stale to last seen working', async () => {

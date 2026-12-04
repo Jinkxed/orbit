@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { issuesFromResult, resultTexts, TICKET_STATUS_MAX, TICKET_TITLE_MAX, TicketLineReader } from '../../../src/main/tickets/parse'
+import { issuesFromResult, resultTexts, TICKET_STATUS_MAX, TICKET_TITLE_MAX, ToolCallLineReader } from '../../../src/main/tickets/parse'
 import { TICKET_DESCRIPTION_MAX } from '../../../src/shared/tickets'
 
 const NOW = Date.parse('2026-12-02T12:00:00.000Z')
@@ -40,7 +40,7 @@ const codexOutput = (callId: string, output: unknown, at = iso(0)) =>
   JSON.stringify({ timestamp: at, type: 'response_item', payload: { type: 'function_call_output', call_id: callId, output } })
 
 /** Feeds lines at consecutive byte offsets, as the scanner does. */
-function feedAll(reader: TicketLineReader, lines: string[], from = 0): number {
+function feedAll(reader: ToolCallLineReader, lines: string[], from = 0): number {
   let at = from
   for (const line of lines) {
     reader.feed(line, at)
@@ -50,15 +50,15 @@ function feedAll(reader: TicketLineReader, lines: string[], from = 0): number {
 }
 
 /** What the reader found, as the tickets alone. */
-const ticketsOf = (reader: TicketLineReader) => {
+const ticketsOf = (reader: ToolCallLineReader) => {
   const { created, seen } = reader.finds()
   return { created: created.map((f) => f.ticket), seen: seen.map((f) => f.ticket) }
 }
 
-const claudeReader = () => new TicketLineReader('claude', () => NOW)
-const codexReader = () => new TicketLineReader('codex', () => NOW)
+const claudeReader = () => new ToolCallLineReader('claude', () => NOW)
+const codexReader = () => new ToolCallLineReader('codex', () => NOW)
 
-describe('TicketLineReader', () => {
+describe('ToolCallLineReader', () => {
   it('claude save_issue without id is created', () => {
     const reader = claudeReader()
     const end = feedAll(reader, [
@@ -312,7 +312,7 @@ const SAVE_SCRIPT =
   'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"Roadmap: preserve division names",state:"In Progress",priority:2}));\n' +
   'text(await tools.exec_command({cmd:"cat packages/design-system/src/Field/Field.tsx | head -150"}));'
 
-describe('TicketLineReader: Codex exec scripts', () => {
+describe('ToolCallLineReader: Codex exec scripts', () => {
   it('a save_issue script with a fresh issue in an MCP-wrapped output is created', () => {
     const reader = codexReader()
     const end = feedAll(reader, [execCall('call_RGbc', SAVE_SCRIPT), execOutput('call_RGbc', [mcpResult(fresh())])])
@@ -430,7 +430,7 @@ describe('TicketLineReader: Codex exec scripts', () => {
   })
 })
 
-describe('TicketLineReader: results without a url', () => {
+describe('ToolCallLineReader: results without a url', () => {
   it('a get_issue result without a url is seen with url null', () => {
     const reader = claudeReader()
     const { url: _u, ...noUrl } = issue({ status: 'In Progress', statusType: 'started' })
@@ -464,13 +464,13 @@ describe('TicketLineReader: results without a url', () => {
   })
 })
 
-describe('TicketLineReader: lines from another session', () => {
+describe('ToolCallLineReader: lines from another session', () => {
   const PARENT = 'a36f47ca-0000-0000-0000-000000000000'
   const FORK = 'd24e839f-0000-0000-0000-000000000000'
   const withSession = (line: string, sessionId: string) => JSON.stringify({ ...JSON.parse(line), sessionId })
 
   it("a fork's inherited parent lines yield seen, its own lines created", () => {
-    const reader = new TicketLineReader('claude', () => NOW, FORK)
+    const reader = new ToolCallLineReader('claude', () => NOW, FORK)
     const b = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/views' })
     feedAll(reader, [
       withSession(claudeCall('toolu_p', 'mcp__linear__save_issue', { title: 'parent' }), PARENT),
@@ -484,7 +484,7 @@ describe('TicketLineReader: lines from another session', () => {
   })
 
   it('pairing goes by the result line: a result under another sessionId is seen', () => {
-    const reader = new TicketLineReader('claude', () => NOW, FORK)
+    const reader = new ToolCallLineReader('claude', () => NOW, FORK)
     feedAll(reader, [
       withSession(claudeCall('toolu_x', 'mcp__linear__save_issue', { title: 'x' }), FORK),
       withSession(claudeResult('toolu_x', textBlocks(issue())), PARENT),
@@ -501,7 +501,7 @@ describe('TicketLineReader: lines from another session', () => {
     ])
     expect(ticketsOf(plain).created.map((t) => t.id)).toEqual(['INT-2548'])
 
-    const scoped = new TicketLineReader('claude', () => NOW, FORK)
+    const scoped = new ToolCallLineReader('claude', () => NOW, FORK)
     feedAll(scoped, [claudeCall('toolu_y', 'mcp__linear__save_issue', { title: 'y' }), claudeResult('toolu_y', textBlocks(issue()))])
     expect(ticketsOf(scoped).created.map((t) => t.id)).toEqual(['INT-2548'])
   })
@@ -594,7 +594,7 @@ describe('issuesFromResult', () => {
   })
 })
 
-describe('TicketLineReader: round-2 exec rules', () => {
+describe('ToolCallLineReader: round-2 exec rules', () => {
   const UUID = '0a7f3c2e-5b1d-4e8a-9c6f-2d4b8e1a7c30'
 
   it('a save_issue script that updates the issue by its uuid is seen, though Linear created it inside the window', () => {

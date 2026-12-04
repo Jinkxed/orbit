@@ -5,20 +5,21 @@ import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
 import { findRollout } from '../../providers/codex/rollout'
+import { codexSubagentJobs, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
 import type { ProviderHistory } from '../../providers/types'
 import type { Thread } from '../../providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../providers/codex/protocol/v2/ThreadListParams'
 import type { ThreadListResponse } from '../../providers/codex/protocol/v2/ThreadListResponse'
 import type { ThreadSourceKind } from '../../providers/codex/protocol/v2/ThreadSourceKind'
 import { codexIndexPath, readCodexIndex } from '../codexIndex'
+import { watchedLastTurn } from '../observe'
 import { parseCodexThread } from '../thread/codex'
 import type { OutsideSession, SessionSource } from './types'
 import { nonEmpty } from './util'
+import { CODEX_PAGE_SIZE, codexThreadPages, type CodexCaller } from '../../providers/codex/pages'
 
-/** thread/list page size. */
-export const CODEX_PAGE_SIZE = 50
-/** At most this many thread/list pages per listing (10,000 threads), whatever cursors the server hands back. */
-export const CODEX_MAX_PAGES = 200
+/** The link that opens a Codex thread in the Codex app; null for an id that is not a plain one. */
+export const codexThreadLink = (threadId: string): string | null => (isPlainRef(threadId) ? `codex://threads/${threadId}` : null)
 
 /** Codex source kinds Chad starts by hand: the CLI, and the Codex app (which records as vscode). */
 export const INTERACTIVE_CODEX_SOURCES: ThreadSourceKind[] = ['cli', 'vscode']
@@ -45,11 +46,6 @@ function exclusion(t: Thread, kind: string): string | null {
   if (t.originator === CODEX_CLIENT_NAME) return 'orbit thread'
   if (!(INTERACTIVE_CODEX_SOURCES as string[]).includes(kind)) return 'non-interactive source'
   return null
-}
-
-/** The one call listing needs from a Codex app-server connection (CodexAdapter.call). */
-export interface CodexCaller {
-  call<T = unknown>(method: string, params: unknown): Promise<T>
 }
 
 /**
@@ -93,21 +89,6 @@ export async function listCodexSessions(codex: CodexCaller, since: number, env: 
   return sessions
 }
 
-/**
- * thread/list's pages for `params` (the cursor set per page), in order, until the last page, a cursor already
- * followed (a server handing back the same page would loop forever), or CODEX_MAX_PAGES pages.
- */
-export async function* codexThreadPages(codex: CodexCaller, params: Omit<ThreadListParams, 'cursor'>): AsyncGenerator<Thread[]> {
-  let cursor: string | null = null
-  const seenCursors = new Set<string>()
-  for (let pages = 0; pages < CODEX_MAX_PAGES; pages++) {
-    const page: ThreadListResponse = await codex.call<ThreadListResponse>('thread/list', { ...params, cursor } satisfies ThreadListParams)
-    yield page.data
-    if (!page.nextCursor || seenCursors.has(page.nextCursor)) return
-    seenCursors.add(page.nextCursor)
-    cursor = page.nextCursor
-  }
-}
 
 /**
  * Test only: ORBIT_OUTSIDE_CODEX_CWD (folders joined by the path delimiter) restricts the Codex listing to threads
@@ -134,6 +115,10 @@ export async function listArchivedCodexIds(codex: CodexCaller, ids: string[]): P
 /**
  * The Codex source: threads from the app-server's thread/list, with archived state asked of it on demand, and the
  * names the Codex app gives threads from its session index (codexIndex), which a rename alone never moves in the list.
+ * A thread's record comes with its running `thread_spawn` sub-agents as `agent` jobs (codexSubagentJobs, asked of the
+ * app-server once the record is read, and only while its turn is open or it shows activity within SUBAGENT_QUIET_MS),
+ * which a refresh lists and reads again from the children's own rollouts, so one that finished drops off the card. A
+ * thread Orbit drives has no record read here: refreshJobs alone finds its children (jobsSessions says why).
  */
 export function codexSource(deps: {
   codex: CodexCaller
@@ -152,11 +137,26 @@ export function codexSource(deps: {
     // Only the index is watched: the rest of $CODEX_HOME (logs, databases) is written all the time.
     appTitles: { file: () => codexIndexPath(env), read: (from) => readCodexIndex(codexIndexPath(env), from) },
     archived: (refs) => listArchivedCodexIds(deps.codex, refs),
-    readHistory: deps.readHistory,
+    readHistory: async (ref) => {
+      const history = await deps.readHistory(ref)
+      if (!history) return null
+      // The app-server is asked only about a thread whose turn is open (one waiting on a long child writes nothing
+      // meanwhile; the history read already checked the parent's own rollout for it: openElsewhere) or that was active
+      // within SUBAGENT_QUIET_MS, the quiet a child is not counted past, so every old thread the scan reads costs no call.
+      const last = history.lastActivityAt === null ? NaN : Date.parse(history.lastActivityAt)
+      if (watchedLastTurn(history) !== 'in_progress' && !(Date.now() - last <= SUBAGENT_QUIET_MS)) return history
+      const jobs = await codexSubagentJobs(deps.codex, ref)
+      // A listing that failed says nothing of the children: the jobs stored from the last read stand (jobsUnread).
+      if (jobs === null) return { ...history, jobsUnread: true }
+      return jobs.length ? { ...history, jobs } : history
+    },
+    // The children are listed again, not only the jobs given: one spawned since the record was read shows too. A
+    // listing that fails keeps the jobs given.
+    refreshJobs: async (ref, jobs) => (await codexSubagentJobs(deps.codex, ref)) ?? [...jobs],
     recordPath: (ref) => findRollout(ref, env),
     parseThread: parseCodexThread,
     open: (s) => ({
-      url: isPlainRef(s.nativeRef) ? `codex://threads/${s.nativeRef}` : null,
+      url: codexThreadLink(s.nativeRef),
       resume: resumeCommand({ provider: 'codex' }, s.nativeRef),
     }),
   }

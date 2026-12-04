@@ -151,9 +151,15 @@ export interface ProviderHistory {
   awaitingUser?: boolean
   /**
    * The background jobs (shells, subagents) the session started and has not seen end, as of its newest whole line, a
-   * running agent with its latest step (Claude only); absent when none, or for providers that do not record them.
+   * running agent with its latest step (Claude, and Codex's running `thread_spawn` sub-agents); absent when none, or
+   * for providers that do not record them.
    */
   jobs?: BackgroundJob[]
+  /**
+   * The jobs could not be read this time (Codex: the sub-agent listing failed), so `jobs` says nothing: the jobs stored
+   * from an earlier read stand, where an absent or empty `jobs` alone means none run.
+   */
+  jobsUnread?: boolean
   /**
    * While the last turn is in progress (openElsewhere included): its latest step, as the thread view shows it (its
    * newest tool call, else its newest line of text); absent once it ended, or while it shows no step yet. Codex gives

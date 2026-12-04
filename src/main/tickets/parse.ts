@@ -1,7 +1,8 @@
 /**
- * Reads Linear tickets out of a session's own record (a Claude transcript or a Codex rollout), one line at a time:
- * pairs each Linear tool call with its result and keeps the issues the result names. A call that creates an issue
- * yields `created`; any other Linear call's issues yield `seen`, which only refreshes state.
+ * Reads Linear tickets, and Claude cloud routines, out of a session's own record (a Claude transcript or a Codex
+ * rollout), one line at a time: pairs each Linear tool call with its result and keeps the issues the result names. A
+ * call that creates an issue yields `created`; any other Linear call's issues yield `seen`, which only refreshes state.
+ * A Claude RemoteTrigger call is paired the same way and its result yields the routines it showed (./routines).
  */
 import { isRecord } from '../../shared/guards'
 import { oneLine } from '../../shared/text'
@@ -19,6 +20,7 @@ import { cap } from '../../shared/untrusted'
 import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
 import { isoAt } from '../outside/thread/tail'
+import { addRoutineResult, noRoutineFinds, ROUTINE_TOOL_MARK, routineCall, type RoutineCall, type RoutineFinds } from './routines'
 
 
 /** How long an unanswered call holds the read offset: a call still running gets its result read next pass, while a
@@ -244,6 +246,8 @@ function scriptCreates(source: string): boolean {
 interface PendingCall {
   /** The call may create an issue: a creating tool call, or an exec script calling a create tool. */
   creates: boolean
+  /** A RemoteTrigger call: its result names routines, not issues. */
+  routine?: RoutineCall
   /** A Codex exec call's script: its output's issues count as created only by the exec rule (see callCreated). */
   script?: string
   start: number
@@ -266,10 +270,11 @@ function callCreated({ creates, script }: PendingCall, found: FoundIssue, at: nu
   )
 }
 
-export class TicketLineReader {
+export class ToolCallLineReader {
   private readonly pending = new Map<string, PendingCall>()
   private readonly created: Found[] = []
   private readonly seen: Found[] = []
+  private readonly routines: RoutineFinds = noRoutineFinds()
 
   /**
    * `nativeRef`: the session whose record this is. A Claude line carrying another `sessionId` (a fork's inherited
@@ -299,8 +304,13 @@ export class TicketLineReader {
     return { created: [...this.created], seen: [...this.seen] }
   }
 
+  /** The routines and runs the record's RemoteTrigger results showed. */
+  routineFinds(): RoutineFinds {
+    return { routines: [...this.routines.routines], lists: [...this.routines.lists], runs: [...this.routines.runs] }
+  }
+
   /**
-   * Where the next read must start: `end`, or the start of the earliest Linear call still waiting for its result when
+   * Where the next read must start: `end`, or the start of the earliest call of interest still waiting for its result when
    * that call's line timestamp is within PENDING_HOLD_MS of now. `more`: the read stopped before the record's end, so
    * any waiting call is held whatever its age (its result is still ahead), unless it is at `from`, where holding would
    * read the same window again.
@@ -315,9 +325,9 @@ export class TicketLineReader {
     return resume
   }
 
-  /** Cheap prefilter: a Linear tool name (a call) or a waiting call's id (its result). */
+  /** Cheap prefilter: a Linear tool name or RemoteTrigger (a call), or a waiting call's id (its result). */
   private worthParsing(line: string): boolean {
-    if (line.includes(LINEAR_TOOL_MARK)) return true
+    if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK)) return true
     for (const id of this.pending.keys()) if (line.includes(id)) return true
     return false
   }
@@ -346,7 +356,9 @@ export class TicketLineReader {
   private call(id: unknown, name: unknown, args: unknown, start: number, at: number): void {
     if (typeof id !== 'string' || !id || typeof name !== 'string') return
     const base = baseName(name)
-    if (isLinearTool(base)) this.pending.set(id, { creates: createsIssue(base, args), start, at })
+    const routine = routineCall(name, args)
+    if (routine) this.pending.set(id, { creates: false, routine, start, at })
+    else if (isLinearTool(base)) this.pending.set(id, { creates: createsIssue(base, args), start, at })
   }
 
   /** A Codex exec call: a JS script calling tools as `tools.<name>(...)`. It is of interest when it names a Linear tool
@@ -364,6 +376,11 @@ export class TicketLineReader {
     const call = this.pending.get(id)
     if (!call) return
     this.pending.delete(id)
+    // A routine is known as of its result line's time; a line without one (a copy of the request) cannot be placed.
+    if (call.routine) {
+      if (!Number.isNaN(at)) addRoutineResult(call.routine, resultTexts(content), at, this.routines)
+      return
+    }
     const lineAt = Number.isNaN(at) ? null : at
     for (const found of resultTexts(content).flatMap(foundInResult)) {
       const creation = callCreated(call, found, at)

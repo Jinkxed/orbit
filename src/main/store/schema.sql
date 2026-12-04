@@ -337,6 +337,44 @@ CREATE TABLE IF NOT EXISTS ticket_scans (
   PRIMARY KEY (provider, native_ref, path)
 );
 
+-- Claude cloud routines, read from sessions' own RemoteTrigger calls and results by the ticket scan (Orbit has no
+-- claude.ai login). Per routine, the newest result that showed it, by seen_at (that result line's time, epoch ms),
+-- whatever order records are read in; a field that result did not carry (a list has no next_run_at, a create no
+-- last_run) keeps the stored value. enabled is 0 or 1, null when unknown; next_run_at and the last_run times are ISO
+-- as shown; last_run_seen_at is the time of the result that showed the last run (epoch ms; a kept last run keeps its
+-- own). Never the routine's prompt, connectors or failure text.
+CREATE TABLE IF NOT EXISTS claude_routines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  cron_expression TEXT,
+  enabled INTEGER,
+  ended_reason TEXT,
+  suspension_reason TEXT,
+  next_run_at TEXT,
+  last_run_status TEXT,
+  last_run_fired_at TEXT,
+  last_run_finished_at TEXT,
+  last_run_session_id TEXT,
+  last_run_seen_at INTEGER,
+  seen_at INTEGER NOT NULL
+);
+
+-- A routine's recent runs from every list_runs result for it, merged by run id (each run as its newest result showed
+-- it, seenAt being that result line's time, epoch ms): JSON [{id, status, workerStatus, createdAt, url, seenAt}],
+-- newest first, capped. Apart from claude_routines, so runs read before the routine itself are kept.
+CREATE TABLE IF NOT EXISTS claude_routine_runs (
+  routine_id TEXT PRIMARY KEY,
+  runs TEXT NOT NULL
+);
+
+-- The newest complete RemoteTrigger list (one row): the routine ids it held, as JSON, and its result line's time. A
+-- routine it leaves out that no result showed since was deleted, and is not shown.
+CREATE TABLE IF NOT EXISTS claude_routine_list (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  ids TEXT NOT NULL,
+  seen_at INTEGER NOT NULL
+);
+
 -- The folder a session works in now, when it is not the one it started in: a session started in a main checkout
 -- that moved into a worktree (Claude's EnterWorktree, or a cd that lasts), as its record's newest line names it. The
 -- git chip, the worktree badge and the worktree cleanup on done follow it; the folder the session started in stays

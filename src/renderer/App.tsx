@@ -15,6 +15,8 @@ import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard } from '../share
 import { familyOf, rowTitle, sessionFamilies } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
+import { Agents } from './agents/Agents'
+import { runningNow } from './agents/running'
 import { GoalView } from './goal/GoalView'
 import { SearchBar } from './search/Search'
 import { SettingsPage } from './SettingsPage'
@@ -121,6 +123,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const at = Date.now()
     return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
   }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Running now on the Agents tab: every background job on the board's rows and the goals' runs, as of the same minute
+  // tick the cards use.
+  const running = useMemo(
+    () => (view.kind === 'agents' ? runningNow(boardRows, orbit.goalJobs, now) : []),
+    [view.kind, boardRows, orbit.goalJobs, now],
+  )
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   // A session just started from a card's thread view, until the board lists it: the card's tabs show it as pending.
@@ -320,6 +328,16 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       paused={orbit.forYouPaused}
                       onTell={orbit.tellForYou}
                       onResume={orbit.resumeForYou}
+                    />
+                  ) : view.kind === 'agents' ? (
+                    <Agents
+                      standing={orbit.standing}
+                      errors={orbit.standingErrors}
+                      running={running}
+                      now={now}
+                      onRefresh={orbit.refreshStanding}
+                      onOpen={orbit.openStanding}
+                      onGoTo={(job) => void (job.goalId ? orbit.viewGoalRun(job.goalId, job.ref.id) : orbit.viewSession(job.ref))}
                     />
                   ) : selected ? (
                     <GoalView

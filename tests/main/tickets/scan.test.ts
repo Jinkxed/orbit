@@ -9,10 +9,19 @@ import type { OutsideSession, SessionSource } from '../../../src/main/outside/so
 import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { ticketScanCandidates, ticketScans, ticketsBySession } from '../../../src/main/store/tickets'
+import { getSetting, setSetting } from '../../../src/main/store/settings'
+import { setTicketScan, ticketScanCandidates, ticketScans, ticketsBySession } from '../../../src/main/store/tickets'
+import { storedRoutines } from '../../../src/main/store/routines'
 import { PENDING_HOLD_MS } from '../../../src/main/tickets/parse'
-import { scanSessionTickets, TICKET_WIDE_READ_STEPS } from '../../../src/main/tickets/scan'
+import {
+  RECORD_SCAN_VERSION,
+  RECORD_SCAN_VERSION_KEY,
+  RESCAN_ACTIVE_WITHIN_MS,
+  scanSessionTickets,
+  TICKET_WIDE_READ_STEPS,
+} from '../../../src/main/tickets/scan'
 import { fakeSource } from '../outside/fakeSources'
+import { http, listBody, listRunsBody, run, trigger, TRIGGER_ID, triggerCall, triggerResult } from './routineFixtures'
 
 /** Bytes the scan's record reads took from disk, as readLinesFrom reads them (at most `maxBytes` past `from`). */
 const disk = vi.hoisted(() => ({ bytes: 0 }))
@@ -120,7 +129,7 @@ describe('scanSessionTickets', () => {
     const s = session()
     const record = filler('Planning') + created('INT-2548')
     const path = add(s, record, paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toBe(true)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-2548'])
     expect(ticketScans(db, 'claude', s.nativeRef)).toEqual([{ path, scannedTo: Buffer.byteLength(record), scannedAt: NOW - 1 }])
   })
@@ -150,7 +159,7 @@ describe('scanSessionTickets', () => {
     writeFileSync(path, head)
     appendFileSync(path, created('INT-2'))
     upsertExternalSession(db, { ...s, lastActivityAt: NOW + 500 })
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000 })).toBe(true)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000 })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-1', 'INT-2'])
   })
 
@@ -199,9 +208,9 @@ describe('scanSessionTickets', () => {
     upsertExternalSession(db, none)
     const s = session({ lastActivityAt: NOW - 60_000 })
     add(s, created('INT-5'), paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 1 })).toBe(false)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 1 })).tickets).toBe(false)
     expect(ticketScans(db, 'claude', none.nativeRef)).toEqual([{ path: '', scannedTo: 0, scannedAt: NOW - 1 }])
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000, limit: 1 })).toBe(true)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000, limit: 1 })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-5'])
     // Once its record appears and the session moves, it is read and its empty-path mark forgotten.
     const path = add({ ...none, lastActivityAt: NOW + 1500 }, created('INT-6'), paths)
@@ -290,7 +299,7 @@ describe('scanSessionTickets', () => {
     paths.set(bad.nativeRef, root)
     const s = session()
     add(s, created('INT-6'), paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW, log: (m) => logs.push(m) })).toBe(true)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW, log: (m) => logs.push(m) })).tickets).toBe(true)
     expect(logs.some((m) => m.includes(bad.nativeRef))).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-6'])
   })
@@ -305,7 +314,7 @@ describe('scanSessionTickets', () => {
     rmSync(path)
     mkdirSync(path)
     upsertExternalSession(db, { ...s, lastActivityAt: NOW + 500 })
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000, log: (m) => logs.push(m) })).toBe(false)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1000, log: (m) => logs.push(m) })).tickets).toBe(false)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain(s.nativeRef)
     expect(ticketScans(db, 'claude', s.nativeRef)).toEqual([{ path, scannedTo: Buffer.byteLength(record), scannedAt: NOW + 999 }])
@@ -381,7 +390,7 @@ describe('scanSessionTickets', () => {
     db.exec('PRAGMA foreign_keys = ON')
     const s = session()
     add(s, created('INT-21'), paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 1 })).toBe(true)
+    expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 1 })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-21'])
     expect(ticketScans(db, 'codex', 'codex-ref')).toEqual([])
   })
@@ -397,7 +406,7 @@ describe('scanSessionTickets', () => {
     const paths = new Map<string, string>()
     const s = session()
     add(s, created('INT-22'), paths)
-    expect(await scanSessionTickets(db, [...recordSources(paths), fakeSource('gemini', { recordPath })], { now: () => NOW, limit: 1 })).toBe(true)
+    expect((await scanSessionTickets(db, [...recordSources(paths), fakeSource('gemini', { recordPath })], { now: () => NOW, limit: 1 })).tickets).toBe(true)
     expect(recordPath).not.toHaveBeenCalled()
     expect(ids('claude', s.nativeRef)).toEqual(['INT-22'])
     expect(ticketScans(db, 'gemini', 'gemini-ref')).toEqual([])
@@ -422,6 +431,22 @@ describe('subagent records', () => {
     expect(await subagentRecords(join(root, 'no-such.jsonl'))).toEqual([])
   })
 
+  it("lists a dynamic workflow's agent transcripts after the session's own, each run's by name", async () => {
+    const s = session()
+    const paths = new Map<string, string>()
+    const { path, dir } = withSubagents(s, paths, filler('x'), { 'agent-a1.jsonl': '' })
+    for (const [run, names] of [['wf_b', ['agent-w2.jsonl', 'agent-w1.jsonl', 'journal.jsonl']], ['wf_a', ['agent-v1.jsonl']]] as const) {
+      mkdirSync(join(dir, 'workflows', run), { recursive: true })
+      for (const name of names) writeFileSync(join(dir, 'workflows', run, name), '')
+    }
+    expect(await subagentRecords(path)).toEqual([
+      join(dir, 'agent-a1.jsonl'),
+      join(dir, 'workflows', 'wf_a', 'agent-v1.jsonl'),
+      join(dir, 'workflows', 'wf_b', 'agent-w1.jsonl'),
+      join(dir, 'workflows', 'wf_b', 'agent-w2.jsonl'),
+    ])
+  })
+
   it('a ticket a subagent created is its session ticket, each record read from its own offset', async () => {
     const paths = new Map<string, string>()
     const s = session()
@@ -429,7 +454,7 @@ describe('subagent records', () => {
     const { path, dir } = withSubagents(s, paths, filler('Delegating') + created('INT-30', { sessionId: s.nativeRef }), {
       'agent-a1.jsonl': created('INT-31', { sessionId: s.nativeRef }),
     })
-    expect(await scanSessionTickets(db, sources, { now: () => NOW })).toBe(true)
+    expect((await scanSessionTickets(db, sources, { now: () => NOW })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-30', 'INT-31'])
     const agent = join(dir, 'agent-a1.jsonl')
     expect(ticketScans(db, 'claude', s.nativeRef).map((x) => x.path)).toEqual([path, agent])
@@ -438,7 +463,7 @@ describe('subagent records', () => {
     appendFileSync(agent, created('INT-32', { sessionId: s.nativeRef }))
     writeFileSync(join(dir, 'agent-b2.jsonl'), created('INT-33', { sessionId: s.nativeRef }))
     upsertExternalSession(db, { ...s, lastActivityAt: NOW + 500 })
-    expect(await scanSessionTickets(db, sources, { now: () => NOW + 1000 })).toBe(true)
+    expect((await scanSessionTickets(db, sources, { now: () => NOW + 1000 })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-30', 'INT-31', 'INT-32', 'INT-33'])
     expect(ticketScans(db, 'claude', s.nativeRef).map((x) => x.scannedAt)).toEqual([NOW + 999, NOW + 999, NOW + 999])
   })
@@ -470,7 +495,7 @@ describe('subagent records', () => {
         throw new Error('EMFILE: too many open files')
       },
     })
-    expect(await scanSessionTickets(db, failing, { now: () => NOW + 1000, log: (m) => logs.push(m) })).toBe(true)
+    expect((await scanSessionTickets(db, failing, { now: () => NOW + 1000, log: (m) => logs.push(m) })).tickets).toBe(true)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(new RegExp(`${s.nativeRef}.*EMFILE`))
     expect(ids('claude', s.nativeRef)).toEqual(['INT-50', 'INT-51'])
@@ -507,7 +532,7 @@ describe('subagent records', () => {
     // The parent record was last written when the session was last active, before the scan.
     const jobs = JSON.stringify([{ id: 'a1', kind: 'agent', description: 'File the tickets' }])
     db.prepare('UPDATE external_sessions SET background_job_list = ?, record_activity_at = ? WHERE native_ref = ?').run(jobs, s.lastActivityAt, s.nativeRef)
-    expect(await scanSessionTickets(db, sources, { now: () => NOW + 2000 })).toBe(true)
+    expect((await scanSessionTickets(db, sources, { now: () => NOW + 2000 })).tickets).toBe(true)
     expect(ids('claude', s.nativeRef)).toEqual(['INT-60'])
 
     // Jobs whose process is known gone no longer count; jobs ended clear the list.
@@ -581,5 +606,128 @@ describe('board rows', () => {
     const plain = session()
     upsertExternalSession(db, plain)
     expect(outsideRows(db, root, recordSources(paths)).find((r) => r.id !== row?.id)?.tickets).toBeUndefined()
+  })
+})
+
+describe('cloud routines', () => {
+  /** A RemoteTrigger list call and its result, `msAgo` before NOW, showing the routine named `name`. */
+  const listed = (useId: string, name: string, msAgo: number): string =>
+    triggerCall(useId, { action: 'list' }, new Date(NOW - msAgo - 1000).toISOString()) +
+    '\n' +
+    triggerResult(useId, http(listBody([trigger({ name })])), new Date(NOW - msAgo).toISOString()) +
+    '\n'
+
+  it('reports a routine change apart from tickets, and keeps the newest result across sessions whatever their read order', async () => {
+    const paths = new Map<string, string>()
+    // Read first (most recently active), but its result is the older one.
+    const first = session({ lastActivityAt: NOW - 1_000 })
+    add(first, created('INT-2548') + listed('toolu_old', 'Older name', 600_000), paths)
+    const second = session({ lastActivityAt: NOW - 120_000 })
+    add(second, listed('toolu_new', 'Newer name', 300_000), paths)
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: true, routines: true })
+    expect(storedRoutines(db).map((r) => [r.id, r.name, r.seenAt])).toEqual([[TRIGGER_ID, 'Newer name', NOW - 300_000]])
+
+    // A session read later with a still older result changes nothing.
+    const third = session({ lastActivityAt: NOW + 500 })
+    add(third, listed('toolu_oldest', 'Oldest name', 900_000), paths)
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })).toEqual({ tickets: false, routines: false })
+    expect(storedRoutines(db).map((r) => r.name)).toEqual(['Newer name'])
+  })
+
+  it('reads a list_runs result whose call was cut from it on the next pass', async () => {
+    const paths = new Map<string, string>()
+    const s = session()
+    const call = triggerCall('toolu_r', { action: 'list_runs', trigger_id: TRIGGER_ID }, new Date(NOW - 5_000).toISOString()) + '\n'
+    const path = add(s, listed('toolu_l', 'Nightly dependency audit', 10_000) + call, paths)
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: false, routines: true })
+    // The call waits for its result, so the next read starts at it.
+    expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(Buffer.byteLength(readFileSync(path, 'utf8')) - Buffer.byteLength(call))
+    appendFileSync(path, triggerResult('toolu_r', http(listRunsBody([run()])), new Date(NOW - 4_000).toISOString()) + '\n')
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 2_000 })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 3_000 })).toEqual({ tickets: false, routines: true })
+    expect(storedRoutines(db)[0].runs.map((r) => r.id)).toEqual([run().id])
+  })
+})
+
+describe('a new record scan version', () => {
+  const size = (path: string) => Buffer.byteLength(readFileSync(path, 'utf8'))
+  const codexScan = (ref: string) => ticketScans(db, 'codex', ref)[0]?.scannedTo
+
+  it("reads again from the start only the records of Claude sessions active in the window, then never again", async () => {
+    const paths = new Map<string, string>()
+    const recent = session({ lastActivityAt: NOW - 60_000 })
+    const recentPath = add(recent, created('INT-2548') + filler('later work'), paths)
+    const idle = session({ lastActivityAt: NOW - RESCAN_ACTIVE_WITHIN_MS - 60_000 })
+    const idlePath = add(idle, created('INT-2549'), paths)
+    // A Codex session scanned to some offset: the new finds (RemoteTrigger routines) are only in Claude records, so it stays put.
+    const codex = session({ provider: 'codex', lastActivityAt: NOW - 60_000 })
+    upsertExternalSession(db, codex)
+    setTicketScan(db, 'codex', codex.nativeRef, join(root, 'codex.jsonl'), 50, NOW - 30_000)
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
+    expect([scanOf(recent.nativeRef, recentPath)?.scannedTo, scanOf(idle.nativeRef, idlePath)?.scannedTo]).toEqual([size(recentPath), size(idlePath)])
+
+    // Scans made by an older scan: only the sessions active within the window go back to their start.
+    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION - 1))
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000, limit: 0 })
+    expect(scanOf(recent.nativeRef, recentPath)?.scannedTo).toBe(0)
+    expect(codexScan(codex.nativeRef)).toBe(50)
+    expect(scanOf(idle.nativeRef, idlePath)?.scannedTo).toBe(size(idlePath))
+    expect(getSetting(db, RECORD_SCAN_VERSION_KEY)).toBe(String(RECORD_SCAN_VERSION))
+
+    // The next pass reads the recent record whole, and its ticket comes back once, as it was.
+    disk.bytes = 0
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 2_000 })
+    expect(disk.bytes).toBe(size(recentPath))
+    expect(scanOf(recent.nativeRef, recentPath)?.scannedTo).toBe(size(recentPath))
+    expect(ids('claude', recent.nativeRef)).toEqual(['INT-2548'])
+    expect(ids('claude', idle.nativeRef)).toEqual(['INT-2549'])
+
+    // Once stored, the version rewinds nothing again.
+    setTicketScan(db, 'codex', codex.nativeRef, join(root, 'codex.jsonl'), 50, NOW + 3_000)
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 4_000, limit: 0 })
+    expect(scanOf(recent.nativeRef, recentPath)?.scannedTo).toBe(size(recentPath))
+    expect(codexScan(codex.nativeRef)).toBe(50)
+  })
+
+  it("never moves a ticket's state backwards when a record is read again from its start", async () => {
+    const paths = new Map<string, string>()
+    const s = session({ lastActivityAt: NOW - 60_000 })
+    // Created in Backlog, then a later line in the same record moves it to Done.
+    const moved = JSON.stringify({ ...JSON.parse(issue('INT-2548', 'Done', 'completed')), updatedAt: '2026-12-02T11:30:00.000Z' })
+    const update =
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: new Date(NOW - 1_800_000).toISOString(),
+        message: { content: [{ type: 'tool_use', id: 'toolu_move', name: 'mcp__claude_ai_Linear__save_issue', input: { id: 'INT-2548', state: 'Done' } }] },
+      }) +
+      '\n' +
+      JSON.stringify({
+        type: 'user',
+        timestamp: new Date(NOW - 1_799_000).toISOString(),
+        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_move', content: [{ type: 'text', text: moved }] }] },
+      }) +
+      '\n'
+    const path = add(s, created('INT-2548') + update, paths)
+    const status = () => ticketsBySession(db).get(`claude:${s.nativeRef}`)?.map((t) => [t.id, t.status])
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
+    expect(status()).toEqual([['INT-2548', 'Done']])
+
+    // A new scan version reads the record again from 0: its creation line, read first, does not take the state back.
+    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION - 1))
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000, limit: 0 })
+    expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(0)
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 2_000 })).toEqual({ tickets: false, routines: false })
+    expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(Buffer.byteLength(readFileSync(path, 'utf8')))
+    expect(status()).toEqual([['INT-2548', 'Done']])
+  })
+
+  it('keeps every scan where it was when the stored version is the current one', async () => {
+    const paths = new Map<string, string>()
+    const recent = session({ lastActivityAt: NOW - 60_000 })
+    const path = add(recent, created('INT-2548'), paths)
+    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION))
+    setTicketScan(db, 'claude', recent.nativeRef, path, 40, NOW - 30_000)
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 0 })
+    expect(scanOf(recent.nativeRef, path)).toEqual({ path, scannedTo: 40, scannedAt: NOW - 30_000 })
   })
 })

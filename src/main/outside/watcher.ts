@@ -83,8 +83,13 @@ export interface WatcherDeps {
   onChange: () => void
   /** A session's Linear tickets changed (a new one, or a state). */
   onTicketsChange?: () => void
-  /** A scan pass finished (every minute, on focus, and when a watched session folder changed). Must not block. */
-  onScanned?: () => void
+  /** A session's RemoteTrigger results changed what Orbit knows of the Claude cloud routines. */
+  onRoutinesChange?: () => void
+  /**
+   * A scan pass finished (every minute, on focus, and when a watched session folder changed), with the app state it read
+   * for each provider it scanned (one whose read failed, or that has none, is absent). Must not block.
+   */
+  onScanned?: (appStates: ReadonlyMap<Provider, Map<string, AppState>>) => void
   /**
    * The names Orbit shows for these sessions changed because their app named them ('changed'), or the app now shows
    * the rename Orbit pushed ('landed'). Called at most once per scan, with every such session, before onChange.
@@ -376,6 +381,9 @@ export class SessionWatcher {
       )
       if (newest > (cursor ?? 0)) setSetting(this.db, cursorKey(provider, source.listingVersion), String(newest))
     }
+    // A session listed for the first time this scan had no row when the app states were applied above: they are applied
+    // again, so it starts with what its app says (waiting on Chad, focused) rather than a scan later.
+    if (created > 0) for (const { source, appState } of reads) if (appState) setAppStates(this.db, source.provider, appState)
     // After the listings, so a session listed for the first time this scan is one Orbit lists. Told once for the scan:
     // a first read of a whole log can name dozens of sessions at once.
     const titled = reads.flatMap((read) => this.observeAppTitles(read))
@@ -391,9 +399,12 @@ export class SessionWatcher {
     this.judging ??= this.judgeWaitingPass()
       .catch((err: unknown) => this.log(`[orbit] judging whether outside sessions wait on you failed: ${errorMessage(err)}`))
       .finally(() => (this.judging = null))
-    // The Linear tickets sessions created, read forward from where each record was last read for them.
-    if (!this.disposed && (await scanSessionTickets(this.db, sources, { log: this.log }))) this.deps.onTicketsChange?.()
-    if (!this.disposed) this.deps.onScanned?.()
+    // The Linear tickets sessions created and the cloud routines they saw, read forward from where each record was
+    // last read for them.
+    const scanned = this.disposed ? null : await scanSessionTickets(this.db, sources, { log: this.log })
+    if (scanned?.tickets) this.deps.onTicketsChange?.()
+    if (scanned?.routines) this.deps.onRoutinesChange?.()
+    if (!this.disposed) this.deps.onScanned?.(appStates)
     return created
   }
 
@@ -414,7 +425,7 @@ export class SessionWatcher {
       : []
     const appState = await this.readAppState(source)
     const appTitles = await this.readAppTitles(source)
-    const archived = await this.readArchived(source, refs)
+    const archived = await this.readArchived(source, refs, appState)
     // When this listing starts: a write landing while it runs may be missed by it (its file was stat'd before),
     // so the cursor never passes this time and the next listing finds that write.
     const listStart = this.now()
@@ -549,11 +560,14 @@ export class SessionWatcher {
     return removed
   }
 
-  /** Which of these refs the source's archived check says are archived now; none when it has no check, or it failed (logged). */
-  private async readArchived(source: SessionSource, refs: string[]): Promise<Set<string>> {
+  /**
+   * Which of these refs the source's archived check says are archived now, given the app state this scan read; none when
+   * it has no check, or it failed (logged).
+   */
+  private async readArchived(source: SessionSource, refs: string[], appState: Map<string, AppState> | undefined): Promise<Set<string>> {
     if (!source.archived || !refs.length) return new Set()
     try {
-      return await source.archived(refs)
+      return await source.archived(refs, appState)
     } catch (err) {
       this.log(`[orbit] checking archived ${source.provider} sessions failed: ${errorMessage(err)}`)
       return new Set()

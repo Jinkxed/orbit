@@ -20,7 +20,7 @@ import { parseHandoffRequest } from './handoffRequest'
 import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import { createGoal, listGoals, markDone, reopen, reorderTabs, setTabOpen, updateGoal } from './store/goals'
 import { isValidAnswer } from '../shared/answer'
-import { fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
+import { fileLooseRun, getRun, goalRunJobs, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
 import { currentVersions } from './store/artifacts'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { getComparison, listComparisons } from './store/comparisons'
@@ -60,6 +60,7 @@ import type { Agents } from './agents'
 import type { UsageService } from './usage/service'
 import { HIDDEN_KEY } from '../shared/agents'
 import type { createHours } from './hours'
+import { openableLink, standingLink, type StandingHub } from './standing'
 
 type Hours = ReturnType<typeof createHours>
 
@@ -119,6 +120,8 @@ export interface IpcOptions {
   ready?: Promise<unknown>
   outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'> }
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
+  /** The Agents tab's hub, once the launch has made it; before that the tab lists nothing. */
+  standing?: () => StandingHub | undefined
   watches?: Pick<SessionWatches, 'watch' | 'unwatch'>
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
@@ -162,6 +165,7 @@ export function registerIpc(
     ready: launch,
     outside = { scan: async () => 0, sources: [], replies: {} },
     forYou = () => undefined,
+    standing = () => undefined,
     watches,
     hookPaths = () => null,
     held,
@@ -699,6 +703,22 @@ export function registerIpc(
   handle('orbit:foryou:resume', () => {
     forYou()?.resume()
   })
+  // The Agents tab. A list answers from the hub's last reads (a source never read is read first), so it waits for the
+  // launch like any call that reads a provider's record. A refresh fetches the cloud sources again when due (or `force`,
+  // the Refresh button); the hub tells every window when that changed the list. Open takes the link from the agent's
+  // reader, built from what its store holds now, never from the renderer, and opens only an app's or a web page's link.
+  handle('orbit:standing:list', () => standing()?.list() ?? { agents: [], problems: [] })
+  handle('orbit:standing:refresh', async (_e, force: unknown) => {
+    if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
+    await standing()?.refresh(force)
+  })
+  handle('orbit:standing:open', async (_e, key: unknown, runId: unknown) => {
+    const hub = standing()
+    await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
+  })
+  // Running now's jobs of sessions filed under goals: the database as the watcher last stored it, after the launch
+  // settled the runs whose record it reads.
+  handle('orbit:standing:goalJobs', () => goalRunJobs(db))
   handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')

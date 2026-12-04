@@ -133,6 +133,12 @@ const orbit: OrbitBridge = {
     acceptSuggestion: (id) => ipcRenderer.invoke('orbit:todos:suggestions:accept', id),
     dismissSuggestion: (id) => ipcRenderer.invoke('orbit:todos:suggestions:dismiss', id),
   },
+  standing: {
+    list: () => ipcRenderer.invoke('orbit:standing:list'),
+    refresh: (force) => ipcRenderer.invoke('orbit:standing:refresh', force),
+    open: (key, runId) => ipcRenderer.invoke('orbit:standing:open', key, runId),
+    goalJobs: () => ipcRenderer.invoke('orbit:standing:goalJobs'),
+  },
   foryou: {
     tell: (text) => ipcRenderer.invoke('orbit:foryou:tell', text),
     status: () => ipcRenderer.invoke('orbit:foryou:status'),

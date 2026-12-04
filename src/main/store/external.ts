@@ -5,6 +5,7 @@ import type { BackgroundJob, NeedsYouReason, Provider, RunStatus, SessionStep, S
 import type { AppState, OutsideSession } from '../outside/sources/types'
 import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '../../shared/status'
 import { parseJsonObject } from '../jsonl'
+import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import { iso, sqlList, stmt, transaction } from './db'
 import type { SyncState } from './sessionTitles'
 
@@ -439,28 +440,37 @@ export interface JobsSession {
   /** The run it is filed as (observed, or driven with no turn running in Orbit); null for a tracked session. */
   runId: string | null
   jobs: BackgroundJob[]
-  /** The list as stored (jobsText). */
-  jobsText: string
+  /** The list as stored (jobsText); null for a Codex session Orbit drives whose children are looked for (jobsSessions). */
+  jobsText: string | null
 }
 
 /**
- * Tracked sessions, observed filed ones and sessions Orbit drives while it runs no turn on them, whose background jobs still count (liveJobs, then liveBackgroundJobs: their
- * process not known gone, they or their record written lately), at most `limit`, most recently active first. A list
- * past that is never read again until its record is.
+ * Tracked sessions, observed filed ones and sessions Orbit drives while it runs no turn on them, whose background jobs
+ * still count (liveJobs, then liveBackgroundJobs: their process not known gone, they or their record written lately),
+ * at most `limit`, most recently active first. A list past that is never read again until its record is.
+ *
+ * Also, with no jobs yet, each Codex session Orbit drives whose last turn in Orbit ended within SUBAGENT_QUIET_MS, so
+ * the refresh looks for the `thread_spawn` children it left running. Its record is never read between turns, as a
+ * Claude session's is (observeOwnRuns): that pass judges continued-elsewhere by Claude's session registry and by
+ * answers Orbit never stored, while a Codex thread Orbit drives is loaded on Orbit's own app-server, whose live events
+ * are the run's record and which a thread/read on the same server would only race. The children are another matter:
+ * they write their own rollouts, which nothing of Orbit's follows, so only they are looked up, as refreshJobs does for
+ * every session. Nothing of an Orbit run with no session row (a Codex run Orbit started: trackOrbitSession is Claude's).
  */
 export function jobsSessions(db: DatabaseSync, limit: number, now: number): JobsSession[] {
   const rows = stmt(
     db,
     `SELECT id, provider, native_ref, run_id, background_job_list, desktop_running, record_activity_at, driven_at FROM external_sessions es
-     WHERE background_job_list IS NOT NULL
+     WHERE (background_job_list IS NOT NULL
+         OR (provider = 'codex' AND driven_at IS NOT NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = es.run_id AND r.last_event_at >= ?)))
        AND (state = 'new' OR (state = 'filed' AND EXISTS (SELECT 1 FROM runs r WHERE r.id = es.run_id AND ${recordReadSql('es', 'r')})))
      ORDER BY max(coalesce(record_activity_at, 0), last_activity_at) DESC, id`,
-  ).all() as {
+  ).all(now - SUBAGENT_QUIET_MS) as {
     id: string
     provider: Provider
     native_ref: string
     run_id: string | null
-    background_job_list: string
+    background_job_list: string | null
     desktop_running: number | null
     record_activity_at: number | null
     driven_at: number | null
@@ -469,16 +479,17 @@ export function jobsSessions(db: DatabaseSync, limit: number, now: number): Jobs
   for (const r of rows) {
     if (out.length >= limit) break
     const jobs = liveBackgroundJobs(liveJobs(r.background_job_list, r.desktop_running, r.driven_at !== null), iso(r.record_activity_at), now)
-    if (jobs.length) out.push({ id: r.id, provider: r.provider, nativeRef: r.native_ref, runId: r.run_id, jobs, jobsText: r.background_job_list })
+    const looking = r.provider === 'codex' && r.driven_at !== null && r.background_job_list === null
+    if (jobs.length || looking) out.push({ id: r.id, provider: r.provider, nativeRef: r.native_ref, runId: r.run_id, jobs, jobsText: r.background_job_list })
   }
   return out
 }
 
 /**
- * A session's job list as just read again from `was` (the stored text it was read from); true when it changed. A list
- * stored meanwhile (its record read again) stands.
+ * A session's job list as just read again from `was` (the stored text it was read from; null: none was); true when it
+ * changed. A list stored meanwhile (its record read again) stands.
  */
-export function setJobs(db: DatabaseSync, id: string, was: string, text: string | null): boolean {
+export function setJobs(db: DatabaseSync, id: string, was: string | null, text: string | null): boolean {
   const sql = 'UPDATE external_sessions SET background_job_list = ?1 WHERE id = ?2 AND background_job_list IS ?3 AND background_job_list IS NOT ?1'
   return Number(stmt(db, sql).run(text, id, was).changes) === 1
 }

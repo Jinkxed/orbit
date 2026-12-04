@@ -9,7 +9,18 @@ export const knownNames = (jobs: readonly Pick<BackgroundJob, 'kind' | 'name'>[]
   jobs.flatMap((j) => (j.kind === 'loop' ? [loopName(j.name)] : j.name ? [j.name] : []))
 
 /** What each kind of job is called while nothing names it (yet). */
-const UNNAMED: Record<BackgroundJob['kind'], string> = { agent: 'Background agent', shell: 'Background command', loop: 'Scheduled loop' }
+const UNNAMED: Record<BackgroundJob['kind'], string> = {
+  agent: 'Background agent',
+  shell: 'Background command',
+  loop: 'Scheduled loop',
+  workflow: 'Workflow',
+}
+
+/**
+ * Whether a job of this kind writes records of its own that keep it live: an agent its transcript, a workflow its agents'
+ * transcripts. A shell or loop has none, only its session's record.
+ */
+export const writesOwnRecords = (kind: BackgroundJob['kind']): boolean => kind === 'agent' || kind === 'workflow'
 
 /** A job as shown: its name, else what it is, for a job nothing names (yet). */
 export const jobLabel = (job: Pick<BackgroundJob, 'kind' | 'name'>): string => job.name ?? UNNAMED[job.kind]

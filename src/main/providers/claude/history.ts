@@ -8,6 +8,7 @@ import { isRecord, trimmedText } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
 import { isMissing } from '../../fsErrors'
 import type { ProviderHistory, ProviderHistoryTurn } from '../types'
+import { writesOwnRecords } from '../../../shared/jobs'
 import { liveBackgroundJobs } from '../../../shared/status'
 import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
@@ -934,7 +935,8 @@ export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEn
   const quick = started.map(({ launchId: _, ...j }): BackgroundJob => ({ ...j, activity: null }))
   const live = liveBackgroundJobs(quick, written, now)
   // The session's record answers alone only when it counts every agent too: an agent it does not may still count by its
-  // own transcript's writes (a live loop beside it must not hide it), so then the jobs are described.
-  const agentsCounted = quick.every((j) => j.kind !== 'agent' || live.includes(j))
+  // own transcript's writes (a live loop beside it must not hide it), so then the jobs are described. A workflow counts
+  // the same way, by its agents' transcripts.
+  const agentsCounted = quick.every((j) => !writesOwnRecords(j.kind) || live.includes(j))
   return live.length && agentsCounted ? live : liveBackgroundJobs(await describeJobs(path, started), written, now)
 }

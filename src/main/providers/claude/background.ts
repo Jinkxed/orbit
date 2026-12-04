@@ -90,17 +90,19 @@ const scans = new Map<string, ScanState>()
 
 /**
  * Applies one parsed transcript line to the running jobs. A job starts with a tool result carrying `backgroundTaskId`
- * (a background shell), `isAsync` with `status: async_launched` and an `agentId` (a background subagent), or a job `id`
- * with its `humanSchedule` and `recurring` (a loop CronCreate scheduled); a subagent that reported back starts again
- * when SendMessage resumes it (`resumedAgentId`, also written as `revivedAgentId`). It ends with a `<task-notification>`
- * naming it by `<task-id>` (any status: completed, failed, killed), queued for the session or delivered as a system
- * prompt, or when Claude stops it (TaskStop, KillShell; CronDelete once its result is no error), which writes no
- * notification. A CronCreate job also ends by itself (`until`, loopUntil): a one-shot (`recurring: false`) once due,
- * and at the first firing (a `schedule_wakeup` line) at or after its `nextFireAt`, since the CLI deletes it then; a
- * recurring one when it expires. A ScheduleWakeup result starts or moves on the session's self-paced loop (wokeUp).
- * Only the session's own lines count: sidechain lines and text quoted inside a tool result never start or end a job. A
- * subagent is named by its description, a loop by the prompt its call scheduled; a shell keeps the id of its launching
- * call, which names it later (./jobs). A job started when its result was written.
+ * (a background shell), `isAsync` with `status: async_launched` and an `agentId` (a background subagent), `status:
+ * async_launched` with a `taskId` and a `runId` (a dynamic workflow the Workflow tool launched, named by its
+ * `workflowName`), or a job `id` with its `humanSchedule` and `recurring` (a loop CronCreate scheduled); a subagent
+ * that reported back starts again when SendMessage resumes it (`resumedAgentId`, also written as `revivedAgentId`).
+ * It ends with a `<task-notification>` naming it by `<task-id>` (any status: completed, failed, killed, stopped),
+ * queued for the session or delivered as a system prompt, or when Claude stops it (TaskStop, KillShell; CronDelete
+ * once its result is no error), which writes no notification. A CronCreate job also ends by itself (`until`,
+ * loopUntil): a one-shot (`recurring: false`) once due, and at the first firing (a `schedule_wakeup` line) at or after
+ * its `nextFireAt`, since the CLI deletes it then; a recurring one when it expires. A ScheduleWakeup result starts or
+ * moves on the session's self-paced loop (wokeUp). Only the session's own lines count: sidechain lines and text quoted
+ * inside a tool result never start or end a job. A subagent is named by its description, a loop by the prompt its call
+ * scheduled; a shell keeps the id of its launching call, which names it later (./jobs). A job started when its result
+ * was written.
  */
 export function applyEntry(e: ScanEntry, scan: JobScan): void {
   if (e.isSidechain) return
@@ -190,15 +192,22 @@ function wokeUp(result: unknown, prompt: string | undefined, at: string | null, 
 
 /**
  * The job a tool result starts or resumes in the background, its kind, the name it gives (a loop's, from the prompt
- * its call scheduled), and for a loop that fires once, when it is due (when its result says); or null.
+ * its call scheduled), for a loop that fires once, when it is due (when its result says), and for a workflow, its run
+ * id; or null.
  */
-function startedJob(result: unknown, loopPrompt: string | undefined): { id: string; kind: JobStart['kind']; name: string | null; dueAt?: number } | null {
+function startedJob(
+  result: unknown,
+  loopPrompt: string | undefined,
+): { id: string; kind: JobStart['kind']; name: string | null; dueAt?: number; runId?: string } | null {
   const r = (result ?? {}) as {
     backgroundTaskId?: unknown
     isAsync?: unknown
     status?: unknown
     agentId?: unknown
     description?: unknown
+    taskId?: unknown
+    runId?: unknown
+    workflowName?: unknown
     resumedAgentId?: unknown
     revivedAgentId?: unknown
     id?: unknown
@@ -210,6 +219,9 @@ function startedJob(result: unknown, loopPrompt: string | undefined): { id: stri
   const shell = id(r.backgroundTaskId)
   if (shell) return { id: shell, kind: 'shell', name: null }
   if (r.isAsync === true && r.status === 'async_launched' && id(r.agentId)) return { id: id(r.agentId)!, kind: 'agent', name: textLine(r.description) }
+  const workflow = r.status === 'async_launched' ? id(r.taskId) : null
+  const runId = id(r.runId)
+  if (workflow && runId) return { id: workflow, kind: 'workflow', name: textLine(r.workflowName), runId }
   if (id(r.id) && typeof r.humanSchedule === 'string' && typeof r.recurring === 'boolean') {
     const when = !r.recurring && typeof r.nextFireAt === 'number' ? { dueAt: r.nextFireAt } : {}
     return { id: id(r.id)!, kind: 'loop', name: textLine(loopPrompt), ...when }

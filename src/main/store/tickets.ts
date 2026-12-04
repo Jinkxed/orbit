@@ -232,6 +232,33 @@ export function pruneTicketScans(db: DatabaseSync, cutoff: number): number {
 type SessionRef = { provider: Provider; nativeRef: string }
 
 /**
+ * Each session's newest activity (epoch ms), as the ticket scan judges it: external_sessions not dismissed (its own or
+ * its record's), and runs with a native_ref, a session in both counted once at its newest.
+ */
+const SESSION_ACTIVITY = `
+  SELECT provider, native_ref, max(activity) AS activity FROM (
+    SELECT provider, native_ref, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity
+    FROM external_sessions WHERE state != 'dismissed'
+    UNION ALL
+    SELECT provider, native_ref, coalesce(last_event_at, started_at, 0) FROM runs WHERE native_ref IS NOT NULL
+  ) GROUP BY provider, native_ref`
+
+/**
+ * Sets the scans of `providers`' sessions active since `since` (epoch ms) back to their records' start, to be read
+ * again from there on the next passes; returns how many rows. The scans of sessions idle since then are kept.
+ */
+export function rewindTicketScans(db: DatabaseSync, providers: readonly Provider[], since: number): number {
+  const { changes } = stmt(
+    db,
+    `UPDATE ticket_scans SET scanned_to = 0, scanned_at = 0
+     WHERE provider IN (SELECT value FROM json_each(?))
+       AND EXISTS (SELECT 1 FROM (${SESSION_ACTIVITY}) a
+                   WHERE a.provider = ticket_scans.provider AND a.native_ref = ticket_scans.native_ref AND a.activity >= ?)`,
+  ).run(JSON.stringify(providers), since)
+  return Number(changes)
+}
+
+/**
  * Sessions of `providers` to read for tickets, at most `limit`. First those whose activity is newer than the oldest
  * scan of their records (or never scanned), newest first: external_sessions not dismissed, and runs with a native_ref,
  * a session in both counted once at its newest activity. Then, in the slots left, those whose record shows background
@@ -245,14 +272,7 @@ export function ticketScanCandidates(db: DatabaseSync, limit: number, providers:
   const wanted = JSON.stringify(providers)
   const moved = stmt(
     db,
-    `SELECT a.provider, a.native_ref AS nativeRef FROM (
-       SELECT provider, native_ref, max(activity) AS activity FROM (
-         SELECT provider, native_ref, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity
-         FROM external_sessions WHERE state != 'dismissed'
-         UNION ALL
-         SELECT provider, native_ref, coalesce(last_event_at, started_at, 0) FROM runs WHERE native_ref IS NOT NULL
-       ) GROUP BY provider, native_ref
-     ) a
+    `SELECT a.provider, a.native_ref AS nativeRef FROM (${SESSION_ACTIVITY}) a
      LEFT JOIN (SELECT provider, native_ref, min(scanned_at) AS scanned_at FROM ticket_scans GROUP BY provider, native_ref) s
        ON s.provider = a.provider AND s.native_ref = a.native_ref
      WHERE a.provider IN (SELECT value FROM json_each(?)) AND (s.scanned_at IS NULL OR a.activity > s.scanned_at)

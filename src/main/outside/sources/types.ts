@@ -20,8 +20,12 @@ export interface OutsideSession {
    * created, a non-interactive source), or null. The watcher excludes on it; it is not stored.
    */
   excluded?: string | null
-  /** The provider's app has the session archived, or as a scheduled task's. The watcher excludes on both. */
+  /** The provider's app has the session archived. The watcher excludes on it. */
   archived?: boolean
+  /**
+   * A scheduled task's run that does not wait on Chad (approval waits included); false for one that waits, which the
+   * Board shows in Needs you. The watcher excludes on it.
+   */
   scheduled?: boolean
   /** The native ref of the session (same provider) that started this one as its side session; null or absent: none. */
   parentRef?: string | null
@@ -38,7 +42,17 @@ export interface AppState {
   awaitingPerson: boolean
   cwd: string | null
   archived: boolean
+  /** The desktop app's id of the scheduled task this session is a run of; null when it is not one. */
+  scheduledTaskId: string | null
+  /** It is a scheduled task's run (scheduledTaskId is set). */
   scheduled: boolean
+  /**
+   * When the desktop app started the session (epoch ms): its createdAt, else the earliest turn time it records; null
+   * when it records none.
+   */
+  startedAt: number | null
+  /** A turn started after the last one ended and has not ended yet, by the app's turn times. */
+  turnOpen: boolean
   /** The app's post-turn summary of the latest turn; null when it has none. */
   summary: { category: 'completed' | 'review_ready' | 'blocked' | string; needsAction: string | null; detail: string | null; turnRef: string | null } | null
   /** The app's one-line wrap-up of the latest turn; null when it has none. */
@@ -101,8 +115,12 @@ export interface SessionSource {
    * not a naming. Read only. Optional: a source whose app names come with its app state (AppState.title) has none.
    */
   appTitles?: { file(): string; read(from: number): Promise<AppTitles> }
-  /** Of these native refs (newest first), which are archived now; the source caps how many it asks about. Optional. */
-  archived?(refs: string[]): Promise<Set<string>>
+  /**
+   * Of these native refs (newest first), which are archived now; the source caps how many it asks about. `appState` is
+   * what its appState() read this scan (absent: it has none, or the read failed), for a source that judges from it.
+   * Optional.
+   */
+  archived?(refs: string[], appState?: Map<string, AppState>): Promise<Set<string>>
   /** App-side per-session state (focus time, waiting on Chad, open link id, latest turn summary), read once per scan. Optional. */
   appState?(): Promise<Map<string, AppState>>
   /** The provider's record of one session, read only. */

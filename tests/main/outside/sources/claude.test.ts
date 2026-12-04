@@ -43,6 +43,18 @@ function desktopFile(name: string, body: Record<string, unknown>): void {
   writeFileSync(join(desktop, 'acct', 'org', `${name}.json`), JSON.stringify(body))
 }
 
+/**
+ * A scheduled task's run as the desktop app records it: started at 1000, its turn ended at 2000, completed or (waiting)
+ * blocked on Chad with nothing typed since.
+ */
+const scheduledRun = (taskId: string, { waiting = false } = {}): Record<string, unknown> => ({
+  scheduledTaskId: taskId,
+  createdAt: 1000,
+  latestUserFrameAt: 1001,
+  lastTurnEdgeAt: 2000,
+  postTurnSummary: { status_category: waiting ? 'blocked' : 'completed', needs_action: waiting ? 'Placeholder ask' : '', status_detail: '', summarizes_uuid: 'u' },
+})
+
 runSourceContract('the Claude source', () => ({
   source: make(),
   fixture: { addSession: transcript, unknownRef: '99999999-9999-4999-8999-999999999999' },
@@ -121,20 +133,74 @@ describe('claudeSource', () => {
     expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null })).toEqual({ url: null, resume: null })
   })
 
-  it('archived is the asked refs the desktop app has archived or as a scheduled task\'s', async () => {
-    const [archived, scheduled, open, unknown] = [
+  it("archived is the asked refs the desktop app has archived, or as a scheduled task's run that does not wait on Chad", async () => {
+    const [archived, scheduled, open, unknown, waiting] = [
       '1a000000-0000-4000-8000-000000000001',
       '1a000000-0000-4000-8000-000000000002',
       '1a000000-0000-4000-8000-000000000003',
       '1a000000-0000-4000-8000-000000000004',
+      '1a000000-0000-4000-8000-000000000005',
     ]
     desktopFile('local_a', { sessionId: 'local_a', cliSessionId: archived, isArchived: true })
     desktopFile('local_b', { sessionId: 'local_b', cliSessionId: scheduled, scheduledTaskId: 'task-1' })
     desktopFile('local_c', { sessionId: 'local_c', cliSessionId: open, isArchived: false, scheduledTaskId: '' })
+    desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }) })
     const source = make()
-    expect(await source.archived!([archived, scheduled, open, unknown])).toEqual(new Set([archived, scheduled]))
+    expect(await source.archived!([archived, scheduled, open, unknown, waiting])).toEqual(new Set([archived, scheduled]))
     // Only refs asked about: an archived session not asked about is not returned.
     expect(await source.archived!([open, unknown])).toEqual(new Set())
+    // Once the waiting run stops waiting (Chad replied in the app), it is a quiet run again: archived.
+    desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }), latestUserFrameAt: 3000 })
+    utimesSync(join(desktop, 'acct', 'org', 'local_w.json'), new Date(), new Date(Date.now() + 5_000))
+    expect(await source.archived!([waiting])).toEqual(new Set([waiting]))
+  })
+
+  it("archived judges from the scan's app state when it is given one, reading nothing again", async () => {
+    const [archived, quiet] = ['1a000000-0000-4000-8000-000000000011', '1a000000-0000-4000-8000-000000000012']
+    // On disk neither is archived; the scan's app state (read moments before) says one is and the other is a quiet run.
+    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: archived, isArchived: false })
+    const source = make()
+    const state = await source.appState!()
+    state.set(archived, { ...state.get(archived)!, archived: true })
+    state.set(quiet, { ...state.get(archived)!, archived: false, scheduledTaskId: 'task-1', scheduled: true, awaitingPerson: false })
+    expect(await source.archived!([archived, quiet], state)).toEqual(new Set([archived, quiet]))
+    expect(await source.archived!([archived, quiet])).toEqual(new Set())
+  })
+
+  it("reads a scheduled run's task id, start and whether its turn is open", async () => {
+    const [ended, open, untimed] = ['1d000000-0000-4000-8000-000000000001', '1d000000-0000-4000-8000-000000000002', '1d000000-0000-4000-8000-000000000003']
+    desktopFile('local_e', { sessionId: 'local_e', cliSessionId: ended, ...scheduledRun('task-1') })
+    desktopFile('local_o', { sessionId: 'local_o', cliSessionId: open, scheduledTaskId: 'task-1', latestUserFrameAt: 1500 })
+    desktopFile('local_u', { sessionId: 'local_u', cliSessionId: untimed })
+    const state = await make().appState!()
+    expect(state.get(ended)).toMatchObject({ scheduledTaskId: 'task-1', scheduled: true, startedAt: 1000, turnOpen: false })
+    expect(state.get(open)).toMatchObject({ scheduledTaskId: 'task-1', scheduled: true, startedAt: 1500, turnOpen: true })
+    expect(state.get(untimed)).toMatchObject({ scheduledTaskId: null, scheduled: false, startedAt: null, turnOpen: false })
+  })
+
+  it('lists a scheduled run as scheduled only while it does not wait on Chad', async () => {
+    const [quiet, waiting] = ['1e000000-0000-4000-8000-000000000001', '1e000000-0000-4000-8000-000000000002']
+    desktopFile('local_q', { sessionId: 'local_q', cliSessionId: quiet, ...scheduledRun('task-1') })
+    desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }) })
+    transcript(quiet, 5_000)
+    transcript(waiting, 5_000)
+    const source = make()
+    const byRef = new Map((await source.list(0, { appState: await source.appState!() })).map((s) => [s.nativeRef, s]))
+    expect(byRef.get(quiet)?.scheduled).toBe(true)
+    expect(byRef.get(waiting)?.scheduled).toBe(false)
+  })
+
+  it("lists a scheduled run waiting on Chad though its transcript is older than since; a quiet one or a plain session that old is not", async () => {
+    const [waiting, quiet, plain] = ['1f000000-0000-4000-8000-000000000001', '1f000000-0000-4000-8000-000000000002', '1f000000-0000-4000-8000-000000000003']
+    desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }) })
+    desktopFile('local_q', { sessionId: 'local_q', cliSessionId: quiet, ...scheduledRun('task-1') })
+    for (const ref of [waiting, quiet, plain]) transcript(ref, 5_000)
+    const source = make()
+    // With the scan's app state, and without it (read here).
+    for (const ctx of [{ appState: await source.appState!() }, {}]) {
+      const listed = await source.list(60_000, ctx)
+      expect(listed.map((s) => [s.nativeRef, s.lastActivityAt, s.scheduled])).toEqual([[waiting, 5_000, false]])
+    }
   })
 
   it('says whether a Claude process runs for each desktop session, and unknown when the process list cannot be read', async () => {
@@ -231,7 +297,10 @@ describe('claudeSource approval signals', () => {
       awaitingPerson: true,
       cwd: null,
       archived: false,
+      scheduledTaskId: null,
       scheduled: false,
+      startedAt: null,
+      turnOpen: false,
       summary: null,
       wrapUp: null,
       parentRef: null,
@@ -250,6 +319,17 @@ describe('claudeSource approval signals', () => {
     expect(state.get(DESKTOP_REF)).toMatchObject({ awaitingPerson: false, desktopSessionId: 'local_d' })
     expect(state.get(TERMINAL_REF)?.awaitingPerson).toBe(false)
     expect(markerExists(DESKTOP_REF)).toBe(true)
+  })
+
+  it("a scheduled run held on a tool approval waits on Chad: it is not archived, and is listed as not scheduled", async () => {
+    transcript(DESKTOP_REF, NOW - 10_000)
+    desktopFile('local_d', { sessionId: 'local_d', cliSessionId: DESKTOP_REF, ...scheduledRun('task-1') })
+    const source = makeWithSignals()
+    expect(await source.archived!([DESKTOP_REF])).toEqual(new Set([DESKTOP_REF]))
+    marker(DESKTOP_REF, NOW - 4_000)
+    expect(await source.archived!([DESKTOP_REF])).toEqual(new Set())
+    const listed = await source.list(NOW, { appState: await source.appState!() })
+    expect(listed.map((s) => [s.nativeRef, s.scheduled])).toEqual([[DESKTOP_REF, false]])
   })
 
   it("a desktop session already awaiting Chad stays so whatever its marker says", async () => {

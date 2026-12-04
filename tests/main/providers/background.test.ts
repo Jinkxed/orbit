@@ -27,6 +27,23 @@ const agentStarted = (id: string) =>
     message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: 'Async agent launched successfully.' }] },
     toolUseResult: { isAsync: true, status: 'async_launched', agentId: id, description: 'Review' },
   })
+/** A dynamic workflow the Workflow tool launched, as claude records its result (no isAsync, no agentId). */
+const workflowStarted = (id: string, runId: string, name = 'review-panel') =>
+  line({
+    type: 'user',
+    timestamp: T,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: 'Workflow launched in the background.' }] },
+    toolUseResult: {
+      status: 'async_launched',
+      taskId: id,
+      taskType: 'local_workflow',
+      workflowName: name,
+      runId,
+      summary: 'Workflow started',
+      transcriptDir: `/Users/someone/.claude/projects/-Users-someone-work/session/subagents/workflows/${runId}`,
+      scriptPath: `/Users/someone/.claude/projects/-Users-someone-work/session/workflows/scripts/${name}-${runId}.js`,
+    },
+  })
 const notificationText = (id: string, status: string) =>
   `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_${id}</tool-use-id>\n<status>${status}</status>\n<summary>done</summary>\n</task-notification>`
 /** The report of a finished job, delivered to the session as a system prompt. */
@@ -168,6 +185,23 @@ describe('background jobs in a Claude history read', () => {
     expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id).sort()).toEqual(['2ba80af3', 'a1'])
   })
 
+  it("a live loop does not hide a running workflow whose agents' transcripts are what keep it live", async () => {
+    const runId = 'wf_0a1b2c3d-4e5'
+    writeFileSync(path, prompt + workflowStarted('w1a2b3c4d', runId) + loopCreated('2ba80af3', 'say LOOP-TICK') + ended)
+    expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id).sort()).toEqual(['2ba80af3', 'w1a2b3c4d'])
+    // The session goes quiet; one of the workflow's agents keeps writing its own transcript.
+    appendFileSync(path, line({ type: 'system', timestamp: T, subtype: 'noop' }))
+    const old = new Date(Date.now() - 2 * BACKGROUND_STALE_AFTER_MS)
+    utimesSync(path, old, old)
+    const agents = join(dir, session, 'subagents', 'workflows', runId)
+    mkdirSync(agents, { recursive: true })
+    writeFileSync(
+      join(agents, 'agent-x1.jsonl'),
+      line({ type: 'assistant', isSidechain: true, agentId: 'x1', timestamp: T, message: { id: 'msg_x', role: 'assistant', content: [{ type: 'text', text: 'Still reviewing' }] } }),
+    )
+    expect((await pendingClaudeJobs(session, env(), Date.now())).map((j) => j.id).sort()).toEqual(['2ba80af3', 'w1a2b3c4d'])
+  })
+
   it('counts background shells and subagents started and not yet reported', async () => {
     writeFileSync(path, prompt + shellStarted('b1') + agentStarted('a1') + ended)
     expect(await jobs()).toBe(2)
@@ -190,6 +224,39 @@ describe('background jobs in a Claude history read', () => {
     const other = `cccccccc-0000-4000-9000-${String(n++).padStart(12, '0')}`
     writeFileSync(join(dir, `${other}.jsonl`), prompt + agentStarted('a2') + notified('a2') + resumed('a2'))
     expect(await jobs(other)).toBe(1)
+  })
+
+  it('a launched workflow is a workflow job named by its workflow, running until its notification, read at once or later', async () => {
+    writeFileSync(path, prompt + workflowStarted('w1a2b3c4d', 'wf_0a1b2c3d-4e5') + ended)
+    const read = async () => (await readClaudeHistory(session, env()))!.jobs ?? []
+    expect(await read()).toEqual([{ id: 'w1a2b3c4d', kind: 'workflow', name: 'review-panel', runId: 'wf_0a1b2c3d-4e5', startedAt: T, activity: null }])
+    // Still running: the session writes on; the job stays.
+    appendFileSync(path, prompt + ended)
+    expect((await read()).map((j) => j.id)).toEqual(['w1a2b3c4d'])
+    // A second one launched after the first read is seen by the resumed scan; each ends with its own notification.
+    appendFileSync(path, workflowStarted('w9z8y7x6v', 'wf_9f8e7d6c-5b4', 'design-pass'))
+    expect((await read()).map((j) => [j.id, j.kind, j.name])).toEqual([
+      ['w1a2b3c4d', 'workflow', 'review-panel'],
+      ['w9z8y7x6v', 'workflow', 'design-pass'],
+    ])
+    appendFileSync(path, queued('w1a2b3c4d', 'completed'))
+    expect((await read()).map((j) => j.id)).toEqual(['w9z8y7x6v'])
+    appendFileSync(path, notified('w9z8y7x6v', 'killed'))
+    expect(await read()).toEqual([])
+  })
+
+  it('a workflow ends when its notification says failed or stopped, or when Claude stops it', async () => {
+    writeFileSync(path, prompt + workflowStarted('wa', 'wf_a') + workflowStarted('wb', 'wf_b') + workflowStarted('wc', 'wf_c') + agentStarted('a1') + ended)
+    expect(await jobs()).toBe(4)
+    appendFileSync(path, notified('wa', 'failed') + queued('wb', 'stopped') + stopped('wc'))
+    expect((await readClaudeHistory(session, env()))!.jobs!.map((j) => j.id)).toEqual(['a1'])
+  })
+
+  it('a launch result with no run id is no workflow job', async () => {
+    const noRun = workflowStarted('wx', 'wf_x').replace('"runId":"wf_x",', '')
+    writeFileSync(path, prompt + noRun + ended)
+    expect(noRun).not.toContain('"runId"')
+    expect(await jobs()).toBe(0)
   })
 
   it('Claude stopping a job (TaskStop, which writes no notification) ends it', async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -145,5 +145,59 @@ describe('background jobs named, with a running agent\'s latest step', () => {
     const h = await read()
     expect(h.jobs).toHaveLength(3)
     expect(h.jobs!.at(-1)).toMatchObject({ id: 'blate', kind: 'shell', name: 'sleep 600 && echo done', startedAt: '2026-12-01T17:52:00.000Z' })
+  })
+})
+
+describe("a running workflow's latest step, from its newest agent", () => {
+  const RUN = 'wf_0a1b2c3d-4e5'
+  const TASK = 'w1a2b3c4d'
+  const runDir = () => join(subagentsDir(transcript), 'workflows', RUN)
+  /** A workflow agent's transcript holding these lines, last written at `at`. */
+  const agentWrote = (id: string, at: Date, ...lines: string[]) => {
+    mkdirSync(runDir(), { recursive: true })
+    const path = join(runDir(), `agent-${id}.jsonl`)
+    writeFileSync(path, lines.join(''))
+    utimesSync(path, at, at)
+    return path
+  }
+  const workflow = { id: TASK, kind: 'workflow' as const, name: 'review-panel', startedAt: null, runId: RUN }
+  const launched = line({
+    type: 'user',
+    timestamp: '2026-12-01T17:50:00.000Z',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_wf', content: 'Workflow launched in the background.' }] },
+    toolUseResult: { status: 'async_launched', taskId: TASK, taskType: 'local_workflow', workflowName: 'review-panel', runId: RUN, summary: 'Workflow started' },
+  })
+
+  it('reads the latest step of the agent written most recently, and moves to a newer one as it starts', async () => {
+    const early = new Date('2026-12-01T17:51:00.000Z')
+    const later = new Date('2026-12-01T17:52:00.000Z')
+    agentWrote('aold', early, step({ name: 'Read', input: { file_path: '/Users/someone/work/orbit/old.ts' } }))
+    agentWrote('anew', later, step({ name: 'Grep', input: { pattern: 'jobLabel' } }), step(null, 'Found the label.'))
+    // Its metadata and prompt files sit beside it; only transcripts count.
+    writeFileSync(join(runDir(), 'agent-anew.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', workflowPhase: 'Propose' }))
+    appendFileSync(transcript, launched)
+    const job = (await read()).jobs!.find((j) => j.id === TASK)
+    expect(job).toEqual({ ...workflow, startedAt: '2026-12-01T17:50:00.000Z', activity: { tool: null, text: 'Found the label.', at: later.toISOString() } })
+    const newest = new Date('2026-12-01T17:53:00.000Z')
+    agentWrote('anext', newest, step({ name: 'Edit', input: { file_path: '/Users/someone/work/orbit/src/shared/jobs.ts' } }))
+    const [again] = await describeJobs(transcript, [workflow])
+    expect(again!.activity).toEqual({ tool: { name: 'Edit', summary: '/Users/someone/work/orbit/src/shared/jobs.ts' }, text: null, at: newest.toISOString() })
+    expect(again!.name).toBe('review-panel')
+  })
+
+  it('has no step before any agent starts, and never looks up a run id that is no file name part', async () => {
+    expect((await describeJobs(transcript, [workflow]))[0]!.activity).toBeNull()
+    mkdirSync(runDir(), { recursive: true })
+    writeFileSync(join(runDir(), 'agent-anew.meta.json'), '{}')
+    expect((await describeJobs(transcript, [workflow]))[0]!.activity).toBeNull()
+    // A top-level subagent with the workflow's task id is not its record.
+    writeFileSync(join(subagentsDir(transcript), `agent-${TASK}.jsonl`), step(null, 'Not the workflow'))
+    expect((await describeJobs(transcript, [workflow]))[0]!.activity).toBeNull()
+    mkdirSync(join(subagentsDir(transcript), 'workflows', 'x'), { recursive: true })
+    writeFileSync(join(subagentsDir(transcript), 'workflows', 'x', 'agent-a.jsonl'), step(null, 'Outside the run'))
+    expect((await describeJobs(transcript, [{ ...workflow, runId: '../workflows/x' }]))[0]!.activity).toBeNull()
+    // With no run id it is named, with no step.
+    const { runId: _, ...noRun } = workflow
+    expect(await describeJobs(transcript, [noRun])).toEqual([{ ...noRun, activity: null }])
   })
 })

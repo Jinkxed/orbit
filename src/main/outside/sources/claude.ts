@@ -8,7 +8,7 @@ import { startedIn } from '../../../shared/outside'
 import { resumeCommand } from '../../../shared/runs'
 import { isMissing, isUnreadable } from '../../fsErrors'
 import { claudeProjectsDir, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
-import { describeJobs, subagentsDir } from '../../providers/claude/jobs'
+import { AGENT_RECORD_RE, describeJobs, subagentsDir } from '../../providers/claude/jobs'
 import type { ClaudeHead } from '../../providers/claude/history'
 import type { ProviderHistory } from '../../providers/types'
 import { claudeTranscriptPath, parseClaudeThread } from '../thread/claude'
@@ -17,22 +17,36 @@ import type { AppState, OutsideSession, SessionSource } from './types'
 import { nonEmpty } from './util'
 
 const TRANSCRIPT_RE = /\.jsonl$/
-/** A subagent's transcript as the CLI names it in the session's subagents folder. */
-const SUBAGENT_RECORD_RE = /^agent-[\w-]+\.jsonl$/
 
-/** The transcripts a session's subagents wrote (`<transcript without .jsonl>/subagents/agent-*.jsonl`), by name; [] when none. */
+/**
+ * The transcripts a session's subagents wrote, by path: its own (`<transcript without .jsonl>/subagents/agent-*.jsonl`),
+ * then each dynamic workflow's agents (`subagents/workflows/<run>/agent-*.jsonl`), each folder's by name; [] when none.
+ */
 export async function subagentRecords(transcriptPath: string): Promise<string[]> {
   const dir = subagentsDir(transcriptPath)
-  try {
-    return (await readdir(dir))
-      .filter((name) => SUBAGENT_RECORD_RE.test(name))
-      .sort()
-      .map((name) => join(dir, name))
-  } catch (err) {
-    if (isMissing(err)) return []
-    throw err
+  const agents = async (folder: string): Promise<string[]> => {
+    try {
+      return (await readdir(folder))
+        .filter((name) => AGENT_RECORD_RE.test(name))
+        .sort()
+        .map((name) => join(folder, name))
+    } catch (err) {
+      if (isMissing(err)) return []
+      throw err
+    }
   }
+  const workflows = join(dir, 'workflows')
+  let runs: string[] = []
+  try {
+    runs = (await readdir(workflows, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort()
+  } catch (err) {
+    if (!isMissing(err)) throw err
+  }
+  return [...(await agents(dir)), ...(await Promise.all(runs.map((run) => agents(join(workflows, run))))).flat()]
 }
+
+/** The link that opens a desktop session (`local_...`) in the Claude desktop app. */
+export const claudeDesktopLink = (desktopSessionId: string): string => `claude://code/continue?session=${encodeURIComponent(desktopSessionId)}`
 
 /** Where the Claude desktop app keeps per-session metadata: $CLAUDE_DESKTOP_SESSIONS_DIR, else its Application Support folder. */
 export function claudeDesktopSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -111,6 +125,13 @@ function readSummary(raw: unknown): AppState['summary'] {
   return { category, needsAction: nonEmpty(r['needs_action']), detail: nonEmpty(r['status_detail']), turnRef: nonEmpty(r['summarizes_uuid']) }
 }
 
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/** A turn started after the last one ended (a prompt, or a reply), and has not ended: the app records no edge after it. */
+function turnOpen(meta: { lastTurnEdgeAt?: unknown; latestUserFrameAt?: unknown }): boolean {
+  return isTime(meta.latestUserFrameAt) && (!isTime(meta.lastTurnEdgeAt) || meta.latestUserFrameAt > meta.lastTurnEdgeAt)
+}
+
 /**
  * The last turn ended waiting on Chad: the app's post-turn summary calls it blocked, or its wrap-up names something he
  * must do (a decision, an approval, a step only he can take), and he has typed nothing since the turn ended. A reply
@@ -122,8 +143,7 @@ function endedWaitingOnChad(
   wrapUp: Record<string, unknown> | null,
 ): boolean {
   const asked = summary?.category === 'blocked' || nonEmpty(wrapUp?.['needsUser']) !== null
-  const repliedSince =
-    typeof meta.latestUserFrameAt === 'number' && typeof meta.lastTurnEdgeAt === 'number' && meta.latestUserFrameAt > meta.lastTurnEdgeAt
+  const repliedSince = isTime(meta.lastTurnEdgeAt) && turnOpen(meta)
   return asked && !repliedSince
 }
 
@@ -135,6 +155,7 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
     cwd?: unknown
     isArchived?: unknown
     scheduledTaskId?: unknown
+    createdAt?: unknown
     lastFocusedAt?: unknown
     interruptedAwaitingPerson?: unknown
     interruptedByQuitAt?: unknown
@@ -152,6 +173,7 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
   if (typeof meta.cliSessionId !== 'string') return null
   const summary = readSummary(meta.postTurnSummary)
   const wrapUp = asRecord(meta.turnWrapUp)
+  const scheduledTaskId = nonEmpty(meta.scheduledTaskId)
   return {
     cliSessionId: meta.cliSessionId,
     parentDesktopId: nonEmpty(asRecord(meta.spawnedFrom)?.['sessionId']),
@@ -162,7 +184,10 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
       awaitingPerson: (meta.interruptedAwaitingPerson === true && typeof meta.interruptedByQuitAt === 'number') || endedWaitingOnChad(meta, summary, wrapUp),
       cwd: nonEmpty(meta.cwd),
       archived: meta.isArchived === true,
-      scheduled: typeof meta.scheduledTaskId === 'string' && meta.scheduledTaskId !== '',
+      scheduledTaskId,
+      scheduled: scheduledTaskId !== null,
+      startedAt: [meta.createdAt, meta.latestUserFrameAt, meta.lastTurnEdgeAt].find(isTime) ?? null,
+      turnOpen: turnOpen(meta),
       summary,
       wrapUp: nonEmpty(wrapUp?.['description']),
     },
@@ -174,7 +199,9 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
  * `since`. The folder and first prompt come from the transcript's first 256 KB; a session with no prompt there is not
  * listed. The title comes from the desktop app's metadata when it has the session. Last activity is the transcript's
  * mtime, the same clock as the cursor. A session whose entry point is an SDK's (`sdk-py`, `sdk-ts`, ...) is listed
- * as excluded; one started by the `cli` entry point was started in a terminal. The listing yields to the event loop
+ * as excluded; one started by the `cli` entry point was started in a terminal. A scheduled task's run is listed as
+ * scheduled (which the watcher excludes) only while it does not wait on Chad; one that waits is listed whatever its
+ * transcript's mtime, since the app can flag it after the transcript's last write. The listing yields to the event loop
  * after each file it reads, so a first scan of hundreds of transcripts never holds the main process; `onFile` is told
  * after each one. `desktop` is the desktop metadata when the caller already read it (readDesktopMetadata); absent, it
  * is read here. A transcript that cannot be read (EACCES, EPERM, EISDIR) is skipped and logged; one removed meanwhile
@@ -199,6 +226,8 @@ export async function listClaudeSessions(
     if (isMissing(err)) return []
     throw err
   }
+  const meta = desktop ?? (await readDesktopMetadata(env))
+  const waitingRuns = new Set([...meta].flatMap(([ref, s]) => (s.scheduled && s.awaitingPerson ? [ref] : [])))
   const changed: { path: string; nativeRef: string; mtimeMs: number; size: number }[] = []
   const present = new Set<string>()
   for (const dir of dirs) {
@@ -217,7 +246,7 @@ export async function listClaudeSessions(
       present.add(path)
       try {
         const s = await stat(path)
-        if (s.isFile() && s.mtimeMs >= since) changed.push({ path, nativeRef, mtimeMs: s.mtimeMs, size: s.size })
+        if (s.isFile() && (s.mtimeMs >= since || waitingRuns.has(nativeRef))) changed.push({ path, nativeRef, mtimeMs: s.mtimeMs, size: s.size })
       } catch (err) {
         if (isUnreadable(err)) skip(path, err)
         else if (!isMissing(err)) throw err
@@ -227,7 +256,6 @@ export async function listClaudeSessions(
   // A transcript gone from disk drops its cached head.
   for (const path of headCache.keys()) if (path.startsWith(projectsDir + sep) && !present.has(path)) headCache.delete(path)
   if (!changed.length) return []
-  const meta = desktop ?? (await readDesktopMetadata(env))
   const sessions: OutsideSession[] = []
   for (const { path, nativeRef, mtimeMs, size } of changed) {
     let head: ClaudeHead
@@ -258,12 +286,15 @@ export async function listClaudeSessions(
       startedIn: startedIn('claude', head.entrypoint),
       excluded: head.entrypoint?.startsWith('sdk-') ? 'sdk entry point' : null,
       archived: known?.archived ?? false,
-      scheduled: known?.scheduled ?? false,
+      scheduled: isQuietRun(known),
       parentRef: known?.parentRef ?? null,
     })
   }
   return sessions
 }
+
+/** A scheduled task's run that does not wait on Chad: the Board leaves it out (a run that waits is a card in Needs you). */
+const isQuietRun = (s: AppState | undefined): boolean => !!s?.scheduled && !s.awaitingPerson
 
 /** A marker older than this is deleted: an approval prompt is not left waiting for a day. */
 const SIGNAL_MAX_AGE_MS = 24 * 3_600_000
@@ -346,7 +377,10 @@ const TERMINAL_STATE: AppState = {
   awaitingPerson: false,
   cwd: null,
   archived: false,
+  scheduledTaskId: null,
   scheduled: false,
+  startedAt: null,
+  turnOpen: false,
   summary: null,
   wrapUp: null,
   parentRef: null,
@@ -367,7 +401,8 @@ function withApprovalWaits(state: Map<string, AppState>, waits: Map<string, bool
 
 /**
  * The Claude source: Claude Code sessions from the CLI transcripts, with the desktop app's per-session state. A
- * session the desktop app has archived, or made a scheduled task's, counts as archived.
+ * session the desktop app has archived counts as archived, and so does a scheduled task's run that does not wait on
+ * Chad (approval waits included), so a run that waited leaves the Board once it stops.
  */
 export function claudeSource(deps: {
   env?: NodeJS.ProcessEnv
@@ -383,6 +418,9 @@ export function claudeSource(deps: {
 }): SessionSource {
   const env = deps.env ?? process.env
   const { signalsDir } = deps
+  /** The desktop metadata with the approval waits folded in: who waits on Chad, before liveness. */
+  const desktopWaits = async () =>
+    withApprovalWaits(...(await Promise.all([readDesktopMetadata(env), signalsDir ? readApprovalSignals(signalsDir) : new Map<string, boolean>()])))
   return {
     provider: 'claude',
     // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before).
@@ -393,14 +431,15 @@ export function claudeSource(deps: {
     // The signals dir is created at launch, so the folder watch can start on it.
     folders: () => [claudeProjectsDir(env), claudeDesktopSessionsDir(env), ...(signalsDir ? [signalsDir] : [])],
     appState: async () => {
-      const [state, waits] = await Promise.all([readDesktopMetadata(env), signalsDir ? readApprovalSignals(signalsDir) : new Map<string, boolean>()])
+      const state = await desktopWaits()
       const live = await deps.live([...state.values()].flatMap((s) => (s.desktopSessionId ? [s.desktopSessionId] : [])))
       // Liveness last, so a terminal session the approval hook saw gets it too.
-      return withHostRunning(withApprovalWaits(state, waits), live)
+      return withHostRunning(state, live)
     },
-    archived: async (refs) => {
-      const meta = await readDesktopMetadata(env)
-      return new Set(refs.filter((ref) => meta.get(ref)?.archived || meta.get(ref)?.scheduled))
+    // The scan's app state when it read one (it is read first), else the same read here.
+    archived: async (refs, appState) => {
+      const meta = appState ?? (await desktopWaits())
+      return new Set(refs.filter((ref) => meta.get(ref)?.archived || isQuietRun(meta.get(ref))))
     },
     readHistory: deps.readHistory,
     refreshJobs: async (ref, jobs) => {
@@ -411,7 +450,7 @@ export function claudeSource(deps: {
     subRecords: subagentRecords,
     parseThread: parseClaudeThread,
     open: (s) => ({
-      url: s.desktopSessionId ? `claude://code/continue?session=${encodeURIComponent(s.desktopSessionId)}` : null,
+      url: s.desktopSessionId ? claudeDesktopLink(s.desktopSessionId) : null,
       resume: resumeCommand({ provider: 'claude' }, s.nativeRef),
     }),
   }

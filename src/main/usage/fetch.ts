@@ -24,12 +24,13 @@ export const AGY_USAGE_ARGS = ['usage', '--json']
 /**
  * Runs a CLI to completion and resolves with its stdout. Rejects with a RunError: `ENOENT` when the binary does not
  * exist, `ETIMEDOUT` when it ran past `timeoutMs` and `ABORTED` when `signal` aborted (either way it is stopped), `EXIT`
- * on a non-zero exit, carrying what it printed.
+ * on a non-zero exit, carrying what it printed. Without `timeoutMs` no clock runs: the call waits on the process (a
+ * start can queue behind the Mac's endpoint-security agent for many seconds) until it exits or `signal` stops it.
  */
 export type Runner = (
   bin: string,
   args: string[],
-  opts: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv; signal?: AbortSignal },
+  opts: { cwd: string; timeoutMs?: number; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ) => Promise<string>
 
 /** Why a Runner call failed; `stdout` and `stderr` hold what the process printed before it ended (stderr's last lines). */
@@ -65,7 +66,7 @@ export const runCli: Runner = (bin, args, { cwd, timeoutMs, env, signal }) => {
     child.once('exit', () => resolve())
     child.once('error', () => resolve())
   })
-  const stopSignal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
+  const stopSignal = AbortSignal.any([...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)]), ...(signal ? [signal] : [])])
   return new Promise<string>((resolve, reject) => {
     const onStop = () => {
       const timedOut = (stopSignal.reason as Error | undefined)?.name === 'TimeoutError'
@@ -83,7 +84,7 @@ export const runCli: Runner = (bin, args, { cwd, timeoutMs, env, signal }) => {
       stopSignal.removeEventListener('abort', onStop)
       if (stopSignal.aborted) return
       if (code === 0) resolve(stdout)
-      else reject(new RunError(withStderr(`${bin} exited with ${code}`, stderr), 'EXIT', stdout, stderr.join('\n')))
+      else reject(new RunError(withStderr(`${bin} exited with ${code ?? 'a signal'}`, stderr), 'EXIT', stdout, stderr.join('\n')))
     })
   })
 }
@@ -94,7 +95,8 @@ export type BinLookup = ReturnType<typeof retryingLookup<string>>
 const claudeBin: BinLookup = retryingLookup(() => resolveClaudeBin(claudeChildEnv()))
 const agyBin: BinLookup = retryingLookup(() => resolveGeminiBin())
 
-const firstLine = (text: string): string | null => text.split('\n').map((l) => l.trim()).find(Boolean) ?? null
+/** The first line of `text` with anything on it, trimmed; null when none has. */
+export const firstLine = (text: string): string | null => text.split('\n').map((l) => l.trim()).find(Boolean) ?? null
 
 interface CliUsage {
   /** The CLI as a sentence's subject: "Claude Code", "The Antigravity CLI (agy)". */

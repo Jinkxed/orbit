@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Housekeeper, HousekeepingTask } from '../../../src/main/housekeeping/types'
 import { validate } from '../../../src/main/housekeeping/prompts'
 import { outsideRows } from '../../../src/main/outside/file'
-import { listClaudeSessions } from '../../../src/main/outside/sources/claude'
-import type { OutsideSession } from '../../../src/main/outside/sources/types'
+import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
+import type { AppState, OutsideSession } from '../../../src/main/outside/sources/types'
 import { loadSuggestContext, suggestGoal } from '../../../src/main/outside/suggest'
 import {
   cursorKey, FIRST_SCAN_WINDOW_MS, SessionWatcher, SUGGEST_PER_SCAN, SUGGEST_RETRY_MS, SUGGEST_WINDOW_MS, WAITING_PER_SCAN, type WatcherDeps,
@@ -18,11 +18,13 @@ import { RECENT_MS } from '../../../src/shared/outside'
 import { type DesktopFields, type ProviderDeps, REAL_SOURCES, watcherDeps } from './fakeSources'
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { getExternalSession, listExternalSessions, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
+import { getExternalSession, listExternalSessions, markDismissed, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
 import { createGoal, markDone } from '../../../src/main/store/goals'
 import { createStepAndRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { ticketScans, ticketsForSession } from '../../../src/main/store/tickets'
+import { storedRoutines } from '../../../src/main/store/routines'
+import { http, listBody, trigger, TRIGGER_ID, triggerCall, triggerResult } from '../tickets/routineFixtures'
 
 const NOW = Date.parse('2026-11-26T12:00:00Z')
 const FOLDER = '/Users/placeholder/fixture/outside'
@@ -36,7 +38,10 @@ const desktopMetaOf = (over: Partial<DesktopFields> = {}): DesktopFields => ({
   parentRef: null,
   cwd: null,
   archived: false,
+  scheduledTaskId: null,
   scheduled: false,
+  startedAt: null,
+  turnOpen: false,
   ...over,
 })
 
@@ -820,6 +825,96 @@ describe('SessionWatcher upkeep', () => {
   })
 })
 
+describe('scheduled task runs on the Board', () => {
+  // The real Claude source over fixture transcripts and desktop metadata: the Board rule lives in its listing and its
+  // archived check, so a fake would only restate it.
+  let projects: string
+  let desktop: string
+  let env: NodeJS.ProcessEnv
+  beforeEach(() => {
+    projects = join(root, 'claude-projects')
+    desktop = join(root, 'claude-desktop')
+    mkdirSync(join(projects, '-tmp-orbit-fixture-outside'), { recursive: true })
+    mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
+    env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop }
+  })
+  const source = () => claudeSource({ env, readHistory: async () => null, live: async () => null })
+  const scanner = () => new SessionWatcher(db, { sources: [source()], housekeeper: () => null, onChange: () => {}, now: () => NOW, log: () => {} })
+
+  function transcript(ref: string, activeAt: number): void {
+    const path = join(projects, '-tmp-orbit-fixture-outside', `${ref}.jsonl`)
+    writeFileSync(path, `${JSON.stringify({ type: 'user', cwd: FOLDER, entrypoint: 'claude-desktop', isSidechain: false, message: { role: 'user', content: 'Placeholder ask' } })}\n`)
+    utimesSync(path, new Date(activeAt), new Date(activeAt))
+  }
+  /** A scheduled run's desktop metadata: its turn ended an hour after it started, blocked on Chad while `waiting`, and he replied once `replied`. */
+  function run(ref: string, desktopId: string, { waiting = false, replied = false } = {}): void {
+    const path = join(desktop, 'acct', 'org', `${desktopId}.json`)
+    const started = NOW - 3 * 3_600_000
+    writeFileSync(
+      path,
+      JSON.stringify({
+        sessionId: desktopId,
+        cliSessionId: ref,
+        scheduledTaskId: 'placeholder-task',
+        createdAt: started,
+        latestUserFrameAt: replied ? NOW - 60_000 : started + 1_000,
+        lastTurnEdgeAt: started + 3_600_000,
+        postTurnSummary: { status_category: waiting ? 'blocked' : 'completed', needs_action: waiting ? 'Placeholder ask' : '', status_detail: '', summarizes_uuid: 'u' },
+      }),
+    )
+    // Each write reads as a change, however quickly it follows the last.
+    const mtime = new Date(Date.now() + (replied ? 10_000 : 0))
+    utimesSync(path, mtime, mtime)
+  }
+  const WAITING = '5c000000-0000-4000-8000-000000000001'
+  const FINISHED = '5c000000-0000-4000-8000-000000000002'
+  const stored = () => listExternalSessions(db).map((s) => s.nativeRef)
+  const needsYou = (ref: string) => outsideRows(db, '/Users/placeholder', [source()]).find((r) => r.cardKey.endsWith(ref))?.needsYou
+
+  it('a waiting run is stored and needs Chad, a finished one is not stored, and the waiting one leaves once he replies', async () => {
+    run(WAITING, 'local_waiting', { waiting: true })
+    run(FINISHED, 'local_finished')
+    transcript(WAITING, NOW - 2 * 3_600_000)
+    transcript(FINISHED, NOW - 2 * 3_600_000)
+    const w = scanner()
+
+    expect(await w.scan()).toBe(1)
+    expect(stored()).toEqual([WAITING])
+    // The scan that stores it records the app's view of it too: it waits on Chad from the first scan.
+    expect(needsYou(WAITING)).toBe(true)
+
+    // Chad replies in the desktop app: the run no longer waits, and the archived check drops its row.
+    run(WAITING, 'local_waiting', { waiting: true, replied: true })
+    await w.scan()
+    expect(stored()).toEqual([])
+  })
+
+  it('a waiting run is listed and stored though its transcript is older than the cursor', async () => {
+    run(WAITING, 'local_waiting', { waiting: true })
+    run(FINISHED, 'local_finished')
+    transcript(WAITING, NOW - 2 * 3_600_000)
+    transcript(FINISHED, NOW - 2 * 3_600_000)
+    const s = source()
+    setSetting(db, cursorKey('claude', s.listingVersion), String(NOW - 60_000))
+
+    expect(await scanner().scan()).toBe(1)
+    expect(stored()).toEqual([WAITING])
+    // The old transcript does not move the cursor back.
+    expect(getSetting(db, cursorKey('claude', s.listingVersion))).toBe(String(NOW - 60_000))
+  })
+
+  it('a waiting run Chad dismissed stays dismissed', async () => {
+    run(WAITING, 'local_waiting', { waiting: true })
+    transcript(WAITING, NOW - 2 * 3_600_000)
+    const w = scanner()
+    await w.scan()
+    markDismissed(db, listExternalSessions(db)[0]!.id)
+    await w.scan()
+    expect(stored()).toEqual([])
+    expect(listExternalSessions(db, 'dismissed').map((s) => s.nativeRef)).toEqual([WAITING])
+  })
+})
+
 describe('Claude desktop ids', () => {
   it('a scan records the desktop app\'s view of the sessions it has: its id, focus time and waiting flag', async () => {
     const desktopSession = claude()
@@ -870,18 +965,45 @@ describe('SessionWatcher tickets', () => {
   /** A watcher listing `sessions`, each Claude session's record at `records[nativeRef]`. */
   function ticketWatcher(sessions: OutsideSession[], records: Record<string, string>) {
     const ticketChanges: number[] = []
+    const routineChanges: number[] = []
     const deps = watcherDeps({
       listClaude: async () => sessions,
       listCodex: async () => [],
       housekeeper: () => null,
       onChange: () => {},
       onTicketsChange: () => ticketChanges.push(1),
+      onRoutinesChange: () => routineChanges.push(1),
       now: () => NOW,
       log: () => {},
     })
     const sources = deps.sources.map((s) => (s.provider === 'claude' ? { ...s, recordPath: async (ref: string) => records[ref] ?? null } : s))
-    return { w: new SessionWatcher(db, { ...deps, sources }), ticketChanges }
+    return { w: new SessionWatcher(db, { ...deps, sources }), ticketChanges, routineChanges }
   }
+
+  it('tells onRoutinesChange when a scan stores a cloud routine, and not when it stores only tickets', async () => {
+    const withTicket = claude()
+    const ticketRecord = join(root, 'ticket-only.jsonl')
+    writeFileSync(ticketRecord, createdLines('INT-2548'))
+    const tickets = ticketWatcher([withTicket], { [withTicket.nativeRef]: ticketRecord })
+    await tickets.w.scan()
+    expect([tickets.ticketChanges.length, tickets.routineChanges.length]).toEqual([1, 0])
+
+    const withRoutine = claude()
+    const routineRecord = join(root, 'routine.jsonl')
+    writeFileSync(
+      routineRecord,
+      [triggerCall('toolu_l', { action: 'list' }, '2026-11-26T11:00:00.000Z'), triggerResult('toolu_l', http(listBody([trigger()])), '2026-11-26T11:00:01.000Z')]
+        .map((line) => line + '\n')
+        .join(''),
+    )
+    const routines = ticketWatcher([withRoutine], { [withRoutine.nativeRef]: routineRecord })
+    await routines.w.scan()
+    expect(storedRoutines(db).map((r) => r.id)).toEqual([TRIGGER_ID])
+    expect([routines.ticketChanges.length, routines.routineChanges.length]).toEqual([0, 1])
+    // Read through already: the next scan changes nothing and says nothing.
+    await routines.w.scan()
+    expect(routines.routineChanges).toHaveLength(1)
+  })
 
   it('a scan reads the tickets listed sessions created and tells onTicketsChange once when one lands', async () => {
     const s = claude()
@@ -938,6 +1060,26 @@ describe('SessionWatcher tickets', () => {
     // Read through already: no ticket read, nothing changed, and onScanned is still told.
     await w.scan()
     expect(order).toEqual(['scanned'])
+  })
+
+  it("hands onScanned each scanned source's app state, and its archived check the state that same scan read", async () => {
+    const s = claude()
+    const state = new Map<string, AppState>([
+      [
+        s.nativeRef,
+        { title: 'Placeholder', desktopSessionId: 'local_x', lastFocusedAt: null, awaitingPerson: true, cwd: null, archived: false, scheduledTaskId: 'task-1', scheduled: true, startedAt: null, turnOpen: false, summary: null, wrapUp: null, parentRef: null },
+      ],
+    ])
+    const archived = vi.fn(async (_refs: string[], _appState?: Map<string, AppState>) => new Set<string>())
+    const scanned: unknown[] = []
+    const deps = watcherDeps({ listClaude: async () => [s], listCodex: async () => [], housekeeper: () => null, onChange: () => {}, onScanned: (states) => scanned.push(states), now: () => NOW, log: () => {} })
+    const w = new SessionWatcher(db, { ...deps, sources: deps.sources.map((src) => (src.provider === 'claude' ? { ...src, appState: async () => state, archived } : src)) })
+    await w.scan()
+    // The second scan has a 'new' row to ask about.
+    await w.scan()
+    expect(archived).toHaveBeenLastCalledWith([s.nativeRef], state)
+    // Codex has no app state: absent, not empty.
+    expect(scanned).toEqual([new Map([['claude', state]]), new Map([['claude', state]])])
   })
 
   it('tells onScanned nothing once disposed, even when disposed during the pass', async () => {

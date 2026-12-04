@@ -1,7 +1,7 @@
 import { Icon, Text, VisuallyHidden } from '@orbit/design-system'
 import { ChevronRight, Repeat } from 'lucide-react'
 import { useState } from 'react'
-import { formatElapsed, jobLabel } from '../../shared/jobs'
+import { formatElapsed, jobLabel, writesOwnRecords } from '../../shared/jobs'
 import { taskListLine, taskProgress, tasksSettled, type TaskStatus } from '../../shared/taskList'
 import { plural } from '../../shared/text'
 import type { SessionTasks } from '../../shared/thread'
@@ -25,7 +25,7 @@ const jobsLine = (n: number): string => `${plural(n, 'job', 'jobs')} running in 
 const ELAPSED_TICK_MS = 5_000
 
 /** The word a screen reader says for each kind of job. */
-const KIND_LABEL: Record<BackgroundJob['kind'], string> = { agent: 'Agent', shell: 'Command', loop: 'Loop' }
+const KIND_LABEL: Record<BackgroundJob['kind'], string> = { agent: 'Agent', shell: 'Command', loop: 'Loop', workflow: 'Workflow' }
 
 /** What a job is, as its row shows it: an icon, and the word a screen reader says for it. */
 const JobKind = ({ kind }: { kind: BackgroundJob['kind'] }) => (
@@ -33,7 +33,7 @@ const JobKind = ({ kind }: { kind: BackgroundJob['kind'] }) => (
     {kind === 'loop' ? (
       <Icon icon={<Repeat />} size="xs" className={styles.loopIcon} />
     ) : (
-      <ToolKindIcon kind={kind === 'agent' ? 'agent' : 'command'} size="xs" />
+      <ToolKindIcon kind={writesOwnRecords(kind) ? 'agent' : 'command'} size="xs" />
     )}
     <VisuallyHidden>{KIND_LABEL[kind]}</VisuallyHidden>
   </>

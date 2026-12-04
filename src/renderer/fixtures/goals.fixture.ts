@@ -27,6 +27,8 @@ import type { OutsideApproval } from '../../shared/outsideApproval'
 import type { UsageSnapshot } from '../../shared/usage'
 import type { WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
+import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
+import type { AgentRun, GoalRunJobs, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
 import { CLOSED_LIST_MS, checkDate, checkText, foldText, stateForClose, undoKind } from '../../shared/todos'
 import type {
   AgentChoice,
@@ -141,6 +143,8 @@ export interface FixtureSeed {
   newestRelease?: string
   /** Each provider's usage as main's usage service last read it; absent: none read yet. */
   usage?: UsageSnapshot
+  /** Standing agents and unreadable sources, in main's order, as standing.list returns them; absent: none. */
+  standing?: StandingList
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
   hours?: WeekHours
   /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
@@ -190,6 +194,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
   let usage: UsageSnapshot = seed.usage ?? {}
+  const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
+  /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
+  let standingFetchedAt = -Infinity
   /** As main's snapshot holds them: only the installed providers not hidden. */
   const visibleUsage = (): UsageSnapshot => {
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
@@ -1248,6 +1255,34 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     usage: {
       get: async () => visibleUsage(),
     },
+    // Like main: list never fetches; refresh fetches Codex Cloud only when forced or stale, which stamps its rows as known
+    // now and broadcasts the change; open refuses what has nothing to open.
+    standing: {
+      list: async () => clone(standing),
+      refresh: async (force = false) => {
+        const now = Date.now()
+        if (!force && now - standingFetchedAt < STANDING_REFRESH_AFTER_MS) return
+        standingFetchedAt = now
+        const at = new Date(now).toISOString()
+        const fetched = standing.agents.filter((a) => a.source === 'codex-cloud' && !(a.freshness.kind === 'as-of' && a.freshness.at === at))
+        for (const a of fetched) a.freshness = { kind: 'as-of', at }
+        if (fetched.length > 0) emit({ kind: 'standing' })
+      },
+      open: async (key, runId) => {
+        const agent = standing.agents.find((a) => a.key === key)
+        if (!agent) throw new Error(`Unknown standing agent ${key}`)
+        const target = runId === undefined ? agent : agent.runs.find((r) => r.id === runId)
+        if (!target) throw new Error(`Unknown run ${runId}`)
+        if (!target.opens) throw new Error(`Nothing to open for ${agent.name}`)
+      },
+      // Like main: every goal run whose session shows jobs, whatever the goal's status.
+      goalJobs: async () =>
+        runs.flatMap((r): GoalRunJobs[] =>
+          r.goalId && r.outside?.jobs.length
+            ? [{ runId: r.id, goalId: r.goalId, provider: r.provider, nativeRef: r.nativeRef, title: runDisplayTitle(r), jobs: clone(r.outside.jobs), recordActivityAt: r.outside.recordActivityAt }]
+            : [],
+        ),
+    },
     setUsage: (snapshot) => {
       usage = snapshot
       emit({ kind: 'usage' })
@@ -1493,6 +1528,85 @@ export function withAgentPreview(seed: FixtureSeed, name: string | null): Fixtur
   return { ...seed, agents: preview.agents, settings: { ...settings, ...preview.settings } }
 }
 
+/**
+ * The sample's standing agents, in main's order (needs you, then failed, then next run), one of each kind the Agents tab
+ * shows: a Claude desktop weekday task whose latest run waits on Chad, a Claude cloud routine known as of 2h ago whose
+ * last run failed, a paused Codex automation, Codex Cloud tasks (one running), and a source that could not be read.
+ */
+export function sampleStanding(now = Date.now()): StandingList {
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  /** The latest local hour:minute at or before now (on `weekday` when given, Sunday 0), then `back` days earlier. */
+  const lastAt = (hour: number, minute: number, back = 0, weekday?: number): Date => {
+    const d = new Date(now)
+    d.setHours(hour, minute, 0, 0)
+    if (d.getTime() > now) d.setDate(d.getDate() - 1)
+    if (weekday !== undefined) d.setDate(d.getDate() - ((d.getDay() - weekday + 7) % 7))
+    d.setDate(d.getDate() - back)
+    return d
+  }
+  const iso = (d: Date, days = 0) => new Date(d.getTime() + days * 86_400_000).toISOString()
+  const run = (id: string, at: string, result: AgentRun['result'], opens = true): AgentRun => ({ id, at, result, opens })
+  /** One standing agent as its source reads it: key and provider follow from the source, the rest from `over`. */
+  const sample = (source: StandingSourceId, id: string, over: Pick<StandingAgent, 'name' | 'state'> & Partial<StandingAgent>): StandingAgent => ({
+    key: `${source}:${id}`,
+    provider: source.startsWith('codex') ? 'codex' : 'claude',
+    source,
+    schedule: null,
+    enabled: null,
+    lastRun: null,
+    nextRunAt: null,
+    runs: [],
+    opens: true,
+    freshness: { kind: 'live' },
+    ...over,
+  })
+  /** A Codex Cloud task as its reader builds it: no schedule or switch, its one run both the last and the only one. */
+  const cloudTask = (id: string, name: string, state: StandingAgent['state'], result: AgentRun['result'], min: number): StandingAgent => {
+    const last = run(id, ago(min), result)
+    return sample('codex-cloud', id, { name, state, lastRun: last, runs: [last], freshness: { kind: 'as-of', at: ago(1) } })
+  }
+  const brief = lastAt(6, 30)
+  const report = lastAt(8, 0, 0, 5)
+  const sweep = lastAt(9, 0, 3)
+  const agents: StandingAgent[] = [
+    sample('claude-desktop', 'morning-brief', {
+      name: 'Morning brief',
+      schedule: '30 6 * * 1-5',
+      enabled: true,
+      state: 'needs-you',
+      lastRun: run('s-brief-4', iso(brief), 'needs-you'),
+      nextRunAt: iso(brief, 1),
+      runs: [
+        run('s-brief-4', iso(brief), 'needs-you'),
+        run('s-brief-3', iso(brief, -1), 'ok'),
+        run('s-brief-2', iso(brief, -2), 'ok'),
+        run('s-brief-1', iso(brief, -3), 'skipped', false),
+      ],
+    }),
+    sample('claude-cloud', 'trig_01weekly', {
+      name: 'Weekly report',
+      schedule: '0 8 * * 5',
+      enabled: true,
+      state: 'failed',
+      lastRun: run('r-weekly-2', iso(report), 'failed'),
+      nextRunAt: iso(report, 7),
+      runs: [run('r-weekly-2', iso(report), 'failed'), run('r-weekly-1', iso(report, -7), 'ok')],
+      freshness: { kind: 'as-of', at: ago(120) },
+    }),
+    sample('codex-app', 'dependency-sweep', {
+      name: 'Dependency sweep',
+      schedule: 'FREQ=DAILY;BYHOUR=9;BYMINUTE=0',
+      enabled: false,
+      state: 'paused',
+      lastRun: run('th-sweep-2', iso(sweep), 'ok'),
+      runs: [run('th-sweep-2', iso(sweep), 'ok'), run('th-sweep-1', iso(sweep, -1), 'ok')],
+    }),
+    cloudTask('task_e_flaky', 'Fix the flaky retry test', 'running', 'running', 12),
+    cloudTask('task_e_lint', 'Bump the lint config', 'done', 'ok', 180),
+  ]
+  return { agents, problems: [{ source: 'claude-desktop', message: 'scheduled-tasks.json in one account folder has a shape Orbit does not know' }] }
+}
+
 /** The sample workspace the fixture app opens with. */
 export function sampleSeed(now = Date.now()): FixtureSeed {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
@@ -1727,6 +1841,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       },
     },
     hours: { weekStart: now - 2.5 * 86_400_000, agentMs: 61 * 3_600_000, humanMs: 24 * 3_600_000, ratio: 61 / 24 },
+    standing: sampleStanding(now),
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },
     todos: [
@@ -1805,6 +1920,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         ],
       },
       { ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4), title: 'Vale: integration suite', parentId: 'o13', jobs: [FIXTURE_JOBS[0]!] },
+      // o16's turn ended while the review workflow it launched runs on, so the Agents tab's Running now lists it.
+      {
+        ...o('o16', 'claude', '~/work/orbit', 'Run the gate on the agents tab', 3),
+        title: 'Orbit: agents tab gate',
+        jobs: [{ id: 'wf_7c1d', kind: 'workflow', name: 'Gate review workflow', startedAt: ago(9), activity: null }],
+        git: orbitGit,
+      },
       // o15 sits in Chad's "Orbit UI" group with o9 (see board below).
       { ...o('o15', 'claude', '~/work/orbit', 'Pin and group cards on the board', 30), title: 'Orbit: card tools', git: orbitGit },
     ],

@@ -1,0 +1,620 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Agents } from '../../src/renderer/agents/Agents'
+import type { AgentsProps } from '../../src/renderer/agents/Agents'
+import { runningNow } from '../../src/renderer/agents/running'
+import type { RunningJob } from '../../src/renderer/agents/running'
+import { nextWords } from '../../src/renderer/agents/words'
+import { App } from '../../src/renderer/App'
+import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/goals.fixture'
+import { jobLabel } from '../../src/shared/jobs'
+import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
+import type { GoalRunJobs, StandingAgent, StandingList } from '../../src/shared/standing'
+import type { BackgroundJob, ChangeEvent } from '../../src/shared/types'
+import { goal, outsideRow, run } from './helpers'
+
+const NOW = Date.parse('2026-12-04T15:00:00')
+const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()
+
+function agent(partial: Partial<StandingAgent> & Pick<StandingAgent, 'key' | 'name'>): StandingAgent {
+  return {
+    provider: 'claude',
+    source: 'claude-desktop',
+    schedule: '30 6 * * 1-5',
+    enabled: true,
+    state: 'scheduled',
+    lastRun: { id: 'r1', at: ago(60), result: 'ok', opens: true },
+    nextRunAt: null,
+    runs: [],
+    opens: true,
+    freshness: { kind: 'live' },
+    ...partial,
+  }
+}
+
+const job = (over: Partial<RunningJob> & Pick<RunningJob, 'key' | 'label'>): RunningJob => ({
+  provider: 'claude',
+  kind: 'agent',
+  startedAt: ago(12),
+  session: 'Orbit: agents tab gate',
+  ref: { type: 'outside', id: 'o16' },
+  goalId: null,
+  ...over,
+})
+
+function renderAgents(props: Partial<AgentsProps> = {}) {
+  const all: AgentsProps = {
+    standing: { agents: [], problems: [] },
+    errors: [],
+    running: [],
+    now: NOW,
+    onRefresh: vi.fn(async () => {}),
+    onOpen: vi.fn(async () => {}),
+    onGoTo: vi.fn(),
+    ...props,
+  }
+  render(<Agents {...all} />)
+  return all
+}
+
+const region = (name: string) => screen.getByRole('region', { name })
+const rowNames = (name: string) =>
+  within(region(name))
+    .getAllByRole('listitem')
+    .filter((li) => li.hasAttribute('aria-label'))
+    .map((li) => li.getAttribute('aria-label'))
+
+describe('Agents', () => {
+  it('shows Scheduled, In the cloud and Running now, each in the order given', () => {
+    renderAgents({
+      standing: sampleStanding(NOW),
+      running: [job({ key: 'a', label: 'Gate review workflow', kind: 'workflow' }), job({ key: 'b', label: 'codex review', session: 'Vale: review gate' })],
+    })
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeInTheDocument()
+    expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep'])
+    expect(rowNames('In the cloud')).toEqual(['Fix the flaky retry test', 'Bump the lint config'])
+    expect(rowNames('Running now')).toEqual(['Gate review workflow in Orbit: agents tab gate', 'codex review in Vale: review gate'])
+    // Each head counts its rows, as a board column's does.
+    expect(within(region('Scheduled')).getByText('3')).toBeInTheDocument()
+    expect(within(region('Running now')).getByText('2')).toBeInTheDocument()
+  })
+
+  it('places a row by its source, so a one-time desktop task, which has no schedule, shows under Scheduled', () => {
+    const standing: StandingList = {
+      agents: [
+        agent({ key: 'claude-desktop:once', name: 'Once at five', schedule: null, nextRunAt: '2026-12-04T17:00:00' }),
+        agent({ key: 'codex-cloud:t1', name: 'Cloud task', provider: 'codex', source: 'codex-cloud', schedule: null, enabled: null, state: 'done' }),
+      ],
+      problems: [],
+    }
+    renderAgents({ standing })
+    expect(rowNames('Scheduled')).toEqual(['Once at five'])
+    expect(rowNames('In the cloud')).toEqual(['Cloud task'])
+  })
+
+  it('says each row in words: the schedule, On or Paused, the last run, and the next run or how fresh', () => {
+    const standing: StandingList = {
+      agents: [
+        agent({ key: 'k1', name: 'Morning brief', nextRunAt: '2026-12-05T06:30:00' }),
+        agent({ key: 'k2', name: 'Dependency sweep', provider: 'codex', schedule: 'FREQ=DAILY;BYHOUR=9;BYMINUTE=0', enabled: false, state: 'paused' }),
+        agent({
+          key: 'k3',
+          name: 'Weekly report',
+          schedule: '0 8 * * 5',
+          state: 'failed',
+          lastRun: { id: 'r9', at: ago(60 * 26), result: 'failed', opens: true },
+          freshness: { kind: 'as-of', at: ago(120) },
+          nextRunAt: '2026-12-11T08:00:00',
+        }),
+        agent({ key: 'k4', name: 'Fresh task', schedule: 'every morning', lastRun: null }),
+      ],
+      problems: [],
+    }
+    renderAgents({ standing })
+    const row = (name: string) => within(region('Scheduled')).getByRole('listitem', { name })
+    expect(row('Morning brief')).toHaveTextContent('Weekdays 6:30')
+    expect(row('Morning brief')).toHaveTextContent('On')
+    expect(row('Morning brief')).toHaveTextContent('1h ago')
+    expect(row('Morning brief')).toHaveTextContent('Next tomorrow 6:30 AM')
+    expect(row('Dependency sweep')).toHaveTextContent('Daily 9:00')
+    expect(row('Dependency sweep')).toHaveTextContent('Paused')
+    expect(row('Dependency sweep')).not.toHaveTextContent('Next')
+    // Known only as of a time: that, not a next run Orbit cannot vouch for.
+    expect(row('Weekly report')).toHaveTextContent('Fridays 8:00')
+    expect(row('Weekly report')).toHaveTextContent('Failed yesterday')
+    expect(row('Weekly report')).toHaveTextContent('as of 2h ago')
+    expect(row('Weekly report')).not.toHaveTextContent('Next')
+    // A schedule it cannot say in words shows as written; an agent that has not run says so.
+    expect(row('Fresh task')).toHaveTextContent('every morning')
+    expect(row('Fresh task')).toHaveTextContent('Not run yet')
+  })
+
+  it('keeps main order, so a run waiting on Chad leads, in the board’s Needs you chip', () => {
+    const standing: StandingList = {
+      agents: [
+        agent({ key: 'n', name: 'Waiting one', state: 'needs-you', lastRun: { id: 'r', at: ago(30), result: 'needs-you', opens: true } }),
+        agent({ key: 'f', name: 'Failed one', state: 'failed', lastRun: { id: 'r', at: ago(30), result: 'failed', opens: true } }),
+        agent({ key: 'o', name: 'Fine one' }),
+      ],
+      problems: [],
+    }
+    renderAgents({ standing })
+    expect(rowNames('Scheduled')).toEqual(['Waiting one', 'Failed one', 'Fine one'])
+    const waiting = within(region('Scheduled')).getByRole('listitem', { name: 'Waiting one' })
+    expect(within(waiting).getByText('Needs you').closest('[data-color]')).toHaveAttribute('data-color', 'warning')
+  })
+
+  it('hides each empty section, and says so in one line when everything is empty', () => {
+    const cloudOnly: StandingList = { agents: [agent({ key: 'codex-cloud:c', name: 'Cloud task', provider: 'codex', source: 'codex-cloud', schedule: null, enabled: null })], problems: [] }
+    const first = render(
+      <Agents standing={cloudOnly} errors={[]} running={[]} now={NOW} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={vi.fn()} />,
+    )
+    expect(screen.queryByRole('region', { name: 'Scheduled' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Running now' })).not.toBeInTheDocument()
+    expect(region('In the cloud')).toHaveTextContent('Cloud task')
+    // A cloud run has no schedule and no switch: neither cell says anything.
+    expect(within(region('In the cloud')).getByRole('listitem', { name: 'Cloud task' })).not.toHaveTextContent(/On|Paused/)
+    expect(screen.queryByText('Nothing is scheduled or running.')).not.toBeInTheDocument()
+    first.unmount()
+
+    const second = render(
+      <Agents standing={{ agents: [], problems: [] }} errors={[]} running={[]} now={NOW} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={vi.fn()} />,
+    )
+    expect(screen.queryAllByRole('region')).toEqual([])
+    expect(screen.getByText('Nothing is scheduled or running.')).toBeInTheDocument()
+    second.unmount()
+
+    // Before the first read there is nothing to say yet, not "nothing".
+    render(<Agents standing={null} errors={[]} running={[]} now={NOW} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={vi.fn()} />)
+    expect(screen.queryByText('Nothing is scheduled or running.')).not.toBeInTheDocument()
+  })
+
+  it('says which source could not be read, in its section, even when that section has no rows', () => {
+    renderAgents({
+      standing: {
+        agents: [],
+        problems: [
+          { source: 'codex-app', message: 'the automations table has no rrule column' },
+          { source: 'codex-cloud', message: 'codex cloud list exited 1' },
+        ],
+      },
+    })
+    expect(region('Scheduled')).toHaveTextContent("Couldn't read Codex automations: the automations table has no rrule column")
+    expect(region('In the cloud')).toHaveTextContent("Couldn't read Codex Cloud: codex cloud list exited 1")
+    expect(screen.queryByText('Nothing is scheduled or running.')).not.toBeInTheDocument()
+  })
+
+  it('unfolds a row’s runs on click, each with its result, and Open only on runs that open', () => {
+    const props = renderAgents({ standing: sampleStanding(NOW) })
+    const brief = within(region('Scheduled')).getByRole('listitem', { name: 'Morning brief' })
+    const toggle = within(brief).getByRole('button', { name: 'Runs of Morning brief' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('list', { name: 'Recent runs of Morning brief' })).not.toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const runs = within(screen.getByRole('list', { name: 'Recent runs of Morning brief' })).getAllByRole('listitem')
+    expect(runs).toHaveLength(4)
+    expect(runs[0]).toHaveTextContent('Needs you')
+    expect(runs[1]).toHaveTextContent('Done')
+    // A finished run's check is the board's Done, in its color.
+    expect(runs[1]!.querySelector('svg')).toHaveAttribute('stroke', 'var(--status-done)')
+    expect(runs[3]).toHaveTextContent('Skipped')
+    // The skipped run never ran, so nothing opens it.
+    expect(within(runs[3]!).queryByRole('button', { name: /^Open/ })).not.toBeInTheDocument()
+    fireEvent.click(within(runs[1]!).getByRole('button', { name: /^Open the run of/ }))
+    expect(props.onOpen).toHaveBeenCalledWith('claude-desktop:morning-brief', 's-brief-3')
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('list', { name: 'Recent runs of Morning brief' })).not.toBeInTheDocument()
+  })
+
+  it('Open asks main for the agent by key, and a failure shows why under its row', async () => {
+    const onOpen = vi.fn(async (key: string) => {
+      if (key === 'b') throw new Error('No link for this routine')
+    })
+    renderAgents({
+      standing: { agents: [agent({ key: 'a', name: 'Opens fine' }), agent({ key: 'b', name: 'Will fail' }), agent({ key: 'c', name: 'Opens nothing', opens: false })], problems: [] },
+      onOpen,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Open Opens fine' }))
+    expect(onOpen).toHaveBeenCalledWith('a')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Will fail' }))
+    const failed = within(region('Scheduled')).getByRole('listitem', { name: 'Will fail' })
+    expect(await within(failed).findByRole('alert')).toHaveTextContent('No link for this routine')
+    expect(screen.queryByRole('button', { name: 'Open Opens nothing' })).not.toBeInTheDocument()
+    // A row with no runs has nothing to unfold.
+    expect(screen.queryByRole('button', { name: /^Runs of/ })).not.toBeInTheDocument()
+  })
+
+  it('a row whose only run is its last run does not unfold to repeat it', () => {
+    const run = { id: 'r1', at: '2026-12-04T10:00:00.000Z', result: 'running' as const, opens: true }
+    renderAgents({ standing: { agents: [agent({ key: 'a', name: 'One run', lastRun: run, runs: [run] })], problems: [] } })
+    expect(screen.queryByRole('button', { name: 'Runs of One run' })).not.toBeInTheDocument()
+  })
+
+  it('Running now goes to a job’s session, by its arrow or its title', () => {
+    const j = job({ key: 'a', label: 'Gate review workflow', kind: 'workflow' })
+    const props = renderAgents({ running: [j] })
+    const row = within(region('Running now')).getByRole('listitem')
+    expect(row).toHaveTextContent('Running 12m')
+    fireEvent.click(within(row).getByRole('button', { name: 'Go to session Orbit: agents tab gate' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Orbit: agents tab gate' }))
+    expect(props.onGoTo).toHaveBeenCalledTimes(2)
+    expect(props.onGoTo).toHaveBeenCalledWith(j)
+  })
+
+  it('Refresh fetches the cloud sources again, and a failed read shows above the sections', () => {
+    const props = renderAgents({ errors: ['codex cloud list failed', 'standing store unreadable'], standing: sampleStanding(NOW) })
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['codex cloud list failed', 'standing store unreadable'])
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
+    expect(props.onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('a click while a refresh runs asks again, and the spinner follows the latest request alone', async () => {
+    const answers: (() => void)[] = []
+    const onRefresh = vi.fn(() => new Promise<void>((resolve) => answers.push(resolve)))
+    renderAgents({ onRefresh })
+    const button = screen.getByRole('button', { name: 'Refresh agents' })
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    // The first fetch hangs: a second click still goes out, so main can stop it and start anew.
+    fireEvent.click(button)
+    expect(onRefresh).toHaveBeenCalledTimes(2)
+    // The replaced one settling does not stop the spinner while the latest still runs.
+    await act(async () => answers[0]!())
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    await act(async () => answers[1]!())
+    expect(button).toHaveAttribute('aria-busy', 'false')
+  })
+
+  it('a running cloud run known only as of a fetch reads "Running" alone; a live source’s is timed', () => {
+    const running = { id: 'r1', at: ago(12), result: 'running' as const, opens: true }
+    renderAgents({
+      standing: {
+        agents: [
+          agent({ key: 'claude-desktop:live', name: 'Live task', state: 'running', lastRun: running }),
+          agent({ key: 'claude-cloud:routine', name: 'Routine', source: 'claude-cloud', state: 'running', lastRun: running, freshness: { kind: 'as-of', at: ago(1) } }),
+          agent({
+            key: 'codex-cloud:t',
+            name: 'Cloud task',
+            provider: 'codex',
+            source: 'codex-cloud',
+            schedule: null,
+            enabled: null,
+            state: 'running',
+            lastRun: running,
+            runs: [running],
+            freshness: { kind: 'as-of', at: ago(1) },
+          }),
+        ],
+        problems: [],
+      },
+    })
+    const row = (section: string, name: string) => within(region(section)).getByRole('listitem', { name })
+    expect(row('Scheduled', 'Live task')).toHaveTextContent('Running 12m')
+    // Its run time is when it was last seen, not when it started: no elapsed time to give.
+    expect(row('Scheduled', 'Routine')).toHaveTextContent(/Running(?! \d)/)
+    expect(row('Scheduled', 'Routine')).not.toHaveTextContent('Running 12m')
+    expect(row('In the cloud', 'Cloud task')).toHaveTextContent(/Running(?! \d)/)
+    expect(row('In the cloud', 'Cloud task')).not.toHaveTextContent('Running 12m')
+  })
+
+  it('sorts In the cloud newest first by its last run, whatever main’s order, and leaves Scheduled in main’s', () => {
+    const cloud = (id: string, min: number | null, state: StandingAgent['state'] = 'done') =>
+      agent({
+        key: `codex-cloud:${id}`,
+        name: id,
+        provider: 'codex',
+        source: 'codex-cloud',
+        schedule: null,
+        enabled: null,
+        state,
+        lastRun: min === null ? null : { id, at: ago(min), result: state === 'failed' ? 'failed' : 'ok', opens: true },
+      })
+    renderAgents({
+      standing: {
+        // Main's order: failed first, then the rest.
+        agents: [
+          agent({ key: 'n', name: 'Waiting one', state: 'needs-you', lastRun: { id: 'r', at: ago(300), result: 'needs-you', opens: true } }),
+          agent({ key: 'o', name: 'Fine one', lastRun: { id: 'r', at: ago(5), result: 'ok', opens: true } }),
+          cloud('Failed long ago', 600, 'failed'),
+          cloud('Never ran', null),
+          cloud('Older', 120),
+          cloud('Newest', 3),
+        ],
+        problems: [],
+      },
+    })
+    expect(rowNames('In the cloud')).toEqual(['Newest', 'Older', 'Failed long ago', 'Never ran'])
+    expect(rowNames('Scheduled')).toEqual(['Waiting one', 'Fine one'])
+  })
+})
+
+describe('nextWords', () => {
+  // NOW is a Friday afternoon.
+  it.each([
+    ['later today, the time alone', '2026-12-04T18:30:00', '6:30 PM'],
+    ['tomorrow, by that word', '2026-12-05T06:30:00', 'tomorrow 6:30 AM'],
+    ['within the week, its weekday', '2026-12-07T09:00:00', 'Mon 9:00 AM'],
+    ['a week or more out, its date', '2026-12-11T08:00:00', 'Dec 11, 8:00 AM'],
+    ['already past, its date', '2026-12-03T08:00:00', 'Dec 3, 8:00 AM'],
+  ])('%s', (_, iso, words) => {
+    expect(nextWords(iso, NOW)).toBe(words)
+  })
+})
+
+describe('the fixture bridge’s refresh', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('fetches only when forced or stale, stamps the cloud runs as known then, and broadcasts only what changed', async () => {
+    let at = NOW
+    vi.spyOn(Date, 'now').mockImplementation(() => at)
+    const bridge = createFixtureBridge(sampleSeed(NOW))
+    const heard = vi.fn()
+    bridge.onChange((e) => e.kind === 'standing' && heard())
+    const cloudAsOf = async () =>
+      (await bridge.standing.list()).agents.filter((a) => a.source === 'codex-cloud').map((a) => a.freshness)
+
+    // Never fetched: arriving fetches, and the cloud rows are known as of now.
+    await expect(bridge.standing.refresh(false)).resolves.toBeUndefined()
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(await cloudAsOf()).toEqual([
+      { kind: 'as-of', at: new Date(NOW).toISOString() },
+      { kind: 'as-of', at: new Date(NOW).toISOString() },
+    ])
+    // A minute later the fetch is fresh: arriving again fetches nothing and says nothing.
+    at = NOW + 60_000
+    await bridge.standing.refresh(false)
+    expect(heard).toHaveBeenCalledTimes(1)
+    // Refresh fetches whatever the age.
+    await bridge.standing.refresh(true)
+    expect(heard).toHaveBeenCalledTimes(2)
+    expect((await cloudAsOf())[0]).toEqual({ kind: 'as-of', at: new Date(at).toISOString() })
+    // Past the limit, arriving fetches again.
+    at += STANDING_REFRESH_AFTER_MS
+    await bridge.standing.refresh(false)
+    expect(heard).toHaveBeenCalledTimes(3)
+  })
+
+  it('a Codex Cloud sample carries its one run as both its last and its only run, as the reader builds it', () => {
+    for (const a of sampleStanding(NOW).agents.filter((x) => x.source === 'codex-cloud')) {
+      expect(a.runs).toEqual([a.lastRun])
+      expect(a.key).toBe(`codex-cloud:${a.lastRun!.id}`)
+      expect(a.provider).toBe('codex')
+    }
+  })
+})
+
+describe('runningNow', () => {
+  const goalRun = (over: Partial<GoalRunJobs> & Pick<GoalRunJobs, 'runId'>): GoalRunJobs => ({
+    goalId: 'g1',
+    provider: 'claude',
+    nativeRef: null,
+    title: 'Goal session',
+    jobs: [],
+    recordActivityAt: ago(1),
+    ...over,
+  })
+  const bg = (id: string, kind: BackgroundJob['kind'], name: string | null, startedMin: number | null, extra: Partial<BackgroundJob> = {}): BackgroundJob => ({
+    id,
+    kind,
+    name,
+    startedAt: startedMin === null ? null : ago(startedMin),
+    activity: null,
+    ...extra,
+  })
+
+  it('lists every live job on every row with its session, newest first, unknown starts last', () => {
+    const rows = [
+      outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('j1', 'shell', 'codex review', 30), bg('j2', 'agent', null, null)] }),
+      outsideRow({ id: 's2', provider: 'codex', firstMessage: 'Release notes', recordActivityAt: ago(1), jobs: [bg('j3', 'workflow', null, 5)] }),
+      outsideRow({ id: 's3', kind: 'run', title: 'No jobs', recordActivityAt: ago(1) }),
+    ]
+    const running = runningNow(rows, [], NOW)
+    expect(running.map((r) => [r.label, r.session, r.provider])).toEqual([
+      [jobLabel({ kind: 'workflow', name: null }), 'Release notes', 'codex'],
+      ['codex review', 'Vale: review gate', 'claude'],
+      ['Background agent', 'Vale: review gate', 'claude'],
+    ])
+    expect(running[0]).toMatchObject({ key: 'outside:s2:j3', kind: 'workflow', ref: { type: 'outside', id: 's2' } })
+  })
+
+  it('leaves out jobs the cards no longer count: a record quiet past the stale limit, a loop past its end', () => {
+    const rows = [
+      outsideRow({ id: 'quiet', recordActivityAt: ago(7 * 60), jobs: [bg('j1', 'agent', 'Stale agent', 8 * 60)] }),
+      outsideRow({
+        id: 'loops',
+        recordActivityAt: ago(7 * 60),
+        jobs: [bg('l1', 'loop', 'check CI', 9 * 60, { until: ago(5) }), bg('l2', 'loop', 'watch deploy', 9 * 60, { until: new Date(NOW + 60_000).toISOString() })],
+      }),
+    ]
+    expect(runningNow(rows, [], NOW).map((r) => r.label)).toEqual(['watch deploy'])
+  })
+
+  it('lists the live jobs of sessions filed under goals, by the same rule, each going to its goal’s run', () => {
+    const goalJobs = [
+      goalRun({ runId: 'gr1', nativeRef: 'n1', title: 'Billing: reconcile seats', jobs: [bg('j1', 'shell', 'pnpm test', 4)], recordActivityAt: ago(1) }),
+      // Quiet past the stale limit: the goal's card no longer counts it, and neither does Running now.
+      goalRun({ runId: 'gr2', provider: 'codex', nativeRef: 'n2', jobs: [bg('j2', 'agent', 'Stale agent', 8 * 60)], recordActivityAt: ago(7 * 60) }),
+    ]
+    const rows = [outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('b1', 'agent', 'Board agent', 10)] })]
+    const running = runningNow(rows, goalJobs, NOW)
+    expect(running.map((r) => [r.label, r.session])).toEqual([
+      ['pnpm test', 'Billing: reconcile seats'],
+      ['Board agent', 'Vale: review gate'],
+    ])
+    expect(running[0]).toMatchObject({ key: 'goal:gr1:j1', provider: 'claude', ref: { type: 'run', id: 'gr1' }, goalId: 'g1' })
+    expect(running[1]).toMatchObject({ goalId: null, ref: { type: 'outside', id: 's1' } })
+  })
+
+  it('lists a session on both the board and a goal once, as its board row', () => {
+    const jobs = [bg('j1', 'shell', 'pnpm test', 4)]
+    // Filed while the board still lists it: the outside row by its native id, a goal-less run by its own id.
+    const rows = [
+      outsideRow({ id: 'n1', cardKey: 'claude:n1', recordActivityAt: ago(1), jobs }),
+      outsideRow({ id: 'gr2', kind: 'run', cardKey: 'run:gr2', recordActivityAt: ago(1), jobs }),
+    ]
+    const goalJobs = [goalRun({ runId: 'gr1', nativeRef: 'n1', jobs }), goalRun({ runId: 'gr2', nativeRef: null, jobs })]
+    const running = runningNow(rows, goalJobs, NOW)
+    expect(running.map((r) => r.key)).toEqual(['outside:n1:j1', 'run:gr2:j1'])
+  })
+})
+
+describe('the Agents tab in the app', () => {
+  it('opens from its tab with the sample: every section, and Go to session shows that session', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const open = vi.spyOn(bridge.standing, 'open')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    expect(await screen.findByRole('heading', { name: 'Agents' })).toBeInTheDocument()
+    await waitFor(() => expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep']))
+    expect(region('Scheduled')).toHaveTextContent("Couldn't read Claude scheduled tasks")
+    expect(rowNames('In the cloud')).toEqual(['Fix the flaky retry test', 'Bump the lint config'])
+    const running = rowNames('Running now')
+    expect(running).toContain('Gate review workflow in Orbit: agents tab gate')
+    expect(running).toContain('codex review in Vale: review gate')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Weekly report' }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith('claude-cloud:trig_01weekly', undefined))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to session Orbit: agents tab gate' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toMatch(/^session:outside:.*o16$/))
+  })
+
+  it('lists a job of a session filed under a goal, and Go to session opens that goal at the run', async () => {
+    const seed = sampleSeed()
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    const shell: BackgroundJob = { id: 'j-seats', kind: 'shell', name: 'pnpm test', startedAt: recent, activity: null }
+    seed.goals = [...(seed.goals ?? []), goal({ id: 'g-billing', title: 'Billing', tabOpen: false })]
+    seed.runs = [
+      ...(seed.runs ?? []),
+      run({
+        id: 'gr-seats',
+        goalId: 'g-billing',
+        provider: 'claude',
+        nativeRef: 'n-seats',
+        sessionTitle: 'Reconcile seats',
+        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, jobs: [shell] },
+      }),
+    ]
+    const bridge = createFixtureBridge(seed)
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    const row = await within(await screen.findByRole('region', { name: 'Running now' })).findByRole('listitem', { name: 'pnpm test in Reconcile seats' })
+    // Listed once, though the board's rows know nothing of it.
+    expect(rowNames('Running now').filter((n) => n === 'pnpm test in Reconcile seats')).toHaveLength(1)
+    fireEvent.click(within(row).getByRole('button', { name: 'Go to session Reconcile seats' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('g-billing'))
+    await waitFor(() => expect(document.getElementById('run-gr-seats')).not.toBeNull())
+  })
+
+  it('lists a job of a session filed under a goal marked done: done hides it from the goal, not from Running now', async () => {
+    const seed = sampleSeed()
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    const watcher: BackgroundJob = { id: 'j-watch', kind: 'loop', name: 'watch deploy', startedAt: recent, activity: null }
+    seed.goals = [...(seed.goals ?? []), goal({ id: 'g-shipped', title: 'Shipped', doneAt: recent })]
+    seed.runs = [
+      ...(seed.runs ?? []),
+      run({
+        id: 'gr-watch',
+        goalId: 'g-shipped',
+        provider: 'claude',
+        nativeRef: 'n-watch',
+        sessionTitle: 'Deploy watch',
+        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, jobs: [watcher] },
+      }),
+    ]
+    render(<App bridge={createFixtureBridge(seed)} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    expect(await within(await screen.findByRole('region', { name: 'Running now' })).findByRole('listitem', { name: 'watch deploy in Deploy watch' })).toBeInTheDocument()
+  })
+
+  it('reads the goals’ jobs once per burst of run changes: one read at a time, one more queued, none per goal', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const listeners: ((e: ChangeEvent) => void)[] = []
+    const onChange = bridge.onChange.bind(bridge)
+    bridge.onChange = (fn) => {
+      listeners.push(fn)
+      const off = onChange(fn)
+      return () => {
+        listeners.splice(listeners.indexOf(fn), 1)
+        off()
+      }
+    }
+    const answers: ((jobs: GoalRunJobs[]) => void)[] = []
+    const goalJobs = vi.spyOn(bridge.standing, 'goalJobs').mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    const listForGoal = vi.spyOn(bridge.runs, 'listForGoal')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(1))
+    // A streaming run: fifty run changes while the first read is out.
+    act(() => {
+      for (let i = 0; i < 50; i++) for (const fn of [...listeners]) fn({ kind: 'goals', goalId: `g${i % 3}` })
+    })
+    expect(goalJobs).toHaveBeenCalledTimes(1)
+    await act(async () => answers[0]!([]))
+    // The burst queued one read after it, and only one.
+    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(2))
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    const shell: BackgroundJob = { id: 'j1', kind: 'shell', name: 'pnpm build', startedAt: recent, activity: null }
+    await act(async () => answers[1]!([{ runId: 'r1', goalId: 'g1', provider: 'codex', nativeRef: null, title: 'Release build', jobs: [shell], recordActivityAt: recent }]))
+    expect(await within(region('Running now')).findByRole('listitem', { name: 'pnpm build in Release build' })).toBeInTheDocument()
+    expect(goalJobs).toHaveBeenCalledTimes(2)
+    expect(listForGoal).not.toHaveBeenCalled()
+  })
+
+  it('reads the goals’ jobs again on an outside change (a host process exiting), coalesced like run changes', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const listeners: ((e: ChangeEvent) => void)[] = []
+    const onChange = bridge.onChange.bind(bridge)
+    bridge.onChange = (fn) => {
+      listeners.push(fn)
+      const off = onChange(fn)
+      return () => {
+        listeners.splice(listeners.indexOf(fn), 1)
+        off()
+      }
+    }
+    const answers: ((jobs: GoalRunJobs[]) => void)[] = []
+    const goalJobs = vi.spyOn(bridge.standing, 'goalJobs').mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(1))
+    await act(async () => answers[0]!([]))
+    act(() => {
+      for (let i = 0; i < 20; i++) for (const fn of [...listeners]) fn({ kind: 'outside' })
+    })
+    // The first outside change reads at once; the rest queue a single read after it.
+    expect(goalJobs).toHaveBeenCalledTimes(2)
+    await act(async () => answers[1]!([]))
+    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(3))
+    await act(async () => answers[2]!([]))
+    expect(goalJobs).toHaveBeenCalledTimes(3)
+  })
+
+  it('Refresh reads the goals’ jobs again, so a goalJobs read that failed clears once one succeeds', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const goalJobs = bridge.standing.goalJobs.bind(bridge.standing)
+    const spy = vi.spyOn(bridge.standing, 'goalJobs').mockRejectedValueOnce(new Error('goal jobs unreadable')).mockImplementation(goalJobs)
+    vi.spyOn(bridge.standing, 'refresh').mockResolvedValue(undefined)
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    expect(await screen.findByText('goal jobs unreadable')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
+    await waitFor(() => expect(screen.queryByText('goal jobs unreadable')).not.toBeInTheDocument())
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('Refresh reads the list again, so a read that failed clears once one succeeds, though nothing changed', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const list = bridge.standing.list.bind(bridge.standing)
+    vi.spyOn(bridge.standing, 'list').mockRejectedValueOnce(new Error('standing store unreadable')).mockImplementation(list)
+    // A fetch that changes nothing broadcasts nothing.
+    vi.spyOn(bridge.standing, 'refresh').mockResolvedValue(undefined)
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    expect(await screen.findByText('standing store unreadable')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
+    await waitFor(() => expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep']))
+    expect(screen.queryByText('standing store unreadable')).not.toBeInTheDocument()
+  })
+})

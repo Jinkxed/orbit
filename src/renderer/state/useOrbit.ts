@@ -4,6 +4,7 @@ import type {
   OutsideRow, PendingRequest, RequestAnswer, Run, RunEvent, SearchHit, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
+import type { GoalRunJobs, StandingList } from '../../shared/standing'
 import { sessionPlacement } from '../../shared/outside'
 import type { Attachment } from '../../shared/attachments'
 import { errorMessage } from '../../shared/errors'
@@ -126,6 +127,22 @@ export function useOrbit(bridge: OrbitBridge) {
    * The confirm asks about the first; a card marked done while it is open waits its turn.
    */
   const [keptWorktrees, setKeptWorktrees] = useState<{ row: OutsideRow; cleanup: KeptWorktree }[]>([])
+  /** Standing agents and the sources that could not be read, for the Agents tab; null until first read there. */
+  const [standing, setStanding] = useState<StandingList | null>(null)
+  /**
+   * Why the last standing read failed, and why the latest refresh failed: kept apart, so a read that succeeds after a
+   * refresh failed (or the other way round) never erases the other's failure. Each clears only on its own success.
+   */
+  const [standingReadError, setStandingReadError] = useState<string | null>(null)
+  const [standingRefreshError, setStandingRefreshError] = useState<string | null>(null)
+  /** The latest refresh asked for: only its outcome sets standingRefreshError (a replaced one's answer is dropped). */
+  const standingRefreshes = useRef(0)
+  /** Asks for a coalesced goalJobs read while the Agents tab shows (Refresh uses it); does nothing elsewhere. */
+  const readGoalJobs = useRef<() => void>(() => {})
+  /** Sessions filed under goals with background jobs that may still run, for the Agents tab's Running now; read while it shows. */
+  const [goalJobs, setGoalJobs] = useState<GoalRunJobs[]>([])
+  /** Why the last read of goalJobs failed; clears on the next that succeeds. Shown with the standing errors. */
+  const [goalJobsError, setGoalJobsError] = useState<string | null>(null)
 
   // The selection only counts while its goal exists and its tab is open; otherwise the board shows. Tasks and a
   // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
@@ -142,7 +159,8 @@ export function useOrbit(bridge: OrbitBridge) {
   // After a launch that failed only the board's lists can be read, so the board shows whatever was stored or picked.
   const stored = launchError !== null ? BOARD : viewFromKey(selectedSetting)
   const selected = (stored.kind === 'goal' && shownGoals.find((g) => g.id === stored.id && g.tabOpen)) || null
-  const shownKey = stored.kind === 'for-you' || stored.kind === 'session' ? viewKey(stored) : selected ? selected.id : 'board'
+  const shownKey =
+    stored.kind === 'for-you' || stored.kind === 'agents' || stored.kind === 'session' ? viewKey(stored) : selected ? selected.id : 'board'
   const view = useMemo<View>(() => (selected ? goalView(selected.id) : viewFromKey(shownKey)), [shownKey, selected?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   /** When each card was marked done here (by card key), until reopened: the rows may not show it yet. */
   const doneAt = useRef(new Map<string, string>())
@@ -307,6 +325,95 @@ export function useOrbit(bridge: OrbitBridge) {
     }
   }, [bridge, refresh])
 
+  // Standing agents are read only while the Agents tab shows: once on arriving there, then on every 'standing'
+  // broadcast until it is left. Arriving also asks main to fetch the cloud sources when its last fetch is stale (Codex
+  // Cloud is fetched when the tab opens, not polled); a fetch that changes the list broadcasts, which rereads it. What
+  // was read stays held for the next arrival, so the tab never paints empty.
+  const readStanding = useCallback(
+    () =>
+      bridge.standing.list().then(
+        (next) => {
+          setStanding((old) => keep(old ?? undefined, next))
+          setStandingReadError(null)
+        },
+        (err: unknown) => setStandingReadError(errorMessage(err)),
+      ),
+    [bridge],
+  )
+  // A forced refresh while one runs replaces it (main stops the running fetch), so a hung fetch never holds the tab:
+  // only the latest request's outcome counts, and one it replaced says nothing when it settles.
+  const refreshStanding = useCallback(
+    (force: boolean) => {
+      const asked = ++standingRefreshes.current
+      const latest = () => asked === standingRefreshes.current
+      return bridge.standing.refresh(force).then(
+        () => latest() && setStandingRefreshError(null),
+        (err: unknown) => latest() && setStandingRefreshError(errorMessage(err)),
+      )
+    },
+    [bridge],
+  )
+  const agentsShown = view.kind === 'agents'
+  useEffect(() => {
+    if (!agentsShown) return
+    // Listening first, so the refresh's own broadcast is heard.
+    const off = bridge.onChange((e) => {
+      if (e.kind === 'standing') void readStanding()
+    })
+    void readStanding()
+    void refreshStanding(false)
+    return off
+  }, [bridge, agentsShown, readStanding, refreshStanding])
+  // Running now also lists the background jobs of sessions filed under goals, whatever the goal's status (one marked
+  // done keeps its jobs running): one read on arriving, again on each 'goals' broadcast (every run change, its jobs
+  // included) and each 'outside' one (a host process exiting changes what the jobs show), and on Refresh. A streaming
+  // run broadcasts many times a second, so reads never overlap: one runs, and any number of asks meanwhile queue a
+  // single read after it.
+  useEffect(() => {
+    if (!agentsShown) return
+    let live = true
+    let reading = false
+    let queued = false
+    const read = (): void => {
+      if (reading) {
+        queued = true
+        return
+      }
+      reading = true
+      void bridge.standing
+        .goalJobs()
+        .then(
+          (next) => {
+            if (!live) return
+            setGoalJobs((old) => keep(old, next))
+            setGoalJobsError(null)
+          },
+          (err: unknown) => live && setGoalJobsError(errorMessage(err)),
+        )
+        .finally(() => {
+          reading = false
+          if (queued && live) {
+            queued = false
+            read()
+          }
+        })
+    }
+    const off = bridge.onChange((e) => {
+      if (e.kind === 'goals' || e.kind === 'outside') read()
+    })
+    readGoalJobs.current = read
+    read()
+    return () => {
+      live = false
+      readGoalJobs.current = () => {}
+      off()
+    }
+  }, [bridge, agentsShown])
+  const standingErrors = useMemo(
+    () => [...new Set([standingRefreshError, standingReadError, goalJobsError].filter((e): e is string => e !== null))],
+    [standingRefreshError, standingReadError, goalJobsError],
+  )
+
   /**
    * Shows a view: the board, Tasks, or a goal (opening its tab if it was closed). Persists the choice. An intent
    * rides along once (a voice-started session's words); a navigation without one clears any not yet consumed. The view changes
@@ -450,6 +557,11 @@ export function useOrbit(bridge: OrbitBridge) {
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
+    /** Opens a goal's page at one of its runs, as a search hit on the run does (reopening a closed tab). */
+    viewGoalRun: (goalId: string, runId: string) => {
+      setFocus({ goalId, kind: 'run', refId: runId })
+      return act(() => select(goalView(goalId)))
+    },
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
     installUpdate: () => act(() => bridge.updates.install()),
     /**
@@ -551,6 +663,23 @@ export function useOrbit(bridge: OrbitBridge) {
     dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
     /** Why the Tasks session is paused, or null while it runs. */
     forYouPaused,
+    /** Standing agents for the Agents tab, read while it shows; null until the first read there. */
+    standing,
+    /** Why the last standing read, the latest refresh and the last goalJobs read failed, each until its own next success. */
+    standingErrors,
+    /** Sessions filed under goals with background jobs that may still run, for Running now; read while the Agents tab shows. */
+    goalJobs,
+    /**
+     * Fetches the cloud sources again, whatever their age, replacing a refresh still running, then reads the list again,
+     * and reads the goals' jobs again: main broadcasts only a change, so a read that failed would otherwise stay on
+     * screen. Never rejects: a failure shows in standingErrors.
+     */
+    refreshStanding: () => {
+      readGoalJobs.current()
+      return refreshStanding(true).then(() => readStanding())
+    },
+    /** Opens a standing agent (or one of its runs) in its app or on the web; rejects to the row, which shows why. */
+    openStanding: (key: string, runId?: string) => bridge.standing.open(key, runId),
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string) => bridge.foryou.tell(text),
     resumeForYou: () => bridge.foryou.resume(),

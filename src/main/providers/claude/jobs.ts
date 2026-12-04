@@ -1,4 +1,4 @@
-import { open, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { textLine } from '../../../shared/text'
 import { claudeToolCall, sessionStep } from '../../../shared/thread'
@@ -19,8 +19,11 @@ export const META_RETRY_MS = 5_000
 /** How many entries each cache keeps; the oldest read is dropped first. */
 const CACHE_MAX = 200
 
-/** An agent id as the CLI writes it: a file name part, never a path. */
+/** An agent id (or a workflow's run id) as the CLI writes it: a file name part, never a path. */
 const AGENT_ID_RE = /^[\w-]+$/
+/** An agent's transcript among a workflow's records (beside its `.meta.json` and `.prefix.json`). */
+/** A subagent's transcript as the CLI names it (`agent-<id>.jsonl`), in a session's subagents folder or a workflow's. */
+export const AGENT_RECORD_RE = /^agent-[\w-]+\.jsonl$/
 
 /**
  * Each agent transcript's latest step, by path: the size and mtime it was read at, and `next`, the byte after the last
@@ -48,7 +51,8 @@ export const subagentsDir = (transcriptPath: string): string => join(transcriptP
  * (`subagents/agent-<id>.meta.json`, looked up again a few seconds after a miss); a shell takes its launching call's
  * description, else its command on one line, read from the transcript only when the scan saw no name. A job nothing
  * names keeps `name: null`, so a later read can still name it. An agent's latest step is read from
- * `subagents/agent-<id>.jsonl`: its tail the first time, then only what was written since.
+ * `subagents/agent-<id>.jsonl`: its tail the first time, then only what was written since. A workflow's is its newest
+ * written agent's, among `subagents/workflows/<runId>/agent-*.jsonl`; its name is the one its launch gave.
  */
 export async function describeJobs(transcriptPath: string, starts: readonly JobStart[], now = Date.now()): Promise<BackgroundJob[]> {
   const dir = subagentsDir(transcriptPath)
@@ -58,10 +62,29 @@ export async function describeJobs(transcriptPath: string, starts: readonly JobS
       const name =
         job.name ??
         (agent ? await metaName(join(dir, `agent-${job.id}.meta.json`), now) : launchId ? await launchName(transcriptPath, launchId) : null)
-      const activity = agent ? await latestStep(join(dir, `agent-${job.id}.jsonl`)) : null
+      const runId = job.kind === 'workflow' && job.runId !== undefined && AGENT_ID_RE.test(job.runId) ? job.runId : null
+      const activity = agent ? await latestStep(join(dir, `agent-${job.id}.jsonl`)) : runId ? await newestAgentStep(join(dir, 'workflows', runId)) : null
       return { ...job, name, activity }
     }),
   )
+}
+
+/**
+ * The latest step of a workflow's agent written most recently (latestStep), from the agents' transcripts in its folder;
+ * null while it has none (no agent started yet) or the folder cannot be read.
+ */
+async function newestAgentStep(runDir: string): Promise<BackgroundJob['activity']> {
+  let records: string[]
+  try {
+    records = (await readdir(runDir)).filter((name) => AGENT_RECORD_RE.test(name)).map((name) => join(runDir, name))
+  } catch {
+    return null
+  }
+  // One gone since the listing is skipped.
+  const written = await Promise.all(records.map((path) => stat(path).then((s) => ({ path, mtimeMs: s.mtimeMs }), () => null)))
+  let newest: { path: string; mtimeMs: number } | null = null
+  for (const w of written) if (w && (!newest || w.mtimeMs > newest.mtimeMs)) newest = w
+  return newest ? latestStep(newest.path) : null
 }
 
 /** The description an agent's metadata gives it, or null when it has none (yet) or cannot be read. */

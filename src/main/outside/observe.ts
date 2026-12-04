@@ -5,6 +5,7 @@ import { isActive } from '../../shared/status'
 import type { BackgroundJob, Provider, Run, SessionStep } from '../../shared/types'
 import { queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
 import { unwrapDelegation } from '../providers/codex/delegation'
+import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
 import { stmt, transaction } from '../store/db'
 import {
@@ -16,6 +17,7 @@ import {
   observedRunIds,
   ownRecord,
   ownRunIds,
+  readJobs,
   recordSignature,
   setJobs,
   setObservedRecord,
@@ -102,6 +104,20 @@ function alreadyImported(candidates: string[], imported: string[]): number {
   return 0
 }
 
+/** A job whose own last sign of life (its activity, else its start) is older than SUBAGENT_QUIET_MS. */
+const agedOut = (job: BackgroundJob, now: number): boolean => now - Date.parse(job.activity?.at ?? job.startedAt ?? '') > SUBAGENT_QUIET_MS
+
+/**
+ * The jobs to store from a record read: those it shows, or, when it could not read them (jobsUnread), the stored ones
+ * less those quiet past SUBAGENT_QUIET_MS by their own last sign of life: a child that had aged out is not revived by
+ * its parent's newer write.
+ */
+function recordJobs(history: ProviderHistory | null, stored: string | null): string | null {
+  if (!history?.jobsUnread) return jobsText(history?.jobs)
+  const now = Date.now()
+  return jobsText(readJobs(stored).filter((job) => !agedOut(job, now)))
+}
+
 /**
  * Brings an observed outside run (filed, not continued in Orbit) up to date with its provider's record, read only.
  * Completed turns at or after the last import's time are appended as the user's message and the final answer, less
@@ -139,7 +155,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     }
     const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
     const lastTurn = watchedLastTurn(history)
-    const jobs = jobsText(history?.jobs)
+    const jobs = recordJobs(history, prev.jobsText)
     const step = stepText(runningStep(history))
     // A continue Orbit could not deliver left the run failed; that stays in view until the record moves on.
     const keepFailure = run.status === 'failed' && fresh.length === 0 && lastTurn !== 'in_progress'
@@ -399,7 +415,7 @@ export function applyOwnRecord(db: DatabaseSync, runId: string, history: Provide
     const lastTurn = watchedLastTurn(history)
     // With no process of Orbit's holding it and none other, the jobs Orbit's process started died with it, except a loop
     // a Stop could not confirm cancelled (Run.stopUnfinished): a resumed session restores it, so it stays for Stop to retry.
-    const jobs = hold.held || prev.otherHolder ? jobsText(history.jobs) : run.stopUnfinished ? jobsText(history.jobs?.filter((j) => j.kind === 'loop')) : null
+    const jobs = hold.held || prev.otherHolder ? recordJobs(history, prev.jobsText) : run.stopUnfinished ? jobsText(history.jobs?.filter((j) => j.kind === 'loop')) : null
     setOwnRecord(db, runId, { lastTurn, recordActivityAt: activity, jobsText: jobs })
     const changed = prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs
     return { changed, pending: elsewhere === 'pending' }
@@ -441,7 +457,7 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     if (activity !== null && s.recordActivityAt !== null && activity < s.recordActivityAt) return
     const lastTurn = watchedLastTurn(history)
     const awaitingUser = history.awaitingUser === true
-    const jobs = jobsText(history.jobs)
+    const jobs = recordJobs(history, s.jobsText)
     const step = stepText(runningStep(history))
     deps.read?.add(s.id)
     if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText) changed = true

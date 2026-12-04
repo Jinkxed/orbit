@@ -8,6 +8,7 @@ import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideAppr
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
+import type { GoalRunJobs, StandingList } from './standing'
 import type { AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
@@ -93,6 +94,8 @@ export type ChangeEvent =
   | ({ kind: 'update' } & UpdateState)
   /** A provider's usage changed (a refresh finished, or Codex pushed a rate-limit update); usage.get() reads it. */
   | { kind: 'usage' }
+  /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
+  | { kind: 'standing' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -171,7 +174,7 @@ export interface SessionStep {
  */
 export interface BackgroundJob {
   id: string
-  kind: 'agent' | 'shell' | 'loop'
+  kind: 'agent' | 'shell' | 'loop' | 'workflow'
   name: string | null
   /** ISO time it started; null when its start was not in what was read. */
   startedAt: string | null
@@ -181,6 +184,11 @@ export interface BackgroundJob {
    * ScheduleWakeup's wake time (each with a short grace for it to fire), else a CronCreate job's expiry.
    */
   until?: string
+  /**
+   * A Claude dynamic workflow's run id (`wf_…`, from the Workflow tool's launch result): its agents' transcripts are in
+   * the session's `subagents/workflows/<runId>/`, where its latest step is read. Absent for every other job.
+   */
+  runId?: string
 }
 
 /**
@@ -577,6 +585,27 @@ export interface OrbitBridge {
     acceptSuggestion(id: string): Promise<void>
     /** Drops a pending suggestion; no todo changes. */
     dismissSuggestion(id: string): Promise<void>
+  }
+  /** The Agents tab: standing agents (scheduled tasks, routines, automations) and cloud runs across providers. */
+  standing: {
+    /** Every standing agent the local sources know now, with the last cloud fetch's; never fetches. */
+    list(): Promise<StandingList>
+    /**
+     * Fetches the cloud sources again (Codex Cloud): always when `force` (the Refresh button), else only when the last
+     * fetch is older than STANDING_REFRESH_AFTER_MS (arriving on the tab). A 'standing' change follows when what is
+     * listed changed; list() then reads it.
+     */
+    refresh(force?: boolean): Promise<void>
+    /**
+     * Opens a standing agent in its provider's app or on the web: `runId` names one of its runs, else its own page or
+     * latest run. Main builds the link from what it read; rejects when there is none.
+     */
+    open(key: string, runId?: string): Promise<void>
+    /**
+     * The sessions filed under goals whose background jobs may still run, whatever their goal's status, for Running
+     * now. Never reads a provider's record: what the watcher last stored. A 'goals' change follows when one changes.
+     */
+    goalJobs(): Promise<GoalRunJobs[]>
   }
   foryou: {
     /**

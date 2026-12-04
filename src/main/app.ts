@@ -48,6 +48,13 @@ import { PendingConversations, sweepConversations } from './housekeeping/gemini'
 import { removeStaleScratchFolders } from './housekeeping/types'
 import { allCleanup, QuitTeardown } from './quitTeardown'
 import { broadcast, notifyTodos, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } from './ipc'
+import { codexBinPath } from './providers/codex/binary'
+import { isExecutable } from './providers/common'
+import { claudeCloudStanding } from './standing/claudeCloud'
+import { claudeDesktopStanding } from './standing/claudeDesktop'
+import { codexAppDbFiles, codexAppStanding } from './standing/codexApp'
+import { codexCloudStanding } from './standing/codexCloud'
+import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, watchStandingFiles, type StandingHub } from './standing/index'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
 import { Updater } from './updater'
@@ -58,6 +65,7 @@ import { liveReplies } from './outside/liveReplies'
 import { claudeSource } from './outside/sources/claude'
 import { codexSource } from './outside/sources/codex'
 import { geminiSource } from './outside/sources/gemini'
+import type { AppState } from './outside/sources/types'
 import { SessionWatcher } from './outside/watcher'
 import { setBackgroundAccess } from './backgroundAccess'
 import { approvalSocketPath, claudeSignalsDir, dbPath, themesDir } from './paths'
@@ -136,6 +144,9 @@ let jobs: HousekeeperJobs | undefined
 let housekeepers: HousekeeperSource | undefined
 let watcher: SessionWatcher | undefined
 let ticketRefresher: TicketRefresher | undefined
+/** The Agents tab's hub, and the watch on the Codex app's database; both end with Orbit. */
+let standing: StandingHub | undefined
+let stopStandingWatch: (() => void) | undefined
 let gitProgress: GitProgressPoller | undefined
 let liveness: ClaudeLiveness | undefined
 /** Ends this process's window as a poster of replies into live sessions (on quit). */
@@ -550,6 +561,28 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     codexSource({ codex, readHistory: (nativeRef) => supervisor.readHistory('codex', nativeRef) }),
     geminiSource({ readHistory: (nativeRef) => supervisor.readHistory('gemini', nativeRef) }),
   ]
+  // The Agents tab's standing agents, each read only from its own store, and Codex Cloud from its last fetch, kept in the
+  // hub, which tells the windows only when a source's read changed. Claude desktop's tasks are read again at each session
+  // scan's end, from the Claude app state that scan read (onScanned), and the routines sessions saw when a scan found
+  // new ones (onRoutinesChange); the Codex app's automations when its database is written, watched here, and at each
+  // scan's end too (invalidateAfterScan), for a database the watch could not see.
+  let claudeAppState: Map<string, AppState> | null = null
+  const hub = standingHub(
+    [
+      claudeDesktopStanding({ appState: () => claudeAppState }),
+      claudeCloudStanding(db),
+      codexAppStanding(),
+      codexCloudStanding({
+        codexBinary: async () => {
+          const bin = codexBinPath()
+          return isExecutable(bin) ? bin : null
+        },
+      }),
+    ],
+    { onChange: () => broadcast({ kind: 'standing' }) },
+  )
+  standing = hub
+  stopStandingWatch = watchStandingFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
   // The thread view's live updates: one read-only file watch per session it shows, on that session's record.
   watches = new SessionWatches({
     resolve: (ref) => recordPathOf({ db, sources }, ref),
@@ -575,6 +608,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     ready,
     outside: { scan: async () => (await watcher?.scan()) ?? 0, sources, replies },
     forYou: () => forYouRunner,
+    standing: () => hub,
     watches: threadWatches,
     hookPaths: () => hookPaths,
     held: heldReplies,
@@ -690,8 +724,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         onRunChange: broadcastGoal,
         // Both lists carry tickets; 'sessions' also reloads a run's open thread view.
         onTicketsChange: broadcastRowData,
-        // Fire and forget: the scan never waits on git.
-        onScanned: () => {
+        onRoutinesChange: () => void hub.invalidate('claude-cloud'),
+        // Fire and forget: the scan never waits on git or the Agents tab. Claude desktop's scheduled tasks and runs may
+        // have moved: read again from this scan's Claude app state, so a run waits on Chad there as on the Board; and
+        // the Codex app's automations, which its watch may have missed.
+        onScanned: (appStates) => {
+          const claude = appStates.get('claude')
+          if (claude) claudeAppState = claude
+          invalidateAfterScan(hub, claude !== undefined)
           gitProgress?.refreshNow().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
         },
         // Session rename, app to Orbit: the sessions a scan found named by their app (or whose Orbit rename landed there)
@@ -819,14 +859,15 @@ app.on('before-quit', (event) => {
   speech?.cancelAll()
   gemini?.dispose()
   // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The
-  // housekeepers' own cleanup (Gemini's saved conversations) and the usage reads' (their CLIs exited, SIGKILLed if need
-  // be, and their scratch folders gone) are waited on below, bounded.
+  // housekeepers' own cleanup (Gemini's saved conversations), the usage reads' and the Agents tab's Codex Cloud fetch's
+  // (their CLIs exited, SIGKILLed if need be, and their scratch folders gone) are waited on below, bounded.
   jobs?.dispose()
-  // Each is waited on whatever the other does: a failed housekeeping cleanup never lets the quit leave a usage CLI
-  // behind, and is still logged.
-  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop()])
+  // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage CLI or a
+  // cloud fetch behind, and is still logged.
+  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose()])
   watcher?.dispose()
   ticketRefresher?.dispose()
+  stopStandingWatch?.()
   gitProgress?.dispose()
   stopCodexLimits?.()
   liveness?.stop()

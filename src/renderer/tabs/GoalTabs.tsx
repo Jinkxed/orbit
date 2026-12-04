@@ -1,5 +1,5 @@
 import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { House, ListTodo, type LucideIcon } from 'lucide-react'
+import { Bot, House, ListTodo, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -8,7 +8,7 @@ import type { Goal, GoalPatch, GoalStatus } from '../../shared/types'
 import { GoalDialog } from '../goal/GoalDialog'
 import { GoalGlyph, STATUS_LABEL } from '../goal/look'
 import styles from './GoalTabs.module.css'
-import { BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { moveTo } from './moveTo'
 import { TabMenu } from './TabMenu'
@@ -37,9 +37,18 @@ export interface GoalTabsProps {
   titleTickets?: LinearTicket[]
 }
 
-/** The two tabs before the goals: the board, and Tasks' todos. */
-const HOME = { name: 'Home', Icon: House }
-const TASKS = { name: 'Tasks', Icon: ListTodo }
+/**
+ * The tabs before the goals, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
+ * follow-ups), and Agents (what runs without Chad). Always shown.
+ */
+const FIXED = [
+  { view: BOARD, name: 'Home', Icon: House },
+  { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
+  { view: AGENTS, name: 'Agents', Icon: Bot },
+]
+
+/** A fixed tab's count: Tasks' due follow-ups, nothing on the others. */
+const fixedCount = (tab: (typeof FIXED)[number], forYouCount: number) => (tab.view === FOR_YOU ? forYouCount : 0)
 
 /** A short status for a tab; Ready says nothing worth a glance. */
 function shortStatus(status: GoalStatus): string | null {
@@ -149,8 +158,11 @@ export function GoalTabs({
             value={current}
             onValueChange={(v) => onSelect(viewFromKey(v))}
             items={[
-              { value: viewKey(BOARD), label: <FixedLabel tab={HOME} iconOnly={iconOnly} />, tooltip: tip(HOME.name) },
-              { value: viewKey(FOR_YOU), label: <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} />, tooltip: tip(TASKS.name) },
+              ...FIXED.map((t) => ({
+                value: viewKey(t.view),
+                label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, forYouCount)} />,
+                tooltip: tip(t.name),
+              })),
               ...open.map((g) => ({
                 value: g.id,
                 label: (
@@ -232,7 +244,7 @@ function TopTabs({
   onSelect(key: string): void
   handlers: Handlers
 }) {
-  const values = [viewKey(BOARD), viewKey(FOR_YOU), ...goals.map((g) => g.id)]
+  const values = [...FIXED.map((t) => viewKey(t.view)), ...goals.map((g) => g.id)]
   // The strip's one tab stop: the selected tab, or the first when what shows has no tab (Settings).
   const stop = values.includes(current) ? current : values[0]
   const listRef = useRef<HTMLDivElement>(null)
@@ -278,8 +290,7 @@ function TopTabs({
 
   return (
     <div ref={listRef} role="tablist" aria-label="Goals" aria-orientation="horizontal" className={styles.tabs} onKeyDown={onKeyDown} {...handlers}>
-      {tab(viewKey(BOARD), HOME.name, <FixedLabel tab={HOME} iconOnly={iconOnly} emphasis />, false)}
-      {tab(viewKey(FOR_YOU), TASKS.name, <FixedLabel tab={TASKS} iconOnly={iconOnly} count={forYouCount} emphasis />, false)}
+      {FIXED.map((t) => tab(viewKey(t.view), t.name, <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, forYouCount)} emphasis />, false))}
       {goals.map((g) => tab(g.id, goalTip(g), <GoalContent goal={g} iconOnly={iconOnly} dotTooltip={!iconOnly} />, true))}
     </div>
   )
@@ -362,7 +373,7 @@ export function GoalContent({
 }
 
 /**
- * Home's or Tasks' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
+ * Home's, Tasks' or Agents' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
  * after it when there are any. The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */

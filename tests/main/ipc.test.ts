@@ -26,7 +26,8 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } = await import('../../src/main/ipc')
+const { broadcast, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } = await import('../../src/main/ipc')
+const { standingHub } = await import('../../src/main/standing')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
 const { dbPath } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
@@ -617,6 +618,129 @@ describe('Tasks channels', () => {
     await expect(call('orbit:foryou:tell', 'hello')).rejects.toThrow('Tasks is not running')
     await expect(call('orbit:foryou:status')).resolves.toEqual({ paused: null })
     await expect(call('orbit:foryou:resume')).resolves.toBeUndefined()
+  })
+})
+
+describe('Agents tab channels', () => {
+  type Reader = import('../../src/main/standing/types').StandingReader
+  const nightly: import('../../src/shared/standing').StandingAgent = {
+    key: 'codex-app:nightly', provider: 'codex', source: 'codex-app', name: 'Nightly triage', schedule: '0 2 * * *', enabled: true,
+    state: 'scheduled', lastRun: null, nextRunAt: '2026-12-05T02:00:00Z', runs: [], opens: true, freshness: { kind: 'live' },
+  }
+  /** A Codex app reader with one agent, whose links come from `links` (by id, or `id#run`). */
+  const codexApp = (links: Record<string, string>): Reader => ({
+    id: 'codex-app',
+    read: vi.fn(async () => [nightly]),
+    link: vi.fn(async (id: string, runId?: string) => links[runId ? `${id}#${runId}` : id] ?? null),
+  })
+  /** Registers the channels over a hub of `readers` (none: before the launch made it), its broadcasts sent to the windows. */
+  const setup = (readers?: Reader[]) => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const hub = readers && standingHub(readers, { onChange: () => broadcast({ kind: 'standing' }) })
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, standing: () => hub })
+    return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
+  }
+
+  it("goalJobs waits for the launch, then answers the goal runs whose sessions show jobs, a done goal's too", async () => {
+    const { markFiled, upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { markDone } = await import('../../src/main/store/goals')
+    const goalId = createGoal(db, { title: 'Shipped', icon: 'rocket', color: 'blue' }).id
+    const run = createStepAndRun(db, {
+      goalId, instruction: 'Watch the deploy', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp', origin: 'external', nativeRef: 'n-watch', status: 'idle',
+    })
+    const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: 'n-watch', folder: '/tmp', title: null, firstMessage: 'hi', lastActivityAt: 1 })
+    markFiled(db, id, run.id)
+    const jobs = [{ id: 'j1', kind: 'loop', name: 'watch deploy', startedAt: null, activity: null }]
+    db.prepare('UPDATE external_sessions SET background_job_list = ? WHERE id = ?').run(JSON.stringify(jobs), id)
+    markDone(db, goalId)
+    const ready = deferred()
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, { artifactsSettled: async () => {} }, { agents: AGENTS, ready: ready.promise })
+    let answer: unknown = 'pending'
+    void Promise.resolve(handlers.get('orbit:standing:goalJobs')!({})).then((v) => (answer = v))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(answer).toBe('pending')
+    ready.resolve()
+    await vi.waitFor(() => expect(answer).toEqual([
+      { runId: run.id, goalId, provider: 'claude', nativeRef: 'n-watch', title: 'Watch the deploy', jobs, recordActivityAt: null },
+    ]))
+  })
+
+  it('before the readers exist, list and refresh answer nothing and open refuses', async () => {
+    const call = setup()
+    await expect(call('orbit:standing:list')).resolves.toEqual({ agents: [], problems: [] })
+    await expect(call('orbit:standing:refresh')).resolves.toBeUndefined()
+    await expect(call('orbit:standing:open', 'codex-app:nightly')).rejects.toThrow('No source reads codex-app agents')
+  })
+
+  it("list answers the readers' agents and a failing reader's problem", async () => {
+    const broken: Reader = { id: 'claude-desktop', read: async () => { throw new Error('scheduled-tasks.json is not a list') }, link: async () => null }
+    const call = setup([codexApp({}), broken])
+    await expect(call('orbit:standing:list')).resolves.toEqual({
+      agents: [nightly],
+      problems: [{ source: 'claude-desktop', message: 'scheduled-tasks.json is not a list' }],
+    })
+  })
+
+  it('refresh fetches the cloud sources when due or forced, and tells every window only when the list changed', async () => {
+    const { BrowserWindow } = await import('electron')
+    const sent: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
+    try {
+      let tasks: (typeof nightly)[] = []
+      const refresh = vi.fn(async () => {
+        tasks = [{ ...nightly, key: 'codex-cloud:task_e_1', source: 'codex-cloud', state: 'running' }]
+      })
+      const cloud: Reader = { id: 'codex-cloud', read: async () => tasks, link: async () => null, refresh }
+      const call = setup([codexApp({}), cloud])
+      await expect(call('orbit:standing:list')).resolves.toEqual({ agents: [nightly], problems: [] })
+      await expect(call('orbit:standing:refresh')).resolves.toBeUndefined()
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(sent).toEqual([{ kind: 'standing' }])
+      // Fetched just now: arriving again fetches nothing; the Refresh button does, and an unchanged list tells no one.
+      await call('orbit:standing:refresh')
+      expect(refresh).toHaveBeenCalledTimes(1)
+      await call('orbit:standing:refresh', true)
+      expect(refresh).toHaveBeenCalledTimes(2)
+      expect(sent).toEqual([{ kind: 'standing' }])
+      await expect(call('orbit:standing:refresh', 'yes')).rejects.toThrow('Invalid force')
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
+  })
+
+  it("open opens the reader's app or web link, for the agent or one of its runs", async () => {
+    const { shell } = await import('electron')
+    const openExternal = vi.mocked(shell.openExternal)
+    openExternal.mockClear()
+    const cloud: Reader = { id: 'codex-cloud', read: async () => [], link: async () => 'https://chatgpt.com/codex/tasks/task_e_1' }
+    const call = setup([codexApp({ nightly: 'codex://automations/nightly', 'nightly#t1': 'codex://threads/t1' }), cloud])
+    await call('orbit:standing:open', 'codex-app:nightly')
+    await call('orbit:standing:open', 'codex-app:nightly', 't1')
+    await call('orbit:standing:open', 'codex-cloud:task_e_1')
+    expect(openExternal.mock.calls.map((c) => c[0])).toEqual([
+      'codex://automations/nightly',
+      'codex://threads/t1',
+      'https://chatgpt.com/codex/tasks/task_e_1',
+    ])
+  })
+
+  it('open refuses a link of any other scheme, a bad key or run id, and an agent with no link, opening nothing', async () => {
+    const { shell } = await import('electron')
+    const openExternal = vi.mocked(shell.openExternal)
+    openExternal.mockClear()
+    const reader = codexApp({ file: 'file:///etc/passwd', script: 'javascript:alert(1)', plain: 'http://example.com' })
+    const call = setup([reader])
+    await expect(call('orbit:standing:open', 'codex-app:file')).rejects.toThrow('Orbit does not open file: links.')
+    await expect(call('orbit:standing:open', 'codex-app:script')).rejects.toThrow('Orbit does not open javascript: links.')
+    await expect(call('orbit:standing:open', 'codex-app:plain')).rejects.toThrow('Orbit does not open http: links.')
+    await expect(call('orbit:standing:open', 'codex-app:gone')).rejects.toThrow('This agent has nothing to open.')
+    await expect(call('orbit:standing:open', 42)).rejects.toThrow('Invalid agent key')
+    await expect(call('orbit:standing:open', 'x'.repeat(513))).rejects.toThrow('Invalid agent key')
+    await expect(call('orbit:standing:open', 'codex-app:nightly', { run: 't1' })).rejects.toThrow('Invalid run id')
+    expect(openExternal).not.toHaveBeenCalled()
   })
 })
 
