@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { executable } from '../fixtures/nodeLauncher'
 import { run } from './run'
 
 /**
@@ -9,22 +10,22 @@ import { run } from './run'
  */
 export function standIns(prefix: string) {
   const root = mkdtempSync(join(tmpdir(), prefix))
-  const bin = join(root, 'bin')
+  const bin: string[] = []
   const log = join(root, 'calls.log')
-  mkdirSync(bin)
   return {
     /** The folder the script runs in. */
     root,
     /** Puts a stand-in for the CLI `name` on the PATH: it logs its arguments, then runs the shell lines in `body`. */
     tool(name: string, body: string) {
-      writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\n${body}\n`)
-      chmodSync(join(bin, name), 0o755)
+      // The same text every run (the log comes in STANDIN_LOG), so it is written once and reused: a new executable
+      // waits for macOS's first-run scan, one at a time for the whole machine (fixtures/nodeLauncher.ts executable).
+      bin.push(dirname(executable(name, `#!/bin/sh\necho "${name} $*" >> "$STANDIN_LOG"\n${body}\n`)))
     },
     /** How the stand-ins were called so far, one `name args` line each, in order. */
     calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
     /** Runs a node script in the folder, with `env` on top of this process's. */
     node: (script: string, args: string[], env: Record<string, string> = {}) =>
-      run(process.execPath, [script, ...args], { cwd: root, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, ...env } }),
+      run(process.execPath, [script, ...args], { cwd: root, env: { ...process.env, PATH: [...bin, '/usr/bin', '/bin'].join(':'), STANDIN_LOG: log, ...env } }),
     remove: () => rmSync(root, { recursive: true, force: true }),
   }
 }

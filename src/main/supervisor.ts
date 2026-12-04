@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { attachmentsTitle, withCommand, withImages, type UserMessage } from '../shared/attachments'
 import type { HeldReply } from '../shared/thread'
 import { errorMessage } from '../shared/errors'
+import { joinParagraphs } from '../shared/text'
 import { assertEffort, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
@@ -33,6 +34,7 @@ import {
   lastRecoveryRecord,
   lastUserEvent,
   lastUserTurn,
+  listEventsForRun,
   markRecoveryChecked,
   openDelivery,
   openPending,
@@ -192,6 +194,24 @@ function stopError(prior: string | null, current: string | null, left: StopOutco
 
 /** An adapter's interrupt result as a StopOutcome: a bare string is only a shortfall. */
 const stopOutcome = (r: StopOutcome | string | void): StopOutcome => (typeof r === 'string' ? { shortfall: r } : (r ?? {}))
+
+/** A stored user message event. */
+type UserEvent = Extract<NormalizedEvent, { type: 'message' }>
+const isUserEvent = (e: NormalizedEvent): e is UserEvent => e.type === 'message' && e.role === 'user'
+
+/** Why a slash command cannot start a session that never started: the message that never arrived must go first. */
+export const NEVER_STARTED_COMMAND = 'This session never started, so a command cannot be its first message. Send your request again first.'
+
+/**
+ * The message that starts a never-created Claude conversation (Supervisor.neverStarted): the messages that never reached
+ * it, oldest first, then `message`, as one, their files together. Earlier commands are left out: nothing ran them, and
+ * inside other text they would be plain words. A command goes alone, as typed (send refuses one with text before it).
+ */
+export function withUnsent(unsent: UserEvent[], message: UserMessage): UserMessage {
+  if (message.command) return message
+  const prior = unsent.filter((m) => !m.command)
+  return { text: joinParagraphs(...prior.map((m) => m.text), message.text), images: [...prior.flatMap((m) => m.images ?? []), ...message.images] }
+}
 
 /** An entry its run has not recorded yet (one on its way loses its row as the run records it): shown and counted as waiting. */
 const unrecorded = (e: OutboxEntry): boolean => e.state !== 'sending' || e.row !== null
@@ -900,6 +920,17 @@ export class RunSupervisor {
     }
     // A check that took the run back may have moved it (a replayed turn end): what follows starts from now.
     run = this.requireRun(runId)
+    // A Claude run whose conversation was never created (its start failed before Claude had the first message) has
+    // nothing to resume: it starts fresh, with what was sent to it that never arrived ahead of this message.
+    const unsent = await this.neverStarted(run)
+    if (unsent) {
+      // The check took a moment: a quit or Stop begun meanwhile refuses the send, as the checks above do.
+      this.assertOpen()
+      if (signal.aborted) throw new StopUnderWayError()
+      // A command must lead its message, so it cannot carry the text that never arrived; that goes first, on its own.
+      if (message.command && unsent.some((m) => !m.command)) throw new Error(NEVER_STARTED_COMMAND)
+      return this.startFresh(run, withUnsent(unsent, message), undefined, unsent[0]?.forkedFrom, entry)
+    }
     const steer = isActive(run.status)
     // Sent while a turn runs, it is steered or queued into that turn rather than starting one (the card's step stays).
     // An entry's row goes in the same commit: a crash never leaves it both recorded and waiting to go again.
@@ -1044,23 +1075,29 @@ export class RunSupervisor {
    * Starts an existing run anew with `message` as its first message: a new provider session (a new Claude session id,
    * a new Codex thread) whose id replaces the run's. For a send no provider session ever received. A handoff's first
    * message keeps its `handoff`, so the log still shows the instruction with the context collapsed. A fork's first
-   * message (`forkedFrom`, the session it forked) forks that session again, never a blank thread.
+   * message (`forkedFrom`, the session it forked) forks that session again, never a blank thread. `entry`, the outbox
+   * entry the message came from, if any.
    */
   private async startFresh(
     run: Run,
     message: UserMessage,
     handoff: Extract<NormalizedEvent, { type: 'message' }>['handoff'],
     forkedFrom: string | undefined,
+    entry?: OutboxEntry,
   ): Promise<void> {
-    appendEvent(this.db, run.id, {
-      type: 'message',
-      role: 'user',
-      text: message.text,
-      final: true,
-      ...withImages(message.images),
-      ...(forkedFrom ? { forkedFrom } : {}),
-      ...(handoff ? { handoff } : {}),
-      ...withCommand(message),
+    // An outbox entry's row goes in the same commit as the message, as deliver records one.
+    transaction(this.db, () => {
+      appendEvent(this.db, run.id, {
+        type: 'message',
+        role: 'user',
+        text: message.text,
+        final: true,
+        ...withImages(message.images),
+        ...(forkedFrom ? { forkedFrom } : {}),
+        ...(handoff ? { handoff } : {}),
+        ...withCommand(message),
+      })
+      if (entry) this.outbox.recorded(entry)
     })
     this.transition(run, 'starting', { error: null, allowTerminal: true })
     this.broadcast(run.goalId)
@@ -1092,6 +1129,30 @@ export class RunSupervisor {
       handle.done()
     }
     await this.syncLaunch(run.id, cfg)
+  }
+
+  /**
+   * What never reached the session of a failed run of Orbit's whose provider never created it (ProviderAdapter.hasRecord:
+   * a Claude `--resume` of it fails with "No conversation found"): the message its last start carried and every user
+   * message after it, oldest first. Null for any other run: one with a turn that completed had its session (a record
+   * missing now was cleaned up since), and one that completed or a Stop interrupted has it or an uncertain delivery.
+   * Null too when the check fails (logged). The send-time twin of settleAfterRestart's fresh resend of a first message.
+   */
+  private async neverStarted(run: Run): Promise<UserEvent[] | null> {
+    const adapter = this.adapters[run.provider]
+    if (!adapter.hasRecord || !run.nativeRef || run.status !== 'failed' || isObserved(run)) return null
+    const events = listEventsForRun(this.db, run.id)
+    if (events.some((e) => e.type === 'turn.completed')) return null
+    try {
+      if (await adapter.hasRecord(run.nativeRef)) return null
+    } catch (err) {
+      console.warn(`[orbit] could not tell whether run ${run.id}'s session exists; resuming it: ${errorMessage(err)}`)
+      return null
+    }
+    // A fresh start that failed too carried the earlier messages already: only its message and what came after count.
+    const lastStart = events.findLastIndex((e) => e.type === 'run.started')
+    const from = events.slice(0, lastStart < 0 ? 0 : lastStart).findLastIndex(isUserEvent)
+    return events.slice(Math.max(from, 0)).filter(isUserEvent)
   }
 
   private assertResumable(run: Run): void {

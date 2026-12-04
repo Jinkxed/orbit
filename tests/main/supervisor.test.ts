@@ -26,7 +26,7 @@ import { createGoal, listGoals } from '../../src/main/store/goals'
 import {
   appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
-import { letRunsGo, QUITTING, RunSupervisor, STOP_UNDER_WAY } from '../../src/main/supervisor'
+import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RunSupervisor, STOP_UNDER_WAY } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
 import { msg, typed } from './helpers'
@@ -435,6 +435,112 @@ describe('RunSupervisor', () => {
     expect(claude.callsOf('resume')[0]?.cfg.nativeRef).toBe(`fake-${run.id}`)
     expect(claude.callsOf('send')).toHaveLength(1)
     expect(getRun(db, run.id)?.status).toBe('running')
+  })
+
+  it('continueRun on a failed run whose session the provider never created starts it fresh with the unsent messages first', async () => {
+    const created = new Set<string>()
+    claude.hasRecord = async (ref) => created.has(ref)
+    const a: StoredAttachment = { path: '/orbit/attachments/a.png', mediaType: 'image/png' }
+    const run = await sup.startRun(goalId, 'claude', { text: 'Simplify the cards', images: [a] })
+    // As on 2026-12-04: run.started, then the keeper never answered, so Claude never had the message.
+    claude.emit(run.id, { type: 'run.failed', message: 'the keeper of run did not answer within 15000 ms' })
+    await sup.continueRun(run.id, msg('continue'))
+    expect(claude.callsOf('resume')).toEqual([])
+    expect(claude.callsOf('send')).toEqual([])
+    expect(claude.callsOf('start').map((c) => [c.firstMessage, c.images])).toEqual([
+      ['Simplify the cards', [a]],
+      ['Simplify the cards\n\ncontinue', [a]],
+    ])
+    const users = listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user')
+    expect(users.at(-1)).toMatchObject({ text: 'Simplify the cards\n\ncontinue', images: [a] })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+
+    // The fresh start fails the same way: the next message carries what that start carried, never the earlier ones twice.
+    claude.emit(run.id, { type: 'run.failed', message: 'the keeper did not answer' })
+    await sup.continueRun(run.id, msg('please'))
+    expect(claude.callsOf('start').at(-1)?.firstMessage).toBe('Simplify the cards\n\ncontinue\n\nplease')
+    expect(claude.callsOf('start').at(-1)?.images).toEqual([a])
+
+    // Once the session exists, a later failure resumes it as usual.
+    created.add(getRun(db, run.id)!.nativeRef!)
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('start')).toHaveLength(3)
+    expect(claude.callsOf('resume')).toHaveLength(1)
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['again'])
+  })
+
+  it('a failed run that once completed a turn resumes even with its record gone (cleaned up), and a check that fails is logged', async () => {
+    claude.hasRecord = async () => false
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('start')).toHaveLength(1)
+    expect(claude.callsOf('resume')).toHaveLength(1)
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      claude.hasRecord = () => Promise.reject(new Error('EACCES'))
+      const other = await sup.startRun(goalId, 'claude', msg('Other'))
+      claude.emit(other.id, { type: 'run.failed', message: 'boom' })
+      await sup.continueRun(other.id, msg('again'))
+      expect(claude.callsOf('resume')).toHaveLength(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`could not tell whether run ${other.id}'s session exists; resuming it: EACCES`))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a Stop begun while the session check runs keeps the message from a fresh start', async () => {
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.emit(run.id, { type: 'run.failed', message: 'the keeper did not answer' })
+    let stopping: Promise<unknown> | null = null
+    claude.hasRecord = async () => {
+      stopping = sup.interrupt(run.id)
+      return false
+    }
+    await expect(sup.continueRun(run.id, msg('continue'))).rejects.toThrow()
+    await stopping
+    expect(claude.callsOf('start')).toHaveLength(1)
+  })
+
+  it('a command to a never-started run is refused before anything is recorded, so the request that never arrived is not lost', async () => {
+    claude.hasRecord = async () => false
+    const run = await sup.startRun(goalId, 'claude', msg('Refactor X'))
+    claude.emit(run.id, { type: 'run.failed', message: 'the keeper did not answer' })
+    const before = listEventsForRun(db, run.id).length
+    await expect(sup.continueRun(run.id, { text: '/compact', images: [], command: { name: 'compact', args: '' } })).rejects.toThrow(NEVER_STARTED_COMMAND)
+    expect(listEventsForRun(db, run.id)).toHaveLength(before)
+    expect(claude.callsOf('start')).toHaveLength(1)
+    expect(getRun(db, run.id)?.status).toBe('failed')
+  })
+
+  it('an active, completed or interrupted run resumes without the session check', async () => {
+    claude.hasRecord = async () => true
+    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('try again'))
+    expect(claude.callsOf('resume')).toHaveLength(1)
+    expect(claude.callsOf('start')).toHaveLength(1)
+
+    claude.hasRecord = async () => false
+    // Running now: a message steers the live turn, whatever the record says.
+    await sup.continueRun(run.id, msg('and this'))
+    expect(claude.callsOf('start')).toHaveLength(1)
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['try again', 'and this'])
+
+    // Only a failed run is checked: a completed or interrupted one had its session (or an uncertain delivery says so),
+    // so a send to it pays nothing for the check.
+    const asked: string[] = []
+    claude.hasRecord = async (ref) => (asked.push(ref), false)
+    for (const status of ['completed', 'interrupted']) {
+      claude.emit(run.id, { type: 'turn.completed' })
+      db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id)
+      await sup.continueRun(run.id, msg(`after ${status}`))
+    }
+    expect(asked).toEqual([])
+    expect(claude.callsOf('start')).toHaveLength(1)
   })
 
   it('run.failed stores message and broadcasts', async () => {

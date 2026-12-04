@@ -1,31 +1,31 @@
 // @vitest-environment node
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { executable } from '../fixtures/nodeLauncher'
 import { run } from './run'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-secrets.mjs')
 
 let root: string
 let home: string
-let bin: string
+let bin: string[]
 let log: string
 
 /** A stand-in for a CLI on PATH: logs how it was called (and, for openssl, whether the password came in its env). */
 const tool = (name: string, body: string) => {
-  const path = join(bin, name)
-  writeFileSync(path, `#!/bin/sh\necho "${name} $*" >> '${log}'\n${body}\n`)
-  chmodSync(path, 0o755)
+  // The same text every run (the log comes in STANDIN_LOG), so it is written once and reused: a new executable waits
+  // for macOS's first-run scan, one at a time for the whole machine (fixtures/nodeLauncher.ts executable).
+  bin.push(dirname(executable(name, `#!/bin/sh\necho "${name} $*" >> "$STANDIN_LOG"\n${body}\n`)))
 }
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-release-secrets-'))
   home = join(root, 'home')
-  bin = join(root, 'bin')
+  bin = []
   log = join(root, 'calls.log')
   mkdirSync(join(home, '.orbit-signing'), { recursive: true })
-  mkdirSync(bin)
   writeFileSync(join(home, '.orbit-signing', 'developer-id.key'), 'PRIVATE KEY')
   writeFileSync(join(home, '.orbit-signing', 'developer-id.p12'), 'old p12')
   writeFileSync(join(root, 'cert.cer'), 'DER')
@@ -35,7 +35,7 @@ beforeEach(() => {
     [
       'case "$*" in',
       '  *-subject*) echo "subject=CN=Developer ID Application: Chad Upton (TEAM)" ;;',
-      '  pkcs12*) echo "password in env: ${ORBIT_P12_PASSWORD:+yes}" >> \'' + log + '\'; for a in "$@"; do [ "$prev" = "-out" ] && echo P12 > "$a"; prev="$a"; done ;;',
+      '  pkcs12*) echo "password in env: ${ORBIT_P12_PASSWORD:+yes}" >> "$STANDIN_LOG"; for a in "$@"; do [ "$prev" = "-out" ] && echo P12 > "$a"; prev="$a"; done ;;',
       '  *) for a in "$@"; do [ "$prev" = "-out" ] && echo PEM > "$a"; prev="$a"; done ;;',
       'esac',
     ].join('\n'),
@@ -50,7 +50,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const runScript = (env: Record<string, string> = {}, extra: string[] = []) =>
   run(process.execPath, [SCRIPT, '--cer', join(root, 'cert.cer'), '--p8', join(root, 'AuthKey.p8'), '--key-id', 'KEYID', '--issuer', 'ISSUER', ...extra], {
-    env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, ...env },
+    env: { ...process.env, HOME: home, PATH: [...bin, '/usr/bin', '/bin'].join(':'), STANDIN_LOG: log, ...env },
   })
 const secretCalls = () => readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('gh secret set '))
 

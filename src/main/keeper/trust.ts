@@ -75,8 +75,13 @@ export function readTrustedFile(path: string): string {
 export const CONFIG_MAX_BYTES = 64 * 1024
 export const CONFIG_TIMEOUT_MS = 5000
 
-/** What a keeper's process takes to start before its own code runs (Electron's boot; Node compiling it from source). */
-const KEEPER_BOOT_MS = 2000
+/**
+ * What a keeper's process takes to start before its own code runs (Electron's boot; Node compiling it from source),
+ * including the hold an endpoint-security agent may put on the exec: on Chad's Mac a bare `node -e ''` took 23 s at a
+ * busy moment (measured 2026-12-04), and a keeper that missed a 15 s answer left a run that never started (TOOL-50).
+ * With this the answer time is 30 s.
+ */
+const KEEPER_BOOT_MS = 17_000
 /**
  * The longest a new keeper may take to answer Orbit: its boot, its launcher check (two lsof reads at most) and its
  * config read, each at its bound. Orbit waits this long for a claude keeper's hello (client.ts spawnKept) and for the

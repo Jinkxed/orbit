@@ -37,7 +37,7 @@ import { waitAtMost } from '../../timeout'
 import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
 import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from '../types'
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
-import { pendingClaudeJobs, readClaudeHistory } from './history'
+import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
 import { claudeChildEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
@@ -445,6 +445,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** The transcript is found by session id. */
   readHistory(nativeRef: string): Promise<ProviderHistory | null> {
     return readClaudeHistory(nativeRef, this.env)
+  }
+
+  /** Claude writes the transcript once it has the first message; a start that failed before that leaves none. */
+  async hasRecord(nativeRef: string): Promise<boolean> {
+    return (await findTranscript(claudeProjectsDir(this.env), nativeRef)) !== null
   }
 
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {

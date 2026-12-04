@@ -43,6 +43,8 @@ export class FakeAdapter implements ProviderAdapter {
   readonly history = new Map<string, (Omit<ProviderHistory, 'precision'> & Partial<Pick<ProviderHistory, 'precision'>>) | null>()
   /** When set, readHistory() rejects with this error. */
   historyError?: Error
+  /** When set, whether the provider created a session (ProviderAdapter.hasRecord); absent, every session exists. */
+  hasRecord?: (nativeRef: string) => Promise<boolean>
   /** Set to give the fake a reattach; absent, like an adapter whose processes end with Orbit. */
   reattach?: (cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal) => Promise<ReattachResult>
   /** Runs inside interrupt(), before it resolves. */

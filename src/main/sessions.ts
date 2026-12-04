@@ -13,7 +13,7 @@ import { isActive, isStale, isTerminal, liveBackgroundJobs, OUTSIDE_STALE_AFTER_
 import { sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
-import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, WaitingMessage } from '../shared/thread'
+import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
@@ -429,14 +429,19 @@ const threadOf = async (deps: SessionsDeps, provider: Provider, nativeRef: strin
 
 /** The session's thread and task list from its record; null when it has none or the read failed (logged). */
 async function recordOf(deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<ThreadRecord | null> {
+  return (await readRecord(deps, provider, nativeRef)).record
+}
+
+/** The session's record, and whether its provider has none at all (`missing`), as against one it could not read. */
+async function readRecord(deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<{ record: ThreadRecord | null; missing: boolean }> {
   const source = sourceOf(deps.sources, provider)
-  if (!source) return null
+  if (!source) return { record: null, missing: false }
   try {
     const path = await source.recordPath(nativeRef)
-    return path ? await readThreadRecord(path, source.parseThread, deps.home) : null
+    return path ? { record: await readThreadRecord(path, source.parseThread, deps.home), missing: false } : { record: null, missing: true }
   } catch (err) {
     ;(deps.log ?? console.warn)(`[orbit] thread read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`)
-    return null
+    return { record: null, missing: false }
   }
 }
 
@@ -703,18 +708,30 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
   return answered.filter((_, i) => kept[i]).map((f) => f.name)
 }
 
+/** The user items for what Orbit sent a run, oldest first. */
+const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
+  recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER)
+    .reverse()
+    .map((m, i) => ({ kind: 'user', id: `sent-${i}`, text: m.text, at: iso(m.at), ...withFiles(m.files ?? []) }))
+
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const at = workFolderOf(db, run.provider, run.nativeRef, run.folder)
   const ways = runOpenWays(deps.sources, run)
-  const record = run.nativeRef ? await recordOf(deps, run.provider, run.nativeRef) : null
+  const { record, missing } = run.nativeRef ? await readRecord(deps, run.provider, run.nativeRef) : { record: null, missing: true }
   const own = externalSessionOfRun(db, run.id)
   const filed = run.provider === 'claude' ? own : null
   const key = sessionKey({ type: 'run', id: run.id })
-  // A run that just started may not have written its record yet: its thread is empty, not unreadable.
-  const read = record?.thread ?? (isActive(run.status) ? { items: [] } : null)
-  // Orbit's own lines about the run (its notices), where they happened, so the thread says what the run log says.
-  const recorded = read && { ...read, items: withNotices(read.items, runNotices(db, run.id)) }
+  // A run that just started may not have written its record yet: its thread is empty, not unreadable. A failed run of
+  // Orbit's whose provider has no record and that never had output (its start failed before the CLI had anything) shows
+  // Orbit's own log: what was asked, and why it went no further. A record that exists but cannot be read stays unreadable.
+  const logOnly = missing && run.status === 'failed' && !run.hasOutput && !isObserved(run)
+  const read = record?.thread ?? (isActive(run.status) ? { items: [] } : logOnly ? { items: sentItems(db, run.id) } : null)
+  // Orbit's own lines about the run (its notices), where they happened, so the thread says what the run log says. With
+  // no record, its earlier failures too, since nothing else says why those tries went no further; the last is the
+  // run's error, which the view shows at the thread's end.
+  const notices = [...runNotices(db, run.id), ...(logOnly ? runNotices(db, run.id, ['run.failed']).slice(0, -1) : [])]
+  const recorded = read && { ...read, items: withNotices(read.items, notices) }
   // What Orbit sent into it: its own messages to the run, and replies posted into the live process holding it.
   const { thread, queued } = queuedOf(recorded, isActive(run.status) || (filed !== null && takesQueued(filed)), () => [
     ...recentUserMessages(db, run.id).reverse(),

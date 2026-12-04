@@ -413,8 +413,12 @@ export function previousTurnEndSeq(db: DatabaseSync, runId: string, uptoSeq: num
 }
 
 /** The run's notice events (NOTICE_EVENT_TYPES), oldest first, as thread notices placed by when each was recorded. */
-export function runNotices(db: DatabaseSync, runId: string): Extract<ThreadItem, { kind: 'notice' }>[] {
-  const rows = stmt(db, `SELECT seq, payload, at FROM events WHERE run_id = ? AND type IN (${sqlList(NOTICE_EVENT_TYPES)}) ORDER BY seq`).all(runId) as {
+export function runNotices(
+  db: DatabaseSync,
+  runId: string,
+  types: readonly string[] = NOTICE_EVENT_TYPES,
+): Extract<ThreadItem, { kind: 'notice' }>[] {
+  const rows = stmt(db, `SELECT seq, payload, at FROM events WHERE run_id = ? AND type IN (${sqlList(types)}) ORDER BY seq`).all(runId) as {
     seq: number
     payload: string
     at: number

@@ -2078,3 +2078,21 @@ describe('ClaudeAdapter skills and commands', { timeout: 30_000 }, () => {
     expect(types()).not.toContain('run.failed')
   })
 })
+
+describe('ClaudeAdapter.hasRecord', () => {
+  it('is true only once a transcript for the session id is in a project folder', async () => {
+    const projects = mkdtempSync(join(tmpdir(), 'orbit-claude-projects-'))
+    try {
+      const { adapter } = setup([], {}, { CLAUDE_PROJECTS_DIR: projects })
+      const id = 'a717fc75-529f-4dd1-8956-63a31a62a8de'
+      expect(await adapter.hasRecord(id)).toBe(false)
+      mkdirSync(join(projects, '-Users-someone-repo'))
+      expect(await adapter.hasRecord(id)).toBe(false)
+      writeFileSync(join(projects, '-Users-someone-repo', `${id}.jsonl`), '{}\n')
+      expect(await adapter.hasRecord(id)).toBe(true)
+      expect(await adapter.hasRecord('0f0f0f0f-0000-4000-8000-000000000000')).toBe(false)
+    } finally {
+      rmSync(projects, { recursive: true, force: true })
+    }
+  })
+})

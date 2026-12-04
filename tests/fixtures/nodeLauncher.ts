@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
  * test file could wait seconds behind every other new executable before it started. Written under a unique name and
  * renamed into place, so workers writing it at once never run a half-written file.
  */
-function executable(name: string, text: string): string {
+export function executable(name: string, text: string): string {
   const dir = join(tmpdir(), 'orbit-test-bin', createHash('sha256').update(text).digest('hex').slice(0, 16))
   const bin = join(dir, name)
   if (existsSync(bin)) return bin

@@ -219,6 +219,12 @@ export interface ProviderAdapter {
    */
   readHistory(nativeRef: string): Promise<ProviderHistory | null>
   /**
+   * Whether the provider ever created the session nativeRef (its record exists), for a provider whose session id Orbit
+   * picks before the CLI has it: a start that failed first leaves an id nothing can resume. Absent: the provider made the
+   * id itself, so it exists.
+   */
+  hasRecord?(nativeRef: string): Promise<boolean>
+  /**
    * Whether a process of the adapter's holds the run's session now. Absent: the adapter cannot tell, and Orbit never
    * reads its sessions as continued elsewhere.
    */

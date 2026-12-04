@@ -742,13 +742,36 @@ describe('sessionThread', () => {
     })
   })
 
-  it('an active run with no record yet has an empty thread; a failed one with none reads as unreadable', async () => {
+  it('an active run with no record yet has an empty thread; a failed one with none shows what was sent and why it failed', async () => {
     const run = await startSession(deps, valid())
     expect((await sessionThread(deps, { type: 'run', id: run.id })).thread).toEqual({ items: [] })
-    db.prepare("UPDATE runs SET status = 'failed' WHERE id = ?").run(run.id)
+    appendEvent(db, run.id, { type: 'run.failed', message: 'the keeper of run did not answer within 15000 ms' })
+    appendEvent(db, run.id, { type: 'message', role: 'user', text: 'continue', final: true })
+    appendEvent(db, run.id, { type: 'run.failed', message: 'No conversation found' })
+    // A second apart, as they happen: the failures read where they happened among what was sent.
+    db.prepare('UPDATE events SET at = 1000000 + seq * 1000 WHERE run_id = ?').run(run.id)
+    db.prepare("UPDATE runs SET status = 'failed', error = 'No conversation found' WHERE id = ?").run(run.id)
     const t = await sessionThread(deps, { type: 'run', id: run.id })
-    expect(t.thread).toBeNull()
+    expect(t.thread?.items.map((i) => [i.kind, 'text' in i ? i.text : null])).toEqual([
+      ['user', valid().text],
+      ['notice', 'the keeper of run did not answer within 15000 ms'],
+      ['user', 'continue'],
+    ])
+    // The last failure is the run's error, which the view shows at the thread's end; it is not repeated as a notice.
+    expect(t.run?.error).toBe('No conversation found')
     expect(t.status).toEqual({ text: 'Failed', tone: 'system-destructive' })
+  })
+
+  it('a failed run whose record exists but cannot be read, or that had output, stays unreadable rather than showing only its log', async () => {
+    const run = await startSession(deps, valid())
+    appendEvent(db, run.id, { type: 'run.failed', message: 'boom' })
+    db.prepare("UPDATE runs SET status = 'failed' WHERE id = ?").run(run.id)
+    writeFileSync(recordOf(getRun(db, run.id)!.nativeRef!), 'not json\n')
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).thread).toBeNull()
+
+    const answered = await startSession(deps, valid())
+    db.prepare("UPDATE runs SET status = 'failed', has_output = 1 WHERE id = ?").run(answered.id)
+    expect((await sessionThread(deps, { type: 'run', id: answered.id })).thread).toBeNull()
   })
 
   it('an observed filed outside run is blocked for the continueBlock reasons; a filed outside ref shows its run', async () => {
