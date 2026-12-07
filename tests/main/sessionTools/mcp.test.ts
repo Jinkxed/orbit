@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_RULE, COST_TOOL, LIST_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, LIST_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
@@ -19,10 +19,14 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toMatch(/start_side_session/)
     // Files the user should look at come as Markdown links to their absolute paths, which Orbit shows as images.
     expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\. /)
-    // A session writes its cost to a ticket itself, only one it created and is closing (TOOL-296): Claude and Codex read
-    // it here.
+    // A session writes its cost to a ticket itself, only one it created and is closing (TOOL-296): every provider's model
+    // reads it here (agy's through its session's system prompt, providers/gemini/adapter.ts).
     expect(known.result['instructions']).toMatch(
-      /When you move an issue tracker ticket \(such as a Linear issue\) that you created in this session to a completed state, first call session_cost, then add a comment to that ticket with the cost it returns\. Do not add cost to tickets you did not create in this session, and do not close tickets just to add it\.$/,
+      /When you move an issue tracker ticket \(such as a Linear issue\) that you created in this session to a completed state, first call session_cost, then add a comment to that ticket with the cost it returns\. Do not add cost to tickets you did not create in this session, and do not close tickets just to add it\. /,
+    )
+    // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
+    expect(known.result['instructions']).toMatch(
+      /Skip any step here that calls start_side_session, list_side_sessions or session_cost when that tool is not in your tool list\.$/,
     )
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
@@ -34,12 +38,13 @@ describe('the orbit MCP server', () => {
     }
     expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL, COST_TOOL])
     const [start, list, cost] = res.result.tools
-    // session_cost takes nothing, changes nothing, and carries the ticket rule in its description: the one place agy's
-    // model reads it (agy shows no server instructions).
+    // session_cost takes nothing and changes nothing; the ticket rule is said once, in the instructions, never repeated
+    // in its description.
     expect(cost!.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false })
     expect(cost!.annotations['readOnlyHint']).toBe(true)
-    expect(cost!.description).toMatch(/^What this session cost so far at API list prices, the side sessions it started included/)
-    expect(cost!.description.endsWith(COST_RULE)).toBe(true)
+    expect(cost!.description).toBe(
+      'What this session cost so far at API list prices, the side sessions it started included, read up to now (this turn too), as text to paste.',
+    )
     expect(start!.inputSchema['required']).toEqual(['prompt'])
     expect(Object.keys(start!.inputSchema['properties'] as object)).toEqual(['prompt', 'provider', 'model', 'folder'])
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])

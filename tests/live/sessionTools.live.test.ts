@@ -26,6 +26,7 @@ import { openDb } from '../../src/main/store/db'
 import { getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
+import { INSTRUCTIONS } from '../../src/main/sessionTools/mcp'
 import type { NormalizedEvent, RequestAnswer } from '../../src/shared/types'
 
 const MARK = 'PROBE-5521'
@@ -213,6 +214,54 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       expect(seen.asked(runId)).toBe(0)
     } finally {
       await gemini.stop(runId).catch(() => {})
+      await gemini.dispose()
+    }
+  })
+
+  // agy never shows its model a server's instructions, so the adapter appends them to the session's system prompt
+  // (TOOL-307). Both sentences asked for are said only there, in no tool's description.
+  it('antigravity reads Orbit\'s instructions, on a new session and on one resumed with the tools', { timeout: 480_000 }, async () => {
+    const ask =
+      'Do not call any tool. From your instructions about Orbit, quote word for word (1) the sentence that says how to ' +
+      'link a file the user should look at, and (2) the sentence that says which tickets not to add cost to. Write NONE ' +
+      'for any you do not have.'
+    const quoted = ['as a Markdown link to its absolute path', 'Do not add cost to tickets you did not create in this session']
+    // Typed out, so the model is seen quoting the real text; checked against it, so a rewording fails here, not as a miss.
+    for (const sentence of quoted) expect(INSTRUCTIONS).toContain(sentence)
+    const expectQuoted = async (seen: ReturnType<typeof record>, run: string, label: string) => {
+      await vi.waitFor(() => expect(seen.ended(run)).toBe(true), { timeout: 200_000, interval: 500 })
+      console.log(`live agy instructions (${label}):`, seen.answer(run))
+      expect(seen.failures(run)).toEqual([])
+      // Called no tool, so the quotes came from its system prompt, never a file it read.
+      expect(seen.tools(run)).toEqual([])
+      for (const sentence of quoted) expect(seen.answer(run)).toContain(sentence)
+      expect(seen.unexpected).toEqual([])
+    }
+    const runId = 'live-tools-agy-instructions'
+    const resumedRun = 'live-tools-agy-instructions-resumed'
+    const base = { model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' as const }
+    let gemini = new GeminiAdapter({ injectSkills: noSkills, toollessHome: temp() })
+    try {
+      const seen = record(gemini)
+      await gemini.start({ ...base, runId, folder: temp(), sessionTools: true }, { text: ask, images: [] })
+      await expectQuoted(seen, runId, 'new')
+
+      // A session made without them (as one from before Orbit sent them) gets them when resumed with the tools, in a new
+      // agy process: agy keeps a session's first append, so only one it never had shows that resume carries it too.
+      const folder = temp()
+      const plain = record(gemini)
+      const { nativeRef } = await gemini.start({ ...base, runId: resumedRun, folder }, { text: 'Reply with exactly: OK', images: [] })
+      await vi.waitFor(() => expect(plain.ended(resumedRun)).toBe(true), { timeout: 200_000, interval: 500 })
+      expect(plain.failures(resumedRun)).toEqual([])
+      await gemini.dispose()
+      gemini = new GeminiAdapter({ injectSkills: noSkills, toollessHome: temp() })
+      await gemini.resume({ ...base, runId: resumedRun, folder, sessionTools: true, nativeRef })
+      // Recorded from here, so nothing agy replays on resume can stand in for the new turn's answer.
+      const resumed = record(gemini)
+      await gemini.send(resumedRun, { text: ask, images: [] })
+      await expectQuoted(resumed, resumedRun, 'resumed')
+    } finally {
+      for (const id of [runId, resumedRun]) await gemini.stop(id).catch(() => {})
       await gemini.dispose()
     }
   })

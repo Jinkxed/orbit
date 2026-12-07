@@ -12,7 +12,7 @@ import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixt
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
-import { answerMcp } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
 
 type Json = Record<string, unknown>
 
@@ -1566,18 +1566,36 @@ describe('GeminiAdapter', () => {
 
 describe('Orbit\'s session tools', () => {
   const orbitServer = (runId: string) => ({ name: 'orbit', ...sessionToolsServer(runId), env: [] })
+  /** agy never shows its model a server's instructions, so the orbit server's own are appended to the system prompt. */
+  const appended = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
 
-  it('a run with tools gets the orbit MCP server for its own run on session/new and on session/resume', async () => {
+  it('a run with tools gets the orbit MCP server for its own run, and its instructions, on session/new and on session/resume', async () => {
     const { adapter, agent } = setup(WRITE_AND_RUN)
     await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
-    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [orbitServer('run-7')], additionalDirectories: [skillsFor(WS)] })
+    expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [orbitServer('run-7')], _meta: appended, additionalDirectories: [skillsFor(WS)] })
     await adapter.resume({ ...cfg({ runId: 'run-8', sessionTools: true }), nativeRef: SESSION })
-    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [orbitServer('run-8')], additionalDirectories: [skillsFor(WS)] })
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({
+      sessionId: SESSION,
+      cwd: WS,
+      mcpServers: [orbitServer('run-8')],
+      _meta: appended,
+      additionalDirectories: [skillsFor(WS)],
+    })
   })
 
-  it('a run that does not ask for the session tools gets no MCP server', async () => {
+  it('a session made with the tools and resumed without them gets neither on resume (its instructions say to skip absent tools)', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
+    await adapter.resume({ ...cfg({ runId: 'run-8' }), nativeRef: SESSION })
+    expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
+    expect(INSTRUCTIONS).toMatch(/Skip any step here that calls .* when that tool is not in your tool list\.$/)
+  })
+
+  it('a run that does not ask for the session tools gets no MCP server and nothing appended to its system prompt', async () => {
     const { adapter, agent } = setup(WRITE_AND_RUN)
     await adapter.start(cfg(), msg('hi'))
-    expect((agent().sent('session/new')[0]!['params'] as Json)['mcpServers']).toEqual([])
+    const params = agent().sent('session/new')[0]!['params'] as Json
+    expect(params['mcpServers']).toEqual([])
+    expect(params).not.toHaveProperty('_meta')
   })
 })

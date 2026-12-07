@@ -4,7 +4,7 @@ import { rmSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readLines } from '../../../src/main/lines'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
-import { COST_RULE, COST_TOOL } from '../../../src/main/sessionTools/mcp'
+import { INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { shortOrbitHome, waitUntil } from '../../processes'
 
@@ -28,10 +28,10 @@ afterEach(() => {
 })
 
 /**
- * What the relay `sessionToolsServer(runId)` names tells the model, asked initialize and tools/list as a CLI asks them:
- * its instructions, and each tool's description by name. Waits on the relay, which ends once its stdin closes.
+ * The instructions the relay `sessionToolsServer(runId)` names tells the model, asked initialize as a CLI asks it. Waits
+ * on the relay, which ends once its stdin closes.
  */
-async function relaySays(runId: string): Promise<{ instructions: string; tools: Record<string, string> }> {
+async function relayInstructions(runId: string): Promise<string> {
   const orbit = new SessionToolsServer({ version: '0.0.0-test', log: (m) => console.warn(m) })
   await orbit.open()
   try {
@@ -45,24 +45,19 @@ async function relaySays(runId: string): Promise<{ instructions: string; tools: 
     })
     const closed = new Promise<number | null>((done) => child.on('close', done))
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`)
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`)
     child.stdin.end()
-    await waitUntil(() => expect([...out.keys()].sort()).toEqual([1, 2]), closed)
+    await waitUntil(() => expect([...out.keys()]).toEqual([1]), closed)
     expect(await closed).toBe(0)
-    const tools = (out.get(2)?.['tools'] ?? []) as { name: string; description: string }[]
-    return { instructions: String(out.get(1)?.['instructions']), tools: Object.fromEntries(tools.map((t) => [t.name, t.description])) }
+    return String(out.get(1)?.['instructions'])
   } finally {
     orbit.close()
   }
 }
 
 describe('the orbit relay a launch names (TOOL-296)', () => {
-  it('tells the model when a session writes its cost to a ticket, where each CLI shows it', async () => {
-    const says = await relaySays('run-7')
-    // Claude reads the instructions with its system prompt; Codex shows them as the server's tool namespace.
-    expect(says.instructions).toContain(COST_RULE)
-    // agy shows its model each tool's description and never the server's instructions (probed 2026-12-07), so the rule
-    // rides on session_cost's too.
-    expect(says.tools[COST_TOOL]).toContain(COST_RULE)
+  it('serves Orbit\'s instructions, the same text agy\'s launch appends to its system prompt', async () => {
+    // Claude reads the instructions with its system prompt; Codex shows them as the server's tool namespace; agy never
+    // shows them, so its adapter appends this same INSTRUCTIONS to the session's system prompt (tests/main/providers/gemini.test.ts).
+    expect(await relayInstructions('run-7')).toBe(INSTRUCTIONS)
   })
 })

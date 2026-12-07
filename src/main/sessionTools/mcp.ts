@@ -27,22 +27,29 @@ export const COST_TOOL = 'session_cost'
 
 /**
  * When a session writes its cost to a ticket (Chad, 2026-12-07, TOOL-296): itself, with its own Linear tool, only for a
- * ticket it created and is closing. Orbit writes to no ticket. Said in the server's instructions (Claude reads them
- * with its system prompt, Codex as the server's tool namespace) and in the tool's description, the only place agy
- * shows its model (probed 2026-12-07: agy listed the server's tools with their descriptions, never its instructions).
+ * ticket it created and is closing. Orbit writes to no ticket. Said in the server's instructions, as all of Orbit's
+ * guidance is.
  */
-export const COST_RULE =
+const COST_RULE =
   'When you move an issue tracker ticket (such as a Linear issue) that you created in this session to a completed state, first call ' +
   `${COST_TOOL}, then add a comment to that ticket with the cost it returns. Do not add cost to tickets you did not ` +
   'create in this session, and do not close tickets just to add it.'
 
-/** Read by the model with the server's tools: when to reach for them. */
-const INSTRUCTIONS =
+/**
+ * When the model should reach for the server's tools: the one text every provider's model reads. The server answers it
+ * as its `instructions`, which Claude reads with its system prompt and Codex as the server's tool namespace. agy never
+ * shows its model a server's instructions (probed 2026-12-07, agy 1.5.25: tool descriptions yes, instructions no), so
+ * its adapter appends this text to the session's system prompt instead (providers/gemini/adapter.ts).
+ */
+export const INSTRUCTIONS =
   'Orbit runs this session. When the user asks you to start, spin up or hand work to child, side or parallel sessions, ' +
   `call ${START_TOOL} once per session: each runs on its own, shows under this session in Orbit, and starts knowing only ` +
   `the prompt you give it. Use ${LIST_TOOL} to see how the sessions you started are doing and what they answered. ` +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
-  `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${COST_RULE}`
+  `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${COST_RULE} ` +
+  // agy keeps a session's first system-prompt append for good, so a session resumed while Orbit cannot serve its tools
+  // still reads this text (providers/gemini/adapter.ts).
+  `Skip any step here that calls ${START_TOOL}, ${LIST_TOOL} or ${COST_TOOL} when that tool is not in your tool list.`
 
 const TOOLS = [
   {
@@ -84,7 +91,7 @@ const TOOLS = [
     title: 'Session cost',
     description:
       'What this session cost so far at API list prices, the side sessions it started included, read up to now (this ' +
-      `turn too), as text to paste. ${COST_RULE}`,
+      'turn too), as text to paste.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },

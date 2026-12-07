@@ -12,7 +12,7 @@ import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
 import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { TOOL_NAMES } from '../../sessionTools/mcp'
+import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
@@ -76,6 +76,9 @@ interface PermissionToolCall {
   kind?: unknown
   name?: unknown
 }
+
+/** The orbit server's instructions as agy takes an addition to a session's system prompt (sessionParams). */
+const ORBIT_INSTRUCTIONS_META = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
 
 /** agy's names for the Orbit server's tools, every one it lists: `mcp_<server>_<tool>` (seen live, TOOL-46). */
 const ORBIT_TOOLS = new Set(TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
@@ -308,12 +311,22 @@ export class GeminiAdapter implements ProviderAdapter {
 
   /**
    * Where a new or resumed session runs. A run with tools also loads its folder's foreign skills (agy reads
-   * `<dir>/.agents/skills` from each additional directory) and gets Orbit's session tools as an ACP stdio MCP server.
-   * A tool-less run gets neither.
+   * `<dir>/.agents/skills` from each additional directory) and gets Orbit's session tools as an ACP stdio MCP server,
+   * with the server's instructions appended to the session's system prompt: agy shows its model a server's tools but
+   * never its instructions. agy reads the append from `_meta.antigravity.systemPrompt` on session/new and
+   * session/resume alike (probed 2026-12-07, agy 1.5.25), adding it to its own prompt, never replacing it. A session
+   * keeps the append it was created with and each resume replaces the last resume's, so a resumed one holds it twice
+   * at most; resume still sends it, for a session created before Orbit sent it. A session that carries an MCP server
+   * already runs as agy's agent-script trajectory, so the append leaves that unchanged.
+   * A tool-less run gets none of these.
    */
   private async sessionParams(cfg: RunConfig) {
     const tools = sessionToolsFor(cfg)
-    const params = { cwd: cfg.folder, mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [] }
+    const params = {
+      cwd: cfg.folder,
+      mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [],
+      ...(tools && { _meta: ORBIT_INSTRUCTIONS_META }),
+    }
     const folder = skillsFolder(cfg)
     return folder === null ? params : { ...params, additionalDirectories: [(await this.opts.injectSkills(folder)).dir] }
   }
