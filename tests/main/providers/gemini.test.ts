@@ -529,6 +529,20 @@ describe('GeminiAdapter', () => {
     expect(order.lastIndexOf('session/prompt')).toBeGreaterThan(order.lastIndexOf('session/set_config_option'))
   })
 
+  it('setEffort(null), after a switch to a model whose default effort is none, keeps the thought_level: agy always holds one', async () => {
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    await adapter.interrupt('run-1')
+    agent().handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }))
+    await adapter.setEffort('run-1', null)
+    await adapter.send('run-1', msg('again'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default']])
+    // Back to the level it holds: nothing to send.
+    await adapter.setEffort('run-1', 'high')
+    expect(configCalls(agent())).toHaveLength(3)
+  })
+
   it('setEffort waits for a message being sent, so that message keeps its level and the next one takes the new', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
     const path = join(dir, 'a.png')

@@ -23,6 +23,7 @@ import { PROVIDER_LABEL } from '../composer/send'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
 import { useAction } from '../state/useAction'
+import { useModels } from '../state/useModels'
 import styles from './SendDialog.module.css'
 import { OriginTag, VerdictTag } from './tags'
 
@@ -96,6 +97,8 @@ export function SendDialog({
   chooseFolder,
   onClose,
 }: SendDialogProps) {
+  // The agent's label follows the catalog: a model discovered later shows its name, not its id.
+  useModels()
   // What each screen call answered, by task and the text it was asked about.
   const [results, setResults] = useState<Record<string, TaskScreenResult>>({})
   // Texts already asked about (or taken as Chad's rewrite), so each text is screened once.

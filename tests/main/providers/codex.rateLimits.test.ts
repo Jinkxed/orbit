@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { mergeRateLimits } from '../../../src/main/providers/codex/rateLimits'
 import type { GetAccountRateLimitsResponse } from '../../../src/main/providers/codex/protocol/v2/GetAccountRateLimitsResponse'
+import type { Model } from '../../../src/main/providers/codex/protocol/v2/Model'
 import type { RateLimitSnapshot } from '../../../src/main/providers/codex/protocol/v2/RateLimitSnapshot'
 import { FakeAppServer, HOLD, Reject, loadFixture, noSkills } from './fakeAppServer'
 
@@ -150,5 +151,92 @@ describe('CodexAdapter rate limits', () => {
     server().emitLine({ jsonrpc: '2.0', method: 'account/rateLimits/updated', params: { rateLimits: update } })
     await new Promise((r) => setTimeout(r, 20))
     expect(seen).toHaveLength(2)
+  })
+})
+
+describe('CodexAdapter model list', () => {
+  const models = (): Model[] => (JSON.parse(readFileSync(join(__dirname, '../../fixtures/models/codex-model-list.json'), 'utf8')) as { data: Model[] }).data
+
+  function setup(handler: (params: Record<string, unknown>) => unknown, callTimeoutMs?: number) {
+    const servers: FakeAppServer[] = []
+    const adapter = new CodexAdapter({
+      injectSkills: noSkills,
+      binPath: '/fake/codex',
+      env: {},
+      callTimeoutMs,
+      spawn: () => {
+        const s = new FakeAppServer(loadFixture('simple'))
+        s.handlers.set('model/list', handler)
+        servers.push(s)
+        return s
+      },
+    })
+    return { adapter, server: () => servers[0]! }
+  }
+
+  it('lists every model, hidden ones included, following nextCursor across pages', async () => {
+    const all = models()
+    const { adapter, server } = setup((p) => (p['cursor'] ? { data: all.slice(5), nextCursor: null } : { data: all.slice(0, 5), nextCursor: 'page-2' }))
+    expect((await adapter.listModels()).map((m) => m.id)).toEqual(all.map((m) => m.id))
+    expect(server().sent('model/list').map((m) => m['params'])).toEqual([
+      { includeHidden: true, cursor: null },
+      { includeHidden: true, cursor: 'page-2' },
+    ])
+  })
+
+  it('rejects with the app-server error, and when a page gets no answer within the call timeout', async () => {
+    await expect(setup(() => new Reject('codex is not signed in.')).adapter.listModels()).rejects.toThrow('codex is not signed in.')
+    await expect(setup(() => HOLD, 100).adapter.listModels()).rejects.toThrow(/model\/list/)
+  })
+
+  it('a signal aborted before the call starts nothing, and rejects with its reason', async () => {
+    const { adapter, server } = setup(() => ({ data: models(), nextCursor: null }))
+    const controller = new AbortController()
+    controller.abort(new Error('stopped before it began'))
+    await expect(adapter.listModels(controller.signal)).rejects.toThrow('stopped before it began')
+    expect(server()).toBeUndefined()
+  })
+
+  it('a signal aborted while the connection is still opening stops the wait, and leaves the connection to the others', async () => {
+    let answerInit: (() => void) | null = null
+    const servers: FakeAppServer[] = []
+    const adapter = new CodexAdapter({
+      injectSkills: noSkills,
+      binPath: '/fake/codex',
+      env: {},
+      spawn: () => {
+        const s = new FakeAppServer(loadFixture('simple'))
+        const init = loadFixture('simple').find((l) => l['id'] === 1)!['result']
+        // The handshake waits until the test answers it.
+        s.handlers.set('initialize', (_params, id) => {
+          answerInit = () => s.emitLine({ id, result: init })
+          return HOLD
+        })
+        s.handlers.set('model/list', () => ({ data: models(), nextCursor: null }))
+        servers.push(s)
+        return s
+      },
+    })
+    const controller = new AbortController()
+    const listing = adapter.listModels(controller.signal)
+    const other = adapter.listModels()
+    await vi.waitFor(() => expect(answerInit).not.toBeNull())
+    controller.abort(new Error('stopped while connecting'))
+    await expect(listing).rejects.toThrow('stopped while connecting')
+    answerInit!()
+    expect((await other).map((m) => m.id)).toEqual(models().map((m) => m.id))
+    // One connection, kept: the aborted call never asked model/list.
+    expect(servers).toHaveLength(1)
+    expect(servers[0]!.killed).toBe(false)
+    expect(servers[0]!.sent('model/list')).toHaveLength(1)
+  })
+
+  it('rejects with the reason its signal aborts with', async () => {
+    const { adapter, server } = setup(() => HOLD, 60_000)
+    const controller = new AbortController()
+    const listing = adapter.listModels(controller.signal)
+    await vi.waitFor(() => expect(server().sent('model/list')).toHaveLength(1))
+    controller.abort(new Error('stopped by the caller'))
+    await expect(listing).rejects.toThrow('stopped by the caller')
   })
 })

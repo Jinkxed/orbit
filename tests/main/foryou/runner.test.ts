@@ -16,6 +16,7 @@ import { createTodo } from '../../../src/main/store/todos'
 import { AGENT_PREFERRED_KEY, type DetectedAgents } from '../../../src/shared/agents'
 import { FOR_YOU_DEFAULTS, FOR_YOU_MODE_KEY, FOR_YOU_MODEL_KEY, FOR_YOU_PROVIDER_KEY, isForYouProvider } from '../../../src/shared/foryou'
 import { HOUSEKEEPING_KEY } from '../../../src/shared/housekeeping'
+import { setDiscovered } from '../../../src/shared/models'
 import type { Provider } from '../../../src/shared/types'
 import type { UserMessage } from '../../../src/shared/attachments'
 
@@ -229,6 +230,16 @@ describe('ForYouRunner', () => {
     expect(batchIds(message).at(-1)).toBe(ids[0])
     expect(queued()).toEqual([])
     expect(sessions()).toEqual([{ provider: 'claude', model: 'claude-haiku-5-5', native_ref: 'claude-thread-1' }])
+  })
+
+  it('on a model that takes no effort, starts with none', async () => {
+    setDiscovered({ claude: [{ id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [] }] })
+    setSetting(db, FOR_YOU_MODEL_KEY, 'claude-haiku-4-5-20251001')
+    start()
+    queue(10)
+    await tick(15_000)
+    expect(claude.starts[0]!.cfg.model).toBe('claude-haiku-4-5-20251001')
+    expect(claude.starts[0]!.cfg.effort).toBeUndefined()
   })
 
   it("feeds the batch the screened-out tasks and, on a sent session's turn ending, the todos it was sent for", async () => {

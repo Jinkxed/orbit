@@ -28,6 +28,7 @@ import { RunLog } from './RunLog'
 import type { RunLogProps } from './RunLog'
 import { useAttended } from '../state/attended'
 import { useAgents } from '../state/useAgents'
+import { useModels } from '../state/useModels'
 import { useFocusFlash } from '../state/useFocusFlash'
 import { useCovered } from '../state/covered'
 import type { SearchFocus } from '../state/useOrbit'
@@ -142,6 +143,7 @@ export function GoalView({
   const [load, setLoad] = useState<CompareLoad | null>(null)
   const loading = useRef(false)
   const { detected } = useAgents()
+  const { shown } = useModels()
   const openCompare = async (key: string, kind: CompareKind, sourceRunId: string, fetch: () => Promise<OpinionPacket | ReviewPacket>) => {
     if (loading.current) return
     loading.current = true
@@ -280,7 +282,7 @@ export function GoalView({
             onSend={onSend}
             onPreviewHandoff={onPreviewHandoff}
             onStop={lastRun && !observedIds.has(lastRun.id) ? () => onStop(lastRun.id) : undefined}
-            agent={runAgent(lastRun, runChanges)}
+            agent={runAgent(lastRun, runChanges, shown)}
           />
         </div>
       </div>

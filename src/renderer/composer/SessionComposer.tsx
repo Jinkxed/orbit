@@ -17,6 +17,7 @@ import { folderName } from '../board/folders'
 import { errorMessage } from '../../shared/errors'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
+import { useModels } from '../state/useModels'
 import { SettingsError } from '../HousekeepingPicker'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import { CostChip, type CostChipProps } from '../usage/CostChip'
@@ -102,7 +103,7 @@ export type ComposerMode =
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
       /**
-       * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, effortChangeable):
+       * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, controllable):
        * its effort menu and, on a model that offers fast mode, a Fast toggle then show beside the model's words
        * (RunSettings). Absent: the model's words alone.
        */
@@ -566,6 +567,8 @@ function ComposerShell({
 
 /** A reply's fixed model (or provider, when the model is unknown) and folder, as quiet words. */
 function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
+  // The model's name follows the catalog: one discovered later shows its name, not its id.
+  useModels()
   const model = mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
   return (
     <>

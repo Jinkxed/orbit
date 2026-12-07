@@ -63,7 +63,7 @@ describe('ProvidersSettings', () => {
   it('lists every provider in order with its presence and its usage, or the reason it has none', async () => {
     setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
     await waitFor(() => expect(block('ChatGPT').getByText('78% used')).toBeInTheDocument())
-    expect(group().getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini'])
+    expect(group().getAllByRole('checkbox', { name: /^Show / }).map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini'])
     expect(block('Claude').getByText('Installed')).toBeInTheDocument()
     expect(block('Gemini').getByText('Not found')).toBeInTheDocument()
     // Every window, with its reset in local time when it has one.
@@ -74,6 +74,14 @@ describe('ProvidersSettings', () => {
     expect(block('Claude').getByText('Claude reports no plan limits for this sign-in.')).toBeInTheDocument()
     // A provider that is not installed shows no usage, even one the snapshot still holds.
     expect(block('Gemini').queryByText(/30 seconds/)).not.toBeInTheDocument()
+  })
+
+  it('a shown installed provider has a Models list; a hidden or missing one has none', async () => {
+    setup({ claude: 'installed', codex: 'installed', gemini: 'missing' }, { [HIDDEN_KEY]: '["codex"]' })
+    await waitFor(() => expect(block('Claude').getByRole('group', { name: 'Claude models' })).toBeInTheDocument())
+    expect(block('Claude').getByRole('checkbox', { name: 'Opus 5.5' })).toHaveAttribute('aria-checked', 'true')
+    expect(block('ChatGPT').queryByRole('group', { name: 'ChatGPT models' })).not.toBeInTheDocument()
+    expect(block('Gemini').queryByRole('group', { name: 'Gemini models' })).not.toBeInTheDocument()
   })
 
   it('shows an error reason for a provider whose check failed', async () => {

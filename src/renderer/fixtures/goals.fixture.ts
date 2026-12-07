@@ -6,6 +6,8 @@ import { checkGroupLabel, GROUP_KEYS_MAX, GROUP_LABEL_MAX, groupCardKey, isSessi
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
+import type { DiscoveredModels, ModelInfo } from '../../shared/models'
+import { markCurrent } from '../../shared/modelFamilies'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
@@ -101,6 +103,8 @@ export type FixtureBridge = OrbitBridge & {
   failDownload(message: string): void
   /** Main's usage service finishes a read with this snapshot, as a refresh or a Codex push would. */
   setUsage(snapshot: UsageSnapshot): void
+  /** Main's model service finishes a read with these models, as a launch, interval or Check again read would. */
+  setModels(models: DiscoveredModels): void
 }
 
 /** A task group as a seed gives it: its open and sent counts are read from the todos. */
@@ -185,6 +189,8 @@ export interface FixtureSeed {
    * Claude's, as with no detection at all.
    */
   agents?: DetectedAgents
+  /** The models each provider's CLI listed, as main's model service last read them; absent: none read yet (the built-in list). */
+  models?: DiscoveredModels
 }
 
 export const isFixtureBridge = (b: OrbitBridge): b is FixtureBridge => (b as Partial<FixtureBridge>).fixture === true
@@ -249,10 +255,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     emit({ kind: 'sites' })
     return site
   }
-  /** As main's snapshot holds them: only the installed providers not hidden. */
-  const visibleUsage = (): UsageSnapshot => {
+  let models: DiscoveredModels = clone(seed.models ?? {})
+  /** A per-provider record as main's usage and model services hold it: only the installed providers not hidden. */
+  const visibleOnly = <T>(byProvider: Partial<Record<Provider, T>>): Partial<Record<Provider, T>> => {
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
-    return clone(Object.fromEntries(visible.flatMap((p) => (usage[p] ? [[p, usage[p]]] : []))))
+    return clone(Object.fromEntries(visible.flatMap((p) => (byProvider[p] ? [[p, byProvider[p]]] : []))))
   }
   const hours: WeekHours = seed.hours ?? { weekStart: Date.now(), agentMs: 0, humanMs: 0, ratio: null }
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
@@ -1563,7 +1570,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Older than Fable 5.2's fast mode needs, so the fixture shows the greyed Fast row.
     claudeVersion: async () => '2.1.319',
     usage: {
-      get: async () => visibleUsage(),
+      get: async () => visibleOnly(usage),
+    },
+    // What the seed says main discovered (nothing by default: pickers then read the built-in list, as before main's
+    // first read).
+    models: {
+      get: async () => visibleOnly(models),
     },
     // Like main: list never fetches; refresh fetches the network sources only when forced or stale, and the fixture's
     // fetch finds what it holds, so nothing changes and nothing broadcasts; open refuses a key it does not list.
@@ -1622,6 +1634,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     setUsage: (snapshot) => {
       usage = snapshot
       emit({ kind: 'usage' })
+    },
+    setModels: (next) => {
+      models = clone(next)
+      emit({ kind: 'models' })
     },
     hours: {
       get: async () => clone(hours),
@@ -2118,6 +2134,48 @@ export function sampleStanding(now = Date.now()): StandingList {
   return { agents, problems: [{ source: 'claude-desktop', message: 'scheduled-tasks.json in one account folder has a shape Orbit does not know' }] }
 }
 
+/**
+ * What each CLI listed for Chad's accounts on 2026-12-07 (Claude Code 2.1.319's initialize, Codex's model/list with the
+ * hidden ones, `agy models`), as main's model service keeps them: one entry per model, current set (markCurrent), and
+ * Codex's hidden ones passed in as not current.
+ */
+export function sampleModels(): DiscoveredModels {
+  const claude = (id: string, label: string, fast = false): ModelInfo => ({ id, provider: 'claude', label, ...(fast ? { fast: true as const } : {}) })
+  const codex = (id: string, label: string, hidden = false): ModelInfo => ({ id, provider: 'codex', label, fast: true, ...(hidden ? { current: false } : {}) })
+  return {
+    claude: markCurrent('claude', [
+      claude('claude-opus-5-5', 'Opus 5.5', true),
+      claude('claude-opus-5', 'Opus 5', true),
+      claude('claude-sonnet-5-5', 'Sonnet 5.5'),
+      claude('claude-sonnet-5', 'Sonnet 5'),
+      claude('claude-fable-5-2', 'Fable 5.2'),
+      claude('claude-fable-5-1', 'Fable 5.1'),
+      claude('claude-haiku-5-5', 'Haiku 5.5'),
+      claude('claude-haiku-4-5-20251001', 'Haiku 4.5'),
+      claude('claude-fable-5', 'Fable 5'),
+      claude('claude-opus-4-8', 'Opus 4.8', true),
+      claude('claude-opus-4-7', 'Opus 4.7'),
+      claude('claude-opus-4-6', 'Opus 4.6'),
+      claude('claude-sonnet-4-6', 'Sonnet 4.6'),
+    ]),
+    codex: markCurrent('codex', [
+      codex('gpt-6.2-sol', 'GPT-6.2 Sol'),
+      codex('gpt-6.2-astra', 'GPT-6.2 Astra'),
+      codex('gpt-6.1-terra', 'GPT-6.1 Terra'),
+      codex('gpt-reserve', 'GPT-Reserve', true),
+      codex('gpt-6.1-sol', 'GPT-6.1 Sol'),
+      codex('gpt-6-astra', 'GPT-6 Astra'),
+      codex('gpt-6-sol', 'GPT-6 Sol'),
+      codex('gpt-6-luna', 'GPT-6 Luna'),
+      codex('gpt-5.6-sol', 'GPT-5.6 Sol', true),
+      codex('gpt-5.6-terra', 'GPT-5.6 Terra', true),
+      codex('gpt-5.6-luna', 'GPT-5.6 Luna'),
+      codex('codex-auto-review', 'Codex Auto Review', true),
+    ]),
+    gemini: markCurrent('gemini', [{ id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' }]),
+  }
+}
+
 /** The sample workspace the fixture app opens with. */
 export function sampleSeed(now = Date.now()): FixtureSeed {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
@@ -2324,6 +2382,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   return {
     settings: { 'ui.layout': 'top', 'ui.selected': 'board', [AGENT_PREFERRED_KEY]: 'claude' },
     agents: everyAgent('installed'),
+    models: sampleModels(),
     // A downloaded update, so the preview shows the update badge.
     update: '0.2.0',
     // One provider per usage shape: Claude on monthly credits only, Codex near its weekly limit, Gemini comfortable.

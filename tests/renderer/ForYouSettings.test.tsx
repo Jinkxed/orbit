@@ -1,11 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
 import { ForYouSettings } from '../../src/renderer/ForYouSettings'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
 import type { OrbitBridge } from '../../src/shared/types'
 import { FOR_YOU_DEFAULTS } from '../../src/shared/foryou'
-import { modelLabel } from '../../src/shared/models'
+import { modelLabel, MODELS_SHOWN_KEY } from '../../src/shared/models'
 import { renderWithAgents } from './renderWithAgents'
 
 const ALL: DetectedAgents = everyAgent('installed')
@@ -101,5 +102,17 @@ describe('ForYouSettings', () => {
     await waitFor(() => expect(group().getByRole('button', { name: /^Provider:/ })).toHaveAccessibleName('Provider: Claude'))
     expect(group().getByRole('button', { name: /^Model:/ })).toHaveAccessibleName('Model: Haiku 5.5')
     expect(group().getByRole('alert')).toHaveTextContent('Not saved: disk full')
+  })
+
+  it("lists the discovered models Chad's checklist shows, and the stored one whether shown or not", async () => {
+    const bridge = createFixtureBridge({ agents: ALL, models: sampleModels(), settings: { 'foryou.provider': 'claude', 'foryou.model': 'claude-opus-4-6', [MODELS_SHOWN_KEY]: '{"claude-sonnet-4-6":true,"claude-fable-5-2":false}' } })
+    render(
+      <ModelsProvider bridge={bridge}>
+        <ForYouSettings settings={bridge.settings} />
+      </ModelsProvider>,
+    )
+    await waitFor(() => expect(group().getByRole('button', { name: /^Model:/ })).toHaveAccessibleName('Model: Opus 4.6'))
+    fireEvent.click(group().getByRole('button', { name: /^Model:/ }))
+    await waitFor(() => expect(options()).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Opus 4.6', 'Sonnet 4.6']))
   })
 })

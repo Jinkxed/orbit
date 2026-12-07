@@ -29,7 +29,7 @@ import {
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
-import { DEFAULT_MODEL, findModel, MODEL_CATALOG, PICKER_ORDER } from '../../src/shared/models'
+import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
 import { buildPacket } from '../../src/main/context/packet'
 import { markContinuedElsewhere, setOwnRecord, trackOrbitSession } from '../../src/main/store/external'
@@ -142,6 +142,18 @@ describe('RunSupervisor', () => {
     expect(getRun(db, outside.id)?.fast).toBe(false)
   })
 
+  it('a fast run on a model the catalog no longer lists with fast mode can still turn it off, never on', async () => {
+    const calls: boolean[] = []
+    codex.setFast = (_runId, fast) => void calls.push(fast)
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', fast: true })
+    setDiscovered({ codex: [{ id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', current: true }] })
+    sup.setFast(run.id, false)
+    expect(getRun(db, run.id)?.fast).toBe(false)
+    expect(() => sup.setFast(run.id, true)).toThrow('Fast mode is not available on gpt-6.2-sol')
+    expect(getRun(db, run.id)?.fast).toBe(false)
+    expect(calls).toEqual([false])
+  })
+
   it('a speed changed while the session is being started reaches it once the start returns', async () => {
     const calls: [string, boolean][] = []
     claude.setFast = (runId, fast) => void calls.push([runId, fast])
@@ -154,7 +166,7 @@ describe('RunSupervisor', () => {
   })
 
   it('setEffort tells the adapter, stores the effort, and later resumes name it; refused where it cannot apply', async () => {
-    const calls: [string, string][] = []
+    const calls: [string, string | null][] = []
     claude.setEffort = (runId, effort) => void calls.push([runId, effort])
     const run = await sup.startRun(goalId, 'claude', msg('Think'), { model: 'claude-opus-5-5' })
     expect(run.effort).toBe('high')
@@ -235,7 +247,7 @@ describe('RunSupervisor', () => {
 
   it('a send waits for the effort picks made before it, and is not failed by one refused', async () => {
     const pending: (() => void)[] = []
-    const told: string[] = []
+    const told: (string | null)[] = []
     codex.setEffort = (_runId, effort) =>
       new Promise<void>((resolve, reject) => {
         told.push(effort)
@@ -276,7 +288,7 @@ describe('RunSupervisor', () => {
   })
 
   it('a model switch resets an effort the new model does not take to its default, and a default-effort run gets the default', async () => {
-    const told: string[] = []
+    const told: (string | null)[] = []
     claude.setModel = (_runId, model) => void told.push(model)
     claude.setEffort = (_runId, effort) => void told.push(effort)
     // Stored outside the checks (an effort Claude does not take, as a run from before a catalog change could hold).
@@ -307,6 +319,81 @@ describe('RunSupervisor', () => {
     await expect(sup.setModel(outside.id, 'gpt-6.2-astra')).rejects.toThrow('Switching model is not available on gpt-6.2-sol')
     expect(getRun(db, run.id)?.model).toBe('gpt-6.2-sol')
     expect(getRun(db, outside.id)?.model).toBe('gpt-6.2-sol')
+  })
+
+  it('setModel takes an older model of the provider, which pickers show only when checked in Settings', async () => {
+    setDiscovered({
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6-sol', provider: 'codex', label: 'GPT-6 Sol', fast: true, current: false },
+      ],
+    })
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol' })
+    await sup.setModel(run.id, 'gpt-6-sol')
+    expect(getRun(db, run.id)?.model).toBe('gpt-6-sol')
+  })
+
+  it('a run on a model that takes no effort still switches model and speed; only its effort is refused', async () => {
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [], fast: true, current: true },
+      ],
+    })
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    await sup.setModel(run.id, 'claude-haiku-4-5-20251001')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: null })
+    sup.setFast(run.id, true)
+    expect(getRun(db, run.id)?.fast).toBe(true)
+    await expect(sup.setEffort(run.id, 'high')).rejects.toThrow('Effort is not available on claude-haiku-4-5-20251001')
+    await sup.setModel(run.id, 'claude-opus-5-5')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', fast: true })
+  })
+
+  it("a switch to a model whose default effort is none tells the adapter none, so the session leaves the old effort", async () => {
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [], current: true },
+      ],
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], current: true },
+      ],
+    })
+    const told: [string, string | null][] = []
+    claude.setEffort = (_runId, effort) => void told.push(['claude', effort])
+    codex.setEffort = (_runId, effort) => void told.push(['codex', effort])
+    const opus = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    await sup.setModel(opus.id, 'claude-haiku-4-5-20251001')
+    expect(getRun(db, opus.id)?.effort).toBeNull()
+    // A saved Luna lists efforts but no default of its own, and Codex names none: switched from Sol at ultra, which Luna
+    // does not take, it is stored and told a level it takes (replacementEffort), never none.
+    const sol = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra' })
+    await sup.setModel(sol.id, 'gpt-6-luna')
+    expect(getRun(db, sol.id)?.effort).toBe('medium')
+    expect(told).toEqual([['claude', null], ['codex', 'medium']])
+    // A run already at none hears nothing more.
+    await sup.setModel(opus.id, 'claude-opus-5-5')
+    await sup.setModel(opus.id, 'claude-haiku-4-5-20251001')
+    expect(told).toEqual([['claude', null], ['codex', 'medium'], ['claude', 'high'], ['claude', null]])
+  })
+
+  it('a switch during the start to a model whose default effort is none reaches the session once the start returns', async () => {
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [], current: true },
+      ],
+    })
+    const told: (string | null)[] = []
+    claude.setEffort = (_runId, effort) => void told.push(effort)
+    claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-haiku-4-5-20251001')
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ effort: 'high' })
+    expect(getRun(db, run.id)?.effort).toBeNull()
+    // Once from setModel (dropped by a real adapter with no session), once more after the start made the session.
+    expect(told).toEqual([null, null])
   })
 
   it('a model the CLI refuses is not kept: the run goes back to its model, effort and speed, and a send still goes', async () => {
@@ -340,19 +427,84 @@ describe('RunSupervisor', () => {
     expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', effort: 'medium', fast: true })
   })
 
-  it('an effort refused after a model switch keeps the new model at the effort the session has', async () => {
+  it("a switch whose effort the new model does not take names that model's own default, stored and told", async () => {
+    const codexWith = (astraEfforts: string[]) =>
+      setDiscovered({
+        codex: [
+          { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true, defaultEffort: 'high' },
+          { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', efforts: astraEfforts, current: true, defaultEffort: 'low' },
+          { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], current: true, defaultEffort: 'medium' },
+        ],
+      })
+    codexWith(['low', 'medium', 'high'])
     const told: string[] = []
-    claude.setModel = (_runId, model) => void told.push(model)
-    claude.setEffort = async () => {
+    codex.setModel = (_runId, model) => void told.push(`model ${model}`)
+    codex.setEffort = (_runId, effort) => void told.push(`effort ${effort}`)
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra' })
+    await sup.setModel(run.id, 'gpt-6-luna')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6-luna', effort: 'medium' })
+    // Astra takes medium: it carries, and the adapter hears only the model.
+    await sup.setModel(run.id, 'gpt-6.2-astra')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-astra', effort: 'medium' })
+    expect(told).toEqual(['model gpt-6-luna', 'effort medium', 'model gpt-6.2-astra'])
+    // Back to Luna, then to an Astra that does not take medium: Astra's own default.
+    await sup.setModel(run.id, 'gpt-6-luna')
+    codexWith(['low', 'high'])
+    await sup.setModel(run.id, 'gpt-6.2-astra')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-astra', effort: 'low' })
+    expect(told.slice(3)).toEqual(['model gpt-6-luna', 'model gpt-6.2-astra', 'effort low'])
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    codex.emit(run.id, { type: 'run.failed', message: 'boom' })
+    await sup.continueRun(run.id, msg('again'))
+    expect(codex.callsOf('resume')[0]?.cfg).toMatchObject({ model: 'gpt-6.2-astra', effort: 'low' })
+  })
+
+  it('an effort refused after a model switch takes the run back to its model and effort, in store and session alike', async () => {
+    setDiscovered({
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], current: true, defaultEffort: 'medium' },
+      ],
+    })
+    const told: string[] = []
+    codex.setModel = (_runId, model) => void told.push(`model ${model}`)
+    codex.setFast = (_runId, fast) => void told.push(`fast ${fast}`)
+    codex.setEffort = async (_runId, effort) => {
+      told.push(`effort ${effort}`)
       throw new Error('effort refused')
     }
-    const odd = createStepAndRun(db, {
-      goalId, instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
-      permissionProfile: 'auto', folder: '/tmp',
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
+    await expect(sup.setModel(run.id, 'gpt-6-luna')).rejects.toThrow('effort refused')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
+    // The session went to Luna without Fast, then hears Sol and Fast again; its effort never left ultra.
+    expect(told).toEqual(['model gpt-6-luna', 'fast false', 'effort medium', 'model gpt-6.2-sol', 'fast true'])
+  })
+
+  it('a Fast toggle made while a refused switch goes back to its model is the speed the session is left at', async () => {
+    setDiscovered({
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], current: true, defaultEffort: 'medium' },
+      ],
     })
-    await expect(sup.setModel(odd.id, 'claude-sonnet-5-5')).rejects.toThrow('effort refused')
-    expect(told).toEqual(['claude-sonnet-5-5'])
-    expect(getRun(db, odd.id)).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'ultra' })
+    const fastTold: boolean[] = []
+    let back!: () => void
+    codex.setModel = (_runId, model) => (model === 'gpt-6.2-sol' ? new Promise<void>((resolve) => (back = resolve)) : undefined)
+    codex.setFast = (_runId, fast) => void fastTold.push(fast)
+    codex.setEffort = async () => {
+      throw new Error('effort refused')
+    }
+    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
+    const switched = sup.setModel(run.id, 'gpt-6-luna')
+    // The rollback is under way: the store is back on Sol, Fast, and the session is hearing Sol again.
+    await vi.waitFor(() => expect(back).toBeDefined())
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', fast: true })
+    sup.setFast(run.id, false)
+    back()
+    await expect(switched).rejects.toThrow('effort refused')
+    expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', effort: 'ultra', fast: false })
+    // Luna dropped Fast, the toggle turned it off; the rollback leaves the session off, as stored, never back on.
+    expect(fastTold.at(-1)).toBe(false)
   })
 
   it('model and effort picks apply one at a time in the order picked, and a send waits for both', async () => {
@@ -420,7 +572,7 @@ describe('RunSupervisor', () => {
   })
 
   it('an effort changed while the session is being started reaches it once the start returns', async () => {
-    const calls: [string, string][] = []
+    const calls: [string, string | null][] = []
     claude.setEffort = (runId, effort) => void calls.push([runId, effort])
     claude.beforeStartResolves = (cfg) => void sup.setEffort(cfg.runId, 'xhigh')
     const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
@@ -428,6 +580,35 @@ describe('RunSupervisor', () => {
     expect(getRun(db, run.id)?.effort).toBe('xhigh')
     // Once from setEffort (dropped by a real adapter with no session), once more after the start made the session.
     expect(calls).toEqual([[run.id, 'xhigh'], [run.id, 'xhigh']])
+  })
+
+  it('a switch during the start whose effort the session then refuses goes back to the launched model and effort together', async () => {
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-sonnet-5-5', provider: 'claude', label: 'Sonnet 5.5', efforts: ['low', 'medium'], current: true, defaultEffort: 'medium' },
+      ],
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const told: string[] = []
+    claude.setModel = (_runId, model) => void told.push(`model ${model}`)
+    // The switch's own tell finds no session (a real adapter drops it); the one after the start is refused.
+    let efforts = 0
+    claude.setEffort = async (_runId, effort) => {
+      told.push(`effort ${effort}`)
+      if (++efforts > 1) throw new Error('refused')
+    }
+    claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-sonnet-5-5')
+    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    // Sonnet does not take high: the run is never left on Sonnet at high, so it goes back to Opus at high.
+    expect(getRun(db, run.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' })
+    expect(told).toEqual([
+      'model claude-sonnet-5-5', 'effort medium', // the switch, with no session yet
+      'model claude-sonnet-5-5', 'effort medium', // after the start: the effort refused
+      'model claude-opus-5-5', // and the session goes back with the store
+    ])
+    expect(getRun(db, run.id)?.status).not.toBe('failed')
+    expect(warn.mock.calls.some(([m]) => String(m).includes('stays at effort high: refused'))).toBe(true)
   })
 
   it('an effort a started session refuses on the post-start sync goes back to the one the session runs at', async () => {
@@ -1082,14 +1263,14 @@ describe('a refused resume', () => {
 
 describe('models', () => {
   it('catalog, defaults and picker order', () => {
-    expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
+    expect(catalog().map((m) => m.id)).toEqual([
       'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2',
       'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gemini-4-hydrogen',
     ])
     expect(DEFAULT_MODEL.codex.model).toBe('gpt-6.2-sol')
     expect(DEFAULT_MODEL.gemini).toEqual({ model: 'gemini-4-hydrogen', effort: 'high' })
     expect(findModel('gemini-4-hydrogen')).toEqual({ id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' })
-    expect(PICKER_ORDER).toEqual(['claude-opus-5-5', 'gpt-6.2-sol', 'gpt-6.2-astra'])
+    expect(pickerRows({}).top).toEqual(['claude-opus-5-5', 'gpt-6.2-sol', 'gpt-6.2-astra'])
   })
 })
 

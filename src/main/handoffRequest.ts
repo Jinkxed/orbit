@@ -1,7 +1,6 @@
+import { isStrings } from '../shared/guards'
 import type { HandoffRequest } from '../shared/types'
 import type { ShownDecision } from './context/packet'
-
-export const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
 
 /** Decisions as a preview sends them back: each an id, its text and who made it. */
 export const isShownDecisions = (v: unknown): v is ShownDecision[] =>

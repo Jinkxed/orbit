@@ -1,6 +1,11 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { NOT_SUPPORTED, SUPPORTED, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
+import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
+import { ModelsProvider, useModels } from '../../src/renderer/state/useModels'
+import { NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { everyAgent } from '../../src/shared/agents'
+import { findModel, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 
 /** The feature table's rows, header row first, each as its cells' text. */
 function rows(): string[][] {
@@ -14,7 +19,7 @@ describe('Supported features', () => {
   it('lists every feature with its Claude, ChatGPT and Gemini support under a Feature, Claude, ChatGPT, Gemini header', () => {
     const [header, ...body] = rows()
     expect(header).toEqual(['Feature', 'Claude', 'ChatGPT', 'Gemini'])
-    expect(body).toEqual(SUPPORTED.map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini]))
+    expect(body).toEqual(supportedFeatures().map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini]))
   })
 
   // Pinned: what the Gemini provider does and does not do in v1, as verified on this branch.
@@ -47,6 +52,64 @@ describe('Supported features', () => {
 
   it('fast mode lists the Claude models that offer it, is Yes for ChatGPT, where every model does, and No for Gemini', () => {
     expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
+  })
+
+  it("fast mode reads the provider's current discovered models, whatever Chad's checklist shows", async () => {
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      models: sampleModels(),
+      settings: { [MODELS_SHOWN_KEY]: '{"claude-opus-4-8":true,"claude-opus-5-5":false}' },
+    })
+    function Checklist() {
+      return <output aria-label="checklist">{JSON.stringify(useModels().shown)}</output>
+    }
+    render(
+      <ModelsProvider bridge={bridge}>
+        <Checklist />
+        <SupportedFeatures />
+      </ModelsProvider>,
+    )
+    await waitFor(() => expect(screen.getByLabelText('checklist')).toHaveTextContent('claude-opus-4-8'))
+    await waitFor(() => expect(findModel('claude-opus-4-8')).toBeDefined())
+    // Discovered: this Claude Code lists Fable 5.2 without fast mode; with no version known here, the row names the one
+    // it needs (the seed's fastSince). Opus 4.8 is older, checked or not, and Opus 5.5 current, unchecked or not.
+    const fast = () => screen.getAllByRole('row').map((row) => [...row.querySelectorAll('th, td')].map((c) => c.textContent ?? '')).find((r) => r[0]!.startsWith('Fast mode'))
+    expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
+    // A newly discovered fast model shows with nothing else changing.
+    const helium = { id: 'gemini-5-helium', provider: 'gemini' as const, label: 'Gemini 5 Helium', fast: true as const }
+    act(() => bridge.setModels({ ...sampleModels(), gemini: [...sampleModels().gemini!, helium] }))
+    await waitFor(() => expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'Gemini 5 Helium']))
+  })
+
+  it("a model listed without fast mode shows the Claude Code it needs while this Mac's is older, and drops once it is not", async () => {
+    // Discovered as an older Claude Code lists it: Fable 5.2 without fast mode.
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-fable-5-2', provider: 'claude', label: 'Fable 5.2', current: true },
+      ],
+    })
+    const fast = () => screen.getAllByRole('row').map((row) => [...row.querySelectorAll('th, td')].map((c) => c.textContent ?? '')).find((r) => r[0]!.startsWith('Fast mode'))![1]
+    const view = render(
+      <ClaudeVersionProvider read={async () => '2.1.319'}>
+        <SupportedFeatures />
+      </ClaudeVersionProvider>,
+    )
+    await act(async () => {})
+    expect(fast()).toBe('Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)')
+    view.unmount()
+    // A Claude Code at that version still listing none: Fable 5.2 has no fast mode, and the table says so.
+    render(
+      <ClaudeVersionProvider read={async () => '2.1.321'}>
+        <SupportedFeatures />
+      </ClaudeVersionProvider>,
+    )
+    await waitFor(() => expect(fast()).toBe('Opus 5.5'))
+  })
+
+  it('fast mode is No for a provider with no current model', () => {
+    setDiscovered({ gemini: [] })
+    expect(supportedFeatures().find((f) => f.name.startsWith('Fast mode'))!.support.gemini).toBe('No')
   })
 
   // Pinned: slash commands and skills work on every provider (TOOL-29), anywhere in a message, and @ file mentions in

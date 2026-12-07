@@ -17,10 +17,10 @@ import { listComparisons } from '../../src/main/store/comparisons'
 import { addCandidate, addOwn } from '../../src/main/store/decisions'
 import { openDb, stmt } from '../../src/main/store/db'
 import { createGoal } from '../../src/main/store/goals'
-import { getRun, listEventsForRun, listForGoal, setGeneratedTitle, setUpdateLine } from '../../src/main/store/runs'
+import { getRun, listEventsForRun, listForGoal, setGeneratedTitle, setRunEffort, setRunFast, setUpdateLine } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { safeFileName } from '../../src/shared/compareText'
-import { DEFAULT_MODEL, defaultCompareChoice } from '../../src/shared/models'
+import { DEFAULT_MODEL, defaultCompareChoice, setDiscovered } from '../../src/shared/models'
 import type { CompareRequest, CompareTarget, NormalizedEvent, OpinionPacket, ReviewPacket, Run } from '../../src/shared/types'
 import { msg } from './helpers'
 
@@ -372,6 +372,27 @@ describe('adopt', () => {
     const adopted = listComparisons(db, goalId).filter((c) => c.kind === 'adopt')
     expect(adopted).toHaveLength(1)
     expect(adopted[0]).toMatchObject({ runId: run.id, sourceRunId: review.id, target: { kind: 'answer', runId: source.id } })
+  })
+
+  it("adopt fits the reviewed run's effort and speed to its model as the catalog has it now", async () => {
+    const { source, review } = await reviewed()
+    setRunEffort(db, source.id, 'max')
+    setRunFast(db, source.id, true)
+    // Discovered since the reviewed run started: Opus 5.5 with fewer levels and no fast mode.
+    setDiscovered({ claude: [{ id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], current: true }] })
+    const run = await adopt(deps, review.id, ['f1'], randomUUID())
+    expect(run).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', fast: false })
+    expect(claude.callsOf('start')[1]!.cfg).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', fast: false })
+  })
+
+  it("adopt of a run on a model its CLI no longer lists starts on the provider's available default instead", async () => {
+    const { review } = await reviewed()
+    // Discovered since the reviewed run started: Claude lists Opus 6 alone, so Opus 5.5 (the run's, and the provider's
+    // default) is retired.
+    setDiscovered({ claude: [{ id: 'claude-opus-6', provider: 'claude', label: 'Opus 6', fast: true, current: true }] })
+    const run = await adopt(deps, review.id, ['f1'], randomUUID())
+    expect(run).toMatchObject({ provider: 'claude', model: 'claude-opus-6', effort: 'high' })
+    expect(claude.callsOf('start')[1]!.cfg).toMatchObject({ model: 'claude-opus-6', effort: 'high' })
   })
 
   it('adopt of a file review names the version and its snapshot', async () => {

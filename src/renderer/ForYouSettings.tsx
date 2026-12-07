@@ -12,12 +12,13 @@ import {
   forYouMode,
   isForYouProvider,
 } from '../shared/foryou'
-import { MODEL_CATALOG } from '../shared/models'
+import { listedModels } from '../shared/models'
 import type { OrbitBridge } from '../shared/types'
 import styles from './Settings.module.css'
 import { SettingsError, StaleNote } from './HousekeepingPicker'
 import { PROVIDER_NAME } from './providerNames'
 import { useAgents } from './state/useAgents'
+import { useModels } from './state/useModels'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
 const MODES: { value: ForYouMode; label: string }[] = [
@@ -26,7 +27,9 @@ const MODES: { value: ForYouMode; label: string }[] = [
   { value: 'suggests', label: 'Suggests only' },
 ]
 
-const modelsOf = (provider: ForYouProvider) => MODEL_CATALOG.filter((m) => m.provider === provider).map((m) => ({ value: m.id, label: m.label }))
+/** The provider's models Chad's checklist shows, in its order, and the stored one whether shown or not (listedModels). */
+const modelsOf = (provider: ForYouProvider, shown: Record<string, boolean>, stored: string) =>
+  listedModels(provider, shown, stored).map((m) => ({ value: m.id, label: m.label }))
 
 /** The Tasks settings as stored, each null when unset. */
 interface Stored {
@@ -45,11 +48,13 @@ const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> =>
 /**
  * The Tasks section of Settings: the mode, and the provider and model the Tasks session runs on, shown as main
  * reads them (forYouChoice). A pick is written at once, and a failed write shows the choice as it still is, with why.
- * Switching provider resets the model to that provider's default. It offers the providers that can run (any not found
+ * Switching provider resets the model to that provider's default. Its models are the ones Settings > Providers' checklist
+ * shows for that provider, and the stored one whether shown or not. It offers the providers that can run (any not found
  * missing); a stored one whose agent is missing stays shown and says what runs instead.
  */
 export function ForYouSettings({ settings }: { settings: OrbitBridge['settings'] }) {
   const { detected, preferred } = useAgents()
+  const { shown: modelsShown } = useModels()
   const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored)
   const mode = forYouMode(stored.mode)
   const { shown, stale } = forYouChoice(stored, preferred, detected)
@@ -92,7 +97,7 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
         </Text>
         <DropdownSelect
           name="Model"
-          options={modelsOf(shown.provider)}
+          options={modelsOf(shown.provider, modelsShown, shown.model)}
           value={shown.model}
           onValueChange={(v) => write({ ...stored, model: v }, [[FOR_YOU_MODEL_KEY, v]])}
           size="xs"

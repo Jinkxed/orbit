@@ -315,10 +315,14 @@ export interface ProviderAdapter {
   /**
    * Chad changed the run's effort mid-session (one of effortsFor(model)): the session's next messages run at it as soon
    * as the CLI can (Codex: every turn from the next; Claude: a relaunch, as for speed; Gemini: the live session's
-   * thought_level, set at once). Rejects when the CLI refuses it, and the run keeps its effort. A no-op when no session
-   * is live: the next launch reads the run's effort. Absent: effort is fixed for the session.
+   * thought_level, set at once). Null after a switch to a model whose default effort is none: the session leaves the
+   * level it ran at for the CLI's own default where the CLI has a way to (Claude: a relaunch without --effort; Codex
+   * names none from the next turn, the thread keeping its level; Gemini keeps its thought_level, agy always holding
+   * one). A model the catalog has a default effort for never gets null here: the switch names that default. Rejects
+   * when the CLI refuses it, and the run keeps its effort. A no-op when no session is live: the next launch reads the
+   * run's effort. Absent: effort is fixed for the session.
    */
-  setEffort?(runId: string, effort: string): void | Promise<void>
+  setEffort?(runId: string, effort: string | null): void | Promise<void>
   /**
    * Chad switched the run to another model of the same provider mid-session: the session's next messages run on it as
    * soon as the CLI can (Codex: every turn from the next; Claude: a relaunch, as for speed; Gemini: the live session's

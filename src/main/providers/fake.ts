@@ -31,7 +31,7 @@ export class FakeAdapter implements ProviderAdapter {
   /** When set, the supervisor tells it speed changes (ProviderAdapter.setFast). */
   setFast?: (runId: string, fast: boolean) => void
   /** When set, the supervisor tells it effort changes (ProviderAdapter.setEffort). */
-  setEffort?: (runId: string, effort: string) => void | Promise<void>
+  setEffort?: (runId: string, effort: string | null) => void | Promise<void>
   /** When set, the supervisor tells it model switches (ProviderAdapter.setModel). */
   setModel?: (runId: string, model: string) => void | Promise<void>
   /** When set, the live process's command list (ProviderAdapter.commands). */

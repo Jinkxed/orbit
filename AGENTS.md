@@ -50,8 +50,8 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
 - A worktree `pnpm dev` on the real data root takes Orbit's single-instance lock, so while Chad's Orbit runs, check
   worktree builds with `ORBIT_HOME=$(mktemp -d) pnpm dev` (or `pnpm smoke`, or the fixture preview), never against
   the real root.
-- `ORBIT_USAGE=0` turns off Orbit's usage reads (each provider's usage CLI, run every few minutes); smoke never reads
-  usage.
+- `ORBIT_USAGE=0` turns off Orbit's usage reads (each provider's usage CLI, run every few minutes) and its model reads
+  (each provider's model list, read daily); smoke reads neither. The model lists saved in `models.json` still load.
 - `pnpm codex:tidy` archives the Codex threads Orbit's checks left in Chad's Codex app (Orbit-made threads in temp
   folders). `ship` runs it. Any check you run against real Codex must run in a temp folder, so it is tidied, never in
   a real project.

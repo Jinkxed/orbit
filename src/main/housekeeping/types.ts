@@ -109,12 +109,17 @@ export interface ScreenTasksOutput {
 
 /**
  * Tracks a child's exit; the returned stop() sends SIGTERM, then SIGKILL if it still runs KILL_GRACE_MS later.
- * Calling it again while the child is stopping does nothing.
+ * Calling it again while the child is stopping does nothing. The child counts as gone at 'close', or sooner when
+ * `exited` settles (its 'exit', which a grandchild holding the pipes does not hold back): a gone child gets no signal.
  */
-export function stopper(child: { on(event: 'close', cb: () => void): unknown; kill(signal?: NodeJS.Signals): boolean }): () => void {
+export function stopper(
+  child: { on(event: 'close', cb: () => void): unknown; kill(signal?: NodeJS.Signals): boolean },
+  exited?: Promise<unknown>,
+): () => void {
   let closed = false
   let stopping = false
   child.on('close', () => (closed = true))
+  void exited?.then(() => (closed = true))
   return () => {
     if (closed || stopping) return
     stopping = true

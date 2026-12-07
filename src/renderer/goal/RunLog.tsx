@@ -12,6 +12,7 @@ import { SentAttachments } from '../thread/SentAttachments'
 import { ShellOutput } from '../thread/ShellBlock'
 import { Markdown } from '../thread/Markdown'
 import { useCopy } from '../state/useCopy'
+import { useModels } from '../state/useModels'
 import { shellsOf } from '../../shared/thread'
 import type { ImageUrl } from '../thread/SentAttachments'
 import type { CompareLoad } from './comparing'
@@ -173,9 +174,11 @@ const NO_LINES: RunLines = { lines: [], openDelivery: undefined, record: null }
 
 /**
  * Every run of the goal, oldest first, each labeled with its provider and model, then its messages and tools. A
- * main-line run with a final answer, not working again, offers a second opinion and a review of it.
+ * main-line run with a final answer, not working again, offers a second opinion and a review of it. The labels follow
+ * the catalog (useModels): a model discovered later shows its name, not its id.
  */
 export function RunLog({ runs, events, now = Date.now(), onSecondOpinion, onReview, compareLoad, onResolveDelivery, imageUrl }: RunLogProps) {
+  useModels()
   // Each run's events, and its open uncertain delivery: only the latest with no resolution after it offers actions.
   const byRun = useMemo(() => {
     const out = new Map<string, RunLines>()
@@ -304,6 +307,7 @@ function Interrupted({ run, record }: { run: Run; record: RecoveryRecord | null 
  * Orbit) and the command that resumes it in a terminal. Once Chad continued it here: the model Orbit continues on.
  */
 function OutsideNote({ run, lines }: { run: Run; lines: RunEvent[] }) {
+  useModels()
   if (isObserved(run)) {
     const command = run.nativeRef ? resumeCommand(run, run.nativeRef) : null
     return (

@@ -4,16 +4,78 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Composer } from '../../src/renderer/composer/Composer'
 import { ModelPicker } from '../../src/renderer/composer/ModelPicker'
-import { useAgents } from '../../src/renderer/state/useAgents'
+import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { initialChoice, newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
-import { choiceForModel, DEFAULT_MODEL } from '../../src/shared/models'
+import { createFixtureBridge, sampleModels, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { choiceForModel, DEFAULT_MODEL, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 import type { AgentChoice } from '../../src/shared/types'
 import { run } from './helpers'
 import { holdDetection, renderWithAgents } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
+
+describe('ModelPicker with discovered models', () => {
+  /** The picker, opened, under the agents and models providers, on a fixture bridge holding the sample discovered models. */
+  function setup(choice: AgentChoice, settings: Record<string, string> = {}) {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), settings, models: sampleModels() })
+    render(
+      <AgentsProvider bridge={bridge}>
+        <ModelsProvider bridge={bridge}>
+          <ModelPicker choice={choice} onChange={() => {}} />
+        </ModelsProvider>
+      </AgentsProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    return bridge
+  }
+  const names = () => screen.getAllByRole('option').map((o) => o.textContent ?? '')
+  const openMore = () => {
+    const more = screen.getByRole('option', { name: 'More' })
+    if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
+  }
+
+  it('lists current models under More and leaves older ones out', async () => {
+    setup(choiceForModel('gpt-6.2-sol'))
+    openMore()
+    await waitFor(() => expect(names()).toContain('GPT-6 Luna'))
+    expect(names()).not.toContain('GPT-6 Sol')
+    expect(names()).not.toContain('Haiku 4.5')
+  })
+
+  it('lists an older model Chad checked', async () => {
+    setup(choiceForModel('gpt-6.2-sol'), { [MODELS_SHOWN_KEY]: '{"gpt-6-sol":true}' })
+    openMore()
+    await waitFor(() => expect(names()).toContain('GPT-6 Sol'))
+  })
+
+  it('picker shows the chosen model even when not shown', async () => {
+    setup({ provider: 'codex', model: 'gpt-6-sol', effort: null, fast: false })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6 Sol'))
+    openMore()
+    expect(screen.getByRole('option', { name: 'GPT-6 Sol' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('a models change adding a newer Opus puts it first', async () => {
+    const bridge = setup(choiceForModel('gpt-6.2-sol'))
+    openMore()
+    await waitFor(() => expect(names()).toContain('GPT-6 Luna'))
+    expect(names()[0]).toBe('Opus 5.5')
+    const sample = sampleModels()
+    act(() =>
+      bridge.setModels({
+        ...sample,
+        claude: [
+          { id: 'claude-opus-6', provider: 'claude', label: 'Opus 6', current: true },
+          ...sample.claude!.map((m) => (m.id === 'claude-opus-5-5' ? { ...m, current: false } : m)),
+        ],
+      }),
+    )
+    await waitFor(() => expect(names()[0]).toBe('Opus 6'))
+    expect(names()).not.toContain('Opus 5.5')
+  })
+})
 
 describe('ModelPicker with detection', () => {
   it("marks a missing provider's models Not installed and does not pick them", async () => {
@@ -115,6 +177,15 @@ describe('new sessions start on the preferred agent', () => {
     expect(initialChoice(null, 'claude')).toEqual(choiceForModel(DEFAULT_MODEL.claude.model))
     const last = run({ id: 'r1', goalId: 'g1', provider: 'codex', model: 'gpt-6.2-astra' })
     expect(initialChoice(last, 'gemini')).toMatchObject({ provider: 'codex', model: 'gpt-6.2-astra' })
+  })
+
+  it('a new run after one on a model that takes no effort carries none', () => {
+    setDiscovered({ claude: [{ id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [] }] })
+    const last = run({ id: 'r1', goalId: 'g1', provider: 'claude', model: 'claude-haiku-4-5-20251001', effort: 'high' })
+    expect(initialChoice(last, 'claude')).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: null })
+    // An effort the model takes, and any on a model outside the catalog, carries as stored.
+    expect(initialChoice(run({ id: 'r2', goalId: 'g1', provider: 'claude', model: 'claude-opus-5-5', effort: 'max' }), 'claude').effort).toBe('max')
+    expect(initialChoice(run({ id: 'r3', goalId: 'g1', provider: 'claude', model: 'claude-opus-4-1', effort: 'max' }), 'claude').effort).toBe('max')
   })
 })
 

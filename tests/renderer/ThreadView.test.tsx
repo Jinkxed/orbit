@@ -134,13 +134,17 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
 }
 
 describe('ThreadView', () => {
+  // The box shows a recalled prompt once its draft subscription is live: that subscribes in a passive effect, which can
+  // run a macrotask after the box first appears (findByRole resolves, then waits one zero timer; on a loaded machine the
+  // timer comes due first). Until then the recall lands in the draft and shows a tick later, so each press waits on what
+  // it shows.
   it("Up in the reply box recalls the session's own earlier messages", async () => {
     show(thread())
     // The box is there before the thread (and its earlier messages) has loaded.
     await screen.findByRole('heading', { name: 'Tidy the release script' })
     const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.keyDown(box, { key: 'ArrowUp' })
-    expect(box).toHaveValue('Tidy the release script')
+    await waitFor(() => expect(box).toHaveValue('Tidy the release script'))
   })
 
   it('a reply still queued is the first Up recalls', async () => {
@@ -148,9 +152,9 @@ describe('ThreadView', () => {
     await screen.findByRole('heading', { name: 'Tidy the release script' })
     const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.keyDown(box, { key: 'ArrowUp' })
-    expect(box).toHaveValue('also update the changelog')
+    await waitFor(() => expect(box).toHaveValue('also update the changelog'))
     fireEvent.keyDown(box, { key: 'ArrowUp' })
-    expect(box).toHaveValue('Tidy the release script')
+    await waitFor(() => expect(box).toHaveValue('Tidy the release script'))
   })
 
   it('names each folder macOS blocked and opens Privacy settings through main; none shows without blocks', async () => {

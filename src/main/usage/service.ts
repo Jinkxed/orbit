@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { errorMessage } from '../../shared/errors'
 import { PROVIDERS, type Provider } from '../../shared/types'
 import type { ProviderUsage, UsageSnapshot } from '../../shared/usage'
+import { createProviderReader } from '../providerReader'
 import { failed, type ParsedUsage } from './parse'
 
 /** How often usage is read again while Orbit runs. */
@@ -85,16 +86,17 @@ export function readsUsage(env: NodeJS.ProcessEnv, smoke: boolean): boolean {
 export function createUsageService(deps: UsageServiceDeps): UsageService {
   const now = deps.now ?? Date.now
   const readings = new Map<Provider, ProviderUsage>()
-  const inFlight = new Map<Provider, Promise<boolean>>()
-  let stopped = true
-  /** Aborted by stop, which ends the reads in flight; start makes a fresh one. */
-  let aborter = new AbortController()
-  let interval: ReturnType<typeof setInterval> | undefined
   let turnTimer: ReturnType<typeof setTimeout> | undefined
   /** Providers whose turns ended since the last turn refresh. */
   const turnProviders = new Set<Provider>()
-  /** When the last read of every visible provider started (epoch ms); 0 before the first. */
-  let lastFullRead = 0
+  const reader = createProviderReader<ParsedUsage>({
+    fetchers: deps.fetchers,
+    land: (provider, outcome) => store(provider, outcome.status === 'fulfilled' ? outcome.value : failed(errorMessage(outcome.reason))),
+    readAll: () => void refresh(),
+    everyMs: USAGE_REFRESH_MS,
+    active: deps.active,
+    now,
+  })
 
   const visibleSet = () => new Set(deps.visible())
 
@@ -113,7 +115,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
    * reading keeps that reading, its checked time too, with the failure as `error`; a good call replaces it whole.
    */
   function store(provider: Provider, parsed: ParsedUsage): boolean {
-    if (stopped || !visibleSet().has(provider)) return false
+    if (reader.stopped || !visibleSet().has(provider)) return false
     const last = readings.get(provider)
     const reading: ProviderUsage =
       parsed.state === 'error' && last?.state === 'ok'
@@ -129,28 +131,9 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
     if (store(provider, parsed)) deps.onChange()
   }
 
-  /** Reads one provider and answers whether its reading changed; a read in flight is joined, not started again. */
-  function read(provider: Provider): Promise<boolean> {
-    if (stopped) return Promise.resolve(false)
-    const pending = inFlight.get(provider)
-    if (pending) return pending
-    const fetcher = deps.fetchers[provider]
-    const { signal } = aborter
-    // Started now; a fetcher that throws instead of rejecting is caught the same way.
-    const done = new Promise<ParsedUsage>((resolve) => resolve(fetcher(signal)))
-      .catch((err: unknown) => failed(errorMessage(err)))
-      .then((parsed) => !signal.aborted && store(provider, parsed))
-      .finally(() => {
-        if (inFlight.get(provider) === done) inFlight.delete(provider)
-      })
-    inFlight.set(provider, done)
-    return done
-  }
-
   /** Reads these providers, with one change call when any reading or checked time changed. */
-  async function readAll(providers: Provider[]): Promise<void> {
-    const changed = await Promise.all(providers.map(read))
-    if (changed.some(Boolean) && !stopped) deps.onChange()
+  async function readAll(providers: Provider[], full = false): Promise<void> {
+    if ((await reader.read(providers, full)).changed && !reader.stopped) deps.onChange()
   }
 
   /** Forgets every provider no longer visible, with one change call when any went; returns the visible set. */
@@ -160,14 +143,13 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
     for (const p of [...readings.keys()]) {
       if (!visible.has(p)) dropped = readings.delete(p) || dropped
     }
-    if (dropped && !stopped) deps.onChange()
+    if (dropped && !reader.stopped) deps.onChange()
     return visible
   }
 
   async function refresh(providers?: Provider[]): Promise<UsageSnapshot> {
-    if (!providers) lastFullRead = now()
     const visible = dropHidden()
-    await readAll((providers ?? PROVIDERS).filter((p) => visible.has(p)))
+    await readAll((providers ?? PROVIDERS).filter((p) => visible.has(p)), !providers)
     return snapshot()
   }
 
@@ -178,7 +160,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   function turnEnded(provider: Provider): void {
-    if (stopped) return
+    if (reader.stopped) return
     turnProviders.add(provider)
     if (turnTimer !== undefined) return
     turnTimer = setTimeout(() => {
@@ -190,33 +172,16 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   function start(): void {
-    stopped = false
-    if (aborter.signal.aborted) aborter = new AbortController()
-    clearInterval(interval)
+    reader.start()
     void refresh()
-    interval = setInterval(() => {
-      if (deps.active?.() ?? true) void refresh()
-    }, USAGE_REFRESH_MS)
-  }
-
-  function resume(): void {
-    if (stopped || interval === undefined) return
-    if (now() - lastFullRead >= USAGE_REFRESH_MS) void refresh()
   }
 
   function stop(): Promise<void> {
-    stopped = true
-    clearInterval(interval)
-    interval = undefined
     clearTimeout(turnTimer)
     turnTimer = undefined
     turnProviders.clear()
-    aborter.abort()
-    const aborted = [...inFlight.values()]
-    // An aborted read is never joined: a start right after reads afresh.
-    inFlight.clear()
-    return Promise.all(aborted).then(() => {})
+    return reader.stop()
   }
 
-  return { snapshot, refresh, visibilityChanged, turnEnded, apply, start, resume, stop }
+  return { snapshot, refresh, visibilityChanged, turnEnded, apply, start, resume: () => reader.resume(), stop }
 }

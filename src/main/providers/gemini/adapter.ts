@@ -498,10 +498,13 @@ export class GeminiAdapter implements ProviderAdapter {
    * cancelled; whether its remaining steps take the new level is agy's call. A level agy does not offer, or refuses,
    * rejects and the session keeps its level. With no live session, a no-op: the next start or resume configures the
    * run's effort. Compared with the session's level only in its turn, once every change before it has landed, so going
-   * back to a level while a change away from it is still out is not skipped.
+   * back to a level while a change away from it is still out is not skipped. Null (a switch to a model whose default
+   * effort Orbit names none) leaves the live session's level as is: thought_level is one of the values agy offers, with
+   * no way to name none, and Orbit does not know agy's default for the model. A new or resumed session names none, so
+   * agy's own default applies there.
    */
-  setEffort(runId: string, effort: string): Promise<void> {
-    return this.setLive(runId, 'effort', 'thought_level', effort)
+  setEffort(runId: string, effort: string | null): Promise<void> {
+    return effort === null ? Promise.resolve() : this.setLive(runId, 'effort', 'thought_level', effort)
   }
 
   /**

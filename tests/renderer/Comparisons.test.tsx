@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
 import { Comparisons } from '../../src/renderer/goal/Comparisons'
 import type { ComparisonsProps } from '../../src/renderer/goal/Comparisons'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
+import { everyAgent } from '../../src/shared/agents'
 import type { ArtifactVersion, Comparison, PendingRequest, Run, RunEvent } from '../../src/shared/types'
 import { run } from './helpers'
 
@@ -305,5 +308,26 @@ describe('Comparisons', () => {
       const right = headOf({ status: 'idle', hasOutput: true }, [pendingFor('c1', 'answered'), pendingFor('r1', 'open')])
       expect(right.getByText('Finished')).toBeInTheDocument()
     })
+  })
+})
+
+describe('Comparisons labels follow the catalog', () => {
+  it('a run on a model main discovers after the first render shows its label, not its id', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), models: sampleModels() })
+    const review = run({ id: 'r2', goalId: 'g1', provider: 'codex', model: 'gpt-6-luna', title: 'Review' })
+    render(
+      <ModelsProvider bridge={bridge}>
+        <Comparisons
+          comparisons={[comparison({ id: 'c1', runId: 'r2', kind: 'review' })]}
+          runs={[original, review]}
+          events={[]}
+          files={[]}
+          onAdopt={vi.fn()}
+          onSnapshotText={vi.fn()}
+          onRevealSnapshot={vi.fn()}
+        />
+      </ModelsProvider>,
+    )
+    await waitFor(() => expect(screen.getByText('Codex · GPT-6 Luna')).toBeInTheDocument())
   })
 })

@@ -1,7 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { newSessionChoice } from '../../src/renderer/composer/send'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
 import { SendDialog } from '../../src/renderer/foryou/SendDialog'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
+import { everyAgent } from '../../src/shared/agents'
 import type { SendDialogProps } from '../../src/renderer/foryou/SendDialog'
 import { NOT_SCREENED_OFF } from '../../src/shared/todos'
 import type { SendPreview, SendPreviewRow, TaskGroup, TaskScreen, TaskScreenResult, Todo } from '../../src/shared/types'
@@ -457,5 +460,20 @@ describe('SendDialog default folder', () => {
     expect(folderButton('vale')).toBeInTheDocument()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 1 session' })))
     expect(p.onSend).toHaveBeenCalledWith(expect.objectContaining({ folder: VALE }))
+  })
+})
+
+describe('SendDialog labels follow the catalog', () => {
+  it('a default on a model main discovers once the dialog has settled shows its label, not its id', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed') })
+    render(
+      <ModelsProvider bridge={bridge}>
+        <SendDialog {...props({ choice: { provider: 'codex', model: 'gpt-6-luna', effort: null, fast: false } })} />
+      </ModelsProvider>,
+    )
+    await act(async () => {})
+    expect(screen.getByText(/^Codex · gpt-6-luna/)).toBeInTheDocument()
+    act(() => bridge.setModels(sampleModels()))
+    await waitFor(() => expect(screen.getByText(/^Codex · GPT-6 Luna/)).toBeInTheDocument())
   })
 })

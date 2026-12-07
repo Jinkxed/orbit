@@ -23,6 +23,8 @@ import { createAgents, providerShown, readPreferredAgent } from './agents'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
 import { parseCodexRateLimits } from './usage/parse'
+import { createModelService, type ModelService } from './models/service'
+import { fetchAgyModels, fetchClaudeModels, fetchCodexModels } from './models/fetch'
 import { createHours } from './hours'
 import { installedAgents } from '../shared/agents'
 import { parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
@@ -50,7 +52,7 @@ import { allCleanup, QuitTeardown } from './quitTeardown'
 import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
-import { broadcast, notifyTodos, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } from './ipc'
+import { broadcast, notifyTodos, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { codexBinPath } from './providers/codex/binary'
 import { isExecutable } from './providers/common'
 import { claudeCloudStanding } from './standing/claudeCloud'
@@ -78,7 +80,7 @@ import { geminiSource } from './outside/sources/gemini'
 import type { AppState } from './outside/sources/types'
 import { SessionWatcher } from './outside/watcher'
 import { setBackgroundAccess } from './backgroundAccess'
-import { approvalSocketPath, claudeSignalsDir, dbPath, themesDir } from './paths'
+import { approvalSocketPath, claudeSignalsDir, dbPath, orbitHome, themesDir } from './paths'
 import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
 import { commandCatalog, endsWithOrbitCount } from './wiring'
 import { skillInjector } from './skills/catalog'
@@ -200,6 +202,7 @@ let updaterLoad: Promise<Updater | undefined> = Promise.resolve(undefined)
  */
 let watcherStopped: Promise<void> | undefined
 let usage: UsageService | undefined
+let models: ModelService | undefined
 let stopCodexLimits: (() => void) | undefined
 
 /**
@@ -473,21 +476,39 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // Each provider's usage, read from its own CLI: only installed providers Chad has not hidden (nothing before the first
   // detection), refreshed every five minutes and after a provider's turn ends; Codex also pushes its rate limits live.
   // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
+  const visibleProviders = (): Provider[] => {
+    const detected = agents.current()
+    return detected ? installedAgents(detected) : []
+  }
+  const inView = (): boolean => BrowserWindow.getAllWindows().some((w) => w.isVisible() && !w.isMinimized())
   const usageService = createUsageService({
-    visible: () => {
-      const detected = agents.current()
-      return detected ? installedAgents(detected) : []
-    },
+    visible: visibleProviders,
     fetchers: {
       claude: (signal) => fetchClaudeUsage(signal),
       codex: (signal) => fetchCodexUsage(codexAdapter, signal),
       gemini: (signal) => fetchAgyUsage(signal),
     },
     onChange: () => broadcast({ kind: 'usage' }),
-    active: () => BrowserWindow.getAllWindows().some((w) => w.isVisible() && !w.isMinimized()),
+    active: inView,
   })
   usage = usageService
   stopCodexLimits = codexAdapter.onRateLimits((limits) => usageService.apply('codex', parseCodexRateLimits(limits)))
+  // The models each provider's CLI lists for the account, for the pickers: loaded from the data root at once (so a run on
+  // a discovered model resolves, and the window has every saved list, before any read and on a launch that reads
+  // nothing), then for the same providers as usage read when usage starts if the saved lists are a day old, daily while
+  // in view (resume, on focus), on Check again and on showing a provider.
+  const modelService = createModelService({
+    visible: visibleProviders,
+    fetchers: {
+      claude: (signal) => fetchClaudeModels(signal),
+      codex: (signal) => fetchCodexModels(codexAdapter, signal),
+      gemini: (signal) => fetchAgyModels(signal),
+    },
+    file: join(orbitHome(), 'models.json'),
+    onChange: () => broadcast({ kind: 'models' }),
+    active: inView,
+  })
+  models = modelService
   // This week's agent hours against Chad's scheduled hours; the week follows the default agent's weekly reset.
   const hours = createHours({
     db,
@@ -697,7 +718,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       approvals?.recheckHolds()
     },
   }
-  const usageSetting = usageOnSetting(usageService)
+  const visibilitySetting = visibilityOnSetting(usageService, modelService)
   registerIpc(db, supervisor, jobs, {
     agents,
     env: envAdopted,
@@ -728,10 +749,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     commands,
     grantFolder: (root) => folderGrants.grant(root),
     folderChecks,
-    // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once. A Phone setting
+    // Showing a provider again reads its usage and models now; hiding one drops its usage at once. A Phone setting
     // reaches its provider's sessions at once: off disconnects running ones.
     onSetting: (key) => {
-      usageSetting(key)
+      visibilitySetting(key)
       for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
     },
     remoteControl: {
@@ -739,10 +760,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       devices: () => codexRemoteControl.devices(),
       pair: () => codexRemoteControl.pair(),
     },
-    // Check again reads usage again too, for the providers it found (the renderer hears it as a usage change).
-    onAgentsChecked: () => void usageService.refresh(),
+    // Check again reads usage and models again too, for the providers it found (the renderer hears usage and models
+    // changes).
+    onAgentsChecked: () => {
+      void usageService.refresh()
+      void modelService.refresh()
+    },
+    // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
+    onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
   })
   registerUsageIpc(usageService, hours, ready)
+  registerModelsIpc(modelService)
   // Voice: live on Codex runs through Orbit's own app-server, on-device transcription for every other session.
   liveVoice = new CodexLiveVoice({ db, codex, runs: supervisor, send: sendVoice })
   speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
@@ -751,8 +779,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
-  // Usage reads skipped while Orbit was out of view are caught up when Chad comes back to it.
-  app.on('browser-window-focus', () => usage?.resume())
+  // Usage and model reads skipped while Orbit was out of view are caught up when Chad comes back to it.
+  app.on('browser-window-focus', () => {
+    usage?.resume()
+    models?.resume()
+  })
   createWindow()
   app.on('activate', () => {
     // Not during a quit's teardown, which has closed the windows for good.
@@ -774,13 +805,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   return async (): Promise<void> => {
     if (quitGuard.quitting) return
     // Agent detection reads the PATH just adopted; it runs alongside the check of last time's runs.
-    // Usage reads start once it has answered, so they ask only installed providers.
+    // Usage and model reads start once it has answered, so they ask only installed providers.
     void agents
       .detect()
       .catch((err: unknown) => console.warn(`[orbit] agent detection failed: ${errorMessage(err)}`))
       .finally(() => {
         providersDetected()
-        if (!quitGuard.quitting && usage && readsUsage(process.env, SMOKE)) usage.start()
+        if (quitGuard.quitting || !readsUsage(process.env, SMOKE)) return
+        usage?.start()
+        models?.start()
       })
     // Orbit's approval hooks (Chad's call: on by default, each off in Settings): the scripts are written under
     // ORBIT_HOME/hooks, then each provider's entries are installed in or removed from its user settings (Claude's
@@ -982,13 +1015,13 @@ app.on('before-quit', (event) => {
   // Stops following Orbit's Codex server; the server keeps its phone connection while it runs turns past the quit.
   codexRemote?.dispose()
   // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The
-  // housekeepers' own cleanup (Gemini's saved conversations), the usage reads' and the Agents tab's Codex Cloud fetch's
-  // (their CLIs exited, SIGKILLed if need be, and their scratch folders gone) are waited on below, bounded.
+  // housekeepers' own cleanup (Gemini's saved conversations), the usage and model reads' and the Agents tab's Codex
+  // Cloud fetch's (their CLIs exited, SIGKILLed if need be, and their scratch folders gone) are waited on below, bounded.
   jobs?.dispose()
-  // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage CLI or a
-  // cloud fetch behind, and is still logged.
+  // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage or model
+  // CLI or a cloud fetch behind, and is still logged.
   // Every terminal is hung up (as closing a terminal window does) before its host stops.
-  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose(), sites?.dispose(), terminals?.dispose()])
+  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), models?.stop(), standing?.dispose(), sites?.dispose(), terminals?.dispose()])
   watcher?.dispose()
   ticketRefresher?.dispose()
   stopStandingWatch?.()

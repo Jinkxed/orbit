@@ -5,7 +5,7 @@ import { TEXT_VARS, TOKEN_KINDS } from '../../src/shared/textTheme'
 import { checkThemeFile } from '../../src/shared/themes'
 import { PROVIDERS } from '../../src/shared/types'
 import { PROVIDER_NAME } from '../../src/renderer/providerNames'
-import { NOT_SUPPORTED, SUPPORTED } from '../../src/renderer/SupportedFeatures'
+import { NOT_SUPPORTED, supportedFeatures } from '../../src/renderer/SupportedFeatures'
 import { HOUSEKEEPING_BACKENDS, MODEL_NAME } from '../../src/shared/housekeeping'
 import { PATHS } from '../../src/renderer/board/brands'
 import { COLOR_THEMES } from '../../src/renderer/theme/color'
@@ -25,7 +25,7 @@ const html = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&l
 
 function supportedBlock(): string {
   const head = `<thead><tr><th>Feature</th>${PROVIDERS.map((p) => `<th>${PROVIDER_NAME[p]}</th>`).join('')}</tr></thead>`
-  const rows = SUPPORTED.map((f) => `<tr><th scope="row">${html(f.name)}</th>${PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
+  const rows = supportedFeatures().map((f) => `<tr><th scope="row">${html(f.name)}</th>${PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
   const table = ['<div class="table-wrap"><table>', head, '<tbody>', ...rows, '</tbody></table></div>']
   const not = ['<h3>Not supported</h3>', '<ul>', ...NOT_SUPPORTED.map((item) => `<li>${html(item)}</li>`), '</ul>']
   return [...table, ...not].join('\n')

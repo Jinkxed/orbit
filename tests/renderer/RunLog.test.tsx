@@ -1,6 +1,9 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
 import { RunLog } from '../../src/renderer/goal/RunLog'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
+import { everyAgent } from '../../src/shared/agents'
 import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
 import type { NormalizedEvent, Run, RunEvent } from '../../src/shared/types'
 import { run, imageUrl } from './helpers'
@@ -339,5 +342,24 @@ describe('RunLog speed', () => {
     const note = 'Skills from other providers load once this session is quiet.'
     render(<RunLog imageUrl={imageUrl} runs={[run({ id: 'r1', goalId: 'g1', provider: 'claude' })]} events={[ev('r1', 1, { type: 'notice', message: note })]} />)
     expect(screen.getByText(note)).toBeInTheDocument()
+  })
+})
+
+describe('RunLog labels follow the catalog', () => {
+  it('a run on a model main discovers after the first render shows its label, not its id', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), models: sampleModels() })
+    const luna = run({ id: 'r1', goalId: 'g1', provider: 'codex', model: 'gpt-6-luna' })
+    const driven = run({
+      id: 'x1', goalId: 'g1', provider: 'claude', origin: 'external', model: 'claude-opus-4-8', stepAction: 'external', status: 'idle',
+      outside: { startedIn: 'claude', driven: true, lastTurn: 'completed', recordActivityAt: '2026-11-25T10:05:00.000Z', sessionStartedAt: null, processRunning: null, jobs: [] },
+    })
+    const events = [ev('x1', 1, { type: 'external.driven', model: 'claude-opus-4-8', defaultModel: false })]
+    render(
+      <ModelsProvider bridge={bridge}>
+        <RunLog imageUrl={imageUrl} runs={[luna, driven]} events={events} />
+      </ModelsProvider>,
+    )
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Run Codex · GPT-6 Luna' })).toBeInTheDocument())
+    expect(screen.getByText('Continued in Orbit on Opus 4.8')).toBeInTheDocument()
   })
 })

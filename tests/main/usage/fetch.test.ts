@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ChildProcess } from 'node:child_process'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AGY_USAGE_ARGS,
   CLAUDE_USAGE_ARGS,
@@ -18,6 +19,20 @@ import { failed } from '../../../src/main/usage/parse'
 import { createUsageService } from '../../../src/main/usage/service'
 import type { GetAccountRateLimitsResponse } from '../../../src/main/providers/codex/protocol/v2/GetAccountRateLimitsResponse'
 import { retryingLookup } from '../../../src/main/providers/common'
+import { killAll } from '../../processes'
+
+/** Every child runCli started, so a test can look at the pipes it held. */
+const spawned = vi.hoisted((): ChildProcess[] => [])
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  const spawn = (...args: unknown[]): ChildProcess => {
+    const child = (actual.spawn as (...a: unknown[]) => ChildProcess)(...args)
+    spawned.push(child)
+    return child
+  }
+  const mocked = { ...actual, spawn }
+  return { ...mocked, default: mocked }
+})
 
 const fixture = (name: string): string => readFileSync(join(__dirname, '../../fixtures/usage', name), 'utf8')
 
@@ -447,6 +462,60 @@ describe('runCli', () => {
 
   it('says a process a signal ended exited with a signal', async () => {
     await expect(runCli('/bin/sh', ['-c', 'kill -9 $$'], opts())).rejects.toMatchObject({ code: 'EXIT', message: '/bin/sh exited with a signal' })
+  })
+
+  it('settles once the CLI exited, though a grandchild it left holds its pipes open', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-test-grandchild-'))
+    const pidFile = join(dir, 'pid')
+    try {
+      // The grandchild inherits stdout and stderr: 'close' would wait the full 600 s for it.
+      const script = `/bin/sleep 600 & echo $! >> '${pidFile}'; echo out`
+      expect(await runCli('/bin/sh', ['-c', script], { cwd: tmpdir(), env: process.env })).toBe('out\n')
+      await expect(runCli('/bin/sh', ['-c', `${script}; echo err >&2; exit 3`], { cwd: tmpdir(), env: process.env })).rejects.toMatchObject({
+        code: 'EXIT',
+        stdout: 'out\n',
+        stderr: 'err',
+      })
+      // Neither call left its end of the pipes open, nor a reader on them, for the grandchild still holding the other end.
+      const [first, second] = spawned.slice(-2)
+      for (const child of [first!, second!]) {
+        expect(child.stdout!.destroyed).toBe(true)
+        expect(child.stderr!.destroyed).toBe(true)
+        expect(child.stdout!.listenerCount('data')).toBe(0)
+        expect(child.stderr!.listenerCount('data')).toBe(0)
+      }
+    } finally {
+      const pids = existsSync(pidFile) ? readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number) : []
+      await killAll(pids)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('lets go of the pipes a grandchild holds once the CLI is stopped (a timeout stops it the same way)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-test-grandchild-'))
+    const pidFile = join(dir, 'pid')
+    try {
+      // The grandchild inherits stdout and stderr and outlives its parent's stop.
+      const controller = new AbortController()
+      const running = runCli('/bin/sh', ['-c', `/bin/sleep 600 & echo $! >> '${pidFile}'; exec /bin/sleep 30`], {
+        cwd: tmpdir(),
+        env: process.env,
+        signal: controller.signal,
+      })
+      const child = spawned.at(-1)!
+      const grandchild = await pidIn(pidFile)
+      controller.abort()
+      await expect(running).rejects.toMatchObject({ code: 'ABORTED' })
+      expect(alive(grandchild)).toBe(true)
+      expect(child.stdout!.destroyed).toBe(true)
+      expect(child.stderr!.destroyed).toBe(true)
+      expect(child.stdout!.listenerCount('data')).toBe(0)
+      expect(child.stderr!.listenerCount('data')).toBe(0)
+    } finally {
+      const pids = existsSync(pidFile) ? readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number) : []
+      await killAll(pids)
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('rejects with EXIT carrying stdout and stderr on a non-zero exit', async () => {

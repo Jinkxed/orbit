@@ -27,6 +27,7 @@ import { SetupPage } from './setup/SetupPage'
 import { setupAsking, setupState } from '../shared/agents'
 import { Covered, SetupCovers } from './state/covered'
 import { AgentsProvider, useAgents } from './state/useAgents'
+import { ModelsProvider } from './state/useModels'
 import { useOrbit } from './state/useOrbit'
 import { useToday } from './state/useToday'
 import { GoalTabs } from './tabs/GoalTabs'
@@ -65,17 +66,20 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     // needs a recent enough CLI).
     <ClaudeVersionProvider read={bridge.claudeVersion}>
       <AgentsProvider bridge={bridge}>
-        {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
-            from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
-        <CommandList.Provider value={bridge.commands.list}>
-          <FileList.Provider value={bridge.files.list}>
-            <WeekHoursProvider bridge={bridge}>
-              <UsageProvider bridge={bridge}>
-                <Shell bridge={bridge} />
-              </UsageProvider>
-            </WeekHoursProvider>
-          </FileList.Provider>
-        </CommandList.Provider>
+        {/* Pickers and Settings read the models main discovered, and Chad's checklist of them, from one place. */}
+        <ModelsProvider bridge={bridge}>
+          {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
+              from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
+          <CommandList.Provider value={bridge.commands.list}>
+            <FileList.Provider value={bridge.files.list}>
+              <WeekHoursProvider bridge={bridge}>
+                <UsageProvider bridge={bridge}>
+                  <Shell bridge={bridge} />
+                </UsageProvider>
+              </WeekHoursProvider>
+            </FileList.Provider>
+          </CommandList.Provider>
+        </ModelsProvider>
       </AgentsProvider>
     </ClaudeVersionProvider>
   )

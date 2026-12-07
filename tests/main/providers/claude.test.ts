@@ -1522,6 +1522,20 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned[1]!.args).toContain('--resume')
   })
 
+  it('setEffort(null), after a switch to a model with no default effort, resumes the session without --effort', async () => {
+    const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    expect(spawned[0]!.args).toContain('--effort')
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setModel('run-1', 'claude-haiku-4-5-20251001')
+    adapter.setEffort('run-1', null)
+    await waitFor(() => spawned[0]!.child.killed)
+    await adapter.send('run-1', msg('second'))
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]!.args).not.toContain('--effort')
+    expect(spawned[1]!.args[spawned[1]!.args.indexOf('--model') + 1]).toBe('claude-haiku-4-5-20251001')
+  })
+
   it('a message sent right after an effort change on an idle child goes to a new child at it, within the grace', async () => {
     const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 60_000 })
     const effortOf = (args: string[]) => args[args.indexOf('--effort') + 1]

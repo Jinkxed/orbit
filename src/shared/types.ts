@@ -17,6 +17,7 @@ import type { GoalRunJobs, StandingList } from './standing'
 import type { AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
+import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
 
@@ -102,6 +103,8 @@ export type ChangeEvent =
   | ({ kind: 'update' } & UpdateState)
   /** A provider's usage changed (a refresh finished, or Codex pushed a rate-limit update); usage.get() reads it. */
   | { kind: 'usage' }
+  /** The models a provider's CLI lists changed (a discovery read finished); models.get() reads them. */
+  | { kind: 'models' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
@@ -863,6 +866,14 @@ export interface OrbitBridge {
      * `usage` change.
      */
     get(): Promise<UsageSnapshot>
+  }
+  models: {
+    /**
+     * The models each visible, installed provider's CLI last listed for the account, saved across launches; a provider
+     * not read yet is absent. Main reads them again itself (at launch, daily, on Check again and on showing a provider)
+     * and says so with a `models` change.
+     */
+    get(): Promise<DiscoveredModels>
   }
   hours: {
     /** This week's agent hours, scheduled human hours elapsed so far and their ratio. */

@@ -1,9 +1,10 @@
 import { Dropdown, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, useDropdown } from '@orbit/design-system'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { agentLabel, choiceForModel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, PICKER_MORE, PICKER_ORDER, supportsFast } from '../../shared/models'
+import { agentLabel, choiceForModel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
 import type { AgentChoice, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
+import { useModels } from '../state/useModels'
 import { useClaudeVersion } from './claudeVersion'
 import styles from './Composer.module.css'
 
@@ -14,7 +15,7 @@ const FAST = '__fast__'
 const LEVEL = `${EFFORT}:`
 
 /**
- * Picks the agent: a model, in PICKER_ORDER, with the rest of the catalog under More (the model decides the provider
+ * Picks the agent: a model, in picker order (pickerRows), with the other shown models under More (the model decides the provider
  * and its default effort, see choiceForModel). Under the models, an Effort row opens to the model's levels (effortsFor);
  * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
  * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
@@ -48,13 +49,26 @@ export function ModelPicker({
     const provider = providerOf(row)
     return provider === undefined || !hidden.includes(provider)
   }
-  const top = PICKER_ORDER.filter(listed)
-  const rest = PICKER_MORE.filter(listed)
+  // The models Chad's checklist shows, and the chosen one whether shown or not, read again when discovery changes the
+  // catalog (useModels' version).
+  const { shown: checked, version } = useModels()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog pickerRows reads
+  const picker = useMemo(() => pickerRows(checked, value), [checked, value, version])
+  const top = picker.top.filter(listed)
+  const rest = picker.more.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   const [effortOpen, setEffortOpen] = useState(false)
+  // The window's Claude Code version, read again as the menu opens (main reads `claude --version` only when the
+  // install changes or the last read is old).
+  const { version: claudeVersion, refresh: refreshClaudeVersion } = useClaudeVersion()
+  useEffect(() => {
+    if (open) refreshClaudeVersion()
+  }, [open, refreshClaudeVersion])
+  const fastBlocked = fastUnavailable(value, claudeVersion)
   const levels = effortsFor(value)
   const effortRows = levels.length > 0 ? [EFFORT, ...(effortOpen ? levels.map((l) => LEVEL + l) : [])] : []
-  const settingRows = [...effortRows, ...(supportsFast(value) ? [FAST] : [])]
+  // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable).
+  const settingRows = [...effortRows, ...(supportsFast(value) || fastBlocked ? [FAST] : [])]
   const rows = [...top, MORE, ...(moreOpen ? rest : []), ...settingRows]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -64,13 +78,6 @@ export function ModelPicker({
     return provider !== undefined && detected?.[provider] === 'missing'
   }
 
-  // The window's Claude Code version, read again as the menu opens (main reads `claude --version` only when the
-  // install changes or the last read is old).
-  const { version: claudeVersion, refresh: refreshClaudeVersion } = useClaudeVersion()
-  useEffect(() => {
-    if (open) refreshClaudeVersion()
-  }, [open, refreshClaudeVersion])
-  const fastBlocked = fastUnavailable(value, claudeVersion)
   // The one renderer rule for fast on a model this install cannot run it on (carried over by a pick, or picked before
   // the version read landed): it drops. Main gates it too, for starts that never pass a picker.
   useEffect(() => {
@@ -214,7 +221,7 @@ export function ModelPicker({
                   id={`${listId}-${i}`}
                   label={label(row)}
                   {...(notInstalled(row) ? { count: 'Not installed', 'aria-disabled': true, className: styles.missingOption } : {})}
-                  level={PICKER_ORDER.includes(row) ? 0 : 1}
+                  level={top.includes(row) ? 0 : 1}
                   selected={row === value}
                   active={i === active}
                   onPointerEnter={() => setActive(i)}

@@ -67,6 +67,7 @@ import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps 
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupFolder, undoBatch } from './store/taskGroups'
 import type { RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
+import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
 import { HIDDEN_KEY } from '../shared/agents'
 import type { createHours } from './hours'
@@ -220,10 +221,12 @@ export interface IpcOptions {
    * codes. Without it every provider reads as off and Codex has no phones.
    */
   remoteControl?: RemoteControlService
-  /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage). */
+  /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
   onSetting?: (key: string) => void
-  /** Check again finished its fresh detection, before it is answered (usage is read again for what it found). */
+  /** Check again finished its fresh detection, before it is answered (usage and models are read again for what it found). */
   onAgentsChecked?: () => void
+  /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
+  onClaudeVersion?: (version: string | null) => void
 }
 
 /**
@@ -260,6 +263,7 @@ export function registerIpc(
     folderChecks = macOSBlocks(),
     onSetting,
     onAgentsChecked,
+    onClaudeVersion,
     remoteControl,
   }: IpcOptions,
 ): void {
@@ -397,7 +401,7 @@ export function registerIpc(
   })
   // Agent detection answers at once too: setup decides from it before the board opens.
   // Detection reads PATH, so it waits for the terminal's environment; not for the check of last time's runs.
-  // Check again (fresh) also reads usage again, for the providers it found (onAgentsChecked).
+  // Check again (fresh) also reads usage and models again, for the providers it found (onAgentsChecked).
   ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
     await env
     const detection = await agents.detect(fresh === true)
@@ -935,15 +939,30 @@ export function registerIpc(
   )
   // No argument: the one System Settings page a folder notice opens.
   handle('orbit:openPrivacySettings', () => openPrivacySettings((u) => shell.openExternal(u)))
-  handle('orbit:claude:version', () => supervisor.cliVersion('claude'))
+  handle('orbit:claude:version', async () => {
+    const version = await supervisor.cliVersion('claude')
+    onClaudeVersion?.(version)
+    return version
+  })
 }
 
-/** What usage does when a setting changes: hiding or showing a provider drops its reading at once, or reads it now. */
-export const usageOnSetting =
-  (usage: Pick<UsageService, 'visibilityChanged'>) =>
+/**
+ * What the per-provider reads (usage, models) do when a setting changes: showing a provider reads it now, and hiding one
+ * drops its usage at once (its models stay known; the window leaves a hidden provider out itself).
+ */
+export const visibilityOnSetting =
+  (...services: { visibilityChanged(): Promise<unknown> }[]) =>
   (key: string): void => {
-    if (key === HIDDEN_KEY) void usage.visibilityChanged()
+    if (key === HIDDEN_KEY) for (const service of services) void service.visibilityChanged()
   }
+
+/**
+ * The models every provider's CLI last listed, hidden ones and those of a launch that reads nothing included (never waits
+ * on a CLI; main reads them again itself, Check again included).
+ */
+export function registerModelsIpc(models: Pick<ModelService, 'snapshot'>): void {
+  ipcMain.handle('orbit:models:get', () => models.snapshot())
+}
 
 /**
  * Usage and hours: the last usage snapshot (never waits on a CLI; main refreshes it itself) and this week's hours (a

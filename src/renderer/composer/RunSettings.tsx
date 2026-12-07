@@ -2,11 +2,12 @@ import { Button, Dropdown, HoverTooltip, Text, useDropdown } from '@orbit/design
 import { Zap } from 'lucide-react'
 import { useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { effortChangeable, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel, supportsFast, switchableModels } from '../../shared/models'
+import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedModels, modelLabel, supportsFast, switchableModels } from '../../shared/models'
 import type { OrbitBridge, Run } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
 import { useAgents } from '../state/useAgents'
+import { useModels } from '../state/useModels'
 import { useClaudeVersion } from './claudeVersion'
 import pickerStyles from './Composer.module.css'
 import composer from './SessionComposer.module.css'
@@ -30,25 +31,31 @@ export interface RunAgent {
 export type RunSettingChanges = Pick<OrbitBridge['runs'], 'setFast' | 'setEffort' | 'setModel'>
 
 /**
- * The run's model, effort and speed controls, bound to the run, or undefined when none can change (effortChangeable:
- * an outside session's, or a model outside the catalog): its model then shows as is.
+ * The run's model, effort and speed controls, bound to the run, or undefined when none can change (controllable: an
+ * outside session's, or a model outside the catalog): its model then shows as is. The models it offers to switch to are
+ * those it may (switchableModels) that Chad's checklist shows (`shown`, useModels: listedModels), its own among them.
  */
-export const runAgent = (run: Run | null | undefined, changes: RunSettingChanges): RunAgent | undefined =>
-  run && effortChangeable(run)
-    ? {
-        model: run.model,
-        fast: run.fast,
-        effort: run.effort,
-        models: switchableModels(run),
-        onFast: (f) => changes.setFast(run.id, f),
-        onEffort: (e) => changes.setEffort(run.id, e),
-        onModel: (m) => changes.setModel(run.id, m),
-      }
-    : undefined
+export function runAgent(run: Run | null | undefined, changes: RunSettingChanges, shown: Record<string, boolean> = {}): RunAgent | undefined {
+  if (!run || !controllable(run)) return undefined
+  const provider = findModel(run.model)!.provider
+  const listed = new Set(listedModels(provider, shown, run.model).map((m) => m.id))
+  return {
+    model: run.model,
+    fast: run.fast,
+    effort: run.effort,
+    models: switchableModels(run).filter((id) => listed.has(id)),
+    onFast: (f) => changes.setFast(run.id, f),
+    onEffort: (e) => changes.setEffort(run.id, e),
+    onModel: (m) => changes.setModel(run.id, m),
+  }
+}
 
-/** What the Fast toggle's tooltip says: what fast mode does, or which Claude Code it needs on this Mac. */
-function fastHint(fast: boolean, blocked: { needs: string; has: string } | null): string {
-  const needs = blocked && `Fast mode needs Claude Code ${blocked.needs} or later; this Mac has ${blocked.has}`
+/**
+ * What the Fast toggle's tooltip says: what fast mode does, which Claude Code it needs on this Mac, or that the model
+ * no longer offers it (`offered` false).
+ */
+function fastHint(fast: boolean, blocked: { needs: string; has: string } | null, offered: boolean): string {
+  const needs = blocked ? `Fast mode needs Claude Code ${blocked.needs} or later; this Mac has ${blocked.has}` : !offered && 'This model no longer offers fast mode'
   if (needs) return fast ? `${needs}. Turn it off to run at standard speed` : needs
   return fast ? 'Fast mode on, from the next turn' : 'Fast mode: faster replies at a higher cost, from the next turn'
 }
@@ -56,15 +63,19 @@ function fastHint(fast: boolean, blocked: { needs: string; has: string } | null)
 /**
  * A running session's model, effort and speed, each changeable mid-session: its model, a menu of its provider's other
  * models (RunModelPicker: another provider's never, a session stays with its CLI), its effort, a menu of the model's
- * levels (effortsFor), and on a model that offers fast mode its speed, a round bolt toggle like the composer's voice
- * button, pressed while the run is fast (when this Mac's Claude Code is too old for it, turning it on is greyed with
- * why, and turning it off never is). All apply from the next turn; a model the run switches to moves its effort and
+ * levels (effortsFor, left out on a model that takes none), and on a model that offers fast mode its speed, a round
+ * bolt toggle like the composer's voice button, pressed while the run is fast (when this Mac's Claude Code is too old for
+ * it, fastUnavailable, it shows whether or not that Claude Code lists fast mode on the model, turning it on greyed with
+ * why, and turning it off never is; a fast run on a model the catalog no longer lists with fast mode shows it too, to turn
+ * it off). All apply from the next turn; a model the run switches to moves its effort and
  * speed with it (main's choiceForModel: a level or Fast the new model lacks resets). Every change goes to main, which
  * applies a run's model and effort changes one at a time in the order picked (and skips one already in force), so a
  * pick made while another is on its way is never dropped. Only the latest change's failure is said beside them, and a
  * send is never refused for one. The thread view's reply box and a goal's composer, continuing a run, both show it.
+ * Its names, levels and speed follow the catalog (useModels).
  */
 export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: boolean }) {
+  useModels()
   const { model, fast, effort, models, onFast, onEffort, onModel } = agent
   const [error, setError] = useState<string | null>(null)
   const [latest] = useState(() => ({ id: 0 }))
@@ -81,15 +92,15 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   return (
     <>
       <RunModelPicker model={model} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
-      <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
-      {supportsFast(model) && (
+      {effortsFor(model).length > 0 && <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />}
+      {(supportsFast(model) || blocked || fast) && (
         <span
           className={styles.slot}
           // A model that needs a recent Claude Code reads it again as the toggle is reached for (on the slot: a disabled
           // button may get no pointer events), so an update shows without a restart.
           onPointerEnter={findModel(model)?.fastSince ? refresh : undefined}
         >
-          <HoverTooltip content={fastHint(fast, blocked)} focusable={false}>
+          <HoverTooltip content={fastHint(fast, blocked, supportsFast(model))} focusable={false}>
             <Button
               hierarchy="ghost"
               size="sm"
@@ -97,9 +108,9 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
               startIcon={<Zap />}
               aria-label="Fast mode"
               aria-pressed={fast}
-              aria-description={fastHint(fast, blocked)}
+              aria-description={fastHint(fast, blocked, supportsFast(model))}
               className={`${composer.round} ${styles.toggle}`}
-              disabled={disabled || (blocked !== null && !fast)}
+              disabled={disabled || (!fast && (blocked !== null || !supportsFast(model)))}
               onClick={() => run(() => onFast(!fast))}
             />
           </HoverTooltip>

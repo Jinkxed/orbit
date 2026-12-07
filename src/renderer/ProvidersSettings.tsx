@@ -12,6 +12,7 @@ import type { ProviderUsage, UsageWindow } from '../shared/usage'
 import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
+import { ModelsSettings } from './ModelsSettings'
 import { PROVIDER_NAME } from './providerNames'
 import { RemoteControlLine } from './RemoteControlSettings'
 import styles from './Settings.module.css'
@@ -34,7 +35,8 @@ const RESET_TICK_MS = 60_000
  * Orbit always has an agent. Usage comes from the UsageProvider; main reads it again itself after a provider is hidden
  * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
  * Check again looks for Google Chrome again too; then a Phone line (RemoteControlLine), whether their sessions open from
- * the maker's phone app.
+ * the maker's phone app. Every shown, installed provider ends with its Models checklist (ModelsSettings), which models
+ * its pickers list.
  */
 export function ProvidersSettings({
   settings,
@@ -125,10 +127,11 @@ export function ProvidersSettings({
                 />
               </div>
               {shown && presence === 'installed' && <Usage usage={snapshot[p]} now={now} />}
-              {shown && presence === 'installed' && (isChromeProvider(p) || isRemoteControlProvider(p)) && (
+              {shown && presence === 'installed' && (
                 <div className={styles.lines}>
                   {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
                   {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
+                  <ModelsSettings provider={p} />
                 </div>
               )}
             </div>

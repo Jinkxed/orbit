@@ -7,6 +7,7 @@ import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/typ
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { setDiscovered } from '../../../src/shared/models'
 
 type Json = Record<string, unknown>
 
@@ -488,6 +489,24 @@ describe('CodexAdapter', () => {
     expect(server().sent('thread/settings/update')).toHaveLength(1)
   })
 
+  it('setEffort(null) names no effort from the next turn, the thread keeping its own level, and never asks model/list', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ model: 'gpt-6.2-sol', effort: 'ultra' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    let n = 1
+    server().handlers.set('turn/start', () => ({ turn: { id: `turn-${++n}`, items: [], status: 'inProgress', error: null } }))
+    server().handlers.set('thread/settings/update', () => ({}))
+    await adapter.setModel('run-1', 'gpt-6-luna')
+    await adapter.setEffort('run-1', null)
+    // thread/settings/update has no way to name none: only the model is told.
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: fixtureThreadId('simple'), model: 'gpt-6-luna' }])
+    await adapter.send('run-1', msg('second'))
+    expect(server().sent('turn/start').map((m) => (m['params'] as Json)['effort'])).toEqual(['ultra', undefined])
+    // With no session, a no-op.
+    await adapter.setEffort('nope', null)
+    expect(server().sent('model/list')).toEqual([])
+  })
+
   it('a model the thread refuses rejects, and the next turn names none', async () => {
     const { adapter, server, types, waitFor } = setup('simple')
     await adapter.start(cfg({ model: 'gpt-6.2-sol' }), msg('first'))
@@ -521,6 +540,42 @@ describe('CodexAdapter', () => {
     const same = setup('simple', {}, (s) => s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'high' })))
     await same.adapter.resume({ ...cfg({ effort: 'high' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f3' })
     expect(same.server().sent('thread/settings/update')).toEqual([])
+  })
+
+  it("a resumed thread at a level its run's model does not take, the run naming none, is brought to the catalog's default for it", async () => {
+    const luna = { id: 'gpt-6-luna', provider: 'codex' as const, label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }
+    setDiscovered({ codex: [{ ...luna, defaultEffort: 'medium' }] })
+    const atUltra = (s: FakeAppServer) => {
+      // Switched from Sol at ultra while no session was live: the thread was left at ultra.
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'ultra' }))
+      s.handlers.set('thread/settings/update', () => ({}))
+    }
+    const { adapter, server } = setup('simple', {}, atUltra)
+    await adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f6' })
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f6', effort: 'medium' }])
+    expect(server().sent('model/list')).toEqual([])
+
+    // A level the model takes stays: the run names none, so the thread's own (config.toml's) stands.
+    const kept = setup('simple', {}, (s) => s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] }, reasoningEffort: 'high' })))
+    await kept.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f7' })
+    expect(kept.server().sent('thread/settings/update')).toEqual([])
+
+    // A saved Luna with no default of its own (and Codex's provider naming none) is brought to a level it takes all the
+    // same (replacementEffort), never left at one it refuses.
+    setDiscovered({ codex: [luna] })
+    const saved = setup('simple', {}, atUltra)
+    await saved.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f8' })
+    expect(saved.server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f8', effort: 'medium' }])
+    expect(saved.server().sent('model/list')).toEqual([])
+
+    // Only a model that takes no effort leaves the level as is, logged, and still asks nothing.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setDiscovered({ codex: [{ ...luna, efforts: [] }] })
+    const none = setup('simple', {}, atUltra)
+    await none.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f9' })
+    expect(none.server().sent('thread/settings/update')).toEqual([])
+    expect(none.server().sent('model/list')).toEqual([])
+    expect(warn.mock.calls.some(([m]) => String(m).includes('keeps effort ultra'))).toBe(true)
   })
 
   it('a thread that refuses the effort on resume is still resumed, and says why in the log', async () => {

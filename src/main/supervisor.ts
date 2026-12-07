@@ -6,7 +6,7 @@ import type { HeldReply } from '../shared/thread'
 import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
 import { SOURCE_LABEL } from '../shared/commands'
-import { assertEffort, choiceForModel, defaultEffort, DEFAULT_MODEL, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
+import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
@@ -1589,12 +1589,13 @@ export class RunSupervisor {
 
   /**
    * Turns fast mode on or off for a run mid-session: stored, and its next message runs at it (the adapter relaunches a
-   * Claude process or sets the next Codex turn's tier). Refused on a model without fast mode, or an outside session's
-   * run, whose speed is its own app's.
+   * Claude process or sets the next Codex turn's tier). Turning it on is refused on a model without fast mode; a fast
+   * run can always turn it off, even once the catalog no longer lists its model with fast mode (speedChangeable). Both
+   * are refused on an outside session's run, whose speed is its own app's.
    */
   setFast(runId: string, fast: boolean): void {
     const run = this.requireRun(runId)
-    if (!speedChangeable(run)) throw new Error(`Fast mode is not available on ${run.model}`)
+    if (!speedChangeable(run, fast)) throw new Error(`Fast mode is not available on ${run.model}`)
     if (run.fast === fast) return
     this.storeSettings(run, { fast })
     this.adapters[run.provider].setFast?.(runId, fast)
@@ -1617,13 +1618,14 @@ export class RunSupervisor {
 
   /**
    * Switches a run's next messages to another model of its provider (switchableModels), mid-session: its model, and the
-   * effort and speed that follow it (choiceForModel: a level the new model does not take goes to its default, Fast
-   * drops on a model without it), are stored first, as setEffort, so a session being started or resumed meanwhile reads
-   * them (syncLaunch); then the adapter hears the model (Claude relaunches its process once that is safe, Codex names it
-   * from the next turn, Gemini sets the live session's model), and the speed and effort it changed. A CLI that refuses
-   * the model rejects, and the run goes back to the model, effort and speed it had. In order with effort picks
-   * (Outbox.inOrder). Refused on a run whose effort cannot change (effortChangeable) and on a model outside its
-   * provider's.
+   * effort and speed that follow it (choiceForModel: a level the new model does not take goes to the model's own
+   * default, Fast drops on a model without it), are stored first, as setEffort, so a session being started or resumed
+   * meanwhile reads them (syncLaunch); then the adapter hears the model (Claude relaunches its process once that is safe,
+   * Codex names it from the next turn, Gemini sets the live session's model), and the speed and effort it changed. The
+   * model and its effort are one change: a CLI that refuses either rejects, and the run goes back to the model, effort
+   * and speed it had, in the store and in the session, so it never runs a model at a level the model does not take. In
+   * order with effort picks (Outbox.inOrder). Refused on a run Orbit does not control (controllable) and on a model
+   * outside its provider's.
    */
   setModel(runId: string, model: string): Promise<void> {
     return this.outbox.inOrder(runId, () => this.changeModel(runId, model))
@@ -1639,8 +1641,8 @@ export class RunSupervisor {
   }
 
   /**
-   * Tells the run's adapter the effort stored for it (changeEffort, changeModel). A refusal rejects, and the run goes
-   * back to the effort its session has (`run`'s), unless another change came in meanwhile, which is now the run's.
+   * Tells the run's adapter the effort stored for it (changeEffort). A refusal rejects, and the run goes back to the
+   * effort its session has (`run`'s), unless another change came in meanwhile, which is now the run's.
    */
   private async tellEffort(run: Run, effort: string): Promise<void> {
     try {
@@ -1655,7 +1657,7 @@ export class RunSupervisor {
     const run = this.requireRun(runId)
     if (!switchableModels(run).includes(model)) {
       throw new Error(
-        !effortChangeable(run) ? `Switching model is not available on ${run.model}`
+        !controllable(run) ? `Switching model is not available on ${run.model}`
         : isObserved(run) ? 'Switching model is not available while the session continues outside Orbit'
         : `${model} is not a ${run.provider} model`,
       )
@@ -1664,29 +1666,52 @@ export class RunSupervisor {
     const next = choiceForModel(model, run.fast, run)
     this.storeSettings(run, next)
     const adapter = this.adapters[run.provider]
+    let modelTold = false
     try {
       await adapter.setModel?.(runId, model)
+      modelTold = true
+      if (next.fast !== run.fast) adapter.setFast?.(runId, next.fast)
+      if (next.effort !== run.effort) await adapter.setEffort?.(runId, next.effort)
     } catch (err) {
-      this.undoSwitch(run, next)
+      if (modelTold) await this.revertSwitch(run, next, next.fast !== run.fast)
+      else this.undoSwitch(run, next)
       throw err
     }
-    if (next.fast !== run.fast) adapter.setFast?.(runId, next.fast)
-    if (next.effort && next.effort !== run.effort) await this.tellEffort(run, next.effort)
+  }
+
+  /**
+   * A switch from `before` to `next` whose effort the session refused after taking the model: the store goes back
+   * (undoSwitch), and when it did, the session hears the model it goes back to, and, when it was told the switch's
+   * speed (`speedTold`), the run's speed as stored once the model is back, so a Fast toggle made meanwhile stands. Its
+   * effort never left `before`'s. A refusal of the model on the way back is logged.
+   */
+  private async revertSwitch(before: Run, next: Pick<Run, 'model' | 'effort' | 'fast'>, speedTold: boolean): Promise<void> {
+    if (!this.undoSwitch(before, next)) return
+    const adapter = this.adapters[before.provider]
+    try {
+      await adapter.setModel?.(before.id, before.model)
+    } catch (err) {
+      console.warn(`[orbit] run ${before.id} could not go back to model ${before.model}: ${errorMessage(err)}`)
+    }
+    const now = getRun(this.db, before.id)
+    if (speedTold && now) adapter.setFast?.(before.id, now.fast)
   }
 
   /**
    * Puts back what a refused model switch to `next` stored (changeModel, syncLaunch): the run's model, effort and speed
    * before it (`run`), each only while it still holds the switch's value, so a change made meanwhile (a Fast toggle,
-   * which does not wait in Outbox.inOrder) stays.
+   * which does not wait in Outbox.inOrder) stays. Returns the run as it then is, or null when its model had moved on
+   * already and nothing was put back.
    */
-  private undoSwitch(run: Run, next: Pick<Run, 'model' | 'effort' | 'fast'>): void {
+  private undoSwitch(run: Run, next: Pick<Run, 'model' | 'effort' | 'fast'>): Run | null {
     const now = getRun(this.db, run.id)
-    if (now?.model !== next.model) return
+    if (now?.model !== next.model) return null
     this.storeSettings(run, {
       model: run.model,
       ...(now.effort === next.effort ? { effort: run.effort } : {}),
       ...(now.fast === next.fast ? { fast: run.fast } : {}),
     })
+    return getRun(this.db, run.id)
   }
 
   /** Stores the run's model, effort or speed (those given, together) and tells its goal and its thread view. */
@@ -1730,13 +1755,18 @@ export class RunSupervisor {
     if (now.fast !== cfg.fast) adapter.setFast?.(runId, now.fast)
     // In order with picks: read in its turn, since one may have landed since.
     await this.outbox.inOrder(runId, async () => {
-      const wanted = getRun(this.db, runId)?.effort
-      if (!wanted || wanted === cfg.effort) return
+      // Null too: a switch to a model whose default effort is none takes the session off the level it launched at.
+      const wanted = getRun(this.db, runId)
+      const launched = { ...run, model: cfg.model, effort: cfg.effort ?? null, fast: cfg.fast === true }
+      if (!wanted || wanted.effort === launched.effort) return
       try {
-        await adapter.setEffort?.(runId, wanted)
+        await adapter.setEffort?.(runId, wanted.effort)
       } catch (err) {
         console.warn(`[orbit] run ${runId} stays at effort ${cfg.effort ?? 'default'}: ${errorMessage(err)}`)
-        this.storeSettings(run, { effort: cfg.effort ?? null })
+        // A model switched to meanwhile that does not take the launched effort goes back with it, in the store and the
+        // session (changeModel's rule): a run never stays on a model at a level the model does not take.
+        if (wanted.model === launched.model || effortAllowed(wanted.model, launched.effort)) this.storeSettings(run, { effort: launched.effort })
+        else await this.revertSwitch(launched, wanted, wanted.fast !== launched.fast)
       }
     })
   }

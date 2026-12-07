@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
 import { errorMessage } from '../../shared/errors'
 import { removeScratchProject } from '../housekeeping/claude'
 import { KILL_GRACE_MS, scratchFolder, stopper } from '../housekeeping/types'
@@ -49,30 +49,42 @@ export class RunError extends Error {
 export const STOP_WAIT_MS = KILL_GRACE_MS + 1_000
 
 /**
- * The real Runner: the process gets no stdin (/dev/null), so a CLI that would read a prompt from it ends at once. Past
- * the timeout, or when the signal aborts (one stop signal, AbortSignal.any), it is stopped (SIGTERM, then SIGKILL;
- * stopper) and the call rejects once it has exited (at most STOP_WAIT_MS later), so whatever runs after the call (its
- * scratch folder's removal) never races it. A signal already aborted starts nothing.
+ * How long, once a CLI exited, its pipes may take to deliver what it printed before the call settles with what came. A
+ * grandchild holding them open ends the wait here rather than holding the call in flight for as long as it runs.
+ */
+export const OUTPUT_DRAIN_MS = 500
+
+/**
+ * The real Runner: the process gets no stdin (/dev/null), so a CLI that would read a prompt from it ends at once. It
+ * settles once the process exited and its pipes delivered what it printed (at most OUTPUT_DRAIN_MS later, so a
+ * grandchild left holding them never keeps the call in flight; Orbit's ends of them are then released). Past the
+ * timeout, or when the signal aborts (one stop signal, AbortSignal.any), it is stopped (SIGTERM, then SIGKILL; stopper)
+ * and the call rejects once it has exited (at most STOP_WAIT_MS later), its pipes released, so whatever runs after the
+ * call (its scratch folder's removal) never races it. A signal already aborted starts nothing.
  */
 export const runCli: Runner = (bin, args, { cwd, timeoutMs, env, signal }) => {
   if (signal?.aborted) return Promise.reject(new RunError(`${bin} was stopped`, 'ABORTED'))
   const child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  const stop = stopper(child)
-  let stdout = ''
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk))
-  const stderr = collectStderr(child.stderr)
   // Exit, not close: a grandchild holding the pipes open would hold close back after the CLI itself is gone.
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => resolve())
     child.once('error', () => resolve())
   })
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  const stop = stopper(child, exited)
+  let stdout = ''
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk))
+  const stderr = collectStderr(child.stderr)
   const stopSignal = AbortSignal.any([...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)]), ...(signal ? [signal] : [])])
   return new Promise<string>((resolve, reject) => {
     const onStop = () => {
       const timedOut = (stopSignal.reason as Error | undefined)?.name === 'TimeoutError'
       const error = timedOut ? new RunError(`${bin} ran past ${timeoutMs} ms`, 'ETIMEDOUT', stdout, stderr.join('\n')) : new RunError(`${bin} was stopped`, 'ABORTED')
       stop()
-      void waitAtMost(exited, STOP_WAIT_MS).then(() => reject(error))
+      void waitAtMost(exited, STOP_WAIT_MS).then(() => {
+        release(child)
+        reject(error)
+      })
     }
     stopSignal.addEventListener('abort', onStop, { once: true })
     // Once stopped, how the process then ends is not the call's outcome: the stop's error is.
@@ -80,68 +92,112 @@ export const runCli: Runner = (bin, args, { cwd, timeoutMs, env, signal }) => {
       stopSignal.removeEventListener('abort', onStop)
       if (!stopSignal.aborted) reject(err.code === 'ENOENT' ? new RunError(`${bin} not found`, 'ENOENT') : err)
     })
-    child.on('close', (code) => {
+    child.once('exit', (code) => {
       stopSignal.removeEventListener('abort', onStop)
       if (stopSignal.aborted) return
-      if (code === 0) resolve(stdout)
-      else reject(new RunError(withStderr(`${bin} exited with ${code ?? 'a signal'}`, stderr), 'EXIT', stdout, stderr.join('\n')))
+      void waitAtMost(closed, OUTPUT_DRAIN_MS).then((drained) => {
+        if (!drained) release(child)
+        if (code === 0) resolve(stdout)
+        else reject(new RunError(withStderr(`${bin} exited with ${code ?? 'a signal'}`, stderr), 'EXIT', stdout, stderr.join('\n')))
+      })
     })
   })
+}
+
+/**
+ * Lets go of a CLI's pipes that a grandchild may still hold, once the drain wait is over or the stopped CLI exited: their
+ * readers are removed and Orbit's ends destroyed, so no descriptor or reader outlives the call.
+ */
+function release(child: ChildProcess): void {
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.removeAllListeners('data').removeAllListeners('end')
+    stream?.destroy()
+  }
 }
 
 /** A CLI's binary, looked up once and shared, and looked up again after a failed lookup or call (retryingLookup). */
 export type BinLookup = ReturnType<typeof retryingLookup<string>>
 
-const claudeBin: BinLookup = retryingLookup(() => resolveClaudeBin(claudeChildEnv()))
-const agyBin: BinLookup = retryingLookup(() => resolveGeminiBin())
+/** Shared by the usage and model reads, so a failed call by either looks the binary up again for both. */
+export const claudeBin: BinLookup = retryingLookup(() => resolveClaudeBin(claudeChildEnv()))
+export const agyBin: BinLookup = retryingLookup(() => resolveGeminiBin())
 
 /** The first line of `text` with anything on it, trimmed; null when none has. */
 export const firstLine = (text: string): string | null => text.split('\n').map((l) => l.trim()).find(Boolean) ?? null
 
-interface CliUsage {
+/** A CLI call runInScratch makes. */
+export interface CliCall {
   /** The CLI as a sentence's subject: "Claude Code", "The Antigravity CLI (agy)". */
   name: string
   bin: BinLookup
   args: string[]
   env: NodeJS.ProcessEnv
-  parse: (stdout: string) => ParsedUsage
+  /**
+   * How long the call may run before it is stopped and reported as not answering. Without it no clock runs: the call
+   * waits on the process until it exits or the signal stops it (the model reads).
+   */
+  timeoutMs?: number
   /** Removes what the CLI left for the scratch folder `cwd` outside it, once the call ended and the folder is gone. */
   cleanup?: (cwd: string) => Promise<void>
 }
 
+/** A CLI call that ran and failed (a non-zero exit, say): what it printed, and stderr's first line as why. */
+export class CliCallFailed extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+    readonly why: string | null,
+  ) {
+    super(message)
+  }
+}
+
 /**
- * One usage call in a fresh scratch folder, removed afterwards whatever happens (with what the CLI left for it, its
- * cleanup). A missing binary or a run past the timeout is an error saying so. A failing run that still printed is read
- * for what it printed: a report there is kept, and so is the verdict on what is not one when stderr is empty (agy reports
- * its own failure in its JSON); otherwise stderr's first line is the reason. A failed run looks the binary up again next
- * time.
+ * Runs `cli` once in a fresh scratch folder, removed afterwards whatever happens (with what the CLI left for it, its
+ * cleanup), and resolves with its stdout. Rejects with the sentence to show: not installed, did not answer within its
+ * timeoutMs, stopped before it answered (`signal`), or, as a CliCallFailed, `<name> could not <doing>: <why>`
+ * (stderr's first line, else the error's own message). A failed run looks the binary up again next time.
  */
-async function fetchCliUsage(cli: CliUsage, run: Runner, signal?: AbortSignal): Promise<ParsedUsage> {
+export async function runInScratch(cli: CliCall, doing: string, run: Runner, signal?: AbortSignal): Promise<string> {
   const notInstalled = `${cli.name} is not installed or not on PATH.`
   let bin: string
   try {
     bin = await cli.bin.get()
   } catch {
-    return failed(notInstalled)
+    throw new Error(notInstalled)
   }
   const folder = scratchFolder()
   try {
-    return cli.parse(await run(bin, cli.args, { cwd: folder.path, timeoutMs: USAGE_TIMEOUT_MS, env: cli.env, signal }))
+    return await run(bin, cli.args, { cwd: folder.path, timeoutMs: cli.timeoutMs, env: cli.env, signal })
   } catch (err) {
     cli.bin.reset()
     const { code, stdout, stderr } = err as Partial<RunError>
-    if (code === 'ENOENT') return failed(notInstalled)
-    if (code === 'ETIMEDOUT') return failed(`${cli.name} did not answer within ${USAGE_TIMEOUT_MS / 1000} seconds.`)
-    if (code === 'ABORTED') return failed(`${cli.name} was stopped before it answered.`)
+    if (code === 'ENOENT') throw new Error(notInstalled)
+    if (code === 'ETIMEDOUT') throw new Error(`${cli.name} did not answer within ${(cli.timeoutMs ?? 0) / 1000} seconds.`)
+    if (code === 'ABORTED') throw new Error(`${cli.name} was stopped before it answered.`)
     const why = stderr ? firstLine(stderr) : null
-    if (stdout?.trim()) {
-      const parsed = cli.parse(stdout)
-      if (parsed.state === 'ok' || why === null) return parsed
-    }
-    return failed(`${cli.name} could not report usage: ${why ?? errorMessage(err)}`)
+    throw new CliCallFailed(`${cli.name} could not ${doing}: ${why ?? errorMessage(err)}`, stdout ?? '', why)
   } finally {
     folder.remove()
     await cli.cleanup?.(folder.path)
+  }
+}
+
+/**
+ * One usage call (runInScratch, bounded by USAGE_TIMEOUT_MS), its stdout parsed; a failure is a reading of the error
+ * saying why. A failing run that
+ * still printed is read for what it printed: a report there is kept, and so is the verdict on what is not one when
+ * stderr is empty (agy reports its own failure in its JSON).
+ */
+async function fetchCliUsage(cli: Omit<CliCall, 'timeoutMs'> & { parse: (stdout: string) => ParsedUsage }, run: Runner, signal?: AbortSignal): Promise<ParsedUsage> {
+  try {
+    return cli.parse(await runInScratch({ ...cli, timeoutMs: USAGE_TIMEOUT_MS }, 'report usage', run, signal))
+  } catch (err) {
+    if (err instanceof CliCallFailed && err.stdout.trim()) {
+      const parsed = cli.parse(err.stdout)
+      if (parsed.state === 'ok' || err.why === null) return parsed
+    }
+    return failed(errorMessage(err))
   }
 }
 

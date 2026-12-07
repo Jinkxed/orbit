@@ -26,7 +26,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } = await import('../../src/main/ipc')
+const { broadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
@@ -232,14 +232,49 @@ describe('usage channel', () => {
     expect(handlers.has('orbit:usage:refresh')).toBe(false)
   })
 
-  it('reads usage visibility again when the hidden providers setting changes, and for no other setting', async () => {
+  it('reads usage and models visibility again when the hidden providers setting changes, and for no other setting', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
     const usage = { visibilityChanged: vi.fn(async () => ({})) }
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onSetting: usageOnSetting(usage) })
+    const models = { visibilityChanged: vi.fn(async () => ({})) }
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onSetting: visibilityOnSetting(usage, models) })
     await handlers.get('orbit:settings:set')!({}, 'ui.layout', 'top')
     expect(usage.visibilityChanged).not.toHaveBeenCalled()
+    expect(models.visibilityChanged).not.toHaveBeenCalled()
     await handlers.get('orbit:settings:set')!({}, HIDDEN_KEY, '["codex"]')
     expect(usage.visibilityChanged).toHaveBeenCalledTimes(1)
+    expect(models.visibilityChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('models channel', () => {
+  it('answers the last discovered models at once, and offers no refresh (Check again reads them)', async () => {
+    const snap = { codex: [{ id: 'gpt-6-luna', provider: 'codex' as const, label: 'GPT-6 Luna', current: true }] }
+    registerModelsIpc({ snapshot: () => snap })
+    await expect(Promise.resolve(handlers.get('orbit:models:get')!({}))).resolves.toEqual(snap)
+    expect(handlers.has('orbit:models:refresh')).toBe(false)
+  })
+
+  it('answers every saved list with nothing visible and no read ever started (ORBIT_USAGE=0, smoke, before detection)', async () => {
+    const { createModelService } = await import('../../src/main/models/service')
+    const { setDiscovered } = await import('../../src/shared/models')
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-models-ipc-'))
+    try {
+      const luna = { id: 'gpt-6-luna', provider: 'codex' as const, label: 'GPT-6 Luna', current: true }
+      const hydrogen = { id: 'gemini-4-hydrogen', provider: 'gemini' as const, label: 'Gemini 4 Hydrogen', current: true }
+      writeFileSync(join(dir, 'models.json'), JSON.stringify({ codex: [luna], gemini: [hydrogen] }))
+      const never = async () => Promise.reject(new Error('no read while reads are off'))
+      const service = createModelService({
+        visible: () => [],
+        fetchers: { claude: never, codex: never, gemini: never },
+        file: join(dir, 'models.json'),
+        onChange: () => {},
+      })
+      registerModelsIpc(service)
+      await expect(Promise.resolve(handlers.get('orbit:models:get')!({}))).resolves.toEqual({ codex: [luna], gemini: [hydrogen] })
+    } finally {
+      setDiscovered({})
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -284,6 +319,21 @@ describe('agent detection channel', () => {
     expect(onAgentsChecked).not.toHaveBeenCalled()
     await expect(handlers.get('orbit:agents:detect')!({}, true)).resolves.toEqual(found)
     expect(order).toEqual(['detect:false', 'detect:true', 'checked'])
+  })
+
+  it("answers orbit:claude:version with the adapter's read, and tells onClaudeVersion each version it read", async () => {
+    const claude = new FakeAdapter('claude')
+    let installed: string | null = '2.1.320'
+    Object.assign(claude, { cliVersion: async () => installed })
+    const onClaudeVersion = vi.fn()
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onClaudeVersion })
+    await expect(handlers.get('orbit:claude:version')!({})).resolves.toBe('2.1.320')
+    installed = '2.1.321'
+    await expect(handlers.get('orbit:claude:version')!({})).resolves.toBe('2.1.321')
+    installed = null
+    await expect(handlers.get('orbit:claude:version')!({})).resolves.toBeNull()
+    expect(onClaudeVersion.mock.calls).toEqual([['2.1.320'], ['2.1.321'], [null]])
   })
 })
 

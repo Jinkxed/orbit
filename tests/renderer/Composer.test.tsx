@@ -5,12 +5,14 @@ import { Composer } from '../../src/renderer/composer/Composer'
 import { CommandList, FileList } from '../../src/renderer/composer/useSlashMenu'
 import type { FileListing } from '../../src/shared/files'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
-import { RunSettings, type RunAgent } from '../../src/renderer/composer/RunSettings'
+import { RunSettings, runAgent, type RunAgent } from '../../src/renderer/composer/RunSettings'
 import { GoalView } from '../../src/renderer/goal/GoalView'
 import { sendMessage } from '../../src/renderer/composer/send'
+import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
 import type { OrbitBridge, Run } from '../../src/shared/types'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
-import { switchableModels } from '../../src/shared/models'
+import { setDiscovered, switchableModels } from '../../src/shared/models'
 import { goal, run, imageUrl } from './helpers'
 import { renderWithAgents } from './renderWithAgents'
 
@@ -177,6 +179,21 @@ describe('Composer', () => {
     expect(onModel).not.toHaveBeenCalled()
   })
 
+  it('a run on a model that takes no effort still switches model; only its Effort menu is left out', () => {
+    setDiscovered({
+      claude: [
+        { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+        { id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [], current: true },
+      ],
+    })
+    const agent = runAgent(run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-haiku-4-5-20251001', effort: null }), fakeRuns())
+    expect(agent).toBeDefined()
+    render(<RunSettings agent={agent!} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Haiku 4.5' }))
+    expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toContain('Opus 5.5')
+    expect(screen.queryByRole('button', { name: /^Effort:/ })).toBeNull()
+  })
+
   it('continuing a run shows an effort menu of its levels and a Fast toggle, each changing the run', async () => {
     const onFast = vi.fn().mockResolvedValue(undefined)
     const onEffort = vi.fn().mockResolvedValue(undefined)
@@ -194,6 +211,23 @@ describe('Composer', () => {
     fireEvent.click(fast)
     await waitFor(() => expect(onFast).toHaveBeenCalledWith(true))
     expect(onEffort).toHaveBeenCalledTimes(1)
+  })
+
+  it('a fast run on a model that no longer offers fast mode still shows the toggle, pressed, to turn it off', async () => {
+    setDiscovered({ codex: [{ id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', current: true }] })
+    const onFast = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <RunSettings agent={{ model: 'gpt-6.2-sol', fast: true, effort: null, models: ['gpt-6.2-sol'], onFast, onEffort: vi.fn(), onModel: vi.fn() }} />,
+    )
+    const fast = screen.getByRole('button', { name: 'Fast mode' })
+    expect(fast).toHaveAttribute('aria-pressed', 'true')
+    expect(fast).toBeEnabled()
+    expect(fast).toHaveAttribute('aria-description', 'This model no longer offers fast mode. Turn it off to run at standard speed')
+    fireEvent.click(fast)
+    await waitFor(() => expect(onFast).toHaveBeenCalledWith(false))
+    // Once off, nothing turns it back on: the toggle goes.
+    rerender(<RunSettings agent={{ model: 'gpt-6.2-sol', fast: false, effort: null, models: ['gpt-6.2-sol'], onFast, onEffort: vi.fn(), onModel: vi.fn() }} />)
+    expect(screen.queryByRole('button', { name: 'Fast mode' })).toBeNull()
   })
 
   it('a level picked while another is still on its way is sent too, in the order picked, even back to the one shown', async () => {
@@ -236,6 +270,34 @@ describe('Composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Fast mode' }))
     await waitFor(() => expect(onFast).toHaveBeenCalledWith(true))
     expect(onEffort).not.toHaveBeenCalled()
+  })
+
+  it('a picked effort or Fast the model no longer offers after discovery goes to its default and off, shown and sent', async () => {
+    const runs = fakeRuns()
+    const bridge = createFixtureBridge({ agents: everyAgent('installed') })
+    render(
+      <ModelsProvider bridge={bridge}>
+        <Composer goalId="g1"
+          lastRun={null}
+          busy={false}
+          onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
+          onPreviewHandoff={(fromRunId) => runs.previewHandoff(g.id, fromRunId)}
+        />
+      </ModelsProvider>,
+    )
+    await act(async () => {})
+    const picker = () => screen.getByRole('button', { name: /^Model: / })
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Max · Fast')
+    // Discovery now lists Opus 5.5 with fewer levels and no fast mode.
+    act(() => bridge.setModels({ claude: [{ id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], current: true }] }))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    type('Plan the launch')
+    fireEvent.click(screen.getByRole('button', { name: 'Start with Claude' }))
+    await waitFor(() => expect(runs.start).toHaveBeenCalledWith('g1', 'claude', 'Plan the launch', { model: 'claude-opus-5-5', effort: 'high', fast: false }))
   })
 
   it('New run starts at the effort picked for it', async () => {
@@ -305,6 +367,31 @@ describe('Composer', () => {
       expect(runs.start).toHaveBeenCalledWith('g1', 'codex', 'Review the pricing draft', { model: 'gpt-6.2-astra', effort: null, fast: false }),
     )
     expect(runs.continue).not.toHaveBeenCalled()
+  })
+
+  it("New run after a run on a model its CLI no longer lists starts on the provider's available default, never the retired model", async () => {
+    setDiscovered({
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', current: true },
+        { id: 'gpt-6-sol', provider: 'codex', label: 'GPT-6 Sol', current: false, retired: true },
+      ],
+    })
+    const runs = fakeRuns()
+    renderComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'codex', model: 'gpt-6-sol', effort: 'high' }))
+    // Continuing shows the run's own model, locked.
+    expect(screen.getByRole('button', { name: /^Model: GPT-6 Sol/ })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }))
+    const picker = screen.getByRole('button', { name: /^Model: / })
+    expect(picker).toHaveAccessibleName('Model: GPT-6.2 Sol · High')
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('option', { name: /^More/ }))
+    expect(screen.queryByRole('option', { name: 'GPT-6 Sol' })).toBeNull()
+    type('Review the pricing draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Start with Codex' }))
+    await waitFor(() =>
+      expect(runs.start).toHaveBeenCalledWith('g1', 'codex', 'Review the pricing draft', { model: 'gpt-6.2-sol', effort: 'high', fast: false }),
+    )
   })
 
   it('changing model while the last run is working cannot start a run', async () => {
@@ -383,6 +470,62 @@ describe('Composer', () => {
     await waitFor(() => expect(screen.getByRole('option', { name: /^Fast/ })).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Fable 5.2 · High · Fast')
+  })
+
+  describe('Fable 5.2 as an older Claude Code lists it, without fast mode', () => {
+    const listedWithoutFast = () =>
+      setDiscovered({
+        claude: [
+          { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+          { id: 'claude-fable-5-2', provider: 'claude', label: 'Fable 5.2', current: true },
+        ],
+      })
+    const pickFable = () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+      fireEvent.click(screen.getByRole('option', { name: 'More' }))
+      fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
+      fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    }
+    const composer = (version: string, agent?: RunAgent) => (
+      <ClaudeVersionProvider read={async () => version}>
+        <Composer goalId="g1"
+          lastRun={agent ? run({ id: 'r9', goalId: 'g1', provider: 'claude', model: 'claude-fable-5-2' }) : null}
+          busy={false}
+          onSend={vi.fn()}
+          onPreviewHandoff={vi.fn()}
+          {...(agent ? { agent } : {})}
+        />
+      </ClaudeVersionProvider>
+    )
+    const agent = { model: 'claude-fable-5-2', fast: false, effort: 'high', models: [], onFast: vi.fn(), onEffort: vi.fn(), onModel: vi.fn() }
+
+    it('under a Claude Code below the version it needs, the picker and the run show Fast greyed with that version', async () => {
+      listedWithoutFast()
+      const view = render(composer('2.1.319'))
+      pickFable()
+      const fast = await screen.findByRole('option', { name: /^Fast.*Needs Claude Code 2\.1\.321\+$/ })
+      expect(fast).toHaveAttribute('aria-disabled', 'true')
+      view.unmount()
+      render(composer('2.1.319', agent))
+      // Once the version read lands: until then nothing says this Claude Code is too old.
+      const toggle = await screen.findByRole('button', { name: 'Fast mode' })
+      expect(toggle).toBeDisabled()
+      expect(toggle).toHaveAttribute('aria-description', 'Fast mode needs Claude Code 2.1.321 or later; this Mac has 2.1.319')
+    })
+
+    it('under a Claude Code at that version that still lists none, neither shows Fast', async () => {
+      listedWithoutFast()
+      const view = render(composer('2.1.321'))
+      // Once the version read has landed: Effort shows, and Fast never does.
+      await act(async () => {})
+      pickFable()
+      expect(screen.getByRole('option', { name: /^Effort/ })).toBeInTheDocument()
+      expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
+      view.unmount()
+      render(composer('2.1.321', agent))
+      await act(async () => {})
+      expect(screen.queryByRole('button', { name: 'Fast mode' })).toBeNull()
+    })
   })
 
   it('model picker lists the picker order first, the rest under More, then Effort, and Fast last for a model that offers it', () => {

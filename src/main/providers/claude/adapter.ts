@@ -1290,8 +1290,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.relaunchWith(runId, { fast })
   }
 
-  /** Chad changed the run's effort. --effort is a launch argument, so it takes a new child exactly as a speed does (setFast). */
-  setEffort(runId: string, effort: string): void {
+  /**
+   * Chad changed the run's effort. --effort is a launch argument, so it takes a new child exactly as a speed does
+   * (setFast). Null (a switch to a model whose default effort is none) takes a new child launched without --effort.
+   */
+  setEffort(runId: string, effort: string | null): void {
     this.relaunchWith(runId, { effort })
   }
 
@@ -1303,11 +1306,20 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.relaunchWith(runId, { model })
   }
 
-  /** The run's session asks for `change` from now (relaunchAt); with no session, or nothing new, a no-op. */
-  private relaunchWith(runId: string, change: Partial<Pick<RunConfig, 'model' | 'fast' | 'effort'>>): void {
+  /**
+   * The run's session asks for `change` from now (relaunchAt); with no session, or nothing new, a no-op. A null effort
+   * drops it from the session's config, so the next child names none.
+   */
+  private relaunchWith(runId: string, change: { model?: string; fast?: boolean; effort?: string | null }): void {
     const session = this.sessions.get(runId)
-    if (!session || Object.entries(change).every(([k, v]) => session.cfg[k as keyof typeof change] === v)) return
-    this.relaunchAt(session, { ...session.cfg, ...change })
+    if (!session) return
+    const { effort, ...rest } = change
+    const next: Session['cfg'] = { ...session.cfg, ...rest }
+    if (effort === null) delete next.effort
+    else if (effort !== undefined) next.effort = effort
+    const [now, asked] = [launchOf(session.cfg), launchOf(next)]
+    if (now.model === asked.model && now.fast === asked.fast && now.effort === asked.effort) return
+    this.relaunchAt(session, next)
   }
 
   /** The session asks for `cfg` from now: a child launched otherwise is stopped once that is safe (setModel, setFast, setEffort). */

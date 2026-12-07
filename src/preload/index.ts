@@ -206,6 +206,9 @@ const orbit: OrbitBridge = {
   usage: {
     get: () => ipcRenderer.invoke('orbit:usage:get'),
   },
+  models: {
+    get: () => ipcRenderer.invoke('orbit:models:get'),
+  },
   hours: {
     get: () => ipcRenderer.invoke('orbit:hours:get'),
   },

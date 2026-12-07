@@ -645,7 +645,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
 
   it('an effort picked while a run is being taken back reaches its session once it is back', async () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
-    const told: [string, string][] = []
+    const told: [string, string | null][] = []
     const { sup } = relaunch(
       async (cfg) => {
         // Picked mid-reattach: no session to tell yet, so only stored.

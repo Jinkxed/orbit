@@ -14,6 +14,7 @@ import { rolloutOpenTurn } from './rollout'
 import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
+import { effortsFor, findModel, replacementEffort } from '../../../shared/models'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
   CODEX_INITIALIZE,
@@ -40,6 +41,9 @@ import { delegationInput, unwrapDelegation } from './delegation'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsParams } from './protocol/v2/GetAccountRateLimitsParams'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
+import type { Model } from './protocol/v2/Model'
+import type { ModelListParams } from './protocol/v2/ModelListParams'
+import type { ModelListResponse } from './protocol/v2/ModelListResponse'
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot'
 import type { RemoteControlStatusChangedNotification } from './protocol/v2/RemoteControlStatusChangedNotification'
 import { mergeRateLimits } from './rateLimits'
@@ -655,6 +659,21 @@ export class CodexAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * Every model the account can use, hidden ones included, through model/list on Orbit's own app-server, following
+   * nextCursor to the last page. Each page has the call timeout, and `signal` drops the call (rejecting with its reason):
+   * aborted already, nothing starts; aborted while the connection opens, this call stops waiting on it, and the
+   * connection, shared with every other call, opens on.
+   */
+  async listModels(signal?: AbortSignal): Promise<Model[]> {
+    signal?.throwIfAborted()
+    const rpc = await unlessAborted(this.connect(), signal)
+    return allPages('model/list', (cursor) => {
+      const params: ModelListParams = { includeHidden: true, cursor }
+      return this.request(rpc, 'model/list', params, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, signal) as Promise<ModelListResponse>
+    })
+  }
+
   /** The account's rate limits each time the app-server pushes an update, merged into the last read or update. */
   onRateLimits(cb: (limits: RateLimitSnapshot) => void): () => void {
     this.rateLimitListeners.add(cb)
@@ -823,10 +842,17 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * The run's turns from the next one run at this effort: Orbit's turn/start names it, and the live thread is told
    * (thread/settings/update) so a turn it starts itself, one a voice session delegates, runs at it too. A refusal
-   * rejects and the session keeps its effort. With no live thread, a no-op: the next resume reads the run's.
+   * rejects and the session keeps its effort. With no live thread, a no-op: the next resume reads the run's. Null (a
+   * switch to a model whose default the catalog does not know) names none from the next turn/start, so the thread's own
+   * level stands: thread/settings/update has no way to name none, and a thread keeps its level across a model switch.
+   * A switch to a model the catalog has a default for names that default instead (main's choiceForModel), so null is
+   * rare.
    */
-  setEffort(runId: string, effort: string): Promise<void> {
-    return this.setLive(runId, 'effort', effort)
+  setEffort(runId: string, effort: string | null): Promise<void> {
+    if (effort !== null) return this.setLive(runId, 'effort', effort)
+    const session = this.sessions.get(runId)
+    if (session) session.effort = null
+    return Promise.resolve()
   }
 
   /**
@@ -854,15 +880,22 @@ export class CodexAdapter implements ProviderAdapter {
 
   /**
    * thread/resume takes no effort: a thread taken back at another than the run's is brought to it, so a turn it starts
-   * itself (a voice delegation, before any turn/start of Orbit's) runs at it too. Best effort, logged: Orbit's own
-   * turn/start names the run's effort anyway, and a resume must not fail over it.
+   * itself (a voice delegation, before any turn/start of Orbit's) runs at it too. A run naming none leaves the thread's
+   * own level, unless the run's catalog model does not take it (a thread left at another model's level): then the
+   * level the catalog names for it (replacementEffort), or, on a model that takes none, the level as is, logged. Best
+   * effort, logged: Orbit's own turn/start names the run's effort anyway, and a resume must not fail over it.
    */
   private async alignEffort(cfg: RunConfig & { nativeRef: string }, thread: string | null): Promise<void> {
-    if (!cfg.effort || thread === cfg.effort) return
+    let effort = cfg.effort
+    if (!effort && thread !== null && findModel(cfg.model) && !effortsFor(cfg.model).includes(thread)) {
+      effort = replacementEffort(cfg.model) ?? undefined
+      if (!effort) console.warn(`[orbit] codex thread ${cfg.nativeRef} keeps effort ${thread}: ${cfg.model} takes no effort`)
+    }
     try {
-      await this.updateThread(cfg.nativeRef, { effort: cfg.effort })
+      if (!effort || thread === effort) return
+      await this.updateThread(cfg.nativeRef, { effort })
     } catch (err) {
-      console.warn(`[orbit] could not set the effort of codex thread ${cfg.nativeRef} to ${cfg.effort}: ${errorMessage(err)}`)
+      console.warn(`[orbit] could not set the effort of codex thread ${cfg.nativeRef} to ${effort ?? 'its model default'}: ${errorMessage(err)}`)
     }
   }
 

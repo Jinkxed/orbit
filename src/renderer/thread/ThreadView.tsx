@@ -47,6 +47,7 @@ import { LocalImageRow } from './LocalImages'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
+import { useModels } from '../state/useModels'
 
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
@@ -268,7 +269,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     },
     [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  const agent = runAgent(data?.run, bridge.runs)
+  const agent = runAgent(data?.run, bridge.runs, useModels().shown)
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {

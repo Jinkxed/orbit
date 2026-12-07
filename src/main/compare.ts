@@ -4,14 +4,15 @@ import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { mentioned } from '../shared/attachments'
 import { parseFindings, renderOpinion, renderReview, safeFileName, type AnswerFile } from '../shared/compareText'
-import { assertEffort, findModel } from '../shared/models'
+import { allowedEffort, assertEffort, availableDefault, choiceForModel, findModel, supportsFast } from '../shared/models'
 import { runDisplayTitle } from '../shared/runs'
 import { COMPARISON_ACTIONS, isProvider } from '../shared/types'
 import type { AgentChoice, ArtifactVersion, CompareRequest, CompareTarget, ComparisonKind, OpinionPacket, ReviewPacket, Run } from '../shared/types'
 import { safeBlock, safeLine } from '../shared/untrusted'
 import { buildOpinionPacket, buildReviewPacket, reviewPacketAndVersion } from './context/compare'
 import { FILE_CHANGED, FILE_GONE, shownDecisionsNow } from './context/packet'
-import { isShownDecisions, isStrings } from './handoffRequest'
+import { isShownDecisions } from './handoffRequest'
+import { isStrings } from '../shared/guards'
 import { comparisonsRoot } from './paths'
 import { hasher, runLatestVersions, sha256OrNull, sha256Text, versionsById } from './store/artifacts'
 import { comparisonByRequest, comparisonByRunId, saveComparison, type NewComparison } from './store/comparisons'
@@ -440,11 +441,17 @@ export function adopt(deps: CompareDeps, reviewRunId: string, findingIds: string
       ]
     }
     const firstMessage = [...head, '', 'Findings', ...selected.map((f, i) => `${i + 1}. ${safeBlock(f.text, FINDING_CAP)}`)].join('\n')
+    // As the catalog has the model now (discovery may have changed it since the run started): a retired model goes to
+    // its provider's available default at the effort and speed that follow it (choiceForModel), an effort it no longer
+    // takes to its default, and Fast off where it no longer offers it, so the start is never refused for any of them.
+    const choice = findModel(source.model)?.retired
+      ? choiceForModel(availableDefault(source.provider), source.fast, source)
+      : { model: source.model, effort: allowedEffort(source.model, source.effort), fast: source.fast && supportsFast(source.model) }
     return launch(deps, goalId, {
       provider: source.provider,
-      model: source.model,
-      effort: source.effort,
-      fast: source.fast,
+      model: choice.model,
+      effort: choice.effort,
+      fast: choice.fast,
       kind: 'adopt',
       requestId,
       instruction,

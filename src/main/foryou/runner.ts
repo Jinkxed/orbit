@@ -5,7 +5,7 @@ import { type DetectedAgents, setupAsking } from '../../shared/agents'
 import { readSetupState } from '../agents'
 import { todayLocal } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
-import { FOR_YOU_DEFAULTS, FOR_YOU_PROVIDER_KEY, type ForYouProvider, isForYouProvider } from '../../shared/foryou'
+import { FOR_YOU_PROVIDER_KEY, type ForYouProvider, forYouEffort, isForYouProvider } from '../../shared/foryou'
 import { forYouHome } from '../paths'
 import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../providers/types'
 import { stmt, transaction } from '../store/db'
@@ -369,7 +369,7 @@ export class ForYouRunner {
 
   private config(runId: string, provider: ForYouProvider, model: string): RunConfig {
     mkdirSync(forYouHome(), { recursive: true })
-    const { effort } = FOR_YOU_DEFAULTS[provider]
+    const effort = forYouEffort(provider, model)
     return { runId, folder: forYouHome(), model, ...(effort ? { effort } : {}), permissionProfile: 'auto', tools: 'none', endsWithOrbit: true }
   }
 

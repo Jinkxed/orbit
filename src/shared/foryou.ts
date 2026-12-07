@@ -1,5 +1,5 @@
 import { agentFor, type DetectedAgents } from './agents'
-import { findModel, GEMINI_FASTEST } from './models'
+import { availableDefault, effortAllowed, findModel, GEMINI_FASTEST } from './models'
 import { isProvider, PROVIDERS, type Provider } from './types'
 
 /** The setting that holds the Tasks mode. Unset or unknown reads as the default. */
@@ -39,6 +39,15 @@ export const FOR_YOU_DEFAULTS: Record<ForYouProvider, { model: string; effort?: 
   gemini: GEMINI_FASTEST,
 }
 
+/**
+ * The effort a Tasks session on the model starts at: its provider's Tasks effort (FOR_YOU_DEFAULTS) when the model takes
+ * it (effortAllowed), else none, so a model that takes no effort runs at its CLI's own.
+ */
+export function forYouEffort(provider: ForYouProvider, model: string): string | null {
+  const { effort } = FOR_YOU_DEFAULTS[provider]
+  return effort !== undefined && effortAllowed(model, effort) ? effort : null
+}
+
 /** Whether a stored value names a provider Tasks can run on. */
 export const isForYouProvider = isProvider
 
@@ -55,12 +64,18 @@ export interface ForYouChoice {
 /**
  * What the Tasks settings mean, for main and the Settings page alike: the provider as stored when it is one, else
  * the preferred agent, and one found missing runs on the preferred agent (agentFor). Each provider's model is the
- * stored one when it is among that provider's catalog models, else the provider's default.
+ * stored one when it is among that provider's catalog models and not retired (its CLI no longer lists it), else the
+ * provider's Tasks default, else, when that is retired too, the provider's available default (availableDefault).
  */
 export function forYouChoice(stored: { provider: string | null; model: string | null }, preferred: Provider, detected: DetectedAgents | null): ForYouChoice {
   const kept = isForYouProvider(stored.provider) ? stored.provider : null
   const { agent, stale } = agentFor(kept, preferred, detected)
-  const modelOf = (p: ForYouProvider) => (stored.model !== null && findModel(stored.model)?.provider === p ? stored.model : FOR_YOU_DEFAULTS[p].model)
+  const model = stored.model === null ? undefined : findModel(stored.model)
+  const modelOf = (p: ForYouProvider) => {
+    if (model?.provider === p && !model.retired) return model.id
+    const fallback = FOR_YOU_DEFAULTS[p].model
+    return findModel(fallback)?.retired ? availableDefault(p) : fallback
+  }
   const shown = kept ?? preferred
   return { provider: agent, model: modelOf(agent), shown: { provider: shown, model: modelOf(shown) }, stale }
 }

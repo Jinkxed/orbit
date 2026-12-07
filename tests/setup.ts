@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { setBackgroundAccess } from '../src/main/backgroundAccess'
+import { setDiscovered } from '../src/shared/models'
 import { registerLevels } from '../src/renderer/theme/levels'
 
 // The theme levels, registered as main.tsx does at startup.
@@ -29,11 +30,13 @@ Object.defineProperty(globalThis, 'localStorage', { value: memory, configurable:
 
 // globals are off, so Testing Library cannot register its own cleanup. localStorage holds per-viewer board choices (the
 // host filter); each test starts from none. A test that holds a folder back from background work (setBackgroundAccess)
-// lets every path through again for the next.
+// lets every path through again for the next. The model catalog goes back to the built-in list, whatever a test (or a
+// ModelsProvider it rendered) discovered.
 afterEach(() => {
   cleanup()
   localStorage.clear()
   setBackgroundAccess(() => true, () => true)
+  setDiscovered({})
 })
 
 // jsdom has no ResizeObserver; design-system menus and sliding highlights observe size.

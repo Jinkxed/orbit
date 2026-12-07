@@ -1,10 +1,11 @@
 import { withImages } from '../../shared/attachments'
 import type { VoiceStart } from '../views'
 import type { Attachment } from '../../shared/attachments'
-import { choiceForModel, DEFAULT_MODEL } from '../../shared/models'
+import { allowedEffort, availableDefault, choiceForModel, DEFAULT_MODEL, findModel, supportsFast } from '../../shared/models'
 import { UNKNOWN_MODEL } from '../../shared/outside'
 import type { AgentChoice, Goal, HandoffRequest, OrbitBridge, Provider, Run } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
+import { useModels } from '../state/useModels'
 
 /** Where a composer message goes: the last run, or an explicitly requested new run (with a previewed handoff). */
 export type SendAction =
@@ -24,10 +25,29 @@ export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice
 export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider): AgentChoice =>
   hidden.includes(choice.provider) ? newSessionChoice(preferred, choice.fast) : choice
 
-/** The choice as shown (shownChoice), read against the hidden set and preferred agent in effect (useAgents). */
+/**
+ * The choice as the catalog has it now: a retired model (its CLI no longer lists it, such as a New run after a run on
+ * one) goes to its provider's available default (availableDefault) at the effort and speed that follow it
+ * (choiceForModel), an effort its model no longer takes goes to the model's default (allowedEffort), and Fast goes off
+ * on a model that no longer offers it, so a choice picked before discovery changed the model never reaches main as one
+ * it refuses. Unchanged, the same object.
+ */
+export function fitChoice(choice: AgentChoice): AgentChoice {
+  if (findModel(choice.model)?.retired) return choiceForModel(availableDefault(choice.provider), choice.fast, choice)
+  const effort = allowedEffort(choice.model, choice.effort)
+  const fast = choice.fast && supportsFast(choice.model)
+  return effort === choice.effort && fast === choice.fast ? choice : { ...choice, effort, fast }
+}
+
+/**
+ * The choice as shown (shownChoice), read against the hidden set and preferred agent in effect (useAgents), and fitted
+ * to the catalog (fitChoice). A catalog change (useModels) renders the caller again, so a choice it builds from the
+ * catalog (choiceForModel, initialChoice), or one picked before the change, is read again on the models main discovered.
+ */
 export function useShownChoice(choice: AgentChoice): AgentChoice {
+  useModels()
   const { hidden, preferred } = useAgents()
-  return shownChoice(choice, hidden, preferred)
+  return fitChoice(shownChoice(choice, hidden, preferred))
 }
 
 /**
@@ -43,11 +63,12 @@ export function initialChoice(lastRun: Run | null, preferred: Provider): AgentCh
 /**
  * What continuing the run runs on: its own model, effort and speed. An outside session's model is unknown: its
  * provider's default stands in (the model Orbit continues it on), at the session's own effort, which Orbit names none
- * of.
+ * of. A stored effort the model does not take (effortAllowed: any, on a model that takes none) gives way to the model's
+ * default, so a new run from it never names one the CLI refuses.
  */
 export function continueChoice(run: Run): AgentChoice {
   const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
-  return { provider: run.provider, model, effort: run.effort, fast: run.fast }
+  return { provider: run.provider, model, effort: allowedEffort(model, run.effort), fast: run.fast }
 }
 
 /**

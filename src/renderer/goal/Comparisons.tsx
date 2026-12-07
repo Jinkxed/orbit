@@ -9,6 +9,7 @@ import type { ArtifactVersion, Comparison, PendingRequest, Run, RunEvent } from 
 import { Hash, toggle } from '../composer/HandoffPreview'
 import { PROVIDER_LABEL } from '../composer/send'
 import { useAction } from '../state/useAction'
+import { useModels } from '../state/useModels'
 import { InlineMarkdown, Markdown } from '../thread/Markdown'
 import { FileIcon } from '../theme/icons'
 import { finalAnswers } from './comparing'
@@ -60,6 +61,8 @@ export function comparisonState(run: Run, now: number, waiting: boolean): Return
  * the right (stacked on a narrow window). A review's findings can be adopted as a new main-line step.
  */
 export function Comparisons({ comparisons, runs, events, files, pending = [], now = Date.now(), onAdopt, onSnapshotText, onRevealSnapshot }: ComparisonsProps) {
+  // Its run labels follow the catalog: a model discovered later shows its name, not its id.
+  useModels()
   const shown = useMemo(() => comparisons.filter((c) => c.kind !== 'adopt').reverse(), [comparisons])
   const answers = useMemo(() => finalAnswers(events), [events])
   // Each review's adopt steps, by the review run they adopt from.

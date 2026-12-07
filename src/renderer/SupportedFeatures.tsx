@@ -1,9 +1,11 @@
 import { Table, Text } from '@orbit/design-system'
 import { memo } from 'react'
-import { effortLabel, MODEL_CATALOG, PROVIDER_EFFORTS } from '../shared/models'
+import { effortLabel, fastUnavailable, PROVIDER_EFFORTS, providerCatalog } from '../shared/models'
 import { PROVIDERS, type Provider } from '../shared/types'
+import { useClaudeVersion } from './composer/claudeVersion'
 import { PROVIDER_NAME } from './providerNames'
 import styles from './Settings.module.css'
+import { useModels } from './state/useModels'
 
 /** A feature and how it works with each provider: Yes, or a short qualifier where it differs. */
 interface Feature {
@@ -17,14 +19,17 @@ const all = { ...both, gemini: 'Yes' }
 const pathOnly = "Yes; only a path into another app's session"
 
 /**
- * Which of the provider's models offer fast mode, from the catalog: Yes when all do with any CLI, else their names,
- * each with the Claude Code it needs when it needs a newer one.
+ * Which of the provider's current models (what Orbit supports now, whatever Chad's checklist shows) offer fast mode:
+ * No when none do, Yes when all do with any CLI, else their names, each with the Claude Code it needs when it needs a
+ * newer one. A model whose fast mode needs a newer Claude Code counts while this Mac's is older, or not known
+ * (`claudeVersion` null, as on the website), however that one lists it; at or past that version, as the CLI lists it.
  */
-function fastModels(provider: Provider): string {
-  const models = MODEL_CATALOG.filter((m) => m.provider === provider)
-  const fast = models.filter((m) => m.fast)
+function fastModels(provider: Provider, claudeVersion: string | null): string {
+  const models = providerCatalog(provider).filter((m) => m.current !== false)
+  const fast = models.filter((m) => m.fast || (m.fastSince && (claudeVersion === null || fastUnavailable(m.id, claudeVersion) !== null)))
+  if (fast.length === 0) return 'No'
   if (fast.length === models.length && fast.every((m) => !m.fastSince)) return 'Yes'
-  return fast.map((m) => (m.fastSince ? `${m.label} (Claude Code ${m.fastSince}+)` : m.label)).join(', ') || 'No'
+  return fast.map((m) => (m.fastSince ? `${m.label} (Claude Code ${m.fastSince}+)` : m.label)).join(', ')
 }
 
 /** The provider's efforts as a range, lowest to highest: "Low to Max". */
@@ -34,14 +39,15 @@ function effortRange(provider: Provider): string {
 }
 
 /**
- * What Orbit does today, per provider. A static reference kept by hand: update it in the same change that adds or
- * drops a capability.
+ * What Orbit does today, per provider, its fast mode row read from each provider's current models in the live catalog
+ * and this Mac's Claude Code (`claudeVersion`, null when not known). A reference kept by hand otherwise: update it in
+ * the same change that adds or drops a capability.
  */
-export const SUPPORTED: Feature[] = [
+export const supportedFeatures = (claudeVersion: string | null = null): Feature[] => [
   { name: 'Start and resume sessions', support: all },
   { name: 'Choose the model', support: { ...both, gemini: 'What the account offers (Hydrogen on the starter quota)' } },
   { name: 'Effort', support: { claude: effortRange('claude'), codex: effortRange('codex'), gemini: effortRange('gemini') } },
-  { name: 'Fast mode (in the model menu)', support: { claude: fastModels('claude'), codex: fastModels('codex'), gemini: fastModels('gemini') } },
+  { name: 'Fast mode (in the model menu)', support: { claude: fastModels('claude', claudeVersion), codex: fastModels('codex', claudeVersion), gemini: fastModels('gemini', claudeVersion) } },
   { name: 'Image attachments', support: { claude: pathOnly, codex: 'Yes', gemini: 'Yes' } },
   { name: 'PDF attachments', support: { claude: pathOnly, codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
   { name: 'Other file attachments (any type)', support: { claude: 'Yes; read from its saved path', codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
@@ -87,10 +93,13 @@ export const NOT_SUPPORTED: string[] = [
 ]
 
 /**
- * The Supported features section of Settings: a per-provider table of what works, then what Orbit does not do.
- * Memoized: it takes no props, and Settings keeps every section mounted through each App update.
+ * The Supported features section of Settings: a per-provider table of what works, on the models discovered now, then
+ * what Orbit does not do. Memoized: it takes no props, and Settings keeps every section mounted through each App
+ * update; a catalog change (useModels) still renders it again.
  */
 export const SupportedFeatures = memo(function SupportedFeatures() {
+  useModels()
+  const features = supportedFeatures(useClaudeVersion().version)
   return (
     <>
       <Table aria-label="Supported features" paddingY="padding-sm" headerPaddingY="padding-xs" className={styles.features}>
@@ -106,7 +115,7 @@ export const SupportedFeatures = memo(function SupportedFeatures() {
           </Table.Row>
         </Table.Head>
         <Table.Body>
-          {SUPPORTED.map((f) => (
+          {features.map((f) => (
             <Table.Row key={f.name}>
               <Table.HeaderCell scope="row">
                 <Text variant="body-sm">{f.name}</Text>
