@@ -97,12 +97,13 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/** The navigation in the window's top strip holds only Home, Tasks, Agents and the goal tabs, whatever is pinned. */
+/** The navigation in the window's top strip holds only Home, Tasks, Agents, Sites and the goal tabs, whatever is pinned. */
 const expectGoalStripUntouched = () => {
   expect(namesIn(goalStrip())).toEqual([
     'Home',
     'Tasks',
     'Agents',
+    'Sites',
     expect.stringMatching(/^RFP response/),
     expect.stringMatching(/^Pricing model/),
     expect.stringMatching(/^Board deck/),

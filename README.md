@@ -140,6 +140,13 @@ needed), then starts one session per task you tick and gathers them as one group
 One read-only list of the work that runs without you: Claude scheduled tasks and routines, Codex automations and Codex
 Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.
 
+### Sites
+
+One list of the pages your agents published: Claude artifacts (read from your Claude Code sessions' own records) and
+ChatGPT Sites (listed through Codex's Sites connector, on Codex's own sign-in). Each row opens the page in your browser
+or copies its link, and goes to the session that published it when Orbit lists that session. Managing a site stays in
+Claude or ChatGPT; each section links there.
+
 ### Cost and usage
 
 <p align="center">
@@ -304,6 +311,7 @@ their terms. Orbit itself makes these connections, and no others:
 | --- | --- | --- |
 | GitHub (`github.com/Jinkxed/orbit` releases) | when Orbit checks for updates (see [Install](#install)) | checking for and downloading updates |
 | Codex Cloud, through `codex cloud list` | when you open or refresh the Agents tab | listing your cloud tasks |
+| ChatGPT Sites, through `codex app-server` and Codex's Sites connector | when you open or refresh the Sites tab | listing your ChatGPT Sites |
 | Your git remote, through `git push --delete` | when you mark a session done whose branch is already merged | deleting the merged branch |
 | Apple, through macOS | the first time you dictate | macOS downloads its on-device speech model |
 | OpenAI's realtime voice service, through `codex app-server` | only during a live voice conversation in a Codex session | live voice |

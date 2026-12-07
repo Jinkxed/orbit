@@ -32,6 +32,8 @@ import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, GoalRunJobs, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
+import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
+import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import type {
   AgentChoice,
   ArtifactVersion,
@@ -158,6 +160,8 @@ export interface FixtureSeed {
   usage?: UsageSnapshot
   /** Standing agents and unreadable sources, in main's order, as standing.list returns them; absent: none. */
   standing?: StandingList
+  /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
+  sites?: SiteList
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
   hours?: WeekHours
   /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
@@ -217,6 +221,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
   let standingFetchedAt = -Infinity
+  const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [] })
+  /** When ChatGPT Sites was last fetched, as main keeps it: never, until the first refresh. */
+  let sitesFetchedAt = -Infinity
   /** As main's snapshot holds them: only the installed providers not hidden. */
   const visibleUsage = (): UsageSnapshot => {
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
@@ -1516,6 +1523,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     usage: {
       get: async () => visibleUsage(),
     },
+    // Like main: list never fetches; refresh fetches the network sources only when forced or stale, and the fixture's
+    // fetch finds what it holds, so nothing changes and nothing broadcasts; open refuses a key it does not list.
+    sites: {
+      list: async () => clone(sites),
+      refresh: async (force = false) => {
+        const now = Date.now()
+        if (!force && now - sitesFetchedAt < SITES_REFRESH_AFTER_MS) return
+        sitesFetchedAt = now
+      },
+      open: async (key) => {
+        if (!sites.sites.some((s) => s.key === key)) throw new Error(`Unknown site ${key}`)
+      },
+    },
     // Like main: list never fetches; refresh fetches Codex Cloud only when forced or stale, which stamps its rows as known
     // now and broadcasts the change; open refuses what has nothing to open.
     standing: {
@@ -1863,6 +1883,43 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
 }
 
 /**
+ * The sample's published sites, in main's order (newest updated first): Claude artifacts and ChatGPT Sites, some
+ * published by a session Orbit lists (a board session, a goal-less run, a run under a goal) and some by none it knows.
+ */
+export function sampleSites(now = Date.now()): SiteList {
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const onHome = (type: 'outside' | 'run', id: string, title: string): SiteSession => ({ ref: { type, id }, goalId: null, title })
+  const underGoal = (id: string, goalId: string, title: string): SiteSession => ({ ref: { type: 'run', id }, goalId, title })
+  const site = (source: SiteSourceId, id: string, title: string, url: string, min: number | null, session: SiteSession | null): Site => ({
+    key: `${source}:${id}`,
+    source,
+    provider: SITE_SOURCES[source].provider,
+    title,
+    url,
+    updatedAt: min === null ? null : ago(min),
+    session,
+  })
+  const artifact = (id: string, title: string, min: number | null, session: SiteSession | null) =>
+    site('claude-artifacts', id, title, `https://claude.ai/artifact/${id}`, min, session)
+  const chatgpt = (slug: string, title: string, min: number | null, session: SiteSession | null) =>
+    site('chatgpt-sites', slug, title, `https://${slug}.fieldnotes.chatgpt.site`, min, session)
+  const all: Site[] = [
+    artifact('3f9c2e71-8a4d-4b6e-9d12-5c7a0e4b1f38', 'Liability cap comparison', 14, onHome('outside', 'o1', 'Check the MSA limitation of liability clause')),
+    chatgpt('pricing-tiers', 'Pricing tier comparison', 38, onHome('outside', 'o3', 'Rebuild the tier comparison table from the pricing pages')),
+    artifact('b2e8d4a0-6c1f-4e93-8a57-0d3b9f2c7e64', 'Competitor onboarding teardown', 55, onHome('outside', 'o4', 'Summarize three competitor onboarding flows')),
+    chatgpt('docs-dark-mode', 'Docs site dark mode preview', 50, onHome('run', 'l2', 'Docs site dark mode toggle')),
+    artifact('7d1a5c39-2f8e-4a06-b4c1-e96f3d8a2b15', 'Q4 board deck outline', 160, underGoal('d1', 'deck', 'Draft the Q4 board deck outline')),
+    chatgpt('clause-table', 'Clause comparison table', 60 * 5, underGoal('v2', 'vendor', 'Compare clauses across the vendor contracts')),
+    artifact('e4c07b92-9d3a-4f58-a1e6-2b8d5c0f7a43', 'Webhook handler rename checklist', 60 * 26, onHome('run', 'l1', 'Rename the billing webhook handlers')),
+    artifact('0a6f3e18-5b7c-4d29-8e40-c1d9a7b2f6e5', 'Team offsite agenda', 60 * 24 * 4, null),
+    chatgpt('launch-faq', 'Launch FAQ', null, null),
+  ]
+  // Main's order: newest updated first, the unknown last.
+  const at = (s: Site) => (s.updatedAt ? Date.parse(s.updatedAt) : -Infinity)
+  return { sites: all.sort((a, b) => at(b) - at(a)), problems: [] }
+}
+
+/**
  * The sample's standing agents, in main's order (needs you, then failed, then next run), one of each kind the Agents tab
  * shows: a Claude desktop weekday task whose latest run waits on Chad, a Claude cloud routine known as of 2h ago whose
  * last run failed, a paused Codex automation, Codex Cloud tasks (one running), and a source that could not be read.
@@ -2178,6 +2235,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     },
     hours: { weekStart: now - 2.5 * 86_400_000, agentMs: 61 * 3_600_000, humanMs: 24 * 3_600_000, ratio: 61 / 24 },
     standing: sampleStanding(now),
+    sites: sampleSites(now),
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },
     todos: [

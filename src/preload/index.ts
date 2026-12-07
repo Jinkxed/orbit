@@ -155,6 +155,11 @@ const orbit: OrbitBridge = {
     open: (key, runId) => ipcRenderer.invoke('orbit:standing:open', key, runId),
     goalJobs: () => ipcRenderer.invoke('orbit:standing:goalJobs'),
   },
+  sites: {
+    list: () => ipcRenderer.invoke('orbit:sites:list'),
+    refresh: (force) => ipcRenderer.invoke('orbit:sites:refresh', force),
+    open: (key) => ipcRenderer.invoke('orbit:sites:open', key),
+  },
   foryou: {
     tell: (text) => ipcRenderer.invoke('orbit:foryou:tell', text),
     status: () => ipcRenderer.invoke('orbit:foryou:status'),

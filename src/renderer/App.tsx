@@ -17,6 +17,8 @@ import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
 import { runningNow } from './agents/running'
+import { Sites } from './sites/Sites'
+import type { SiteSession } from '../shared/sites'
 import { GoalView } from './goal/GoalView'
 import { SearchBar } from './search/Search'
 import { SettingsPage } from './SettingsPage'
@@ -161,9 +163,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // and a live voice conversation are all still there on Back. Any change of view (a new goal, a search hit, closing
   // the tab under it) leaves Settings for it, and so does picking a tab, a pin or a hit for the view already under it.
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // The board is on screen (ready, the board view, Settings closed). Its host filter shows left of search only then, and
-  // holds its place otherwise.
-  const boardShown = orbit.ready && view.kind === 'board' && !settingsOpen
+  // The board or Sites is on screen (ready, that view, Settings closed). The host filter shows left of search only then,
+  // filtering either, and holds its place otherwise.
+  const hostFilterShown = orbit.ready && (view.kind === 'board' || view.kind === 'sites') && !settingsOpen
   useEffect(() => setSettingsOpen(false), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
@@ -186,6 +188,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     [orbit.sessionRows],
   )
   const runTitle = useCallback((runId: string) => runTitles.get(runId) ?? null, [runTitles])
+  // A session a row points at (an agent's job, a site's publisher): its run under its goal, else its thread.
+  const goToSession = ({ ref, goalId }: Pick<SiteSession, 'ref' | 'goalId'>) =>
+    void (goalId ? orbit.viewGoalRun(goalId, ref.id) : orbit.viewSession(ref))
   const openPinned = (key: string) => {
     setSettingsOpen(false)
     const pin = pins.find((p) => p.card.key === key)
@@ -285,7 +290,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 onUnpin={(key) => void orbit.unpin(key)}
                 end={
                   <>
-                    <HostFilter host={host} onChange={setHost} shown={boardShown} />
+                    <HostFilter host={host} onChange={setHost} shown={hostFilterShown} />
                     <SearchBar
                       ref={searchRef}
                       search={bridge.search}
@@ -375,7 +380,18 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       now={now}
                       onRefresh={orbit.refreshStanding}
                       onOpen={orbit.openStanding}
-                      onGoTo={(job) => void (job.goalId ? orbit.viewGoalRun(job.goalId, job.ref.id) : orbit.viewSession(job.ref))}
+                      onGoTo={goToSession}
+                    />
+                  ) : view.kind === 'sites' ? (
+                    <Sites
+                      sites={orbit.sites}
+                      errors={orbit.sitesErrors}
+                      host={host}
+                      now={now}
+                      fetching={orbit.sitesFetching}
+                      onRefresh={orbit.refreshSites}
+                      onOpen={orbit.openSite}
+                      onGoTo={goToSession}
                     />
                   ) : selected ? (
                     <GoalView

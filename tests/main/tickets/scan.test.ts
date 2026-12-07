@@ -22,6 +22,8 @@ import {
   TICKET_WIDE_READ_STEPS,
 } from '../../../src/main/tickets/scan'
 import { fakeSource, recordSessions, recordSources } from '../outside/fakeSources'
+import { storedArtifacts } from '../../../src/main/store/claudeArtifacts'
+import { artifactResult, artifactUse, PAGE } from './artifactFixtures'
 import { http, listBody, listRunsBody, run, trigger, TRIGGER_ID, triggerCall, triggerResult } from './routineFixtures'
 
 /** Bytes the scan's record reads took from disk, as readLinesFrom reads them (at most `maxBytes` past `from`). */
@@ -611,13 +613,13 @@ describe('cloud routines', () => {
     add(first, created('INT-2548') + listed('toolu_old', 'Older name', 600_000), paths)
     const second = session({ lastActivityAt: NOW - 120_000 })
     add(second, listed('toolu_new', 'Newer name', 300_000), paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: true, routines: true })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: true, routines: true, artifacts: false })
     expect(storedRoutines(db).map((r) => [r.id, r.name, r.seenAt])).toEqual([[TRIGGER_ID, 'Newer name', NOW - 300_000]])
 
     // A session read later with a still older result changes nothing.
     const third = session({ lastActivityAt: NOW + 500 })
     add(third, listed('toolu_oldest', 'Oldest name', 900_000), paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })).toEqual({ tickets: false, routines: false })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })).toEqual({ tickets: false, routines: false, artifacts: false })
     expect(storedRoutines(db).map((r) => r.name)).toEqual(['Newer name'])
   })
 
@@ -626,13 +628,54 @@ describe('cloud routines', () => {
     const s = session()
     const call = triggerCall('toolu_r', { action: 'list_runs', trigger_id: TRIGGER_ID }, new Date(NOW - 5_000).toISOString()) + '\n'
     const path = add(s, listed('toolu_l', 'Nightly dependency audit', 10_000) + call, paths)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: false, routines: true })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: false, routines: true, artifacts: false })
     // The call waits for its result, so the next read starts at it.
     expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(Buffer.byteLength(readFileSync(path, 'utf8')) - Buffer.byteLength(call))
     appendFileSync(path, triggerResult('toolu_r', http(listRunsBody([run()])), new Date(NOW - 4_000).toISOString()) + '\n')
     upsertExternalSession(db, { ...s, lastActivityAt: NOW + 2_000 })
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 3_000 })).toEqual({ tickets: false, routines: true })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 3_000 })).toEqual({ tickets: false, routines: true, artifacts: false })
     expect(storedRoutines(db)[0].runs.map((r) => r.id)).toEqual([run().id])
+  })
+})
+
+describe('Claude artifacts', () => {
+  it('reports an artifact publish apart from tickets and routines, credited to the session', async () => {
+    const paths = new Map<string, string>()
+    const s = session()
+    const at = (ms: number) => new Date(NOW - ms).toISOString()
+    add(
+      s,
+      artifactUse('toolu_a', 'Artifact', { action: 'publish', title: 'Board brief' }, at(5_000), s.nativeRef) +
+        '\n' +
+        artifactResult('toolu_a', `Created a new Artifact at ${PAGE} (version 1)`, at(4_000), s.nativeRef) +
+        '\n',
+      paths,
+    )
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW })).toEqual({ tickets: false, routines: false, artifacts: true })
+    expect(storedArtifacts(db)).toEqual([{ url: PAGE, title: 'Board brief', publishedAt: NOW - 4_000, sessionId: s.nativeRef }])
+    // Read again, nothing new.
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })).toEqual({ tickets: false, routines: false, artifacts: false })
+  })
+
+  it('a record a version 1 scan already read to its end shows its artifacts after the upgrade', async () => {
+    const paths = new Map<string, string>()
+    const s = session({ lastActivityAt: NOW - 60_000 })
+    const at = (ms: number) => new Date(NOW - ms).toISOString()
+    const path = add(
+      s,
+      artifactUse('toolu_a', 'Artifact', { action: 'publish', title: 'Board brief' }, at(5_000), s.nativeRef) +
+        '\n' +
+        artifactResult('toolu_a', `Created a new Artifact at ${PAGE} (version 1)`, at(4_000), s.nativeRef) +
+        '\n',
+      paths,
+    )
+    // Scanned to its end by a scan that did not read artifacts yet.
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '1')
+    setScan(db, 'ticket_scans', 'claude', s.nativeRef, path, Buffer.byteLength(readFileSync(path, 'utf8')), NOW - 30_000)
+    expect(RECORD_SCAN_VERSION).toBe(2)
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
+    await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })
+    expect(storedArtifacts(db).map((a) => a.title)).toEqual(['Board brief'])
   })
 })
 
@@ -703,7 +746,7 @@ describe('a new record scan version', () => {
     setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION - 1))
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000, limit: 0 })
     expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(0)
-    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 2_000 })).toEqual({ tickets: false, routines: false })
+    expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 2_000 })).toEqual({ tickets: false, routines: false, artifacts: false })
     expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(Buffer.byteLength(readFileSync(path, 'utf8')))
     expect(status()).toEqual([['INT-2548', 'Done']])
   })

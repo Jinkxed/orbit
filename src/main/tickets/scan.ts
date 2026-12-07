@@ -3,11 +3,13 @@ import type { TicketFinds } from '../../shared/tickets'
 import { readForward, type RecordRead, scanRecords, type ScanOptions } from '../outside/sources/records'
 import type { SessionSource } from '../outside/sources/types'
 import { afterCommit, transaction } from '../store/db'
+import { recordArtifacts } from '../store/claudeArtifacts'
 import { recordRoutines } from '../store/routines'
 import { rewindTicketScans } from '../store/scans'
 import { getSetting, setSetting } from '../store/settings'
 import { recordTickets } from '../store/tickets'
 import { TICKET_PROVIDERS, ToolCallLineReader } from './parse'
+import { noArtifactFinds, type ArtifactFinds } from './claudeArtifacts'
 import { noRoutineFinds, type RoutineFinds } from './routines'
 
 /** At most this many sessions have their records read for tickets per watcher pass, most recently active first. */
@@ -30,9 +32,9 @@ export const TICKET_WIDE_READ_STEPS = 4
 
 /**
  * What the scan finds in a record, as a number: raised whenever it learns to find something new (1: Claude cloud
- * routines), so records it already read are read again for it (rescanForNewFinds).
+ * routines; 2: Claude artifacts), so records it already read are read again for it (rescanForNewFinds).
  */
-export const RECORD_SCAN_VERSION = 1
+export const RECORD_SCAN_VERSION = 2
 /** The setting holding the RECORD_SCAN_VERSION the stored scans were made with (none: before versions, 0). */
 export const RECORD_SCAN_VERSION_KEY = 'scan.records.version'
 /**
@@ -42,20 +44,28 @@ export const RECORD_SCAN_VERSION_KEY = 'scan.records.version'
  */
 export const RESCAN_ACTIVE_WITHIN_MS = 30 * 24 * 60 * 60 * 1000
 
-/** What a scan pass changed: the stored Linear tickets, the stored Claude cloud routines. */
+/** What a scan pass changed: the stored Linear tickets, Claude cloud routines and Claude artifacts. */
 export interface RecordScanChanges {
   tickets: boolean
   routines: boolean
+  artifacts: boolean
 }
 
-/** What one read of a record found: the Linear tickets, and the Claude cloud routines its RemoteTrigger results showed. */
+/**
+ * What one read of a record found: the Linear tickets, the Claude cloud routines its RemoteTrigger results showed, and
+ * the Claude artifacts its artifact calls published.
+ */
 interface RecordFinds {
   tickets: TicketFinds
   routines: RoutineFinds
+  artifacts: ArtifactFinds
 }
 
-/** The providers whose records hold what RECORD_SCAN_VERSION 1 learned to find: RemoteTrigger is a Claude Code tool, so
- *  its routines appear only in Claude records, and re-reading Codex's would find nothing new. */
+const noRecordFinds = (): RecordFinds => ({ tickets: { created: [], seen: [] }, routines: noRoutineFinds(), artifacts: noArtifactFinds() })
+
+/** The providers whose records hold what RECORD_SCAN_VERSION 1 and 2 learned to find: RemoteTrigger and the artifact
+ *  tools are Claude Code's, so routines and artifacts appear only in Claude records, and re-reading Codex's would find
+ *  nothing new. */
 const RESCAN_PROVIDERS = ['claude'] as const
 
 /**
@@ -80,7 +90,7 @@ function rescanForNewFinds(db: DatabaseSync, now: number): void {
  * remaining budget did not cover. Read only on the records, after rescanForNewFinds.
  */
 export async function scanSessionTickets(db: DatabaseSync, sources: SessionSource[], opts: ScanOptions = {}): Promise<RecordScanChanges> {
-  const changed: RecordScanChanges = { tickets: false, routines: false }
+  const changed: RecordScanChanges = { tickets: false, routines: false, artifacts: false }
   rescanForNewFinds(db, (opts.now ?? Date.now)())
   await scanRecords<RecordFinds>(db, sources, opts, {
     table: 'ticket_scans',
@@ -95,26 +105,29 @@ export async function scanSessionTickets(db: DatabaseSync, sources: SessionSourc
     commit: ({ provider, nativeRef }, finds, { at }) => {
       let tickets = false
       let routines = false
+      let artifacts = false
       for (const { found } of finds) {
         if (recordTickets(db, provider, nativeRef, found.tickets, at)) tickets = true
         if (recordRoutines(db, found.routines)) routines = true
+        if (recordArtifacts(db, found.artifacts)) artifacts = true
       }
       // Counted once the session's transaction commits: one rolled back changed nothing.
       afterCommit(db, () => {
         if (tickets) changed.tickets = true
         if (routines) changed.routines = true
+        if (artifacts) changed.artifacts = true
       })
-      return tickets || routines
+      return tickets || routines || artifacts
     },
   })
   return changed
 }
 
 /**
- * One record read forward from `scannedTo`, at most `step` bytes (readForward): what it showed (tickets and routines),
- * where the next read starts, whether it must be read again next pass (`again`: cut short by the step, or held before
- * a call still waiting for its result, which the reader stops holding after PENDING_HOLD_MS, or deferred), and how many
- * bytes were read. `canWiden(bytes)`, given what was read so far, says whether the pass can afford the wide re-read;
+ * One record read forward from `scannedTo`, at most `step` bytes (readForward): what it showed (tickets, routines and
+ * artifacts), where the next read starts, whether it must be read again next pass (`again`: cut short by the step, or
+ * held before a call still waiting for its result, which the reader stops holding after PENDING_HOLD_MS, or deferred),
+ * and how many bytes were read. `canWiden(bytes)`, given what was read so far, says whether the pass can afford the wide re-read;
  * when it cannot, the record is deferred whole: nothing found, read again next pass from where it was. Null when the
  * record does not exist.
  */
@@ -139,12 +152,17 @@ async function readRecord(
     // whose earliest waiting call is there reads once more, wider, before passing it. Asked as of a byte before
     // `from`, resumeAt holds that call, so it returns `from` exactly when the call is there.
     if (read.cut && window === step && read.next > from && lines.resumeAt(read.next, { from: from - 1 }) === from) {
-      if (!canWiden(bytes)) return { found: { tickets: { created: [], seen: [] }, routines: noRoutineFinds() }, next: from, again: true, bytes }
+      if (!canWiden(bytes)) return { found: noRecordFinds(), next: from, again: true, bytes }
       window = step * TICKET_WIDE_READ_STEPS
       continue
     }
     // Cut short: a call whose result lies beyond the window is read again with that result next pass.
     const next = lines.resumeAt(read.next, read.cut ? { from } : undefined)
-    return { found: { tickets: lines.finds(), routines: lines.routineFinds() }, next, again: read.cut || next < read.next, bytes }
+    return {
+      found: { tickets: lines.finds(), routines: lines.routineFinds(), artifacts: lines.artifactFinds() },
+      next,
+      again: read.cut || next < read.next,
+      bytes,
+    }
   }
 }

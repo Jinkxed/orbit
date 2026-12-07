@@ -1,0 +1,88 @@
+/* The Agents page's layout, spacing and type: the same page, head, sections, rows and quiet cells. */
+.page {
+  composes: page from '../agents/Agents.module.css';
+}
+
+.head {
+  composes: head from '../agents/Agents.module.css';
+}
+
+.spinning {
+  composes: spinning from '../agents/Agents.module.css';
+}
+
+.section {
+  composes: section from '../agents/Agents.module.css';
+}
+
+.rows {
+  composes: rows from '../agents/Agents.module.css';
+}
+
+.row {
+  composes: row from '../agents/Agents.module.css';
+}
+
+.mark {
+  composes: mark from '../agents/Agents.module.css';
+}
+
+.clip {
+  composes: clip from '../agents/Agents.module.css';
+}
+
+.session {
+  composes: session from '../agents/Agents.module.css';
+}
+
+/* A session link filling its cell, clipped to one line with an ellipsis like the cells beside it. */
+.sessionCell {
+  composes: session;
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.problem {
+  composes: problem from '../agents/Agents.module.css';
+}
+
+/* The section head's brand mark, in its brand's hue, centered on the head's line as the board's column icons are. */
+.sectionMark {
+  display: inline-flex;
+  align-self: center;
+  flex-shrink: 0;
+}
+
+/* Every row shares these columns, so they line up across sections: the title, the address, the session that published
+   it, when it was last updated, and the row's two actions. */
+.line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.6fr) 136px calc(2 * var(--size-height-standard-xs) + var(--gap-xs));
+  align-items: center;
+  column-gap: var(--gap-lg);
+  min-height: 32px;
+  min-width: 0;
+}
+
+/* The title cell: the brand mark, then the title, as an Agents row's name past its chevron. */
+.name {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--gap-md);
+  min-width: 0;
+}
+
+.actions {
+  display: inline-flex;
+  justify-self: end;
+  gap: var(--gap-xs);
+}
+
+.rowError {
+  padding-left: calc(14px + var(--gap-md));
+}

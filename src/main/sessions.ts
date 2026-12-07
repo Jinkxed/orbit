@@ -424,10 +424,10 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
 }
 
 /** A goal-less run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
-const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(run, outsideLine(runInstruction(db, run.id) || run.title))
+export const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(run, outsideLine(runInstruction(db, run.id) || run.title))
 
 /** An outside session's title as the board shows it: its own name, else the listed title, else its first message. */
-const outsideTitle = (s: ExternalSession): string => s.sessionTitle ?? (s.title?.trim() || outsideLine(s.firstMessage))
+export const outsideTitle = (s: ExternalSession): string => s.sessionTitle ?? (s.title?.trim() || outsideLine(s.firstMessage))
 
 /** An outside session's turn works now: its record shows one in progress, and it is live (turnLive). */
 function outsideTurnLive(s: ExternalSession, now: number): boolean {

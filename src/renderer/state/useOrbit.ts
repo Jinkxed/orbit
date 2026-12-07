@@ -5,6 +5,7 @@ import type {
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
 import type { GoalRunJobs, StandingList } from '../../shared/standing'
+import type { SiteList } from '../../shared/sites'
 import { sessionPlacement } from '../../shared/outside'
 import type { Attachment } from '../../shared/attachments'
 import { errorMessage } from '../../shared/errors'
@@ -25,6 +26,8 @@ const readNavLabels = async (settings: OrbitBridge['settings']): Promise<NavLabe
 export const SELECTED_KEY = 'ui.selected'
 /** Ages and placements move with time (a silent Codex turn leaves Working), so the view refreshes even when nothing broadcasts. */
 const REFRESH_EVERY_MS = 60_000
+/** How long after the last session change (a 'goals' or 'outside' broadcast) the Sites tab reads its list again. */
+export const SITES_SESSION_READ_MS = 1_000
 
 export interface GoalDetail {
   goalId: string
@@ -145,6 +148,15 @@ export function useOrbit(bridge: OrbitBridge) {
   const [goalJobs, setGoalJobs] = useState<GoalRunJobs[]>([])
   /** Why the last read of goalJobs failed; clears on the next that succeeds. Shown with the standing errors. */
   const [goalJobsError, setGoalJobsError] = useState<string | null>(null)
+  /** Published sites and the sources that could not be read, for the Sites tab; null until first read there. */
+  const [sites, setSites] = useState<SiteList | null>(null)
+  /** Why the last sites read failed, and why the latest refresh failed, kept apart as the standing ones are. */
+  const [sitesReadError, setSitesReadError] = useState<string | null>(null)
+  const [sitesRefreshError, setSitesRefreshError] = useState<string | null>(null)
+  /** The latest sites refresh asked for: only its outcome sets sitesRefreshError and ends sitesFetching. */
+  const sitesRefreshes = useRef(0)
+  /** A sites refresh runs (arriving on the tab or its Refresh): the tab spins, and says it has nothing only after. */
+  const [sitesFetching, setSitesFetching] = useState(false)
 
   // The selection only counts while its goal exists and its tab is open; otherwise the board shows. Tasks and a
   // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
@@ -162,7 +174,11 @@ export function useOrbit(bridge: OrbitBridge) {
   const stored = launchError !== null ? BOARD : viewFromKey(selectedSetting)
   const selected = (stored.kind === 'goal' && shownGoals.find((g) => g.id === stored.id && g.tabOpen)) || null
   const shownKey =
-    stored.kind === 'for-you' || stored.kind === 'agents' || stored.kind === 'session' ? viewKey(stored) : selected ? selected.id : 'board'
+    stored.kind === 'for-you' || stored.kind === 'agents' || stored.kind === 'sites' || stored.kind === 'session'
+      ? viewKey(stored)
+      : selected
+        ? selected.id
+        : 'board'
   const view = useMemo<View>(() => (selected ? goalView(selected.id) : viewFromKey(shownKey)), [shownKey, selected?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   /** When each card was marked done here (by card key), until reopened: the rows may not show it yet. */
   const doneAt = useRef(new Map<string, string>())
@@ -424,6 +440,70 @@ export function useOrbit(bridge: OrbitBridge) {
   const standingErrors = useMemo(
     () => [...new Set([standingRefreshError, standingReadError, goalJobsError].filter((e): e is string => e !== null))],
     [standingRefreshError, standingReadError, goalJobsError],
+  )
+
+  // Published sites follow the standing agents' rules: read only while the Sites tab shows, once on arriving (with a
+  // fetch of ChatGPT Sites when its last one is stale) and on every 'sites' broadcast; what was read stays held for the
+  // next arrival.
+  const readSites = useCallback(
+    () =>
+      bridge.sites.list().then(
+        (next) => {
+          setSites((old) => keep(old ?? undefined, next))
+          setSitesReadError(null)
+        },
+        (err: unknown) => setSitesReadError(errorMessage(err)),
+      ),
+    [bridge],
+  )
+  // As with standing: a forced refresh replaces one still running, and only the latest request's outcome counts.
+  const refreshSites = useCallback(
+    (force: boolean) => {
+      const asked = ++sitesRefreshes.current
+      const latest = () => asked === sitesRefreshes.current
+      setSitesFetching(true)
+      // Busy until the list it may have changed is read here too: a change's broadcast and its read may land after the
+      // refresh answers, and the tab must not say it has nothing in between.
+      return bridge.sites
+        .refresh(force)
+        .then(
+          () => latest() && setSitesRefreshError(null),
+          (err: unknown) => latest() && setSitesRefreshError(errorMessage(err)),
+        )
+        // Only while the tab still shows: the next arrival reads anyway.
+        .then(() => (sitesShownRef.current ? readSites() : undefined))
+        .finally(() => latest() && setSitesFetching(false))
+    },
+    [bridge, readSites],
+  )
+  const sitesShown = view.kind === 'sites'
+  const sitesShownRef = useRef(sitesShown)
+  sitesShownRef.current = sitesShown
+  useEffect(() => {
+    if (!sitesShown) return
+    // Listening first, so the refresh's own broadcast is heard. A session filed, renamed or moved ('goals', 'outside')
+    // changes the session a row links to, which main names at each read; a running goal broadcasts many times a
+    // second, so those read at most once per SITES_SESSION_READ_MS, never put off for longer by later broadcasts.
+    let pending: ReturnType<typeof setTimeout> | undefined
+    const off = bridge.onChange((e) => {
+      if (e.kind === 'sites') void readSites()
+      else if ((e.kind === 'goals' || e.kind === 'outside') && pending === undefined) {
+        pending = setTimeout(() => {
+          pending = undefined
+          void readSites()
+        }, SITES_SESSION_READ_MS)
+      }
+    })
+    void readSites()
+    void refreshSites(false)
+    return () => {
+      clearTimeout(pending)
+      off()
+    }
+  }, [bridge, sitesShown, readSites, refreshSites])
+  const sitesErrors = useMemo(
+    () => [...new Set([sitesRefreshError, sitesReadError].filter((e): e is string => e !== null))],
+    [sitesRefreshError, sitesReadError],
   )
 
   /**
@@ -707,6 +787,19 @@ export function useOrbit(bridge: OrbitBridge) {
     },
     /** Opens a standing agent (or one of its runs) in its app or on the web; rejects to the row, which shows why. */
     openStanding: (key: string, runId?: string) => bridge.standing.open(key, runId),
+    /** Published sites for the Sites tab, read while it shows; null until the first read there. */
+    sites,
+    /** Why the last sites read and the latest refresh failed, each until its own next success. */
+    sitesErrors,
+    /** A sites refresh runs (arriving on the tab, or Refresh): only the latest one's end clears it. */
+    sitesFetching,
+    /**
+     * Fetches the network sources again, whatever their age, replacing a refresh still running, then reads the list
+     * again (main broadcasts only a change). Never rejects: a failure shows in sitesErrors.
+     */
+    refreshSites: () => refreshSites(true),
+    /** Opens a site's address in the browser; rejects to the row, which shows why. */
+    openSite: (key: string) => bridge.sites.open(key),
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string) => bridge.foryou.tell(text),
     resumeForYou: () => bridge.foryou.resume(),

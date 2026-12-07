@@ -1,5 +1,5 @@
 import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, House, ListTodo, type LucideIcon } from 'lucide-react'
+import { Bot, Globe, House, ListTodo, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -8,7 +8,7 @@ import type { Goal, GoalPatch, GoalStatus } from '../../shared/types'
 import { GoalDialog } from '../goal/GoalDialog'
 import { GoalGlyph, STATUS_LABEL } from '../goal/look'
 import styles from './GoalTabs.module.css'
-import { AGENTS, BOARD, FOR_YOU, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { moveTo } from './moveTo'
 import { TabMenu } from './TabMenu'
@@ -39,12 +39,13 @@ export interface GoalTabsProps {
 
 /**
  * The tabs before the goals, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
- * follow-ups), and Agents (what runs without Chad). Always shown.
+ * follow-ups), Agents (what runs without Chad), and Sites (the pages his agents published). Always shown.
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
   { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: AGENTS, name: 'Agents', Icon: Bot },
+  { view: SITES, name: 'Sites', Icon: Globe },
 ]
 
 /** A fixed tab's count: Tasks' due follow-ups, nothing on the others. */
@@ -373,7 +374,7 @@ export function GoalContent({
 }
 
 /**
- * Home's, Tasks' or Agents' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
+ * Home's, Tasks', Agents' or Sites' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
  * after it when there are any. The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */

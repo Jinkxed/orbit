@@ -2,14 +2,14 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
-import { AGENTS, BOARD, FOR_YOU, goalView, sessionView, viewFromKey, viewKey } from '../../src/renderer/views'
+import { AGENTS, BOARD, FOR_YOU, goalView, sessionView, SITES, viewFromKey, viewKey } from '../../src/renderer/views'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import { goal } from './helpers'
 
 describe('views', () => {
   it('a view and its stored key round trip, and an empty key is the board', () => {
-    for (const v of [BOARD, FOR_YOU, AGENTS, goalView('g1')]) expect(viewFromKey(viewKey(v))).toEqual(v)
-    expect([viewKey(BOARD), viewKey(FOR_YOU), viewKey(AGENTS), viewKey(goalView('g1'))]).toEqual(['board', 'for-you', 'agents', 'g1'])
+    for (const v of [BOARD, FOR_YOU, AGENTS, SITES, goalView('g1')]) expect(viewFromKey(viewKey(v))).toEqual(v)
+    expect([viewKey(BOARD), viewKey(FOR_YOU), viewKey(AGENTS), viewKey(SITES), viewKey(goalView('g1'))]).toEqual(['board', 'for-you', 'agents', 'sites', 'g1'])
     expect(viewFromKey(null)).toEqual(BOARD)
     expect(viewFromKey('')).toEqual(BOARD)
   })

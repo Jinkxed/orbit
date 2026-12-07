@@ -9,6 +9,7 @@ import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideAppr
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
+import type { SiteList } from './sites'
 import type { GoalRunJobs, StandingList } from './standing'
 import type { AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
@@ -98,6 +99,8 @@ export type ChangeEvent =
   | { kind: 'usage' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
+  /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
+  | { kind: 'sites' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -753,6 +756,19 @@ export interface OrbitBridge {
      * now. Never reads a provider's record: what the watcher last stored. A 'goals' change follows when one changes.
      */
     goalJobs(): Promise<GoalRunJobs[]>
+  }
+  /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
+  sites: {
+    /** Every site the sources know now, with the last ChatGPT Sites fetch's; never fetches. */
+    list(): Promise<SiteList>
+    /**
+     * Fetches the network sources again (ChatGPT Sites): always when `force` (the Refresh button), else only when the
+     * last fetch is older than SITES_REFRESH_AFTER_MS (arriving on the tab). A 'sites' change follows when what is
+     * listed changed; list() then reads it.
+     */
+    refresh(force?: boolean): Promise<void>
+    /** Opens a site's address in the browser; main takes it from what it read, never from the renderer. */
+    open(key: string): Promise<void>
   }
   foryou: {
     /**

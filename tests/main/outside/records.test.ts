@@ -99,7 +99,7 @@ describe('scanRecords: a session whose commit fails', () => {
     failInserts('session_tickets', failing)
     const opts = { now: () => NOW, log: (m: string) => logs.push(m) }
     // The session before it changed, the one after did not: the pass still says something changed.
-    expect(await scanSessionTickets(db, recordSources(paths), opts)).toEqual({ tickets: true, routines: false })
+    expect(await scanSessionTickets(db, recordSources(paths), opts)).toEqual({ tickets: true, routines: false, artifacts: false })
     expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['INT-1'])
     expect(ticketsForSession(db, 'claude', failing.nativeRef)).toEqual([])
     expect(scansOf(db, 'ticket_scans', 'claude', after.nativeRef).map((s) => s.path)).toEqual([paths.get(after.nativeRef)])
@@ -110,7 +110,7 @@ describe('scanRecords: a session whose commit fails', () => {
 
     // Next pass, without it moving, its store works again: its record is read.
     db.exec('DROP TRIGGER fail_insert')
-    expect(await scanSessionTickets(db, recordSources(paths), { ...opts, now: () => NOW + 10_000 })).toEqual({ tickets: true, routines: false })
+    expect(await scanSessionTickets(db, recordSources(paths), { ...opts, now: () => NOW + 10_000 })).toEqual({ tickets: true, routines: false, artifacts: false })
     expect(ticketsForSession(db, 'claude', failing.nativeRef).map((t) => t.id)).toEqual(['INT-2'])
     expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['INT-1'])
     expect(candidates('ticket_scans', NOW + 10_000)).toEqual([])

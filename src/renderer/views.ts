@@ -7,12 +7,19 @@ export type Layout = 'top' | 'left'
 /** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
 export type NavLabels = 'text' | 'icons'
 
-/** What the content area shows: the board, Tasks, Agents, one goal, or one board session's thread. */
-export type View = { kind: 'board' } | { kind: 'for-you' } | { kind: 'agents' } | { kind: 'goal'; id: string } | { kind: 'session'; ref: SessionRef }
+/** What the content area shows: the board, Tasks, Agents, Sites, one goal, or one board session's thread. */
+export type View =
+  | { kind: 'board' }
+  | { kind: 'for-you' }
+  | { kind: 'agents' }
+  | { kind: 'sites' }
+  | { kind: 'goal'; id: string }
+  | { kind: 'session'; ref: SessionRef }
 
 export const BOARD: View = { kind: 'board' }
 export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
+export const SITES: View = { kind: 'sites' }
 export const goalView = (id: string): View => ({ kind: 'goal', id })
 export const sessionView = (ref: SessionRef): View => ({ kind: 'session', ref })
 
@@ -29,7 +36,7 @@ export interface ViewIntent {
 }
 
 /**
- * A view as one string: 'board', 'for-you', 'agents', the goal's id, or 'session:<outside|run>:<id>'. The 'ui.selected' setting
+ * A view as one string: 'board', 'for-you', 'agents', 'sites', the goal's id, or 'session:<outside|run>:<id>'. The 'ui.selected' setting
  * and the tab values use it.
  */
 export function viewKey(view: View): string {
@@ -43,6 +50,7 @@ export function viewFromKey(key: string | null | undefined): View {
   if (!key || key === 'board') return BOARD
   if (key === 'for-you') return FOR_YOU
   if (key === 'agents') return AGENTS
+  if (key === 'sites') return SITES
   if (key.startsWith(SESSION_PREFIX)) {
     const ref = sessionFromKey(key.slice(SESSION_PREFIX.length))
     return ref ? sessionView(ref) : BOARD

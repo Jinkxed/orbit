@@ -28,6 +28,7 @@ vi.mock('electron', () => ({
 
 const { broadcast, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
+const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
 const { dbPath } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
@@ -950,6 +951,41 @@ describe('Agents tab channels', () => {
     await expect(call('orbit:standing:open', 'x'.repeat(513))).rejects.toThrow('Invalid agent key')
     await expect(call('orbit:standing:open', 'codex-app:nightly', { run: 't1' })).rejects.toThrow('Invalid run id')
     expect(openExternal).not.toHaveBeenCalled()
+  })
+})
+
+describe('the Sites tab', () => {
+  type SiteReader = import('../../src/main/sites/types').SiteReader
+  const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }
+  /** Registers the channels over a hub of `readers` (none: before the launch made it). */
+  const setup = (readers?: SiteReader[]) => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const hub = readers && sitesHub(readers, { onChange: () => broadcast({ kind: 'sites' }) })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sites: () => hub })
+    return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
+  }
+
+  it('before the hub exists, list answers nothing, refresh does nothing, and open refuses', async () => {
+    const call = setup()
+    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [], problems: [] })
+    await expect(call('orbit:sites:refresh')).resolves.toBeUndefined()
+    await expect(call('orbit:sites:open', 'claude-artifacts:A')).rejects.toThrow('Sites are not read yet.')
+  })
+
+  it('refresh checks force, and open opens only the address main listed for the key', async () => {
+    const { shell } = await import('electron')
+    const openExternal = vi.mocked(shell.openExternal)
+    openExternal.mockClear()
+    const refresh = vi.fn(async () => ({ changed: false, ok: true }))
+    const call = setup([{ id: 'claude-artifacts', read: async () => [site] }, { id: 'chatgpt-sites', read: async () => [], refresh }])
+    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [site], problems: [] })
+    await call('orbit:sites:refresh', true)
+    expect(refresh).toHaveBeenCalledWith(true)
+    await expect(call('orbit:sites:refresh', 'yes')).rejects.toThrow('Invalid force')
+    await call('orbit:sites:open', 'claude-artifacts:A')
+    expect(openExternal.mock.calls.map((c) => c[0])).toEqual(['https://claude.ai/artifact/A'])
+    await expect(call('orbit:sites:open', 'https://evil.example/')).rejects.toThrow('This site is no longer listed.')
+    expect(openExternal).toHaveBeenCalledTimes(1)
   })
 })
 

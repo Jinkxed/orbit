@@ -4,6 +4,7 @@ import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/stand
 import { safeLine } from '../../shared/untrusted'
 import { httpUrl } from '../../shared/urls'
 import { scratchFolder } from '../housekeeping/types'
+import { latestFetch } from '../latestFetch'
 import { firstLine, runCli, type RunError, type Runner } from '../usage/fetch'
 import type { StandingReader } from './types'
 
@@ -117,12 +118,6 @@ export function codexCloudStanding(deps: CodexCloudDeps): StandingReader {
   const run = deps.run ?? runCli
   const now = deps.now ?? (() => new Date())
   let last: Fetched | null = null
-  // The fetch under way, with what stops it: a forced refresh, or Orbit quitting (dispose), aborts it.
-  let fetching: { done: Promise<void>; stop: AbortController } | null = null
-  // Every fetch not yet over, the one under way and any a forced refresh stopped that is still exiting: what the quit
-  // waits on.
-  const unfinished = new Set<Promise<void>>()
-  let disposed = false
 
   async function fetchOnce(signal: AbortSignal): Promise<void> {
     const bin = await deps.codexBinary()
@@ -154,6 +149,7 @@ export function codexCloudStanding(deps: CodexCloudDeps): StandingReader {
     }
   }
 
+  const fetches = latestFetch(fetchOnce, undefined)
   const tasks = (): CloudTask[] => (last && 'tasks' in last ? last.tasks : [])
 
   return {
@@ -167,24 +163,7 @@ export function codexCloudStanding(deps: CodexCloudDeps): StandingReader {
     async link(id) {
       return taskLink(tasks().find((t) => t.id === id)?.url ?? null)
     },
-    refresh(force = false) {
-      if (disposed) return Promise.resolve()
-      if (fetching && !force) return fetching.done
-      fetching?.stop.abort()
-      const stop = new AbortController()
-      const done = fetchOnce(stop.signal).finally(() => {
-        if (fetching?.stop === stop) fetching = null
-        unfinished.delete(done)
-      })
-      unfinished.add(done)
-      fetching = { done, stop }
-      return done
-    },
-    async dispose() {
-      disposed = true
-      fetching?.stop.abort()
-      // A fetch settles only once its process has exited (runCli) and its scratch folder is removed (fetchOnce).
-      await Promise.allSettled([...unfinished])
-    },
+    refresh: (force) => fetches.refresh(force),
+    dispose: () => fetches.dispose(),
   }
 }

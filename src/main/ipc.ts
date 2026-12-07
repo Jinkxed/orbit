@@ -66,6 +66,7 @@ import type { Agents } from './agents'
 import type { UsageService } from './usage/service'
 import { HIDDEN_KEY } from '../shared/agents'
 import type { createHours } from './hours'
+import type { SitesHub } from './sites'
 import { openableLink, standingLink, type StandingHub } from './standing'
 
 type Hours = ReturnType<typeof createHours>
@@ -177,6 +178,8 @@ export interface IpcOptions {
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
   /** The Agents tab's hub, once the launch has made it; before that the tab lists nothing. */
   standing?: () => StandingHub | undefined
+  /** The Sites tab's hub, once the launch made it. */
+  sites?: () => SitesHub | undefined
   watches?: Pick<SessionWatches, 'watch' | 'unwatch'>
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
@@ -221,6 +224,7 @@ export function registerIpc(
     outside = { scan: async () => 0, sources: [], replies: {} },
     forYou = () => undefined,
     standing = () => undefined,
+    sites = () => undefined,
     watches,
     hookPaths = () => null,
     held,
@@ -834,6 +838,17 @@ export function registerIpc(
   // Running now's jobs of sessions filed under goals: the database as the watcher last stored it, after the launch
   // settled the runs whose record it reads.
   handle('orbit:standing:goalJobs', () => goalRunJobs(db))
+  handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [] })
+  handle('orbit:sites:refresh', async (_e, force: unknown) => {
+    if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
+    await sites()?.refresh(force)
+  })
+  // The address comes from what main read for the key, never from the renderer, and opens only as an https page.
+  handle('orbit:sites:open', async (_e, key: unknown) => {
+    const hub = sites()
+    if (!hub) throw new Error('Sites are not read yet.')
+    await openExternalUrl(await hub.link(key), (u) => shell.openExternal(u))
+  })
   handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')

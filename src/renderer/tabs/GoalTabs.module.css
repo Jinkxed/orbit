@@ -40,10 +40,11 @@
   cursor: pointer;
 }
 
-/* Home, Tasks and Agents are short and never shrink; icon-only tabs are as wide as their icon. */
+/* Home, Tasks, Agents and Sites are short and never shrink; icon-only tabs are as wide as their icon. */
 .tab[data-value='board'],
 .tab[data-value='for-you'],
 .tab[data-value='agents'],
+.tab[data-value='sites'],
 .strip[data-labels='icons'] .tab {
   flex: none;
   min-width: 0;

@@ -97,6 +97,8 @@ export interface WatcherDeps {
   onRowDataChange?: (changed: RowDataChange) => void
   /** A session's RemoteTrigger results changed what Orbit knows of the Claude cloud routines (told after onRowDataChange). */
   onRoutinesChange?: () => void
+  /** A session's artifact calls changed what Orbit knows of the Claude artifacts published (told after onRoutinesChange). */
+  onArtifactsChange?: () => void
   /**
    * A scan pass finished (every minute, on focus, and when a watched session folder changed), with the app state it read
    * for each provider it scanned (one whose read failed, or that has none, is absent). Must not block.
@@ -412,15 +414,16 @@ export class SessionWatcher {
       .catch((err: unknown) => this.log(`[orbit] judging whether outside sessions wait on you failed: ${errorMessage(err)}`))
       .finally(() => (this.judging = null))
     // What rows carry from their records, each read forward from where its scan last read it and failing alone: the
-    // Linear tickets sessions created and the cloud routines they saw, then the tokens they used (what each card says
-    // its work cost). Told once for tickets and costs, routines on their own. Each ends where it is once the watcher is
-    // disposed (Orbit quits), between sessions or records.
+    // Linear tickets sessions created, the cloud routines they saw and the Claude artifacts they published, then the
+    // tokens they used (what each card says its work cost). Told once for tickets and costs, routines and artifacts
+    // each on their own. Each ends where it is once the watcher is disposed (Orbit quits), between sessions or records.
     const opts = { log: this.log, stopped: () => this.disposed }
-    const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false })
+    const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false, artifacts: false })
     const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, opts), false)
-    const { tickets, routines } = records
+    const { tickets, routines, artifacts } = records
     if (!this.disposed && (tickets || costs)) this.deps.onRowDataChange?.({ tickets, costs })
     if (!this.disposed && routines) this.deps.onRoutinesChange?.()
+    if (!this.disposed && artifacts) this.deps.onArtifactsChange?.()
     if (!this.disposed) this.deps.onScanned?.(appStates)
     return created
   }

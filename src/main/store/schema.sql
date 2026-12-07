@@ -412,6 +412,19 @@ CREATE TABLE IF NOT EXISTS claude_routine_list (
   seen_at INTEGER NOT NULL
 );
 
+-- Claude artifacts the sessions' own Artifact calls showed, by address (https://claude.ai/artifact/<id>). published_at
+-- is the newest publish result's line time (epoch ms; null when only a read showed it) and session_id the Claude
+-- session whose line that was; title the newest title any result gave, at title_at; deleted_at the newest delete, which
+-- hides it until a newer publish. Never a page's files, its data, or a result's other text.
+CREATE TABLE IF NOT EXISTS claude_artifacts (
+  url TEXT PRIMARY KEY,
+  title TEXT,
+  title_at INTEGER,
+  published_at INTEGER,
+  session_id TEXT,
+  deleted_at INTEGER
+);
+
 -- The folder a session works in now, when it is not the one it started in: a session started in a main checkout
 -- that moved into a worktree (Claude's EnterWorktree, or a cd that lasts), as its record's newest line names it. The
 -- git chip, the worktree badge and the worktree cleanup on done follow it; the folder the session started in stays

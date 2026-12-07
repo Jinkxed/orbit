@@ -2,7 +2,8 @@
  * Reads Linear tickets, and Claude cloud routines, out of a session's own record (a Claude transcript or a Codex
  * rollout), one line at a time: pairs each Linear tool call with its result and keeps the issues the result names. A
  * call that creates an issue yields `created`; any other Linear call's issues yield `seen`, which only refreshes state.
- * A Claude RemoteTrigger call is paired the same way and its result yields the routines it showed (./routines).
+ * A Claude RemoteTrigger call is paired the same way and its result yields the routines it showed (./routines), and
+ * an artifact call the Claude artifacts it published (./claudeArtifacts).
  */
 import { isRecord } from '../../shared/guards'
 import { oneLine } from '../../shared/text'
@@ -20,6 +21,7 @@ import { cap } from '../../shared/untrusted'
 import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
 import { isoAt } from '../outside/thread/tail'
+import { addArtifactResult, artifactCall, namesArtifactTool, noArtifactFinds, type ArtifactCall, type ArtifactFinds } from './claudeArtifacts'
 import { addRoutineResult, noRoutineFinds, ROUTINE_TOOL_MARK, routineCall, type RoutineCall, type RoutineFinds } from './routines'
 
 
@@ -248,6 +250,8 @@ interface PendingCall {
   creates: boolean
   /** A RemoteTrigger call: its result names routines, not issues. */
   routine?: RoutineCall
+  /** An artifact call: its result names a published artifact, not issues. */
+  artifact?: ArtifactCall
   /** A Codex exec call's script: its output's issues count as created only by the exec rule (see callCreated). */
   script?: string
   start: number
@@ -275,6 +279,7 @@ export class ToolCallLineReader {
   private readonly created: Found[] = []
   private readonly seen: Found[] = []
   private readonly routines: RoutineFinds = noRoutineFinds()
+  private readonly artifacts: ArtifactFinds = noArtifactFinds()
 
   /**
    * `nativeRef`: the session whose record this is. A Claude line carrying another `sessionId` (a fork's inherited
@@ -309,6 +314,11 @@ export class ToolCallLineReader {
     return { routines: [...this.routines.routines], lists: [...this.routines.lists], runs: [...this.routines.runs] }
   }
 
+  /** The Claude artifacts the record's artifact calls published, retitled or deleted. */
+  artifactFinds(): ArtifactFinds {
+    return { published: [...this.artifacts.published], titles: [...this.artifacts.titles], deleted: [...this.artifacts.deleted] }
+  }
+
   /**
    * Where the next read must start: `end`, or the start of the earliest call of interest still waiting for its result when
    * that call's line timestamp is within PENDING_HOLD_MS of now. `more`: the read stopped before the record's end, so
@@ -325,9 +335,9 @@ export class ToolCallLineReader {
     return resume
   }
 
-  /** Cheap prefilter: a Linear tool name or RemoteTrigger (a call), or a waiting call's id (its result). */
+  /** Cheap prefilter: a Linear tool name, RemoteTrigger or an artifact tool (a call), or a waiting call's id (its result). */
   private worthParsing(line: string): boolean {
-    if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK)) return true
+    if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK) || namesArtifactTool(line)) return true
     for (const id of this.pending.keys()) if (line.includes(id)) return true
     return false
   }
@@ -335,11 +345,12 @@ export class ToolCallLineReader {
   private feedClaude(obj: Record<string, unknown>, start: number, at: number): void {
     const content = isRecord(obj.message) ? obj.message.content : null
     if (!Array.isArray(content)) return
-    const foreign = this.nativeRef !== undefined && typeof obj.sessionId === 'string' && obj.sessionId !== this.nativeRef
+    // The session whose line it is: a fork's inherited lines name the session that made them.
+    const by = typeof obj.sessionId === 'string' && obj.sessionId ? obj.sessionId : (this.nativeRef ?? null)
     for (const block of content) {
       if (!isRecord(block)) continue
       if (block.type === 'tool_use') this.call(block.id, block.name, block.input, start, at)
-      else if (block.type === 'tool_result') this.result(block.tool_use_id, block.content, at, foreign)
+      else if (block.type === 'tool_result') this.result(block.tool_use_id, block.content, at, by, block.is_error === true)
     }
   }
 
@@ -349,7 +360,7 @@ export class ToolCallLineReader {
     if (payload.type === 'function_call') this.call(payload.call_id, payload.name, payload.arguments, start, at)
     else if (payload.type === 'custom_tool_call' && payload.name === 'exec') this.execCall(payload.call_id, payload.input, start, at)
     else if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') {
-      this.result(payload.call_id, payload.output, at, false)
+      this.result(payload.call_id, payload.output, at, this.nativeRef ?? null)
     }
   }
 
@@ -357,7 +368,9 @@ export class ToolCallLineReader {
     if (typeof id !== 'string' || !id || typeof name !== 'string') return
     const base = baseName(name)
     const routine = routineCall(name, args)
+    const artifact = artifactCall(name, args)
     if (routine) this.pending.set(id, { creates: false, routine, start, at })
+    else if (artifact) this.pending.set(id, { creates: false, artifact, start, at })
     else if (isLinearTool(base)) this.pending.set(id, { creates: createsIssue(base, args), start, at })
   }
 
@@ -370,8 +383,13 @@ export class ToolCallLineReader {
     this.pending.set(id, { creates: scriptCreates(script), script, start, at })
   }
 
-  /** `foreign`: the result line belongs to another session (see the constructor), so nothing in it was created here. */
-  private result(id: unknown, content: unknown, at: number, foreign: boolean): void {
+  /**
+   * `by`: the session whose line it is, which published any artifact it names. A line of another session than this
+   * record's (see the constructor) is foreign: nothing in it was created here. `failed`: the result says the call
+   * failed (Claude's is_error); an artifact call that failed published, retitled and deleted nothing.
+   */
+  private result(id: unknown, content: unknown, at: number, by: string | null, failed = false): void {
+    const foreign = this.nativeRef !== undefined && by !== this.nativeRef
     if (typeof id !== 'string') return
     const call = this.pending.get(id)
     if (!call) return
@@ -379,6 +397,10 @@ export class ToolCallLineReader {
     // A routine is known as of its result line's time; a line without one (a copy of the request) cannot be placed.
     if (call.routine) {
       if (!Number.isNaN(at)) addRoutineResult(call.routine, resultTexts(content), at, this.routines)
+      return
+    }
+    if (call.artifact) {
+      if (!failed && !Number.isNaN(at)) addArtifactResult(call.artifact, resultTexts(content), at, by, this.artifacts)
       return
     }
     const lineAt = Number.isNaN(at) ? null : at

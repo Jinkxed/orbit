@@ -54,6 +54,9 @@ import { claudeCloudStanding } from './standing/claudeCloud'
 import { claudeDesktopStanding } from './standing/claudeDesktop'
 import { codexAppDbFiles, codexAppStanding } from './standing/codexApp'
 import { codexCloudStanding } from './standing/codexCloud'
+import { chatgptSitesReader } from './sites/chatgptSites'
+import { claudeArtifactsReader } from './sites/claudeArtifacts'
+import { sessionOfIn, sitesHub, type SitesHub } from './sites/index'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, watchStandingFiles, type StandingHub } from './standing/index'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
@@ -151,6 +154,7 @@ let watcher: SessionWatcher | undefined
 let ticketRefresher: TicketRefresher | undefined
 /** The Agents tab's hub, and the watch on the Codex app's database; both end with Orbit. */
 let standing: StandingHub | undefined
+let sites: SitesHub | undefined
 let stopStandingWatch: (() => void) | undefined
 let gitProgress: GitProgressPoller | undefined
 let liveness: ClaudeLiveness | undefined
@@ -573,21 +577,32 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // new ones (onRoutinesChange); the Codex app's automations when its database is written, watched here, and at each
   // scan's end too (invalidateAfterScan), for a database the watch could not see.
   let claudeAppState: Map<string, AppState> | null = null
+  // The Codex binary Orbit uses (the ChatGPT app's), for the fetches that run it; null when it is not installed.
+  const codexBinary = async (): Promise<string | null> => {
+    const bin = codexBinPath()
+    return isExecutable(bin) ? bin : null
+  }
   const hub = standingHub(
     [
       claudeDesktopStanding({ appState: () => claudeAppState }),
       claudeCloudStanding(db),
       codexAppStanding(),
-      codexCloudStanding({
-        codexBinary: async () => {
-          const bin = codexBinPath()
-          return isExecutable(bin) ? bin : null
-        },
-      }),
+      codexCloudStanding({ codexBinary }),
     ],
     { onChange: () => broadcast({ kind: 'standing' }) },
   )
   standing = hub
+  // The Sites tab's sites: Claude artifacts from what the session scan stored (told when a scan found new ones,
+  // onArtifactsChange), and ChatGPT Sites from the last fetch through Codex's Sites connector, made when the tab asks.
+  const sessionOf = sessionOfIn(db)
+  const siteHub = sitesHub(
+    [
+      claudeArtifactsReader(db, sessionOf),
+      chatgptSitesReader({ codexBinary, sessionOf }),
+    ],
+    { onChange: () => broadcast({ kind: 'sites' }) },
+  )
+  sites = siteHub
   stopStandingWatch = watchStandingFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
   // The thread view's live updates: one read-only file watch per session it shows, on that session's record.
   watches = new SessionWatches({
@@ -615,6 +630,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     outside: { scan: async () => (await watcher?.scan()) ?? 0, sources, replies },
     forYou: () => forYouRunner,
     standing: () => hub,
+    sites: () => siteHub,
     watches: threadWatches,
     hookPaths: () => hookPaths,
     held: heldReplies,
@@ -733,6 +749,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         onRowDataChange: ({ tickets }) => (tickets ? broadcastRowData() : throttledCosts()),
         // Routines show at once, as tickets do.
         onRoutinesChange: () => void hub.invalidate('claude-cloud'),
+        // Artifacts too.
+        onArtifactsChange: () => siteHub.changed(),
         // Fire and forget: the scan never waits on git or the Agents tab. Claude desktop's scheduled tasks and runs may
         // have moved: read again from this scan's Claude app state, so a run waits on Chad there as on the Board; and
         // the Codex app's automations, which its watch may have missed.
@@ -872,7 +890,7 @@ app.on('before-quit', (event) => {
   jobs?.dispose()
   // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage CLI or a
   // cloud fetch behind, and is still logged.
-  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose()])
+  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose(), sites?.dispose()])
   watcher?.dispose()
   ticketRefresher?.dispose()
   stopStandingWatch?.()
