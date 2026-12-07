@@ -8,7 +8,7 @@
 // pushed. Publishing makes ONE new commit whose tree is main's, whose parent is origin's main and whose author and
 // committer are ORBIT_PUBLIC_AUTHOR ("Name <email>", default Chad's GitHub noreply address), and pushes that commit.
 import { execFileSync } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { closeSync, constants, existsSync, ftruncateSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { pushEnv } from './pushEnv.mjs'
 
@@ -40,7 +40,8 @@ export const docsOnly = (paths) => paths.length > 0 && paths.every((p) => p.ends
  */
 const PUSH_TIMEOUT_MS = Number(process.env.WORKTREE_PUSH_TIMEOUT_MS) || 120_000
 
-const root = dirname(run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+const gitDir = run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+const root = dirname(gitDir)
 const worktreesRoot = join(root, '.claude', 'worktrees')
 const worktreeDir = (slug) => join(worktreesRoot, slug)
 const hasOrigin = () => git(['remote']).split('\n').includes('origin')
@@ -275,6 +276,38 @@ function stopStrays() {
   }
 }
 
+// Not named *.lock: a habit of clearing git's stale `.git/*.lock` files must never take this one while it is held.
+const MAIN_LOCK = join(gitDir, 'orbit-main-mutex')
+/** macOS open(2)'s O_EXLOCK: the open takes an exclusive flock on the file. Node passes it through but does not name it. */
+const O_EXLOCK = 0x20
+
+/**
+ * Takes the lock on main and returns its release. Ship holds it from its "main has moved" check through its merge,
+ * publish and release, and `publish` while it publishes, so two of them at once can never both pass the check and
+ * merge two branches verified apart (untested together), nor publish or release one merge with another's tree or
+ * summary (a `pnpm release` run by hand does not take it). A run started meanwhile waits on the one holding it, then
+ * checks main itself.
+ *
+ * The lock is the kernel's (an flock taken as the file opens; macOS's open flag, so it is refused elsewhere): the
+ * kernel drops it at the release or when its holder ends in any way, killed included, so a lock never outlives its
+ * run. The file stays.
+ */
+function lockMain() {
+  if (process.platform !== 'darwin') fail('the lock on main needs macOS (open with O_EXLOCK)')
+  const flags = constants.O_RDWR | constants.O_CREAT | O_EXLOCK
+  let fd
+  try {
+    fd = openSync(MAIN_LOCK, flags | constants.O_NONBLOCK)
+  } catch (err) {
+    if (err.code !== 'EAGAIN') throw err
+    console.log(`waiting for the ship or publish running as pid ${readFileSync(MAIN_LOCK, 'utf8') || '(starting)'} to finish`)
+    fd = openSync(MAIN_LOCK, flags) // blocks until that run ends
+  }
+  ftruncateSync(fd, 0)
+  writeSync(fd, String(process.pid), 0) // for a waiting run to name
+  return () => closeSync(fd)
+}
+
 /** Why `path` can't be removed yet, or null when it can. */
 function blocker(path) {
   const busy = processesIn(path)
@@ -301,15 +334,19 @@ if (command === 'new' && slug) {
 } else if (command === 'ship' && slug && summary) {
   const target = worktrees().find((w) => w.branch === branch)
   if (!target) fail(`no worktree on ${branch}`)
+  const authorEnv = hasOrigin() ? publicAuthorEnv() : null
   // Every refusal comes before the merge, so a refused ship leaves main untouched.
-  const [behind, ahead] = git(['rev-list', '--left-right', '--count', `main...${branch}`]).split(/\s+/)
-  if (ahead === '0') fail(`${branch} has no commits beyond main`)
+  const counts = () => git(['rev-list', '--left-right', '--count', `main...${branch}`]).split(/\s+/)
+  // Main only moves on, so a branch with nothing beyond it is refused at once, never after a wait.
+  if (counts()[1] === '0') fail(`${branch} has no commits beyond main`)
+  // The rest is checked under the lock, after any wait for another ship, the slow process scan last.
+  const unlock = lockMain()
+  if (git(['branch', '--show-current']) !== 'main') fail(`the main checkout at ${root} is not on main`)
+  const [behind] = counts()
   // The merged tree then equals the tree that passed the gate in the worktree, so main needs no second test run.
   if (behind !== '0') fail(`main has moved: run \`git merge main\` in ${target.path}, re-verify, rerun the gate, then ship`)
-  if (git(['branch', '--show-current']) !== 'main') fail(`the main checkout at ${root} is not on main`)
   const blocked = blocker(target.path)
   if (blocked) fail(blocked)
-  const authorEnv = hasOrigin() ? publicAuthorEnv() : null
   const before = git(['rev-parse', 'main'])
   try {
     git(['merge', '--no-ff', branch, '-m', `Merge ${branch}: ${summary}`])
@@ -338,6 +375,7 @@ if (command === 'new' && slug) {
       console.log('docs only: no release')
     }
   }
+  unlock()
   try {
     remove(target)
   } catch {
@@ -385,6 +423,7 @@ if (command === 'new' && slug) {
   // The second argument is the summary here: publish takes no slug.
   if (!hasOrigin()) fail('this repo has no origin to publish to')
   const authorEnv = publicAuthorEnv()
+  lockMain() // released as this run ends
   try {
     publish(slug, authorEnv)
   } catch {

@@ -137,8 +137,11 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    parentless process the worktree left running, prints `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
    process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
    last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
-   no second test run on `main`. The main checkout may hold another session's uncommitted edits; leave them
-   alone (never stash, reset, commit or overwrite them). If git refuses the merge because of them, tell Chad.
+   no second test run on `main`. Ship holds a lock on `main` from that check through its publish and release (as
+   `publish` does), so a ship started meanwhile waits, saying so, then checks `main` itself. The lock ends with the run
+   holding it, however it ends: never delete `.git/orbit-main-mutex`. The main checkout may hold another session's
+   uncommitted edits; leave them alone (never stash, reset, commit or overwrite them). If git refuses the merge because
+   of them, tell Chad.
 
    The summary is also the public commit's message on GitHub and a line in the release notes, so write it for someone
    outside the project.

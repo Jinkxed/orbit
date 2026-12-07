@@ -1,17 +1,21 @@
 // @vitest-environment node
-import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { appendFileSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mayUseSsh, pushEnv } from '../../scripts/pushEnv.mjs'
+import { killAll, waitUntil } from '../processes'
 import { git, run } from './run'
 
 vi.setConfig({ testTimeout: 90_000 }) // each case runs dozens of real git, lsof and ps processes, at up to a second each under load
 const SCRIPT = resolve(__dirname, '../../scripts/worktree.mjs')
 
 const dirs: string[] = []
-afterEach(() => {
+/** Processes a test started, ended after it however it went. */
+const started: ChildProcess[] = []
+afterEach(async () => {
+  await killAll(started.splice(0).flatMap((p) => (p.pid ? [p.pid] : [])))
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
@@ -50,6 +54,21 @@ const scriptWith = async (env: NodeJS.ProcessEnv, cwd: string, ...args: string[]
   const r = await run('node', [SCRIPT, ...args], { cwd, env: { ...process.env, ...env } })
   return { code: r.status, out: r.stdout + r.stderr }
 }
+/** Where ship keeps its lock on main in `root`'s repo: a file it holds an flock on. */
+const mainLock = (root: string) => join(root, '.git', 'orbit-main-mutex')
+/** The flags ship opens its lock with (0x20: macOS's O_EXLOCK), as an expression for the scripts the tests start too. */
+const LOCK_FLAGS = 'constants.O_RDWR | constants.O_CREAT | 0x20'
+/** Takes the lock on main as ship does, without waiting: its fd, or throws EAGAIN while it is held. */
+const takeMainLock = (root: string) => openSync(mainLock(root), constants.O_RDWR | constants.O_CREAT | 0x20 | constants.O_NONBLOCK)
+/** Whether the lock on main is free now: taken and let go at once. */
+const mainLockFree = (root: string) => {
+  try {
+    closeSync(takeMainLock(root))
+    return true
+  } catch {
+    return false
+  }
+}
 const branches = async (root: string) => (await git(root, 'branch', '--format=%(refname:short)')).split('\n')
 
 const PUBLIC_AUTHOR = 'Chad Upton <6853614+Jinkxed@users.noreply.github.com>'
@@ -85,6 +104,63 @@ describe('worktree ship', () => {
     expect(await branches(root)).toEqual(['main'])
   })
 
+  it('waits while another ship holds the lock, then checks main as that ship left it', async () => {
+    const root = await repo()
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+    let held: number | null = takeMainLock(root) // another ship, between its check and its merge
+    const letGo = () => {
+      if (held !== null) closeSync(held)
+      held = null
+    }
+    let code: number | null
+    let out = ''
+    try {
+      writeFileSync(mainLock(root), '4242')
+      const ship = spawn(process.execPath, [SCRIPT, 'ship', 'feat', 'adds b'], { cwd: path })
+      started.push(ship)
+      ship.stdout.on('data', (d) => (out += d))
+      ship.stderr.on('data', (d) => (out += d))
+      const exited = new Promise<number | null>((done) => ship.on('exit', done))
+      await waitUntil(() => expect(out).toContain('waiting for the ship or publish running as pid 4242 to finish'), exited)
+      // The other ship merges and lets go: this one must see main moved, never merge past it.
+      await commit(root, 'c.txt')
+      letGo()
+      code = await exited
+    } finally {
+      letGo() // however the test went
+    }
+
+    expect(code).toBe(1)
+    expect(out).toContain('main has moved')
+    expect(await git(root, 'log', '-1', '--format=%s')).toBe('add c.txt')
+    expect(existsSync(path)).toBe(true)
+    expect(mainLockFree(root)).toBe(true)
+  })
+
+  it('a lock whose ship was killed holding it (SIGKILL: no exit code ran) never blocks the next ship', async () => {
+    const root = await repo()
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+    const lock = JSON.stringify(mainLock(root))
+    const holder = spawn(process.execPath, ['-e', `const { openSync, constants } = require('fs'); openSync(${lock}, ${LOCK_FLAGS}); console.log('held'); setInterval(() => {}, 1000)`])
+    started.push(holder)
+    let said = ''
+    holder.stdout.on('data', (d) => (said += d))
+    const holderExited = new Promise((done) => holder.on('exit', done))
+    await waitUntil(() => expect(said).toContain('held'), holderExited)
+    expect(mainLockFree(root)).toBe(false)
+    holder.kill('SIGKILL')
+    await holderExited
+
+    const r = await script(path, 'ship', 'feat', 'adds b')
+
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('waiting for the ship')
+    expect(await git(root, 'log', '-1', '--format=%s')).toBe('Merge claude/feat: adds b')
+    expect(mainLockFree(root)).toBe(true)
+  })
+
   it('refuses to publish on top of an origin that holds local history, and still finishes the ship', async () => {
     const root = await repo()
     const origin = await bareOrigin(root)
@@ -113,13 +189,13 @@ describe('worktree ship', () => {
     expect(r.out).toContain(`publish 'fix "Send" $(touch x) it'\\''s'`)
   })
 
-  /** A stand-in release script that records how it was run, so a ship's release can be seen without GitHub. */
-  function releaseStub(root: string) {
+  /** A stand-in release script that records how it was run (then runs `also`), so a ship's release can be seen without GitHub. */
+  function releaseStub(root: string, also = '') {
     const log = join(root, '..', `release-${Date.now()}.log`)
     dirs.push(log)
     const stub = join(root, '..', `release-stub-${Date.now()}.mjs`)
     dirs.push(stub)
-    writeFileSync(stub, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n`)
+    writeFileSync(stub, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n${also}\n`)
     return { stub, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
   }
 
@@ -134,6 +210,28 @@ describe('worktree ship', () => {
 
     expect(r.code).toBe(0)
     expect(release.runs()).toEqual(['patch'])
+  })
+
+  it('holds the lock through its publish and release, so no other ship merges under them, and lets go after', async () => {
+    const root = await repo()
+    await bareOrigin(root)
+    // The release, last under the lock, tries to take it as the next ship would, without waiting: it must be held.
+    const seen = join(root, '..', `lock-seen-${Date.now()}`)
+    const release = releaseStub(
+      root,
+      `import { constants, openSync } from 'node:fs'
+try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NONBLOCK); appendFileSync(${JSON.stringify(seen)}, 'free') } catch (e) { appendFileSync(${JSON.stringify(seen)}, e.code) }`,
+    )
+    dirs.push(seen)
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+
+    expect(r.code).toBe(0)
+    expect(release.runs()).toEqual(['patch'])
+    expect(readFileSync(seen, 'utf8')).toBe('EAGAIN')
+    expect(mainLockFree(root)).toBe(true)
   })
 
   it('does not release a docs-only ship', async () => {
@@ -288,6 +386,8 @@ describe('worktree ship', () => {
     expect(r.out).toContain('main has moved')
     expect(await git(root, 'log', '-1', '--format=%s')).toBe('add c.txt')
     expect(existsSync(path)).toBe(true)
+    // Its refusal left the lock it held for the check free: the next ship does not wait on it.
+    expect(mainLockFree(root)).toBe(true)
   })
 
   it('refuses with uncommitted changes, before merging anything', async () => {
