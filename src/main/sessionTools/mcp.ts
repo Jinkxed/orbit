@@ -8,6 +8,7 @@ import { isRecord } from '../../shared/guards'
 import { PROVIDERS } from '../../shared/types'
 import type { RequestId } from '../providers/jsonrpc'
 import { SESSION_TOOLS_SERVER } from './launch'
+import { FENCED_PROVIDERS } from './fence'
 
 /** What the tools do for run `runId` (tools.ts): each resolves to the text the agent reads, or rejects with why. */
 export interface SessionToolHandlers {
@@ -39,8 +40,10 @@ const TOOLS = [
       'parallel, shows on this session\'s card in Orbit, and knows nothing of this conversation: write the prompt as a ' +
       'complete, self-contained task (what to do, where, what done looks like). By default it runs on this session\'s ' +
       'provider, model and folder; name another provider or model only when asked. It runs with this session\'s ' +
-      'permissions: unless this session runs with full permissions, it works only in this session\'s folder or one ' +
-      'inside it. Returns its orbit:// link, which opens it in Orbit.',
+      'permissions. Unless this session runs with full permissions, a folder outside its own is only for a Claude ' +
+      `side session started by a Claude session (never one on or from ${FENCED_PROVIDERS}), and never the home folder ` +
+      'or above, or a protected location (git, agent settings, CI). When a refusal gives the user a next step (start it ' +
+      'from this session\'s + in Orbit), tell the user that step. Returns its orbit:// link, which opens it in Orbit.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { sessionLink } from '../../../src/main/deepLink'
@@ -146,6 +146,14 @@ describe('start_side_session', () => {
 })
 
 describe('the folder a side session works in', () => {
+  /** A folder outside the parent's, and a symlink to it at `link` inside the parent's. */
+  const outsideWithLink = (): string => {
+    const outside = join(root, 'elsewhere')
+    mkdirSync(outside)
+    symlinkSync(outside, join(folder, 'link'))
+    return outside
+  }
+
   it('an auto parent may name its own folder or one inside it, and the side session works in it as checked (its real path)', async () => {
     const parent = await session()
     const inside = join(folder, 'packages', 'api')
@@ -159,13 +167,110 @@ describe('the folder a side session works in', () => {
     expect(newestRun().folder).toBe(realpathSync(folder))
   })
 
-  it('an auto parent may not name a folder outside its own, even through a symlink inside it, starting nothing', async () => {
+  it('a Claude auto parent may name a folder outside its own (auto is a per-action check, not a folder fence), never a protected one', async () => {
     const parent = await session()
-    const outside = join(root, 'elsewhere')
-    mkdirSync(outside)
-    symlinkSync(outside, join(folder, 'link'))
+    const outside = outsideWithLink()
+    await start(parent.id, { prompt: 'x', folder: outside })
+    expect(newestRun().folder).toBe(realpathSync(outside))
+    expect(newestRun().provider).toBe('claude')
+    await start(parent.id, { prompt: 'x', folder: join(folder, 'link') })
+    expect(newestRun().folder).toBe(realpathSync(outside))
     const before = runCount()
-    await expect(start(parent.id, { prompt: 'x', folder: outside })).rejects.toThrow(/can work only in this session's folder/)
+    for (const protectedDir of [join(outside, '.git'), join(outside, '.claude'), join(outside, 'Library')]) {
+      mkdirSync(protectedDir, { recursive: true })
+      const message = await start(parent.id, { prompt: 'x', folder: protectedDir }).then(() => 'started', (err: Error) => err.message)
+      expect(message, protectedDir).toMatch(/is, or leads into, a protected location/)
+      expect(message, protectedDir).toContain('click + (New child session)')
+    }
+    expect(runCount()).toBe(before)
+  })
+
+  it('an agent may not hand a side session the home folder or above it, nor a Codex side session its Claude parent\'s home folder', async () => {
+    const parent = await session()
+    const atHome = await session({ folder: root })
+    const before = runCount()
+    // deps.home is the test's root; the parent's folder sits inside it.
+    // (A Codex side session there is refused sooner, as outside its parent's folder.)
+    for (const broad of [root, dirname(root), sep]) {
+      const message = await start(parent.id, { prompt: 'x', folder: broad }).then(() => 'started', (err: Error) => err.message)
+      expect(message, broad).toMatch(/is the home folder or above it/)
+      expect(message, broad).toContain('click + (New child session)')
+    }
+    // A Claude parent at home: a Codex side session there would write anywhere in it unchecked, named or by default.
+    for (const folder of [root, undefined]) {
+      const message = await start(atHome.id, { prompt: 'x', provider: 'codex', ...(folder ? { folder } : {}) }).then(() => 'started', (err: Error) => err.message)
+      expect(message, String(folder)).toMatch(/is the home folder or above it, and Codex's sandbox writes anywhere/)
+    }
+    expect(runCount()).toBe(before)
+    // A Claude side session there checks each action, as its parent does.
+    await expect(start(atHome.id, { prompt: 'x', folder: root })).resolves.toMatch(/^Started side session/)
+    await expect(start(atHome.id, { prompt: 'x' })).resolves.toMatch(/^Started side session/)
+  })
+
+  it('a Claude auto parent may name a sibling worktree (under another .claude), never a folder that is itself protected', async () => {
+    const parent = await session()
+    const sibling = join(root, 'repo', '.claude', 'worktrees', 'b')
+    mkdirSync(sibling, { recursive: true })
+    await expect(start(parent.id, { prompt: 'x', folder: sibling })).resolves.toMatch(/^Started side session/)
+    expect(newestRun().folder).toBe(realpathSync(sibling))
+    const codexWorktree = join(root, '.codex', 'worktrees', 'abc1', 'repo')
+    mkdirSync(codexWorktree, { recursive: true })
+    await expect(start(parent.id, { prompt: 'x', folder: codexWorktree })).resolves.toMatch(/^Started side session/)
+    const before = runCount()
+    // Deep inside a protected folder is protected too, as is a protected folder inside a worktree.
+    for (const protectedDir of [
+      join(root, 'repo', '.git'),
+      join(root, '.ssh'),
+      join(root, 'Library', 'LaunchAgents'),
+      join(root, 'repo', '.claude'),
+      join(root, '.claude', 'skills', 'x'),
+      join(root, '.config', 'git', 'hooks'),
+      join(root, '.claude', 'worktree-notes'),
+      join(sibling, '.git', 'hooks'),
+      join(root, 'repo', '.git', 'worktrees', 'b'),
+      join(root, '.claude', 'worktrees'),
+      join(root, '.ssh', 'worktrees', 'x'),
+      join(root, '.ssh', '.claude', 'worktrees', 'x'),
+    ]) {
+      mkdirSync(protectedDir, { recursive: true })
+      await expect(start(parent.id, { prompt: 'x', folder: protectedDir }), protectedDir).rejects.toThrow(/is, or leads into, a protected location/)
+    }
+    expect(runCount()).toBe(before)
+  })
+
+  it.each(['codex', 'gemini'] as const)('a Claude auto parent may not start a %s side session outside its folder (it would write there unchecked), and says how the user does', async (provider) => {
+    const parent = await session()
+    const outside = outsideWithLink()
+    const before = runCount()
+    const message = await start(parent.id, { prompt: 'x', folder: outside, provider }).then(() => 'started', (err: Error) => err.message)
+    expect(message).toMatch(/started by, or running on, Codex or Antigravity can work only in this session's folder/)
+    expect(message).toContain(`choose ${outside} as the child's folder`)
+    expect(runCount()).toBe(before)
+    // Inside its folder, a Codex or Antigravity side session still goes.
+    await expect(start(parent.id, { prompt: 'x', folder, provider })).resolves.toMatch(/^Started side session/)
+  })
+
+  it('a Claude auto parent in a worktree (under .claude) may name its own folder or one inside it', async () => {
+    const worktree = join(folder, '.claude', 'worktrees', 'x')
+    mkdirSync(join(worktree, 'packages', 'api'), { recursive: true })
+    const parent = await session({ folder: worktree })
+    await expect(start(parent.id, { prompt: 'x', folder: join(worktree, 'packages', 'api') })).resolves.toMatch(/^Started side session/)
+    expect(newestRun().folder).toBe(realpathSync(join(worktree, 'packages', 'api')))
+  })
+
+  it.each([
+    ['codex', /Codex's sandbox writes anywhere in its folder unchecked/],
+    ['gemini', /Antigravity edits anywhere in its folder unchecked/],
+  ] as const)('a %s auto parent may not name a folder outside its own, even through a symlink inside it, starting nothing, and says how the user starts one there', async (provider, why) => {
+    const parent = await session({ provider, model: DEFAULT_MODEL[provider].model })
+    const outside = outsideWithLink()
+    const before = runCount()
+    const message = await start(parent.id, { prompt: 'x', folder: outside }).then(() => 'started', (err: Error) => err.message)
+    expect(message).toMatch(/can work only in this session's folder/)
+    expect(message).toMatch(why)
+    // The next step the agent relays: the parent's thread, its +, and the folder to pick.
+    expect(message).toContain(sessionLink(provider, getRun(db, parent.id)!.nativeRef!))
+    expect(message).toContain(`click + (New child session) at the top of its thread, choose ${outside} as the child's folder, and send it the task`)
     await expect(start(parent.id, { prompt: 'x', folder: join(folder, 'link') })).rejects.toThrow(/can work only in this session's folder/)
     // A sibling whose name starts with the parent folder's is outside it, not a prefix match.
     mkdirSync(`${folder}-sibling`)
@@ -199,12 +304,24 @@ describe('the folder a side session works in', () => {
     }
   })
 
-  it('says so when the parent\'s own folder is gone, not that the named one is missing', async () => {
-    const parent = await session()
+  it('says so when a fenced parent\'s own folder is gone, not that the named one is missing, whether or not it exists', async () => {
+    const parent = await session({ provider: 'codex', model: DEFAULT_MODEL.codex.model })
     const other = join(root, 'other')
     mkdirSync(other)
     rmSync(folder, { recursive: true })
     await expect(start(parent.id, { prompt: 'x', folder: other })).rejects.toThrow(/This session's own folder .* is gone/)
+    await expect(start(parent.id, { prompt: 'x', folder: join(root, 'missing') })).rejects.toThrow(/This session's own folder .* is gone/)
+    await expect(start(parent.id, { prompt: 'x' })).rejects.toThrow(/This session's own folder .* is gone/)
+  })
+
+  it('a Claude parent whose folder is gone (a shipped worktree) may still start a Claude side session elsewhere', async () => {
+    const parent = await session()
+    const other = join(root, 'other')
+    mkdirSync(other)
+    rmSync(folder, { recursive: true })
+    await expect(start(parent.id, { prompt: 'x', folder: other })).resolves.toMatch(/^Started side session/)
+    await expect(start(parent.id, { prompt: 'x', folder: other, provider: 'codex' })).rejects.toThrow(/This session's own folder .* is gone/)
+    await expect(start(parent.id, { prompt: 'x' })).rejects.toThrow(/This session's own folder .* is gone/)
   })
 
   it('a full parent may name any folder', async () => {

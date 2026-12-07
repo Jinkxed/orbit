@@ -16,7 +16,9 @@ import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
 import { sessionLink } from '../deepLink'
 import { isInside } from '../paths'
+import { tooBroad } from '../approvals/protocol'
 import { isProtectedFolder } from '../protectedPaths'
+import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
 import { type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
@@ -128,35 +130,81 @@ function callingRun(db: DatabaseSync, runId: string): Run & { nativeRef: string 
 }
 
 /**
- * The folder an agent named for its side session, when its parent may give one there. The folder is part of what a
- * session may touch: under `auto` (Codex's workspace-write sandbox, agy's in-folder edits) a session reaches only its
- * own folder, so its side session may work only there or below (both resolved through symlinks), never somewhere its
- * parent could not write. A `full` session reaches everywhere already, so any folder goes.
+ * What the user does to start the side session themselves, from the parent's thread in Orbit: its + opens a child
+ * session whose composer picks the folder. Said in full, since the agent relays it as the user's next step.
  */
-async function childFolder(parent: Pick<Run, 'folder' | 'permissionProfile'>, requested: string): Promise<string> {
-  if (parent.permissionProfile === 'full') return requested
+function startItYourself(parent: { provider: Provider; nativeRef: string }, requested: string): string {
+  return `To start it there, open this session in Orbit (${sessionLink(parent.provider, parent.nativeRef)}), click + (New child session) at the top of its thread, choose ${requested} as the child's folder, and send it the task.`
+}
+
+/**
+ * The folder a side session works in: the one the agent named, else its parent's, when it may work there. The folder
+ * is part of what a session may touch, so a side session never gets unchecked writes its parent did not have. A Codex
+ * or Antigravity `auto` session writes anywhere in its folder unchecked (FOLDER_FENCE); Claude's `auto` checks each
+ * action instead, wherever it runs.
+ * - A `full` parent reaches everywhere already, so any folder goes.
+ * - In the parent's own folder or below (both resolved through symlinks), any side session goes, except a fenced one
+ *   from an unfenced parent in the home folder or above (tooBroad): it would write anywhere there unchecked.
+ * - Outside it, only a Claude side session of a Claude parent (another repo, another worktree), never the home folder
+ *   or above, and never a folder that is itself a protected location (~/.ssh, a repo's .git).
+ * - Never a protected location (.git, agent settings, CI and the like) below the parent's folder either: edits there ask
+ *   the user, and from inside one its name would no longer be in the path those checks read.
+ * Each refusal says how the user starts it there themselves, from the parent's + in Orbit.
+ */
+async function childFolder(
+  parent: Pick<Run, 'provider' | 'folder' | 'permissionProfile'> & { nativeRef: string },
+  childProvider: Provider,
+  requested: string | undefined,
+  home: string,
+): Promise<string> {
+  if (parent.permissionProfile === 'full') return requested ?? parent.folder
+  const fenced = FOLDER_FENCE[parent.provider] ?? FOLDER_FENCE[childProvider]
   const root = await realpath(parent.folder).catch(() => {
-    throw new Error(`This session's own folder (${parent.folder || 'none'}) is gone, so a side session cannot be placed inside it`)
+    // A Claude side session of a Claude parent may still go elsewhere; anything else needs the parent's folder.
+    if (fenced || requested === undefined) throw new Error(`This session's own folder (${parent.folder || 'none'}) is gone, so a side session cannot be placed inside it`)
+    return null
   })
-  const target = await realpath(requested).catch(() => {
+  const target = requested === undefined ? root! : await realpath(requested).catch(() => {
     throw new Error(`${requested} is not a folder that exists`)
   })
-  if (!isInside(root, target)) {
-    throw new Error(
-      `A side session can work only in this session's folder (${parent.folder}) or a folder inside it, since this session cannot write elsewhere. Ask the user to start one in ${requested} from Orbit.`,
-    )
+  const named = requested ?? parent.folder
+  const refuse = (why: string) => new Error(`${why} ${startItYourself(parent, named)}`)
+  const broad = tooBroad(target, await realpath(home).catch(() => home))
+  if (root !== null && isInside(root, target)) {
+    if (broad && FOLDER_FENCE[childProvider] && !FOLDER_FENCE[parent.provider]) {
+      throw refuse(`${named} is the home folder or above it, and ${FOLDER_FENCE[childProvider]}.`)
+    }
+    const rel = relative(root, target)
+    if (rel && isProtectedFolder(rel.split(sep))) throw refuse(protectedWhy(named))
+    return target
   }
-  // Edits in a protected location (.git, agent settings, CI and the like) ask the user from the parent's folder; from
-  // inside one, its name would no longer be in the path those checks read, so a side session is never placed there.
-  const rel = relative(root, target)
-  if (rel && isProtectedFolder(rel.split(sep))) {
-    throw new Error(
-      `${requested} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user), so a side session cannot work from it. Ask the user to start one there from Orbit.`,
-    )
+  if (fenced) {
+    throw refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} can work only in this session's folder (${parent.folder}) or a folder inside it: ${fenced}.`)
   }
+  if (broad) throw refuse(`${named} is the home folder or above it, too wide a reach for a side session an agent starts.`)
+  if (isProtectedFolder(belowWorktree(target.split(sep).filter(Boolean)))) throw refuse(protectedWhy(named))
   // The folder as checked, so a link swapped in after the check cannot move the side session elsewhere.
   return target
 }
+
+/**
+ * A path outside the parent's folder, as its protected locations are read: the whole path, except that a worktree an
+ * agent keeps under a protected folder (repo/.claude/worktrees/<name>, ~/.codex/worktrees/<id>) counts from inside the
+ * checkout, so another worktree is a folder like any other while ~/.ssh, ~/.claude/skills and repo/.git are not.
+ */
+function belowWorktree(segments: string[]): string[] {
+  const lower = segments.map((s) => s.toLowerCase())
+  // Only the agents' own layouts, with a worktree named, and nothing protected above them: never .git/worktrees (git's
+  // own records), never a bare .claude/worktrees.
+  const at = lower.findLastIndex((s, i) => s === 'worktrees' && AGENT_WORKTREE_HOMES.has(lower[i - 1] ?? '') && i + 1 < lower.length)
+  return at < 0 || isProtectedFolder(segments.slice(0, at - 1)) ? segments : segments.slice(at + 2)
+}
+
+/** The folders agents keep their worktrees under: Claude Code's repo/.claude/worktrees, Codex's ~/.codex/worktrees. */
+const AGENT_WORKTREE_HOMES = new Set(['.claude', '.codex'])
+
+const protectedWhy = (folder: string) =>
+  `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user), so a side session cannot work from it.`
 
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
@@ -184,9 +232,10 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
   const parent = callingRun(deps.db, runId)
   // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
   // profile and in a folder it reaches.
+  const choice = childChoice(parent, args)
   const input = {
-    ...childChoice(parent, args),
-    folder: args.folder ? await childFolder(parent, args.folder) : parent.folder,
+    ...choice,
+    folder: await childFolder(parent, choice.provider, args.folder, deps.home),
     permissionProfile: parent.permissionProfile,
     text: args.prompt,
     images: [],
