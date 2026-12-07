@@ -15,7 +15,7 @@ import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
 import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
-import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
+import { FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
 import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
@@ -367,13 +367,12 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
 
 /**
  * Why a new `provider` session may not fork from the parent now, without reading anything: on the parent's own
- * provider the fork is native, so that provider must have one (Gemini does not) and not mid-turn (it would copy a
- * half-written turn); a parent still starting has nothing to fork.
+ * provider the fork is native, so not mid-turn (it would copy a half-written turn); a parent still starting has
+ * nothing to fork.
  */
 function forkBlockedNow(p: ParentFacts, provider: Provider): string | null {
   if (!p.nativeRef) return PARENT_NOT_STARTED
   if (p.provider !== provider) return null
-  if (!NATIVE_FORK[provider]) return FORK_NO_NATIVE
   return p.live ? FORK_MID_TURN : null
 }
 
@@ -392,9 +391,9 @@ type ForkStart = { kind: 'native'; from: { provider: Provider; nativeRef: string
 
 /**
  * A forked child's start. On the parent's own provider it is that provider's native fork (Claude's --fork-session,
- * Codex's thread/fork), which never writes the parent's record. Across providers it starts fresh with the parent's
- * title, folder, first message and last answer from its record as the thread view reads it. Rejects with why when it
- * cannot fork.
+ * Codex's thread/fork, agy's ACP session/fork), which never writes the parent's record. Across providers it starts
+ * fresh with the parent's title, folder, first message and last answer from its record as the thread view reads it.
+ * Rejects with why when it cannot fork.
  */
 async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider): Promise<ForkStart> {
   const blocked = forkBlockedNow(p, provider)

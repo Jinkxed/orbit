@@ -1,22 +1,25 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { forgetConversation } from '../../src/main/housekeeping/gemini'
 import { GeminiAdapter } from '../../src/main/providers/gemini/adapter'
 import { resolveGeminiBin } from '../../src/main/providers/gemini/binary'
+import { geminiRecordPath } from '../../src/main/providers/gemini/transcript'
+import { INSTRUCTIONS } from '../../src/main/sessionTools/mcp'
 import { skillInjector } from '../../src/main/skills/catalog'
 import { openDb } from '../../src/main/store/db'
-import type { NormalizedEvent } from '../../src/main/providers/types'
+import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
 import { FOR_YOU_DEFAULTS } from '../../src/shared/foryou'
+import { DEFAULT_MODEL } from '../../src/shared/models'
 import { msg } from '../main/helpers'
 
 // Runs against the real `agy acp`, signed in. Never touches real projects: each run lives in a fresh temp folder, the
 // tool-less child's agent home is a temp folder too, and the conversations it saves (record and brain folder) and the
 // temp folders are removed at the end. Its data root is a temp one (tests/live/setup.ts), and skills would be
 // discovered from an empty temp home, never the developer's (tool-less runs inject none, but a run with tools would).
-describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (live)', () => {
+describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () => {
   const temp = (prefix: string) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
     folders.push(dir)
@@ -37,21 +40,43 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (l
     for (const dir of folders) rmSync(dir, { recursive: true, force: true })
   })
 
-  /** One Tasks-shaped turn (tool-less, Tasks' Gemini model and effort) in a fresh temp folder. */
-  async function turn(runId: string, folder: string, text: string): Promise<{ types: string[]; answer: string; failed: string[] }> {
+  /** A run's first turn, started with `cfg` and waited out. */
+  async function firstTurn(cfg: RunConfig, text: string): Promise<{ nativeRef: string; types: string[]; answer: string; failed: string[] }> {
     const events: NormalizedEvent[] = []
-    adapter.onEvent((id, e) => {
-      if (id === runId) events.push(e)
+    const off = adapter.onEvent((id, e) => {
+      if (id === cfg.runId) events.push(e)
     })
-    const { model, effort } = FOR_YOU_DEFAULTS.gemini
-    const { nativeRef } = await adapter.start({ runId, folder, model, ...(effort ? { effort } : {}), permissionProfile: 'auto', tools: 'none' }, msg(text))
-    sessions.push(nativeRef)
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 110_000, interval: 250 })
+    let nativeRef: string
+    try {
+      nativeRef = (await adapter.start(cfg, msg(text))).nativeRef
+      sessions.push(nativeRef)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 110_000, interval: 250 })
+    } finally {
+      off()
+    }
     const types = events.map((e) => e.type).filter((t) => t !== 'heartbeat')
-    console.log(`live gemini ${runId}:`, types.join(', '))
+    console.log(`live gemini ${cfg.runId}:`, types.join(', '))
     const answer = events.flatMap((e) => (e.type === 'message' ? [e.text] : [])).join('')
     const failed = events.flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))
-    return { types, answer, failed }
+    return { nativeRef, types, answer, failed }
+  }
+
+  /** The session's record once it shows exactly one turn, completed. */
+  async function untilCompleted(nativeRef: string) {
+    return vi.waitFor(
+      async () => {
+        const history = await adapter.readHistory(nativeRef)
+        expect(history?.turns.map((t) => t.status)).toEqual(['completed'])
+        return history!
+      },
+      { timeout: 30_000, interval: 250 },
+    )
+  }
+
+  /** One Tasks-shaped turn (tool-less, Tasks' Gemini model and effort) in a fresh temp folder. */
+  function turn(runId: string, folder: string, text: string) {
+    const { model, effort } = FOR_YOU_DEFAULTS.gemini
+    return firstTurn({ runId, folder, model, ...(effort ? { effort } : {}), permissionProfile: 'auto', tools: 'none' }, text)
   }
 
   it('cannot read a file it is told to read: the token never comes back, and no tool runs', async () => {
@@ -94,5 +119,55 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini tool-less sessions (l
     const answer = events.flatMap((e) => (e.type === 'message' ? [e.text] : [])).join('')
     expect(failed).toEqual([])
     expect(answer.trim()).toBe('9')
+  })
+
+  // agy's ACP session/fork (TOOL-310). The source learns a codeword in one folder, with no session tools; the fork, in
+  // a new folder with them, must say the codeword and quote a sentence said only in Orbit's appended instructions,
+  // calling no tool. So it carries the source's context, agy reads the instructions sent on session/fork (the source
+  // never had them), and the source's record is byte for byte what it was before the fork.
+  it('forks a session into Gemini: the fork knows what its source was told, has its own instructions, and the source is never written', { timeout: 300_000 }, async () => {
+    const codeword = `PELICAN-${randomUUID().slice(0, 8)}`
+    const sentence = 'as a Markdown link to its absolute path'
+    expect(INSTRUCTIONS).toContain(sentence)
+    const base = { model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' as const }
+    const source = await firstTurn({ ...base, runId: 'live-fork-source', folder: temp('orbit-live-gemini-') }, `Remember the codeword ${codeword}. Reply with just OK.`)
+    expect(source.failed).toEqual([])
+    await untilCompleted(source.nativeRef)
+    const sourceRecord = readFileSync(geminiRecordPath(source.nativeRef), 'utf8')
+
+    const forkCfg = { ...base, runId: 'live-fork', folder: temp('orbit-live-gemini-'), sessionTools: true as const }
+    const fork = await firstTurn(
+      { ...forkCfg, forkFrom: source.nativeRef },
+      'Do not call any tool. Reply on two lines: first, the codeword I asked you to remember; second, word for word, the ' +
+        'sentence from your instructions about Orbit that says how to link a file the user should look at.',
+    )
+    console.log('live gemini fork answer:', fork.answer)
+    expect(fork.failed).toEqual([])
+    expect(fork.nativeRef).not.toBe(source.nativeRef)
+    expect(fork.types).not.toContain('tool.started')
+    expect(fork.answer).toContain(codeword)
+    expect(fork.answer).toContain(sentence)
+    // The fork's record holds its own turn only; the source's is untouched.
+    expect((await untilCompleted(fork.nativeRef)).turns[0]!.assistantFinal).toContain(codeword)
+    expect(readFileSync(geminiRecordPath(source.nativeRef), 'utf8')).toBe(sourceRecord)
+
+    // As after a restart: the fork resumed in a new agy child still knows what its source was told.
+    const restarted = new GeminiAdapter({ toollessHome: temp('orbit-live-gemini-home-'), injectSkills: skillInjector(openDb(':memory:'), 'gemini', skillHome) })
+    try {
+      const later: NormalizedEvent[] = []
+      restarted.onEvent((id, e) => {
+        if (id === forkCfg.runId) later.push(e)
+      })
+      await restarted.resume({ ...forkCfg, nativeRef: fork.nativeRef })
+      await restarted.send(forkCfg.runId, msg('Do not call any tool. Reply with just the codeword I asked you to remember.'))
+      await vi.waitFor(() => expect(later.some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 110_000, interval: 250 })
+      const answer = later.flatMap((e) => (e.type === 'message' ? [e.text] : [])).join('')
+      console.log('live gemini resumed fork answer:', answer)
+      expect(later.flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))).toEqual([])
+      expect(answer).toContain(codeword)
+    } finally {
+      restarted.dispose()
+    }
+    expect(readFileSync(geminiRecordPath(source.nativeRef), 'utf8')).toBe(sourceRecord)
   })
 })

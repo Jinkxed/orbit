@@ -76,7 +76,7 @@
       <div class="feature-text">
         <p class="eyebrow">Side sessions</p>
         <h3>Split the work, keep one card</h3>
-        <p>The + on any thread starts a child session in the same card: fresh, or forked with the conversation so far. On the same agent that's the agent's own fork (Claude's <code>--fork-session</code>, Codex's thread fork), which leaves the original untouched; on another agent it starts with the original's title, folder, first message and last answer.</p>
+        <p>The + on any thread starts a child session in the same card: fresh, or forked with the conversation so far. On the same agent that's the agent's own fork (Claude's <code>--fork-session</code>, Codex's thread fork, the Antigravity CLI's session fork), which leaves the original untouched; on another agent it starts with the original's title, folder, first message and last answer.</p>
         <p>Agents can start side sessions themselves through Orbit's session tools: a Codex session can hand a piece to Claude, and that one can start its own. Every level folds under the first card, agents can have up to 8 of them running at once per card, and the top bar's <strong>+N side sessions</strong> takes you between them. A side session works in its parent's folder or a folder inside it; a Claude session can also start a Claude one in another repo or worktree, and on Full access any folder goes.</p>
         <p>However many sessions a job takes, it stays one card: you can split work up without losing track of it, and its cost counts every session in it.</p>
       </div>
@@ -197,7 +197,7 @@
 <tr><th scope="row">Sessions from other apps on the board</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Reply into a session another app holds</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Open in Claude, Open in Codex</th><td>Yes; the Claude app adds one Orbit started</td><td>Yes</td><td>No</td></tr>
-<tr><th scope="row">Child sessions (fresh or fork)</th><td>Yes</td><td>Yes</td><td>Fresh, or a fork into Claude or ChatGPT</td></tr>
+<tr><th scope="row">Child sessions (fresh or fork)</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Computer use</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">MCP servers and plugins from your own setup</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">! shell commands</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
@@ -222,7 +222,7 @@
 <li>Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)</li>
 <li>Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles</li>
 <li>Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)</li>
-<li>Gemini sessions started outside Orbit, and forking a Gemini session into Gemini</li>
+<li>Gemini sessions started outside Orbit</li>
 </ul>
 <!-- supported:end -->
     </div>

@@ -345,10 +345,6 @@ export interface NewSession extends AgentChoice {
 
 /** Why Fork waits: forking mid-turn would copy a half-written turn. */
 export const FORK_MID_TURN = "Fork once this session's turn ends"
-/** Whether each provider forks its own sessions natively; a fork on the parent's own provider needs it. */
-export const NATIVE_FORK: Record<Provider, boolean> = { claude: true, codex: true, gemini: false }
-/** Why Fork on the parent's own provider is off when that provider has no native fork (the Antigravity CLI has none). */
-export const FORK_NO_NATIVE = 'Gemini cannot fork its own sessions; fork into Claude or Codex'
 /** Why Fork across providers is off: the parent's record, which its context is built from, cannot be read. */
 export const FORK_UNREADABLE = "Orbit cannot read this session's record to fork it"
 /** What a fork across providers says while the parent works: its context is read from the record as it stands. */

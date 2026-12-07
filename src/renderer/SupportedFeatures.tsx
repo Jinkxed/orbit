@@ -54,7 +54,7 @@ export const SUPPORTED: Feature[] = [
   { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
   { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
   { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes', gemini: 'No' } },
-  { name: 'Child sessions (fresh or fork)', support: { ...both, gemini: 'Fresh, or a fork into Claude or ChatGPT' } },
+  { name: 'Child sessions (fresh or fork)', support: all },
   { name: 'Computer use', support: { ...both, gemini: 'No' } },
   { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
   { name: '! shell commands', support: all },
@@ -80,7 +80,7 @@ export const NOT_SUPPORTED: string[] = [
   'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
   'Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles',
   'Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)',
-  'Gemini sessions started outside Orbit, and forking a Gemini session into Gemini',
+  'Gemini sessions started outside Orbit',
 ]
 
 /**

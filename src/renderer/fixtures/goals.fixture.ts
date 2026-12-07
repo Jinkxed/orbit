@@ -11,7 +11,7 @@ import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
-import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
+import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
@@ -681,7 +681,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: the parent's own provider forks natively once its turn ends; the other carries its readable record.
     const readable = r !== null || threads.has(o!.id)
     const blocked = (to: Run['provider']): string | null =>
-      to === provider ? (!NATIVE_FORK[to] ? FORK_NO_NATIVE : working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
+      to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
     return {
       parent: ref,
       provider,

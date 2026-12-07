@@ -261,13 +261,25 @@ export class GeminiAdapter implements ProviderAdapter {
     return (this.opts.readHistory ?? readGeminiHistory)(nativeRef)
   }
 
-  /** Opens an ACP session in the run's folder, configures it, then sends the first message as its first turn. */
+  /**
+   * Opens an ACP session in the run's folder, configures it, then sends the first message as its first turn. A fork
+   * (cfg.forkFrom) opens with session/fork instead, which takes session/new's parameters for the new session: agy
+   * carries the source's context over under a new id and never writes the source's record, whether or not the source
+   * is loaded in this child, and a fork resumed in a new child keeps it (probed 2026-12-07, agy 1.5.25). The fork's own
+   * record holds only its own turns. A source live here whose stopped turn agy has not ended yet is waited on as a send
+   * to it would be, so the fork never copies that turn's tail.
+   */
   async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
-    // A fork has no ACP equivalent: refused, never misrouted.
-    if (cfg.forkFrom) throw new Error('The Antigravity CLI cannot fork a session')
     const mark = this.dropsOf(cfg.runId)
+    if (cfg.forkFrom && !(await this.drained(this.sessions.get(this.sessionToRun.get(cfg.forkFrom) ?? '')))) {
+      throw new Error('agy has not ended the stopped turn of the session being forked yet; fork again in a moment')
+    }
     const conn = await this.connect(kindOf(cfg))
-    const res = (await this.call(conn, 'session/new', await this.sessionParams(cfg))) as { sessionId: string; configOptions?: ConfigOption[] }
+    const params = await this.sessionParams(cfg)
+    const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }) : this.call(conn, 'session/new', params))) as {
+      sessionId: string
+      configOptions?: ConfigOption[]
+    }
     await this.prepare(conn, res.sessionId, res.configOptions, cfg)
     const session = this.addSession(conn, cfg, res.sessionId, res.configOptions)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
@@ -310,10 +322,10 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /**
-   * Where a new or resumed session runs. A run with tools also loads its folder's foreign skills (agy reads
+   * Where a new, forked or resumed session runs. A run with tools also loads its folder's foreign skills (agy reads
    * `<dir>/.agents/skills` from each additional directory) and gets Orbit's session tools as an ACP stdio MCP server,
    * with the server's instructions appended to the session's system prompt: agy shows its model a server's tools but
-   * never its instructions. agy reads the append from `_meta.antigravity.systemPrompt` on session/new and
+   * never its instructions. agy reads the append from `_meta.antigravity.systemPrompt` on session/new, session/fork and
    * session/resume alike (probed 2026-12-07, agy 1.5.25), adding it to its own prompt, never replacing it. A session
    * keeps the append it was created with and each resume replaces the last resume's, so a resumed one holds it twice
    * at most; resume still sends it, for a session created before Orbit sent it. A session that carries an MCP server
@@ -349,6 +361,11 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!session || !turn) return
     this.flush(session, turn, false)
     this.cancelTurn(session, turn)
+  }
+
+  /** Whether the session has no stopped turn agy is still ending, waiting a while for one that it is. */
+  private async drained(session: Session | undefined): Promise<boolean> {
+    return session?.draining ? settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
   }
 
   private dropsOf(runId: string): number {
@@ -518,7 +535,7 @@ export class GeminiAdapter implements ProviderAdapter {
       // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
       const folder = skillsFolder(session.cfg)
       if (folder !== null) await this.opts.injectSkills(folder)
-      const drained = session.draining ? await settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
+      const drained = await this.drained(session)
       // Stopped while it waited: refused, whatever else held it up. Dropped meanwhile (a failed turn, stop()): dropped.
       assertNotStopped(signal)
       if (this.dropsOf(session.runId) !== mark) return

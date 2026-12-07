@@ -86,6 +86,11 @@ const configCalls = (a: FakeAcpAgent) => a.sent('session/set_config_option').map
   return [p['configId'], p['value']]
 })
 
+/** The orbit MCP server as a run with tools gets it, for its own run. */
+const orbitServer = (runId: string) => ({ name: 'orbit', ...sessionToolsServer(runId), env: [] })
+/** agy never shows its model a server's instructions, so the orbit server's own are appended to the system prompt. */
+const appended = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
+
 /** Where the recorded turn wrote, in both forms agy reported it (the request's location is the /private/tmp one). */
 const RECORDED_WS = /(\/private)?\/tmp\/orbit-acp-probe\/ws/g
 
@@ -1181,10 +1186,93 @@ describe('GeminiAdapter', () => {
     expect(await adapter.commands('run-1')).toBeNull()
   })
 
-  it('refuses forked starts', async () => {
-    const { adapter, agents } = setup(WRITE_AND_RUN)
-    await expect(adapter.start(cfg({ forkFrom: SESSION }), msg('hi'))).rejects.toThrow(/cannot fork/)
-    expect(agents).toHaveLength(0)
+  describe('a forked start', () => {
+    const FORK = '7d0c5a2e-4b1f-4c8e-9a3d-2f6e8b1c0d94'
+    /**
+     * The recorded turn as agy runs it in a fork: session/fork answered as session/new was (agy answers both alike,
+     * probed live), and every update naming the fork's session.
+     */
+    const forkTurn = (): Json[] => {
+      const fixture = loadAcpFixture(WRITE_AND_RUN).map((m) => (m['client'] === 'session/new' ? { ...m, client: 'session/fork' } : m))
+      return JSON.parse(JSON.stringify(fixture).replaceAll(SESSION, FORK)) as Json[]
+    }
+
+    it('opens with session/fork from its source, with the fork\'s own folder, MCP server, instructions and skills folder, then runs its turn there', async () => {
+      const { adapter, agent, of, types, waitFor } = setup(forkTurn())
+      const { nativeRef } = await adapter.start(cfg({ runId: 'run-9', forkFrom: SESSION, effort: 'high', permissionProfile: 'full', sessionTools: true }), msg('go on from here'))
+      expect(nativeRef).toBe(FORK)
+      expect(of('run.started')).toEqual([{ type: 'run.started', nativeRef: FORK }])
+      expect(agent().sent('session/new')).toHaveLength(0)
+      expect(agent().sent('session/fork').map((m) => m['params'])).toEqual([
+        {
+          sessionId: SESSION,
+          cwd: WS,
+          mcpServers: [orbitServer('run-9')],
+          _meta: appended,
+          additionalDirectories: [skillsFor(WS)],
+        },
+      ])
+      // Configured as a new session is, before its first prompt, and only the fork: the source is never written.
+      expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default']])
+      await waitFor(() => types().includes('turn.completed'))
+      const toSessions = agent()
+        .received.filter((m) => m['method'] !== 'session/fork')
+        .map((m) => (m['params'] as Json | undefined)?.['sessionId'])
+        .filter((id) => id !== undefined)
+      expect(toSessions.length).toBeGreaterThan(0)
+      expect(new Set(toSessions)).toEqual(new Set([FORK]))
+      expect(agent().sent('session/resume')).toHaveLength(0)
+      expect(((agent().sent('session/prompt')[0]!['params'] as Json)['prompt'] as Json[])).toEqual([{ type: 'text', text: 'go on from here' }])
+      expect(of('run.failed')).toEqual([])
+    })
+
+    const answersFork = (a: FakeAcpAgent) => a.handlers.set('session/fork', () => ({ sessionId: FORK, configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) }))
+
+    it("forks a source live in the same child only once its stopped turn has ended, and the fork's turn is the fork run's alone", async () => {
+      const { adapter, agent, events, of, waitFor } = setup(WRITE_AND_RUN, {}, answersFork)
+      await adapter.start(cfg(), msg('write it'))
+      await waitFor(() => of('request.opened').length === 1)
+      agent().holdCancel = true
+      await adapter.interrupt('run-1')
+      const forked = adapter.start(cfg({ runId: 'run-2', forkFrom: SESSION }), msg('go on'))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(agent().sent('session/fork')).toHaveLength(0)
+      agent().releaseCancel()
+      expect((await forked).nativeRef).toBe(FORK)
+      expect((agent().sent('session/fork')[0]!['params'] as Json)['sessionId']).toBe(SESSION)
+      const forkPrompt = agent().sent('session/prompt').at(-1)!
+      expect((forkPrompt['params'] as Json)['sessionId']).toBe(FORK)
+      // The fork's updates and its end reach its own run, never the source's.
+      agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: FORK, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FORKED' } } } })
+      agent().emitLine({ jsonrpc: '2.0', id: forkPrompt['id'], result: { stopReason: 'end_turn' } })
+      await waitFor(() => events.some((x) => x.runId === 'run-2' && x.e.type === 'turn.completed'))
+      const textOf = (runId: string) => events.flatMap((x) => (x.runId === runId && x.e.type === 'message' ? [x.e.text] : [])).join('')
+      expect(textOf('run-2')).toBe('FORKED')
+      expect(textOf('run-1')).not.toContain('FORKED')
+    })
+
+    it('refuses to fork a source whose stopped turn agy never ends, sending nothing', async () => {
+      const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN, {}, (a) => {
+        a.holdCancel = true
+        answersFork(a)
+      }, { drainTimeoutMs: 50 })
+      await adapter.start(cfg(), msg('write it'))
+      await waitFor(() => of('request.opened').length === 1)
+      await adapter.interrupt('run-1')
+      await expect(adapter.start(cfg({ runId: 'run-2', forkFrom: SESSION }), msg('go on'))).rejects.toThrow(
+        'agy has not ended the stopped turn of the session being forked yet; fork again in a moment',
+      )
+      expect(agent().sent('session/fork')).toHaveLength(0)
+    })
+
+    it('a fork agy refuses fails the start: no session opens and nothing is prompted', async () => {
+      const { adapter, agent, types } = setup(forkTurn(), {}, (a) => a.handlers.set('session/fork', () => new Reject(`Session not found: ${SESSION}`, -32002)))
+      await expect(adapter.start(cfg({ forkFrom: SESSION }), msg('hi'))).rejects.toThrow(`Session not found: ${SESSION}`)
+      expect(agent().sent('session/prompt')).toHaveLength(0)
+      expect(agent().sent('session/set_config_option')).toHaveLength(0)
+      expect(types()).not.toContain('run.started')
+      expect(await adapter.commands('run-1')).toBeNull()
+    })
   })
 
   describe('tool-less sessions', () => {
@@ -1565,10 +1653,6 @@ describe('GeminiAdapter', () => {
 })
 
 describe('Orbit\'s session tools', () => {
-  const orbitServer = (runId: string) => ({ name: 'orbit', ...sessionToolsServer(runId), env: [] })
-  /** agy never shows its model a server's instructions, so the orbit server's own are appended to the system prompt. */
-  const appended = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
-
   it('a run with tools gets the orbit MCP server for its own run, and its instructions, on session/new and on session/resume', async () => {
     const { adapter, agent } = setup(WRITE_AND_RUN)
     await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))

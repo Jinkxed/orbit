@@ -20,8 +20,8 @@ export interface RunConfig {
   nativeRef?: string
   /**
    * A new session that starts as a fork of this session of the same provider (its history carried over under the new
-   * id: Claude's --fork-session, Codex's thread/fork), so the original's own record is never written. Later resumes
-   * resume the fork.
+   * id: Claude's --fork-session, Codex's thread/fork, agy's ACP session/fork), so the original's own record is never
+   * written. Later resumes resume the fork.
    */
   forkFrom?: string
   /** 'none' runs with no tools at all (the Tasks session); absent means the provider's normal tools. */

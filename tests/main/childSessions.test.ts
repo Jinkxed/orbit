@@ -17,7 +17,7 @@ import { createStepAndRun, fileLooseRun, getRun } from '../../src/main/store/run
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
-import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
+import { FORK_MID_TURN, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
 import type { SessionRef, ThreadItem } from '../../src/shared/thread'
 import type { Provider } from '../../src/shared/types'
 import type { UserMessage } from '../../src/shared/attachments'
@@ -403,17 +403,27 @@ describe('childDefaults', () => {
     expect((await childDefaults(deps, { type: 'outside', id: parent })).forkBlocked.claude).toBe(FORK_MID_TURN)
   })
 
-  it('a Gemini run never forks into Gemini (no native fork), and forks into Claude and Codex once its record reads', async () => {
+  it('a Gemini run forks natively into Gemini at once (its record need not read), not mid-turn, and into Claude and Codex once its record reads', async () => {
     const parent = await parentRun('gemini')
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: FORK_NO_NATIVE })
-    setThread(parent.nativeRef!, PARENT_THREAD)
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: FORK_NO_NATIVE })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: null })
+    const geminiFork = input({ provider: 'gemini', model: DEFAULT_MODEL.gemini.model, parent: { ref: { type: 'run', id: parent.id }, fork: true } })
+    const before = gemini.calls.length
+    const child = await startSession(deps, geminiFork)
+    const calls = gemini.calls.slice(before)
+    expect(calls.map((c) => c.method)).toEqual(['start'])
+    expect(calls[0]).toMatchObject({ firstMessage: 'Placeholder child ask', cfg: { forkFrom: parent.nativeRef } })
+    expect(child.nativeRef).not.toBe(parent.nativeRef)
+    expect(rowOf(child.id).parentId).toBe(parent.id)
+
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(parent.id)
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked.gemini).toBe(FORK_MID_TURN)
     const n = runCount()
-    await expect(
-      startSession(deps, input({ provider: 'gemini', model: DEFAULT_MODEL.gemini.model, parent: { ref: { type: 'run', id: parent.id }, fork: true } })),
-    ).rejects.toThrow(FORK_NO_NATIVE)
+    await expect(startSession(deps, geminiFork)).rejects.toThrow(FORK_MID_TURN)
     expect(runCount()).toBe(n)
-    expect(gemini.callsOf('start')).toHaveLength(1)
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(parent.id)
+
+    setThread(parent.nativeRef!, PARENT_THREAD)
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null })
     await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
     expect(claude.callsOf('start').at(-1)!.firstMessage).toContain('Last answer: Placeholder last answer')
   })
