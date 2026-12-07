@@ -238,14 +238,33 @@
   padding: var(--padding-md) 0;
 }
 
-/* The check (the board's DoneCheck): a quiet ring that lights green on hover; once done, the board's green. */
-.check.check {
-  flex: none;
+/* The check (the board's DoneCheck): a quiet ring that lights green on hover; once done, the board's green. An Auto
+   task's X rests as quiet beside it. */
+.check.check,
+.dismiss.dismiss {
   color: var(--fg-tertiary);
 }
 
 .check.check:hover {
   color: var(--status-recent);
+}
+
+/* The check and, on an open Auto task, the X that dismisses it, close together. Every row keeps room for the X, so the
+   text of Due, Open and Done this week starts at the same place; a group card keeps it only while it shows an X. */
+.checks {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  min-width: calc(2 * var(--size-height-standard-xs) + var(--gap-xs));
+}
+
+.groupRows:not(:has(.dismiss)) .checks {
+  min-width: 0;
+}
+
+.dismiss.dismiss:hover {
+  color: var(--fg-secondary);
 }
 
 /* The text edits in place on click; it looks like text until hovered. */

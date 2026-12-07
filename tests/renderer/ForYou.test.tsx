@@ -434,6 +434,49 @@ describe('ForYou', () => {
     await act(async () => {})
   })
 
+  it('an open Auto row has an X beside its check that dismisses it; a Manual row has none', async () => {
+    const auto = todo({ id: 'auto', text: 'Rerun the flaky suite', origin: 'session' })
+    const manual = todo({ id: 'manual', text: 'Call the vendor' })
+    const p = props({ todos: [auto, manual] })
+    render(<ForYou {...p} />)
+    const row = within(screen.getByRole('listitem', { name: 'Rerun the flaky suite' }))
+    const x = row.getByRole('button', { name: 'Dismiss Rerun the flaky suite' })
+    expect(x).toHaveAttribute('data-hierarchy', 'ghost')
+    // It sits right after the check, before the text.
+    expect(row.getByRole('button', { name: 'Close Rerun the flaky suite' }).compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(x.compareDocumentPosition(row.getByRole('button', { name: 'Edit Rerun the flaky suite' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.mouseEnter(x.parentElement!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Dismiss')
+    fireEvent.click(x)
+    await act(async () => {})
+    expect(p.onDismissTodo).toHaveBeenCalledWith('auto')
+    expect(p.onClose).not.toHaveBeenCalled()
+    expect(within(screen.getByRole('listitem', { name: 'Call the vendor' })).queryByRole('button', { name: /^Dismiss/ })).toBeNull()
+  })
+
+  it("an Auto row's X is disabled while the row's close is in flight", async () => {
+    let finish = () => {}
+    const onClose = vi.fn(() => new Promise<undefined>((r) => (finish = () => r(undefined))))
+    render(<ForYou {...props({ todos: [todo({ id: 'auto', text: 'Rerun the flaky suite', origin: 'session' })], onClose })} />)
+    const x = screen.getByRole('button', { name: 'Dismiss Rerun the flaky suite' })
+    expect(x).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close Rerun the flaky suite' }))
+    expect(x).toBeDisabled()
+    await act(async () => finish())
+    expect(x).toBeEnabled()
+  })
+
+  it('a done or dismissed Auto row has no X', () => {
+    const closed = { origin: 'session', closedAt: '2026-11-30T10:00:00.000Z', closedBy: 'chad' } as const
+    const done = todo({ ...closed, id: 'c', text: 'Old auto', state: 'done' })
+    const dismissed = todo({ ...closed, id: 'd', text: 'Ignored auto', state: 'dismissed' })
+    render(<ForYou {...props({ todos: [done, dismissed] })} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
+    for (const name of ['Old auto', 'Ignored auto']) {
+      expect(within(screen.getByRole('listitem', { name })).queryByRole('button', { name: /^Dismiss/ })).toBeNull()
+    }
+  })
+
   it('a done row in Done this week offers only Delete', () => {
     render(<ForYou {...props({ todos: [doneOne] })} />)
     fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
@@ -660,6 +703,9 @@ describe('ForYou task groups', () => {
     render(<ForYou {...props({ todos: [grouped, groupedDue, manual], taskGroups: [release] })} />)
     expect(card('Retry and release').getByText(auto.text)).toBeInTheDocument()
     expect(card('Retry and release').getByText('Due but grouped')).toBeInTheDocument()
+    // A grouped Auto task keeps its X in the card; a grouped Manual one has none.
+    expect(card('Retry and release').getByRole('button', { name: `Dismiss ${auto.text}` })).toBeInTheDocument()
+    expect(card('Retry and release').queryByRole('button', { name: 'Dismiss Due but grouped' })).toBeNull()
     expect(section('Open').queryByText(auto.text)).toBeNull()
     expect(section('Open').getByText(manual.text)).toBeInTheDocument()
     expect(regions()).not.toContain('Due')

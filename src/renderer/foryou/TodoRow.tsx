@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
-import { CalendarPlus, Circle, CircleCheck, MoreHorizontal } from 'lucide-react'
+import { CalendarPlus, Circle, CircleCheck, MoreHorizontal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
@@ -47,8 +47,9 @@ export interface TodoRowProps {
 }
 
 /**
- * One follow-up on one line: a check that closes it (or reopens it from Done this week), its text (click to edit in
- * place: Enter or leaving the field saves, Escape cancels), then its due day (click to set, change or clear it), where it
+ * One follow-up on one line: a check that closes it (or reopens it from Done this week), on an open Auto task an X beside
+ * it that dismisses it (ignored, not done), its text (click to edit in place: Enter or leaving the field saves, Escape
+ * cancels), then its due day (click to set, change or clear it), where it
  * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, and
  * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
  * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
@@ -118,15 +119,31 @@ export function TodoRow({
   return (
     <li className={styles.row} aria-label={todo.text} data-state={todo.state} onContextMenu={onContextMenu}>
       <div className={styles.line}>
-        <DoneCheck
-          title={todo.text}
-          done={!open}
-          icon={open ? <Circle /> : <CircleCheck />}
-          tooltip={open ? 'Done' : 'Reopen'}
-          label={`${open ? 'Close' : 'Reopen'} ${todo.text}`}
-          className={open ? styles.check : undefined}
-          onToggle={() => void run(() => (open ? onClose(todo.id) : onReopen(todo.id)))}
-        />
+        <span className={styles.checks}>
+          <DoneCheck
+            title={todo.text}
+            done={!open}
+            icon={open ? <Circle /> : <CircleCheck />}
+            tooltip={open ? 'Done' : 'Reopen'}
+            label={`${open ? 'Close' : 'Reopen'} ${todo.text}`}
+            className={open ? styles.check : undefined}
+            onToggle={() => void run(() => (open ? onClose(todo.id) : onReopen(todo.id)))}
+          />
+          {open && todo.origin === 'session' && (
+            <HoverTooltip content="Dismiss" focusable={false}>
+              <Button
+                hierarchy="ghost"
+                size="xs"
+                iconOnly
+                startIcon={<X />}
+                className={styles.dismiss}
+                aria-label={`Dismiss ${todo.text}`}
+                disabled={busy}
+                onClick={() => void run(() => onDismiss(todo.id))}
+              />
+            </HoverTooltip>
+          )}
+        </span>
         {!edit.editing ? (
           <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
             {/* In a group card the text takes Home's member-row size, under the card's title. */}
