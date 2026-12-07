@@ -12,7 +12,7 @@ import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
 import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
-import { SCRATCH } from '../shared/thread'
+import { SCRATCH, type SessionRef } from '../shared/thread'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
 import { acceptMessage, sendOrDiscard } from './attachments'
@@ -52,6 +52,9 @@ import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
 import { warmTerminalEnv, type ShellRuns } from './shell'
+import { terminalKey } from '../shared/terminal'
+import { cleanUpWithTerminals } from './terminal/cleanup'
+import type { TerminalManager } from './terminal/manager'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
@@ -201,6 +204,8 @@ export interface IpcOptions {
   sessionTools?: Pick<SessionToolsServer, 'bind'>
   pushRename?: PushRename
   shells?: ShellRuns
+  /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
+  terminals?: Pick<TerminalManager, 'closeInside' | 'closeIdle'>
   /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
   commands?: Pick<CommandCatalog, 'list' | 'call'>
   /**
@@ -249,6 +254,7 @@ export function registerIpc(
     sessionTools,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
+    terminals,
     commands,
     grantFolder = () => {},
     folderChecks = macOSBlocks(),
@@ -554,6 +560,7 @@ export function registerIpc(
   handle('orbit:outside:setDone', (_e, sessionId: unknown, done: unknown) => {
     setMarkedDone(db, id(sessionId, 'session'), done === true)
     broadcast({ kind: 'outside' })
+    if (done === true) closeIdleTerminals({ type: 'outside', id: sessionId as string })
   })
   handle('orbit:outside:scan', async () => {
     await outside.scan()
@@ -625,13 +632,22 @@ export function registerIpc(
     if (!tree) return { status: 'none' }
     const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
     try {
-      const cleanup = await cleanUpWorktree(tree, force)
+      const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)
       if (!reached && cleanup.status !== 'none') grantFolder(folder)
       return cleanup
     } finally {
       broadcast(changed)
     }
   })
+  /** A session marked done closes its idle terminals; one running a job runs on until Chad closes it. Best effort. */
+  const closeIdleTerminals = (ref: SessionRef) => {
+    try {
+      const resolved = resolveSession(db, ref)
+      void terminals?.closeIdle(terminalKey('run' in resolved ? resolved.run.id : null, ref))
+    } catch {
+      // A session gone meanwhile has no terminals of its own to close.
+    }
+  }
   // Board sessions: goal-less runs and the thread view. Starting and replying go through the supervisor, which
   // broadcasts the run's changes itself; a reply that files an outside session also tells the outside list.
   const sessions: SessionsDeps = {
@@ -745,6 +761,7 @@ export function registerIpc(
     if (typeof done !== 'boolean') throw new Error('Invalid done')
     if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('That run is not a session on the board')
     broadcast({ kind: 'sessions' })
+    if (done) closeIdleTerminals({ type: 'run', id: runId as string })
   })
   handle('orbit:sessions:file', (_e, runId: unknown, goalId: unknown) => {
     const goal = id(goalId, 'goal')

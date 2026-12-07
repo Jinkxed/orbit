@@ -1,0 +1,170 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawn } from 'node-pty'
+import { afterEach, describe, expect, it } from 'vitest'
+import { HOST_STOPPED, TerminalManager, type HostChannel } from '../../../src/main/terminal/manager'
+import type { FromHost } from '../../../src/main/terminal/protocol'
+import { PtyHost, type ReadChildren } from '../../../src/main/terminal/ptyHost'
+import type { TerminalInfo } from '../../../src/shared/terminal'
+import { alive, waitUntil } from '../../processes'
+
+/** The real terminal host, in this process: what the utility process runs, minus its message port. */
+function inProcessHost(children?: ReadChildren): HostChannel & { host: PtyHost } {
+  const listeners: ((msg: FromHost) => void)[] = []
+  const exits: (() => void)[] = []
+  const host = new PtyHost(spawn, (msg) => queueMicrotask(() => listeners.forEach((l) => l(msg))), children)
+  return {
+    host,
+    post: (msg) => host.handle(msg),
+    onMessage: (cb) => void listeners.push(cb),
+    onExit: (cb) => void exits.push(cb),
+    kill: () => {
+      host.killAll()
+      exits.forEach((e) => e())
+    },
+  }
+}
+
+// Apple's shell with no profile and a fixed environment: nothing of the machine's user setup reaches the test.
+const ENV = { PATH: '/usr/bin:/bin', HOME: tmpdir(), TERM: 'xterm-256color', PS1: '$ ' }
+const SHELL = { file: '/bin/zsh', args: ['-f'], env: ENV }
+
+describe('terminal host (real ptys)', () => {
+  let manager: TerminalManager
+  let channel: ReturnType<typeof inProcessHost>
+  let output: Map<string, string>
+  let infos: Map<string, TerminalInfo[]>
+  let cwd: string
+
+  const setUp = (children?: ReadChildren) => {
+    channel = inProcessHost(children)
+    output = new Map()
+    infos = new Map()
+    manager = new TerminalManager(() => channel, {
+      changed: (key, list) => infos.set(key, list),
+      data: (id, data) => output.set(id, (output.get(id) ?? '') + data),
+    })
+    cwd = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-term-')))
+  }
+
+  afterEach(async () => {
+    await manager?.dispose()
+    rmSync(cwd, { recursive: true, force: true })
+  })
+
+  const info = (key: string): TerminalInfo => infos.get(key)![0]!
+
+  it('runs a shell in the folder, passes input and output through, keeps it for replay, and reports its exit', async () => {
+    setUp()
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 })
+    manager.input(t.id, 'pwd; echo "o""k"; exit 3\r')
+    await waitUntil(() => expect(info('s1').running).toBe(false))
+    expect(output.get(t.id)).toContain(cwd)
+    expect(output.get(t.id)).toContain('ok')
+    expect(info('s1')).toMatchObject({ exitCode: 3, signal: null, error: null, busy: false })
+    expect(manager.replay(t.id)).toBe(output.get(t.id))
+  })
+
+  it('resizes the pty', async () => {
+    setUp()
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 })
+    manager.resize(t.id, { cols: 132, rows: 43 })
+    manager.input(t.id, 'stty size; exit\r')
+    await waitUntil(() => expect(info('s1').running).toBe(false))
+    expect(output.get(t.id)).toContain('43 132')
+  })
+
+  it('reads busy while a program other than the shell runs in its foreground, and idle once it ends', async () => {
+    setUp()
+    // Waits fail at once if the shell ends early, rather than wait out the stage.
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended)
+    expect(manager.busyCount()).toBe(0)
+    manager.input(t.id, 'sleep 30\r')
+    // Counted busy at once (typed in, not yet read), then read busy.
+    expect(manager.busyCount()).toBe(1)
+    await waitUntil(() => expect(info('s1').busy).toBe(true), exited)
+    expect(manager.busyCount()).toBe(1)
+    manager.input(t.id, '\x03') // Ctrl+C ends the sleep; the shell is in front again, with no child.
+    await waitUntil(() => expect(manager.busyCount()).toBe(0), exited)
+    expect(info('s1').running).toBe(true)
+  })
+
+  it('reads busy while the shell has a job of its own, though the shell is in front', async () => {
+    setUp()
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended)
+    manager.input(t.id, 'sleep 30 &\r')
+    await waitUntil(() => expect(info('s1').busy).toBe(true), exited)
+    manager.input(t.id, 'kill %1\r')
+    await waitUntil(() => expect(manager.busyCount()).toBe(0), exited)
+  })
+
+  /** A shell's pid as it prints it; fails at once if the shell ends first. */
+  const shellPid = async (id: string, exited: Promise<void>): Promise<number> => {
+    let pid = 0
+    manager.input(id, 'echo "pid=$$"\r')
+    await waitUntil(() => {
+      pid = Number(/pid=(\d+)/.exec(output.get(id) ?? '')?.[1] ?? 0)
+      expect(pid).toBeGreaterThan(0)
+    }, exited)
+    return pid
+  }
+
+  /** Opens the shell, with the promise of its end. */
+  const openShell = () => {
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    return { t: manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended), exited }
+  }
+
+  it('closes a terminal with a hangup, and resolves once it has exited', async () => {
+    setUp()
+    const { t, exited } = openShell()
+    const pid = await shellPid(t.id, exited)
+    await manager.close(t.id)
+    // zsh exits on its own when hung up (it reports exit code 1, not the signal); what matters is that it is gone.
+    expect(info('s1')).toMatchObject({ running: false, error: null, closed: true, busy: false })
+    expect(alive(pid)).toBe(false)
+  })
+
+  it('reads a shell as busy when the process table cannot be read: an unknown state is never taken for idle', async () => {
+    setUp(() => Promise.reject(new Error('spawn EPERM')))
+    const { exited } = openShell()
+    await waitUntil(() => expect(manager.busyCount()).toBe(1), exited)
+    expect(info('s1').running).toBe(true)
+  })
+
+  it('a forced close of a worktree’s terminals leaves no job running there, even one that ignores the hangup', async () => {
+    setUp()
+    const { t, exited } = openShell()
+    let job = 0
+    // `j=$!` apart: an interactive zsh reads `!"` as history expansion.
+    manager.input(t.id, `(trap '' HUP; exec sleep 600) & j=$!; echo job=$j\r`)
+    await waitUntil(() => {
+      job = Number(/job=(\d+)/.exec(output.get(t.id) ?? '')?.[1] ?? 0)
+      expect(job).toBeGreaterThan(0)
+    }, exited)
+    expect(await manager.closeInside(cwd, true)).toBe(1)
+    await waitUntil(() => expect(alive(job)).toBe(false))
+  })
+
+  it('says why a terminal could not start', async () => {
+    setUp()
+    manager.open('s1', 'shell', { ...SHELL, cwd: join(cwd, 'gone') }, { cols: 80, rows: 24 })
+    await waitUntil(() => expect(info('s1').running).toBe(false))
+    expect(info('s1').error).toBe(`The folder ${join(cwd, 'gone')} does not exist`)
+  })
+
+  it('marks every running terminal stopped when its host goes, and the shells get the hangup', async () => {
+    setUp()
+    const { t, exited } = openShell()
+    const pid = await shellPid(t.id, exited)
+    channel.kill()
+    expect(info('s1')).toMatchObject({ running: false, error: HOST_STOPPED })
+    await waitUntil(() => expect(alive(pid)).toBe(false))
+  })
+})

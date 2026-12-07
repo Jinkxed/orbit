@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { attachmentUrl } from '../shared/attachments'
 import { NAVIGATE_CHANNEL, NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
+import { TERMINAL_DATA_CHANNEL } from '../shared/terminal'
 import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
@@ -207,6 +208,22 @@ const orbit: OrbitBridge = {
   },
   hours: {
     get: () => ipcRenderer.invoke('orbit:hours:get'),
+  },
+  terminals: {
+    list: (ref) => ipcRenderer.invoke('orbit:terminals:list', ref),
+    open: (ref, kind, cols, rows) => ipcRenderer.invoke('orbit:terminals:open', ref, kind, cols, rows),
+    replay: (id) => ipcRenderer.invoke('orbit:terminals:replay', id),
+    close: (id) => ipcRenderer.invoke('orbit:terminals:close', id),
+    input: (id, data) => ipcRenderer.send('orbit:terminals:input', id, data),
+    resize: (id, cols, rows) => ipcRenderer.send('orbit:terminals:resize', id, cols, rows),
+    flow: (id, paused) => ipcRenderer.send('orbit:terminals:flow', id, paused),
+    onData(cb) {
+      const listener = (_e: unknown, id: string, data: string): void => cb(id, data)
+      ipcRenderer.on(TERMINAL_DATA_CHANNEL, listener)
+      return () => {
+        ipcRenderer.removeListener(TERMINAL_DATA_CHANNEL, listener)
+      }
+    },
   },
   onChange(cb) {
     const listener = (_e: unknown, event: ChangeEvent): void => cb(event)

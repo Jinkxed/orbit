@@ -83,6 +83,11 @@ import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
 import { commandCatalog, endsWithOrbitCount } from './wiring'
 import { skillInjector } from './skills/catalog'
 import { adoptTerminalEnv, ShellRuns } from './shell'
+import { registerTerminalIpc, sendTerminalData } from './terminal/ipc'
+import { TerminalManager } from './terminal/manager'
+import { SessionTerminals } from './terminal/sessionTerminals'
+import { terminalWorks } from './terminal/smoke'
+import { forkTerminalHost } from './terminal/utilityHost'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
@@ -181,6 +186,8 @@ let watches: SessionWatches | undefined
 let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
 let shellRuns: ShellRuns | undefined
+/** The sessions' terminal panels' terminals, each a pty in the terminal host (a utility process). */
+let terminals: TerminalManager | undefined
 /** Session renames pushed from Orbit to the provider apps. */
 let renames: RenamePush | undefined
 /** The packaged app's updates; none in any other launch. */
@@ -228,7 +235,7 @@ let endingWithOrbit: Provider[] = []
 const quitGuard = new QuitGuard({
   // Until the launch check settles last time's runs, none is live: a run left running by a crash is not a turn.
   activeTurns: () =>
-    endsWithOrbitCount({ turns: runsSettled ? drivenActiveCount(db, endingWithOrbit) : 0, forYou: forYouRunner, shells: shellRuns, supervisor: runSupervisor }),
+    endsWithOrbitCount({ turns: runsSettled ? drivenActiveCount(db, endingWithOrbit) : 0, forYou: forYouRunner, shells: shellRuns, terminals, supervisor: runSupervisor }),
   ask: async (n) => {
     const win = BrowserWindow.getFocusedWindow()
     const { response } = await (win ? dialog.showMessageBox(win, quitDialog(n)) : dialog.showMessageBox(quitDialog(n)))
@@ -353,11 +360,22 @@ function createWindow(): void {
           rmSync(png, { force: true })
         }
         console.log(`ORBIT_SMOKE image=${imageOk ? 'ok' : 'fail'}`)
+        // A shell runs in a pty in the terminal host (the utility process and node-pty as this build ships them).
+        let terminalOk = false
+        try {
+          if (terminals) {
+            terminalOk = await terminalWorks(terminals, tmpdir())
+            await terminals.dispose()
+          }
+        } catch (err) {
+          console.error(err)
+        }
+        console.log(`ORBIT_SMOKE terminal=${terminalOk ? 'ok' : 'fail'}`)
         // app.exit skips the quit path, so the Codex adapter closes here: it waits for a connection still being made
         // (the launch's scans start Orbit's app-server lazily) and stops the server, detached and otherwise left
         // running on the smoke's temp home, starting no watcher.
         await codex?.closeForSmoke().catch((err: unknown) => console.error(`[orbit] smoke could not stop codex: ${errorMessage(err)}`))
-        app.exit(kind === 'object' && dbOk && ipcOk && uiOk && imageOk ? 0 : 1)
+        app.exit(kind === 'object' && dbOk && ipcOk && uiOk && imageOk && terminalOk ? 0 : 1)
       })
     })
   }
@@ -570,6 +588,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast({ kind: 'shells', key, shells })
     quitGuard.turnEnded()
   })
+  // The thread view's terminal panels. Each change goes to the views; a terminal that stops being busy may let a pending
+  // quit-when-idle go ahead.
+  terminals = new TerminalManager(forkTerminalHost, {
+    changed: (key, list) => {
+      broadcast({ kind: 'terminals', key, terminals: list })
+      quitGuard.turnEnded()
+    },
+    data: sendTerminalData,
+  })
   // Which Claude sessions a live CLI holds, kept in the store as it changes, and how a reply reaches a session its own
   // app or CLI holds (a Claude inbox, a Codex queue). Read only until Chad replies.
   const { liveness: live, replies, quit: quitReplies, rememberPost } = liveReplies({
@@ -590,6 +617,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   liveness = live
   closeReplies = quitReplies
+  // A Claude session's TUI opens in Orbit's terminal only when the registry, read now, shows no other process holding it.
+  const liveHolder = replies.live?.holderNow
+  registerTerminalIpc(ready, new SessionTerminals({ db, supervisor, terminals, ...(liveHolder ? { liveHolder } : {}) }), terminals)
   // Session rename, Orbit to app: a rename goes to Codex over Orbit's app-server, or into the live Claude desktop
   // session's inbox as one request to call the desktop's own rename tool (its approval allowed unseen above).
   const renamePush = new RenamePush({ db, codex, liveness: live, broadcast, remember: rememberPost })
@@ -694,6 +724,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     sessionTools: tools,
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
+    terminals,
     commands,
     grantFolder: (root) => folderGrants.grant(root),
     folderChecks,
@@ -956,7 +987,8 @@ app.on('before-quit', (event) => {
   jobs?.dispose()
   // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage CLI or a
   // cloud fetch behind, and is still logged.
-  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose(), sites?.dispose()])
+  // Every terminal is hung up (as closing a terminal window does) before its host stops.
+  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), standing?.dispose(), sites?.dispose(), terminals?.dispose()])
   watcher?.dispose()
   ticketRefresher?.dispose()
   stopStandingWatch?.()

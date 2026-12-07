@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type StoredAttachment, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
+import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/handoffText'
 import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
@@ -49,7 +50,7 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
   db: DatabaseSync
-  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage'>>
+  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds'>>
   sources: SessionSource[]
   /** The home folder, for folders shown from ~. */
   home: string
@@ -558,6 +559,17 @@ export function claudeHandoffRefusal(
   return (filed && heldLive(filed)) || continueBlock(run, now) ? CLAUDE_HANDOFF_TERMINAL : null
 }
 
+/** Why a run's Claude session cannot open in Orbit's terminal: a live process outside Orbit holds it. */
+export const TERMINAL_HELD_ELSEWHERE = `This session is open in ${OUTSIDE_PLACE.terminal} or the Claude app. Quit it there to open it here`
+
+/**
+ * Why a run's session cannot open in Orbit's terminal, beyond what the supervisor checks (openTerminal): the run's
+ * filed Claude session (`filed`) a live process outside Orbit holds, as last read. Null when nothing here stands in the way.
+ */
+export function agentTerminalRefusal(filed: Pick<ExternalSession, 'provider' | 'processRunning'> | null): string | null {
+  return filed && heldLive(filed) ? TERMINAL_HELD_ELSEWHERE : null
+}
+
 /**
  * Who takes a reply to a session, as last known. `orbit`: Orbit's own process, resumed when need be. `live`: a live
  * process outside Orbit holds the Claude session (as last read), and the reply goes into its inbox. `codexApp`: the
@@ -582,8 +594,10 @@ function outsideRoute(s: ExternalSession, appHolds: AppHolds = noAppHolds): Repl
  * the reply; the Codex app's hold queues it; an observed session that may be in use where it runs, or a run with no
  * session to resume, takes none.
  */
-function runRoute(run: Run, now: number, filed: ExternalSession | null, appHolds: AppHolds = noAppHolds): ReplyRoute {
+function runRoute(run: Run, now: number, filed: ExternalSession | null, appHolds: AppHolds = noAppHolds, terminalHolds: (runId: string) => boolean = () => false): ReplyRoute {
   if (filed && heldLive(filed) && !isActive(run.status)) return { to: 'live', where: whereStarted(filed) }
+  // Orbit's terminal holds it, and its TUI takes no reply from here (Claude's does, through its inbox, once it is live).
+  if (terminalHolds(run.id)) return { to: 'blocked', reason: TERMINAL_HOLDS }
   if (run.provider === 'codex' && run.nativeRef !== null && appHolds(run.nativeRef)) return { to: 'codexApp' }
   if (isObserved(run)) {
     const block = continueBlock(run, now)
@@ -688,9 +702,9 @@ function outsideStatus(s: ExternalSession, held: boolean, now: number): SessionT
  * A run's reply mode, by its route (runRoute): continue, into the live process for a filed Claude session one holds
  * now; blocked while Chad's Stop is under way (main refuses a send then too) or when the route takes none.
  */
-function runReply(run: Run, now: number, filed: ExternalSession | null): ReplyMode {
+function runReply(run: Run, now: number, filed: ExternalSession | null, terminalHolds?: (runId: string) => boolean): ReplyMode {
   if (run.stopping) return { mode: 'blocked', message: STOPPING }
-  const route = runRoute(run, now, filed)
+  const route = runRoute(run, now, filed, noAppHolds, terminalHolds)
   if (route.to === 'live') return { mode: 'continue', message: liveNote(route.where) }
   if (route.to === 'blocked') return { mode: 'blocked', message: route.reason }
   return { mode: 'continue', message: null }
@@ -819,7 +833,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     opensIn: ways.url ? run.provider : null,
     resumeCommand: ways.resume,
     reply: withDeliveryNote(
-      runReply(run, now, filed),
+      runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)),
       deps.deliveries?.note(key),
     ),
     // Replies held for the session it was filed from go first (sent from there, in order), then what waits in Orbit's run.

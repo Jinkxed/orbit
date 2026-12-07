@@ -186,6 +186,14 @@ export interface StoredTurn {
   isFirst: boolean
 }
 
+/** A provider's interactive TUI on a session (ProviderAdapter.terminalLaunch): what Orbit's terminal runs. */
+export interface TerminalLaunch {
+  file: string
+  args: string[]
+  /** Its whole environment, as the provider's own children get it; the terminal drops Orbit's own variables (ptyEnv). */
+  env: NodeJS.ProcessEnv
+}
+
 /** An adapter's own process for a run's session (ProviderAdapter.hold). */
 export interface AdapterHold {
   live: boolean
@@ -260,6 +268,23 @@ export interface ProviderAdapter {
    * once the background jobs it started have ended. A no-op when it holds none. Absent: nothing to release.
    */
   releaseWhenIdle?(runId: string): void
+  /**
+   * The provider's own interactive TUI on the run's session, for Orbit's terminal panel: the program, its arguments
+   * (the same session, with the run's settings and Orbit's session tools where the CLI takes them) and environment. It
+   * runs in the run's folder. Absent: the provider has no TUI Orbit can open on a session.
+   */
+  terminalLaunch?(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch>
+  /**
+   * Whether the TUI and Orbit's own process can write the session at once. True (Codex): the TUI joins the session Orbit
+   * drives, live. False or absent: only one writes at a time, so the TUI takes the session while it runs (stepAside).
+   */
+  readonly terminalShares?: boolean
+  /**
+   * Orbit's terminal takes the run's session: resolves once no process of the adapter's writes it, its idle process
+   * stopped (after the background jobs it started end) and gone. Refuses when one runs out of reach. Absent: nothing of
+   * the adapter's holds a session between turns.
+   */
+  stepAside?(runId: string): Promise<void>
   /**
    * At launch, takes back a run whose process outlived the last Orbit: the run's events continue from where Orbit
    * left off, each once. Absent: the adapter's processes end with Orbit, and the run is reconciled from its record.

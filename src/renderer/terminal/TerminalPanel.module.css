@@ -1,0 +1,55 @@
+/* The session's terminal: the bottom of the thread view, the page's own ground, a hairline above it. */
+.panel {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--border-divider);
+  background: var(--bg-base);
+}
+
+/* The top edge, dragged to resize: a few pixels taller than the hairline, so it is easy to catch. */
+.handle {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 1;
+}
+
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--padding-sm);
+  padding: var(--padding-sm) var(--padding-lg);
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* xterm draws here, inset from the edges like the thread's text. */
+.screen {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--padding-lg) var(--padding-sm);
+  overflow: hidden;
+}
+
+.screen :global(.xterm) {
+  height: 100%;
+}
+
+/* What the cell grid leaves below its last row is the page's ground, not xterm's stock black. */
+.screen :global(.xterm .xterm-viewport),
+.screen :global(.xterm) {
+  background-color: var(--bg-base) !important;
+}

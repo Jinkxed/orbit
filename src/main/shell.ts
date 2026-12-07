@@ -12,11 +12,14 @@ import { withDeadline } from './timeout'
 /** Shells that run POSIX `sh` syntax, which Orbit's probe and command script are written in. */
 const POSIX_SHELLS = new Set(['zsh', 'bash', 'sh', 'ksh', 'dash'])
 
-/** Chad's login shell, from the user database; zsh when it names none, or one that is not POSIX (fish). */
-const loginShell = (): string => {
+/**
+ * Chad's login shell, from the user database; zsh when it names none. With `posixOnly` (Orbit's own scripts, written in
+ * POSIX `sh`), zsh too for one that is not POSIX (fish); a terminal he types in takes his shell as it is.
+ */
+export const loginShell = (posixOnly = true): string => {
   try {
     const shell = userInfo().shell
-    return shell && POSIX_SHELLS.has(basename(shell)) ? shell : '/bin/zsh'
+    return shell && (!posixOnly || POSIX_SHELLS.has(basename(shell))) ? shell : '/bin/zsh'
   } catch {
     return '/bin/zsh'
   }
@@ -103,8 +106,8 @@ const ENV_READ_MS = 10_000
  * Orbit's launch decided on before the read: ORBIT_HOME (the data root, and so whether this launch manages the
  * approval hooks) and ORBIT_SMOKE.
  */
-const NOT_ADOPTED = new Set([...PROBE_VARS, 'TERM_SESSION_ID', 'NODE_OPTIONS', 'ORBIT_HOME', 'ORBIT_SMOKE'])
-const NOT_ADOPTED_PREFIXES = ['ELECTRON_', 'CHROME_']
+export const NOT_ADOPTED = new Set([...PROBE_VARS, 'TERM_SESSION_ID', 'NODE_OPTIONS', 'ORBIT_HOME', 'ORBIT_SMOKE'])
+export const NOT_ADOPTED_PREFIXES = ['ELECTRON_', 'CHROME_']
 
 /**
  * What of the shell's environment a launch takes over `current` (process.env): every variable but NOT_ADOPTED, the

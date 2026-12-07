@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus } from 'lucide-react'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { runAgent } from '../composer/RunSettings'
 import { isObserved, outsideLine } from '../../shared/outside'
@@ -8,6 +8,8 @@ import { stopOwed } from '../../shared/status'
 import type { ShellRun } from '../../shared/shell'
 import type { SessionCost } from '../../shared/cost'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
+import { AGENT_TERMINAL_TITLE, terminalKey } from '../../shared/terminal'
+import { TerminalPanel } from '../terminal/TerminalPanel'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
@@ -236,6 +238,15 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
   const [child, setChild] = useState<ChildDefaults | null>(null)
   const newSession = useAction()
+  // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+  const terminalOpen = openTerminals.has(key)
+  const setTerminalOpen = (open: boolean) => {
+    if (open) openTerminals.add(key)
+    else openTerminals.delete(key)
+    redraw()
+  }
+  const terminalReady = data?.folder != null
   // Starts as Fresh; `/clear` in the composer opens it too.
   const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
   // The card's pin and done check share one action, so its error is always the latest of the two.
@@ -379,6 +390,21 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                 />
               </HoverTooltip>
             )}
+            {/* Hidden in place until the session's folder is known, so the buttons beside it never move. */}
+            <HoverTooltip content={terminalOpen ? 'Hide terminal' : 'Terminal'} focusable={false}>
+              <Button
+                hierarchy="ghost"
+                size="xs"
+                iconOnly
+                startIcon={<SquareTerminal />}
+                aria-label="Terminal"
+                aria-pressed={terminalOpen}
+                className={terminalReady ? ACCENT_ICON : `${ACCENT_ICON} ${styles.hiddenInPlace}`}
+                tabIndex={terminalReady ? undefined : -1}
+                aria-hidden={terminalReady ? undefined : true}
+                onClick={() => setTerminalOpen(!terminalOpen)}
+              />
+            </HoverTooltip>
             {card && (
               <>
                 <PinButton
@@ -543,9 +569,22 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           </div>
         </div>
       )}
+      {terminalOpen && terminalReady && data && (
+        <TerminalPanel
+          key={key}
+          bridge={bridge}
+          sessionRef={sessionRef}
+          terminalKey={terminalKey(data.run?.id ?? null, sessionRef)}
+          agent={data.run?.nativeRef ? AGENT_TERMINAL_TITLE[data.provider] : null}
+          onHide={() => setTerminalOpen(false)}
+        />
+      )}
     </div>
   )
 }
+
+/** The sessions whose terminal panel is open in this window, so it stays open across leaving and coming back. */
+const openTerminals = new Set<string>()
 
 /**
  * Title, where it runs, what it is doing, and the ways out: the app it lives in and the terminal command. A renamable

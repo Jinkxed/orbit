@@ -215,6 +215,11 @@ export class Outbox {
     return handle
   }
 
+  /** Whether a send to the key is under way now (sendSignal, not yet done). */
+  sending(key: string): boolean {
+    return (this.lines.get(key)?.sends.size ?? 0) > 0
+  }
+
   /** The key's Stop under way, if any. */
   stopOf(key: string): Promise<void> | undefined {
     return this.lines.get(key)?.stop ?? undefined

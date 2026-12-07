@@ -11,14 +11,15 @@ import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
+import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_STARTED } from '../shared/terminal'
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
 import { packetForSend, sourceRun } from './context/packet'
 import { discardKeeper, listKeepers } from './keeper/client'
 import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from './providers/types'
+import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
-import { clearDrivenJobs, markDriven, unmarkDriven } from './store/external'
+import { clearDrivenJobs, markContinuedElsewhere, markDriven, unmarkDriven } from './store/external'
 import { getSetting, setSetting } from './store/settings'
 import {
   answerPending,
@@ -294,6 +295,8 @@ export class RunSupervisor {
   private finalSeen = new Set<string>()
   /** Observed outside runs a continue is taking over right now. */
   private takingOver = new Set<string>()
+  /** Runs whose session Orbit's terminal holds (openTerminal): no send of Orbit's goes there until it lets go. */
+  private readonly terminalHeld = new Set<string>()
   /** A quit is under way (closeForQuit): no run starts, and nothing more is sent to one. */
   private quitting = false
   /**
@@ -809,6 +812,101 @@ export class RunSupervisor {
     if (run) this.adapters[run.provider].releaseWhenIdle?.(runId)
   }
 
+  /** Whether Orbit's terminal holds the run's session (openTerminal): nothing of Orbit's is sent there until it ends. */
+  terminalHolds(runId: string): boolean {
+    return this.terminalHeld.has(runId)
+  }
+
+  /**
+   * What Orbit's terminal runs to open the provider's own TUI on the run's session. A provider whose TUI shares the
+   * session (Codex) joins it as it is, unless the Codex app holds the thread (its own server would write it too). For one
+   * where only one process may write at a time (Claude, Gemini), the terminal takes the session: refused while Orbit runs
+   * a turn there, has a message waiting or on its way, or is taking it over, or while another process may be writing it
+   * (continueBlock); then held (Orbit sends nothing there, terminalHolds) and Orbit's own process steps aside. A run
+   * Orbit files as a session (Claude's) reads as continued in a terminal from now (markContinuedElsewhere), so its
+   * status follows the TUI's turns; the thread view reads the session's record either way. The terminal gives it back
+   * with releaseTerminal.
+   */
+  async openTerminal(runId: string): Promise<TerminalLaunch> {
+    this.assertOpen()
+    const run = this.requireRun(runId)
+    const adapter = this.adapters[run.provider]
+    if (!adapter.terminalLaunch) throw new Error(`${AGENT_TERMINAL_TITLE[run.provider]} has no terminal Orbit can open on a session`)
+    if (!run.nativeRef) throw new Error(TERMINAL_NOT_STARTED)
+    // A filed session whose record never named its model runs on the provider's default, as a takeover does.
+    const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
+    const cfg = { ...this.configFor(run), model, nativeRef: run.nativeRef }
+    if (adapter.terminalShares) {
+      if (this.appHolds(run.nativeRef)) throw new Error(TERMINAL_CODEX_APP)
+      // Orbit joins the thread first (a run it drives), so it hears the TUI's turns and approvals as they come.
+      if (!isObserved(run)) await adapter.resume(cfg)
+      return adapter.terminalLaunch(cfg)
+    }
+    if (this.terminalHeld.has(runId)) throw new Error(TERMINAL_ALREADY_HOLDS)
+    // Held from the first check, so a send or a second open meanwhile is refused; dropped again on any refusal.
+    this.terminalHeld.add(runId)
+    let launch: TerminalLaunch
+    try {
+      if (isObserved(run)) {
+        // Judged on the record as it is now, read afresh as a takeover reads it: the watcher's last read may predate a
+        // turn another client just started.
+        let history: ProviderHistory | null
+        try {
+          history = await this.readHistory(run.provider, run.nativeRef)
+        } catch (err) {
+          throw new Error(`Orbit could not read this session's record: ${errorMessage(err)}`)
+        }
+        const block = transaction(this.db, () => {
+          applyRecord(this.db, runId, history)
+          return continueBlock(this.requireRun(runId), Date.now())
+        })
+        if (block) throw new Error(block.message)
+      }
+      // A turn, a Stop, a message waiting, a send on its way or a takeover under way would each write the session beside
+      // the TUI.
+      const now = this.requireRun(runId)
+      if (
+        (!isObserved(now) && isActive(now.status)) ||
+        this.outbox.stopping(runId) ||
+        this.outbox.list(runId).length > 0 ||
+        this.outbox.sending(runId) ||
+        this.takingOver.has(runId)
+      ) {
+        throw new Error(TERMINAL_BUSY)
+      }
+      await adapter.stepAside?.(runId)
+      // Built from the run as just read (a model its record names now), not as it was before the read.
+      const model = now.model === UNKNOWN_MODEL ? DEFAULT_MODEL[now.provider].model : now.model
+      launch = await adapter.terminalLaunch({ ...this.configFor(now), model, nativeRef: run.nativeRef })
+    } catch (err) {
+      this.terminalHeld.delete(runId)
+      throw err
+    }
+    if (markContinuedElsewhere(this.db, runId, Date.now(), 'terminal')) this.broadcast(run.goalId)
+    this.notify('onThreadChanged', run)
+    return launch
+  }
+
+  /**
+   * Orbit's terminal let go of the run's session (its TUI exited, or never started). Orbit drives it again at once,
+   * through the same takeover a reply makes, with what the TUI wrote read in first, but without its quiet wait
+   * (continueBlock): the TUI was the only writer and has ended.
+   */
+  async releaseTerminal(runId: string): Promise<void> {
+    if (!this.terminalHeld.delete(runId)) return
+    // A quit ends every terminal: the session stays as the TUI left it, read again at the next launch.
+    if (this.quitting) return
+    const run = getRun(this.db, runId)
+    if (!run) return
+    try {
+      if (isObserved(run)) await this.takeOver(run, { quietWait: false })
+    } catch (err) {
+      console.warn(`[orbit] taking run ${runId} back after its terminal ended failed: ${errorMessage(err)}`)
+    }
+    const now = getRun(this.db, runId)
+    if (now) this.notify('onThreadChanged', now)
+  }
+
   /**
    * The provider's own record of a session, read only and bounded like a restart check. Sends nothing.
    */
@@ -1083,6 +1181,8 @@ export class RunSupervisor {
   }
 
   private async deliver(runId: string, message: UserMessage, signal: AbortSignal, entry?: OutboxEntry): Promise<void> {
+    // The TUI in Orbit's terminal is the session's one writer while it runs.
+    if (this.terminalHeld.has(runId)) throw new Error(TERMINAL_HOLDS)
     // Model and effort picks made before this send reach the session first (settled either way: a refused pick fails
     // no send).
     await this.outbox.settled(runId)
@@ -1196,12 +1296,13 @@ export class RunSupervisor {
    * Makes a filed outside session Orbit's to drive, before the first continue resumes it. The record is read fresh
    * (read only) and applied, and the takeover is refused unless its last turn completed and nothing was written in
    * the last 2 minutes and no background job it started still runs (continueBlock), so Orbit never writes beside the
-   * official app or terminal mid-turn. Then the
+   * official app or terminal mid-turn (`quietWait` false skips that check: Orbit's own terminal, the only writer, just
+   * ended). Then the
    * run is marked driven (an 'external.driven' event records the model; the provider's default when the outside
    * model is unknown). One takeover at a time per run: a second concurrent call is refused. Resolves to the run as
    * driven and the model it had before, so a continue that fails before resuming can undo the takeover.
    */
-  private async takeOver(run: Run): Promise<{ run: Run; model: string }> {
+  private async takeOver(run: Run, { quietWait = true }: { quietWait?: boolean } = {}): Promise<{ run: Run; model: string }> {
     if (this.takingOver.has(run.id)) throw new Error('Orbit is already taking this session over')
     this.takingOver.add(run.id)
     try {
@@ -1214,8 +1315,10 @@ export class RunSupervisor {
       const outcome = transaction(this.db, () => {
         applyRecord(this.db, run.id, history)
         const fresh = this.requireRun(run.id)
-        const block = continueBlock(fresh, Date.now())
+        const block = quietWait ? continueBlock(fresh, Date.now()) : null
         if (block) return { block, model: fresh.model }
+        // Without the wait, the writer is known gone (Orbit's terminal ended): a turn its record leaves open never ends.
+        if (!quietWait && isActive(fresh.status)) setRunStatus(this.db, fresh.id, 'idle')
         const defaultModel = fresh.model === UNKNOWN_MODEL
         const model = defaultModel ? DEFAULT_MODEL[fresh.provider].model : fresh.model
         if (!markDriven(this.db, fresh.id, Date.now())) throw new Error('Orbit is already taking this session over')
@@ -1390,6 +1493,8 @@ export class RunSupervisor {
   interrupt(runId: string): Promise<void> {
     const under = this.outbox.stopOf(runId)
     if (under) return under
+    // The TUI in Orbit's terminal is the session's writer: a Stop's cancel child would write beside it. Stop it there.
+    if (this.terminalHeld.has(runId)) return Promise.reject(new Error(TERMINAL_HOLDS))
     // The gate closes before anything else runs, aborting every send on its way to the run (Outbox.closeGate). stopRun
     // opens it once its interrupt settles; this covers a Stop that ends before it gets that far.
     const stop: Promise<void> = Promise.resolve()

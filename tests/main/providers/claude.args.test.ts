@@ -166,3 +166,22 @@ describe('buildClaudeArgs session tools', () => {
     }
   })
 })
+
+describe('buildClaudeArgs for the TUI in Orbit’s terminal (interactive)', () => {
+  it('resumes the session in the interactive CLI with the run’s settings and Orbit’s tools and skills, and no headless flags', () => {
+    const args = buildClaudeArgs(cfg({ sessionTools: true, effort: 'high', fast: true, chrome: true }), { resume: true, interactive: true, skillsDir: '/tmp/skills' }, {})
+    for (const headless of ['-p', '--input-format', '--output-format', '--verbose', '--permission-prompts', '--permission-prompt-tool']) expect(args).not.toContain(headless)
+    expect(args.slice(0, 4)).toEqual(['--model', 'claude-opus-4-7', '--permission-mode', 'auto'])
+    expect(args[args.indexOf('--effort') + 1]).toBe('high')
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toMatchObject({ fastMode: true })
+    expect(args).toContain('--chrome')
+    expect(args[args.indexOf('--add-dir') + 1]).toBe('/tmp/skills')
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!).mcpServers).toHaveProperty('orbit')
+    expect(args.slice(-2)).toEqual(['--resume', 'sess-1'])
+  })
+
+  it('keeps a full-access run’s permission mode', () => {
+    const args = buildClaudeArgs(cfg({ permissionProfile: 'full' }), { resume: true, interactive: true }, {})
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('bypassPermissions')
+  })
+})

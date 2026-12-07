@@ -1,4 +1,5 @@
 import type { ShellRun } from './shell'
+import type { TerminalInfo, TerminalKind } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
 import type { LinearTicket } from './tickets'
@@ -91,6 +92,8 @@ export type ChangeEvent =
   | { kind: 'thread'; key: string; movedTo?: SessionRef; sent?: string }
   /** The shell commands Chad ran in a session's thread view (`!cmd`) changed: `shells` is them all now, by session key. */
   | { kind: 'shells'; key: string; shells: ShellRun[] }
+  /** A session's terminals changed (one opened or ended, or became busy or idle): `terminals` is them all now, by session key. */
+  | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
@@ -864,6 +867,22 @@ export interface OrbitBridge {
   hours: {
     /** This week's agent hours, scheduled human hours elapsed so far and their ratio. */
     get(): Promise<WeekHours>
+  }
+  /** A session's terminal panel (shared/terminal.ts). */
+  terminals: {
+    /** The session's terminals. */
+    list(ref: SessionRef): Promise<TerminalInfo[]>
+    /** Opens the session's terminal of `kind` at this size, or returns the one that runs; rejects with why it cannot. */
+    open(ref: SessionRef, kind: TerminalKind, cols: number, rows: number): Promise<TerminalInfo>
+    /** What the terminal wrote that is still kept, to show again in a new view. */
+    replay(id: string): Promise<string>
+    close(id: string): Promise<void>
+    input(id: string, data: string): void
+    resize(id: string, cols: number, rows: number): void
+    /** This window fell behind drawing the terminal's output (`paused`), or caught up: main stops or resumes reading it. */
+    flow(id: string, paused: boolean): void
+    /** A terminal's output as it comes, for every terminal. Returns an unsubscribe function. */
+    onData(cb: (id: string, data: string) => void): () => void
   }
   /** Subscribe to main-process change broadcasts. Returns an unsubscribe function. */
   onChange(cb: (event: ChangeEvent) => void): () => void

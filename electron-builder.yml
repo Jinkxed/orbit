@@ -11,6 +11,14 @@ files:
   - out/**/*
   - package.json
   - '!**/*.map'
+  # node-pty (the terminal panel) ships only its macOS arm64 prebuilt binaries: no other platform's, no sources.
+  - '!node_modules/node-pty/prebuilds/{darwin-x64,win32-*,linux-*}/**'
+  - '!node_modules/node-pty/{src,deps,scripts,third_party,typings}/**'
+  - '!node_modules/node-pty/binding.gyp'
+# node-pty is N-API with prebuilt binaries, loaded as they ship (its spawn-helper must stay executable, beside pty.node
+# in app.asar.unpacked, where electron-builder unpacks a module holding a .node file). A rebuild would not recognise them
+# as prebuilt and compile it with node-gyp instead.
+npmRebuild: false
 # Run keepers run as a background-only bundle of their own nested in Orbit.app, made here before signing.
 afterPack: ./scripts/after-pack.mjs
 # The speech helper is a native executable: it runs from Contents/Resources/bin, never from inside app.asar.

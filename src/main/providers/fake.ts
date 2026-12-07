@@ -1,5 +1,5 @@
 import { EventHub } from './common'
-import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from './types'
+import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './types'
 import { withCommand, withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
 import type { ReportedCommand, SlashCall } from '../../shared/commands'
 import type { Provider } from '../../shared/types'
@@ -139,6 +139,23 @@ export class FakeAdapter implements ProviderAdapter {
 
   hold(runId: string): AdapterHold {
     return { live: this.live.has(runId), goneAt: this.goneAt.get(runId) ?? null }
+  }
+
+  /** Set true for a provider whose TUI shares the session (ProviderAdapter.terminalShares). */
+  terminalShares?: boolean
+  /** Runs inside stepAside(), before it resolves (awaited). */
+  beforeStepAside?: (runId: string) => void | Promise<void>
+  /** Runs whose session Orbit's terminal took (stepAside). */
+  readonly steppedAside: string[] = []
+
+  async stepAside(runId: string): Promise<void> {
+    await this.beforeStepAside?.(runId)
+    this.steppedAside.push(runId)
+    if (this.live.delete(runId)) this.goneAt.set(runId, Date.now())
+  }
+
+  async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
+    return { file: `/fake/${this.provider}`, args: ['resume', cfg.nativeRef], env: { FAKE: '1' } }
   }
 
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {

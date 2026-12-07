@@ -28,6 +28,26 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l)
 }
 
+/** Calls `l` after each appearance is applied or the registry changes (outside React); returns the unsubscribe. */
+export const onThemeChange = subscribe
+
+let pixel: CanvasRenderingContext2D | null | undefined
+/**
+ * A computed CSS color (any syntax the page draws: color(), color-mix() results) as RGBA bytes, drawn on a one-pixel
+ * canvas and read back; null where the page cannot draw, and for a color it cannot parse or one fully transparent. The
+ * fill is reset first, so a color the canvas ignores never reads as the one drawn before it.
+ */
+export function colorBytes(computed: string): [number, number, number, number] | null {
+  pixel ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  if (!pixel) return null
+  pixel.clearRect(0, 0, 1, 1)
+  pixel.fillStyle = 'rgba(0, 0, 0, 0)'
+  pixel.fillStyle = computed
+  pixel.fillRect(0, 0, 1, 1)
+  const [r = 0, g = 0, b = 0, a = 0] = pixel.getImageData(0, 0, 1, 1).data
+  return a === 0 ? null : [r, g, b, a]
+}
+
 /** Registers (or re-registers) how a level applies. Its default theme must be registered too. */
 export function registerLevel<D>(spec: ThemeLevelSpec<D>): void {
   levels.set(spec.level, spec as ThemeLevelSpec)

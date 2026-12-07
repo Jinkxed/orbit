@@ -136,6 +136,8 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
 describe('ThreadView', () => {
   it("Up in the reply box recalls the session's own earlier messages", async () => {
     show(thread())
+    // The box is there before the thread (and its earlier messages) has loaded.
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
     const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.keyDown(box, { key: 'ArrowUp' })
     expect(box).toHaveValue('Tidy the release script')
@@ -143,6 +145,7 @@ describe('ThreadView', () => {
 
   it('a reply still queued is the first Up recalls', async () => {
     show(thread({ queued: [{ id: 'q1', text: 'also update the changelog', at: null }] }))
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
     const box = await screen.findByRole('combobox', { name: 'Message' })
     fireEvent.keyDown(box, { key: 'ArrowUp' })
     expect(box).toHaveValue('also update the changelog')

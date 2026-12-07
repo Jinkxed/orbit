@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { errorMessage } from '../../../shared/errors'
 import { APPEARANCE_KEY, DEFAULT_GROUND, GROUND_COLOR, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
 import type { OrbitBridge } from '../../../shared/types'
-import { activeTheme, applyAppearance, chosenAppearance, registerFileThemes } from '.'
+import { activeTheme, applyAppearance, chosenAppearance, colorBytes, registerFileThemes } from '.'
 
 type Bridge = Pick<OrbitBridge, 'settings' | 'themes' | 'onChange'>
 
@@ -19,12 +19,10 @@ function groundColor(computed: string, kind: ThemeKind): string {
   let color = computed
   if (!color) return PLAIN[kind]
   if (!GROUND_COLOR.test(color)) {
-    const ctx = document.createElement('canvas').getContext('2d')
-    if (!ctx) return PLAIN[kind]
-    ctx.fillStyle = computed
-    ctx.fillRect(0, 0, 1, 1)
-    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
-    color = `rgba(${r}, ${g}, ${b}, ${a! / 255})`
+    const bytes = colorBytes(computed)
+    if (!bytes) return PLAIN[kind]
+    const [r, g, b, a] = bytes
+    color = `rgba(${r}, ${g}, ${b}, ${a / 255})`
   }
   const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(color)
   return alpha && Number(alpha[1]) === 0 ? PLAIN[kind] : color

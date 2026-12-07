@@ -87,7 +87,7 @@
       <div class="feature-text">
         <p class="eyebrow">One composer</p>
         <h3>Three providers, one starting point</h3>
-        <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command.</p>
+        <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command. The terminal button opens a panel under the thread with the agent's own CLI on that same session, or your shell in its folder.</p>
         <p>Skills you've installed for any agent work in all three: one from <code>~/.claude/skills</code> runs in a Codex session. A session can start side sessions, fresh or forked into another agent, which fold under its card.</p>
       </div>
       <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
@@ -201,6 +201,7 @@
 <tr><th scope="row">Computer use</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">MCP servers and plugins from your own setup</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">! shell commands</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Terminal in a session: the agent's own CLI, or your shell</th><td>Yes; Orbit steps aside while it runs</td><td>Yes; shared live with Orbit</td><td>Yes; Orbit steps aside while it runs</td></tr>
 <tr><th scope="row">Slash commands and skills from every provider</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Skills anywhere in a message, not just first</th><td>Yes</td><td>Yes</td><td>Not yet tried</td></tr>
 <tr><th scope="row">@ file mentions in the composer</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
@@ -215,7 +216,6 @@
 <ul>
 <li>Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork</li>
 <li>Windows and Linux: Orbit is macOS only</li>
-<li>Embedded terminals</li>
 <li>Starting or applying ChatGPT or Claude cloud tasks, and sync across machines</li>
 <li>Creating worktrees or branches (Orbit only cleans them up)</li>
 <li>Subagent threads as their own cards</li>

@@ -341,3 +341,8 @@
     padding-right: 0;
   }
 }
+
+/* A control that is not available yet keeps its place (its neighbours never move) without showing. */
+.hiddenInPlace {
+  visibility: hidden;
+}

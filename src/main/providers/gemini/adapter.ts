@@ -13,7 +13,8 @@ import type { RequestId } from '../jsonrpc'
 import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
-import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
+import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
+import { TERMINAL_STILL_ENDING } from '../../../shared/terminal'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
 import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkdown, ToollessGuard, writeAgent } from './agentDef'
@@ -422,6 +423,31 @@ export class GeminiAdapter implements ProviderAdapter {
     session.conn.guards.delete(session.sessionId)
     session.conn.commands.delete(session.sessionId)
     this.hub.forget(runId)
+  }
+
+  /**
+   * Orbit's terminal takes the run's conversation: Orbit forgets its live session for it, so nothing more is sent there
+   * and the next send after the terminal resumes the conversation afresh from what agy saved (the TUI's turns too).
+   * agy's shared ACP child has no per-conversation process to stop.
+   */
+  async stepAside(runId: string): Promise<void> {
+    // A turn just stopped may still be ending in agy: the TUI must not resume the conversation under it.
+    if (!(await this.drained(this.sessions.get(runId)))) throw new Error(TERMINAL_STILL_ENDING)
+    await this.stop(runId)
+  }
+
+  /**
+   * agy's TUI on the run's conversation, in its folder with Orbit's injected skills. agy's TUI takes no MCP server or
+   * model on its command line, so it runs with the user's own MCP servers and its own model choice.
+   */
+  async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
+    const folder = skillsFolder(cfg)
+    const skills = folder === null ? null : (await this.opts.injectSkills(folder)).dir
+    return {
+      file: await this.bin.get(),
+      args: ['--conversation', cfg.nativeRef, ...(skills ? ['--add-dir', skills] : [])],
+      env: { ...process.env, ...this.env },
+    }
   }
 
   /** Kills the agy children on quit. Runs are not failed: the sessions live on for resume. */

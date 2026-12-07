@@ -58,6 +58,10 @@ export const SUPPORTED: Feature[] = [
   { name: 'Computer use', support: { ...both, gemini: 'No' } },
   { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
   { name: '! shell commands', support: all },
+  {
+    name: "Terminal in a session: the agent's own CLI, or your shell",
+    support: { claude: 'Yes; Orbit steps aside while it runs', codex: 'Yes; shared live with Orbit', gemini: 'Yes; Orbit steps aside while it runs' },
+  },
   { name: 'Slash commands and skills from every provider', support: all },
   { name: 'Skills anywhere in a message, not just first', support: { ...both, gemini: 'Not yet tried' } },
   { name: '@ file mentions in the composer', support: all },
@@ -73,7 +77,6 @@ export const SUPPORTED: Feature[] = [
 export const NOT_SUPPORTED: string[] = [
   'Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork',
   'Windows and Linux: Orbit is macOS only',
-  'Embedded terminals',
   'Starting or applying ChatGPT or Claude cloud tasks, and sync across machines',
   'Creating worktrees or branches (Orbit only cleans them up)',
   'Subagent threads as their own cards',

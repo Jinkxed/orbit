@@ -20,7 +20,8 @@
   composes: row;
   position: absolute;
   right: var(--padding-xl);
-  bottom: var(--padding-xl);
+  /* A thread view's open terminal panel sits under the composer: the corner rises with it (TerminalPanel). */
+  bottom: calc(var(--padding-xl) + var(--terminal-panel-height, 0px));
   pointer-events: auto;
 }
 

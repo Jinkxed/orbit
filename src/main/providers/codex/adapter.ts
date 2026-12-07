@@ -7,7 +7,7 @@ import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../s
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
-import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn } from '../types'
+import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutOpenTurn } from './rollout'
@@ -20,6 +20,7 @@ import {
   codexServerBusyThreads,
   codexServerLogSince,
   codexServerLogSize,
+  codexServerSocket,
   connectCodexServer,
   ensureCodexServer,
   NO_THREAD_RE,
@@ -299,6 +300,10 @@ interface Session {
   activeTurnId: string | null
   /** turn/start calls sent and not answered yet: the thread may have a turn running Orbit does not know of. */
   starting: number
+  /** Turns Orbit started (turn/start answered): their prompts are Orbit's own, stored when sent. */
+  ownTurns: Set<string>
+  /** turn/steer calls sent and not answered yet: a prompt in another client's turn may be Orbit's. */
+  steering: number
   /** Turns that already finished, so a late turn/start response cannot revive one. */
   finishedTurns: Set<string>
   /** Turns Orbit interrupted; their late events are dropped. */
@@ -679,6 +684,23 @@ export class CodexAdapter implements ProviderAdapter {
     await this.connect()
   }
 
+  /** The TUI joins a thread on Orbit's app-server as a second client: both see every turn and either can answer. */
+  readonly terminalShares = true
+  /** Threads the Codex TUI in Orbit's terminal joined: prompts typed there are recorded on the run (startedEvent). */
+  private readonly terminalThreads = new Set<string>()
+
+  /**
+   * The Codex TUI on the run's thread, as a client of Orbit's own app-server (`--remote`), never a server of its own:
+   * two servers writing one thread's rollout would diverge. The server is started first when it is not running.
+   */
+  async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
+    if (this.opts.spawn) throw new Error('This Codex connection has no app-server for a terminal to join')
+    await this.connect()
+    const bin = this.opts.binPath ?? codexBinPath(this.env)
+    this.terminalThreads.add(cfg.nativeRef)
+    return { file: bin, args: ['resume', cfg.nativeRef, '--remote', `unix://${codexServerSocket()}`], env: { ...process.env, ...this.env } }
+  }
+
   /**
    * Read-only: the thread's turns on Orbit's own app-server, read a page at a time (threadTurns). Null for an unknown
    * thread. Each call has its own deadline (so its pending entry is dropped); the recovery cap (readHistoryCapped)
@@ -889,7 +911,12 @@ export class CodexAdapter implements ProviderAdapter {
       if (!turnId) return this.landing(session, roots, () => this.startTurn(session, input))
       const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
       try {
-        await this.landing(session, roots, () => this.call('turn/steer', params))
+        session.steering++
+        try {
+          await this.landing(session, roots, () => this.call('turn/steer', params))
+        } finally {
+          session.steering--
+        }
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -1648,6 +1675,8 @@ export class CodexAdapter implements ProviderAdapter {
       endsWithOrbit: cfg.endsWithOrbit === true,
       activeTurnId: null,
       starting: 0,
+      ownTurns: new Set(),
+      steering: 0,
       finishedTurns: new Set(),
       interruptedTurns: new Set(),
       realtime: false,
@@ -1702,6 +1731,7 @@ export class CodexAdapter implements ProviderAdapter {
       session.starting--
     }
     if (session.nextTier === tier) session.nextTier = null
+    session.ownTurns.add(turn.id)
     // Notifications can outrun this response; never revive a turn that already ended.
     if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
   }
@@ -1931,7 +1961,10 @@ export class CodexAdapter implements ProviderAdapter {
         const { item } = n.params
         if (item.type === 'fileChange') this.fileChangePaths.set(`${n.params.threadId}:${item.id}`, item.changes.map((c) => c.path))
         this.flushHeldAnswer(s)
-        const e = startedEvent(item)
+        // On a thread the Codex TUI in Orbit's terminal joined, a prompt in a turn Orbit did not start, with no start or
+        // steer of Orbit's on its way, is one typed there: it is the run's too.
+        const foreign = this.terminalThreads.has(n.params.threadId) && !s.ownTurns.has(n.params.turnId) && s.starting === 0 && s.steering === 0
+        const e = startedEvent(item, foreign)
         if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
         else this.heartbeat(s)
         return
@@ -2114,12 +2147,18 @@ function historyTurn(turn: Turn): ProviderHistoryTurn {
   }
 }
 
-/** What an item shows when it starts: a request live voice handed to Codex as Chad's message, a tool as tool.started. */
-function startedEvent(item: ThreadItem): NormalizedEvent | null {
-  // Orbit stores the user messages it sends itself, so only a delegation is emitted, with Chad's words.
+/**
+ * What an item shows when it starts: a request live voice handed to Codex as Chad's message, a prompt another client
+ * of the thread sent (`foreign`), a tool as tool.started.
+ */
+function startedEvent(item: ThreadItem, foreign = false): NormalizedEvent | null {
+  // Orbit stores the user messages it sends itself, so only a delegation is emitted, with Chad's words, or a prompt
+  // Orbit did not send.
   if (item.type === 'userMessage') {
-    const delegated = delegationInput(userMessageText(item))
-    return delegated === null ? null : { type: 'message', role: 'user', text: delegated, final: true, itemId: item.id }
+    const text = userMessageText(item)
+    const delegated = delegationInput(text)
+    if (delegated !== null) return { type: 'message', role: 'user', text: delegated, final: true, itemId: item.id }
+    return foreign && text.trim() ? { type: 'message', role: 'user', text, final: true, itemId: item.id } : null
   }
   const tool = toolSummary(item)
   return tool ? { type: 'tool.started', ...tool, itemId: item.id } : null

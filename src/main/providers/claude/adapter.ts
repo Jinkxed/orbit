@@ -7,6 +7,7 @@ import { firstTargetString, TOOL_SUMMARY_KEYS } from '../../../shared/toolTarget
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
+import { TERMINAL_CHILD_STUCK, TERMINAL_JOBS } from '../../../shared/terminal'
 import type { ReportedCommand } from '../../../shared/commands'
 import type { RemoteControlStatus } from '../../../shared/remoteControl'
 import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
@@ -34,9 +35,9 @@ import {
 } from '../../keeper/client'
 import type { KeeperLaunch } from '../../keeper/mode'
 import type { KeeperExit, KeptLine } from '../../keeper/protocol'
-import { waitAtMost } from '../../timeout'
+import { sleep, waitAtMost } from '../../timeout'
 import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
-import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome } from '../types'
+import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from '../types'
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
@@ -216,6 +217,8 @@ export const SKILLS_STALE = 'Claude Code could not reload its skills: skills fro
 export const STALE_GRACE_MS = 3_000
 /** How long a stopped child gets to exit: a new child of its run waits that long at most, and Stop's loop path then kills it outright (stoppedChild). */
 const RELAUNCH_EXIT_MS = 3_000
+/** How often stepAside looks whether the released child has gone. */
+const STEP_ASIDE_POLL_MS = 100
 /** How long a child killed outright (SIGKILL) gets to exit before Orbit treats it as still running. */
 const KILL_WAIT_MS = 2_000
 
@@ -1232,6 +1235,49 @@ export class ClaudeAdapter implements ProviderAdapter {
     session.releasing = true
     this.clearIdle(session)
     this.armIdle(session, 0)
+  }
+
+  /**
+   * Orbit's terminal takes the run's session: its idle child is released (releaseWhenIdle: stopped once its turn and
+   * background jobs are over) and this resolves once that child, and any stop child, has exited, so the TUI is the only
+   * writer. Refused, at once, when background jobs the child started keep it running (they would end with it; it is
+   * stopped once they end, and the terminal can open then), and when a child runs out of this Orbit's reach.
+   */
+  async stepAside(runId: string): Promise<void> {
+    if (this.unreachableRuns.has(runId)) throw new Error(processAwayMessage(this.unreachableRuns.get(runId)))
+    if (this.sessions.get(runId)?.jobsPending) throw new Error(TERMINAL_JOBS)
+    this.releaseWhenIdle(runId)
+    // Waits on the child itself: its exit is what frees the session.
+    while (this.sessions.get(runId)?.proc || this.stopChildren.has(runId)) {
+      const session = this.sessions.get(runId)
+      if (session?.jobsPending) {
+        // Its jobs keep it: the session stays Orbit's as it was, its open requests answered here again, not declined.
+        if (session.releasing) {
+          session.releasing = false
+          this.clearIdle(session)
+          this.armIdle(session, this.opts.idleTimeoutMs ?? IDLE_TIMEOUT_MS)
+        }
+        throw new Error(TERMINAL_JOBS)
+      }
+      await sleep(STEP_ASIDE_POLL_MS)
+    }
+    // The stopped children's own exits (killed outright when a stop is not enough), never the relaunch wait (`exiting`),
+    // which gives up after RELAUNCH_EXIT_MS with the child still running.
+    const exited = await Promise.all([...(this.closing.get(runId) ?? [])].map((c) => stoppedChild(c.child, c.closed)))
+    if (exited.includes(false)) throw new Error(TERMINAL_CHILD_STUCK)
+    // The next resume starts from the run as it is then (a model picked in the TUI, read back when Orbit takes it back),
+    // not from the settings this one launched with.
+    if (!this.sessions.get(runId)?.proc) this.sessions.delete(runId)
+  }
+
+  /**
+   * Claude Code's TUI resuming the run's session with the run's settings (model, permission mode, effort, speed,
+   * Chrome) and Orbit's injected skills and session tools, which a resume does not restore by itself.
+   */
+  async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
+    const injected = await this.inject(cfg)
+    const args = buildClaudeArgs(cfg, { resume: true, interactive: true, ...(injected ? { skillsDir: injected.dir } : {}) }, this.env)
+    return { file: await this.bin.get(), args, env: claudeChildEnv(this.env) }
   }
 
   /**

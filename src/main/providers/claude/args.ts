@@ -17,23 +17,15 @@ function claudePermissionMode(cfg: Pick<RunConfig, 'tools' | 'permissionProfile'
   return cfg.permissionProfile === 'full' ? 'bypassPermissions' : 'auto'
 }
 
-/** What every claude child Orbit starts is given: stream-json both ways, `model`, and Orbit answering its permission asks in `mode`. */
-const baseArgs = (model: string, mode: string): string[] => [
-  '-p',
-  '--input-format',
-  'stream-json',
-  '--output-format',
-  'stream-json',
-  '--verbose',
-  '--model',
-  model,
-  '--permission-prompts',
-  'host',
-  '--permission-prompt-tool',
-  'stdio',
-  '--permission-mode',
-  mode,
-]
+/**
+ * What every claude child Orbit starts is given: `model`, and its permission asks in `mode`. A headless child also
+ * speaks stream-json both ways and has Orbit answer those asks; the TUI in Orbit's terminal (`interactive`) asks in its
+ * own prompts.
+ */
+const baseArgs = (model: string, mode: string, interactive = false): string[] =>
+  interactive
+    ? ['--model', model, '--permission-mode', mode]
+    : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--permission-mode', mode]
 
 /**
  * The command line of a claude child of session `cfg.nativeRef`. Throws when its values break the one rule for them
@@ -50,7 +42,7 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   // Chrome: a tool-less run never has it, else the run's choice; absent leaves Claude Code's own default (/chrome).
   const chrome = toolless ? false : cfg.chrome
   return [
-    ...baseArgs(cfg.model, claudePermissionMode(cfg, env)),
+    ...baseArgs(cfg.model, claudePermissionMode(cfg, env), opts.interactive),
     ...(cfg.effort ? ['--effort', cfg.effort] : []),
     // Always explicit, so a fastMode saved by /fast in a terminal session never makes an Orbit run fast (and costly).
     // Per launch: --settings fast mode applies to this session only and is not saved (code.claude.com/docs/en/fast-mode).
@@ -132,6 +124,8 @@ export interface ClaudeLaunch {
    * --add-dir. Absent loads none, and a tool-less run never loads one.
    */
   skillsDir?: string
+  /** The interactive TUI in Orbit's terminal (a resume) rather than a headless child. */
+  interactive?: boolean
 }
 
 /** What a run keeper starts for `cfg`. */

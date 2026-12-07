@@ -1,0 +1,185 @@
+/**
+ * The terminal host's logic, apart from the utility process that runs it (host.ts) so tests drive it in process: it
+ * starts each terminal in a pty, passes its input, size and end through, and sends its output, activity and exit back.
+ * Output is sent as written, batched per terminal; nothing of it is logged or kept here.
+ */
+import { execFile } from 'node:child_process'
+import { statSync } from 'node:fs'
+import type { IPty, IPtyForkOptions } from 'node-pty'
+import { errorMessage } from '../../shared/errors'
+import type { FromHost, ToHost } from './protocol'
+
+export type SpawnPty = (file: string, args: string[], opts: IPtyForkOptions) => IPty
+
+/** How many child processes each process has, by pid; null when the table could not be read. */
+export type ReadChildren = () => Promise<Map<number, number> | null>
+
+/** Every process's parent from `ps` (Apple's, so no endpoint-security wait), counted per parent. */
+export const readChildren: ReadChildren = () =>
+  new Promise((resolve) => {
+    try {
+      execFile('/bin/ps', ['-A', '-o', 'ppid='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
+        if (err) return resolve(null)
+        const counts = new Map<number, number>()
+        for (const line of out.split('\n')) {
+          const ppid = Number(line.trim())
+          if (ppid > 0) counts.set(ppid, (counts.get(ppid) ?? 0) + 1)
+        }
+        resolve(counts)
+      })
+    } catch {
+      // A start the system refuses outright (spawn EPERM) is a table not read.
+      resolve(null)
+    }
+  })
+
+const isDirectory = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** Output waits this long for more before it is sent, so a burst goes as one message rather than thousands. */
+const BATCH_MS = 4
+/** A batch this large goes at once. */
+const BATCH_MAX = 64 * 1024
+/** How often what a running terminal runs is read, while any runs. */
+const ACTIVITY_POLL_MS = 1000
+
+interface Live {
+  pty: IPty
+  pending: string
+  timer: NodeJS.Timeout | null
+  /** The activity last sent (foreground and children), so only a change is told. */
+  activity: string
+}
+
+export class PtyHost {
+  private readonly live = new Map<string, Live>()
+  /** Reads what the terminals run while any runs; none with no terminal, so an idle host never wakes. */
+  private poll: NodeJS.Timeout | null = null
+  /** Reads run one at a time, in order: a probe waits for the read under way, then reads again. */
+  private reads: Promise<void> = Promise.resolve()
+  private reading = 0
+
+  constructor(
+    private readonly spawnPty: SpawnPty,
+    private readonly send: (msg: FromHost) => void,
+    private readonly children: ReadChildren = readChildren,
+  ) {}
+
+  handle(msg: ToHost): void {
+    switch (msg.type) {
+      case 'spawn':
+        return this.spawn(msg)
+      case 'input':
+        return this.live.get(msg.id)?.pty.write(msg.data)
+      case 'resize':
+        return this.resize(msg.id, msg.cols, msg.rows)
+      case 'kill':
+        return this.kill(msg.id, msg.signal)
+      case 'pause':
+        return this.live.get(msg.id)?.pty.pause()
+      case 'resume':
+        return this.live.get(msg.id)?.pty.resume()
+      case 'probe':
+        return void this.readActivity().then(() => this.send({ type: 'probed', seq: msg.seq }))
+    }
+  }
+
+  /** Hangs up every terminal (the host is going away): each pty's program gets SIGHUP, as when a terminal window closes. */
+  killAll(): void {
+    for (const id of [...this.live.keys()]) this.kill(id, 'SIGHUP')
+  }
+
+  private spawn(msg: Extract<ToHost, { type: 'spawn' }>): void {
+    if (this.live.has(msg.id)) return this.send({ type: 'failed', id: msg.id, message: 'A terminal with this id already runs' })
+    // node-pty's helper would start, fail to enter it, and exit with no reason given.
+    if (!isDirectory(msg.cwd)) return this.send({ type: 'failed', id: msg.id, message: `The folder ${msg.cwd} does not exist` })
+    let pty: IPty
+    try {
+      pty = this.spawnPty(msg.file, msg.args, { name: 'xterm-256color', cols: msg.cols, rows: msg.rows, cwd: msg.cwd, env: msg.env })
+    } catch (err) {
+      return this.send({ type: 'failed', id: msg.id, message: errorMessage(err) })
+    }
+    const live: Live = { pty, pending: '', timer: null, activity: '' }
+    this.live.set(msg.id, live)
+    this.send({ type: 'spawned', id: msg.id, pid: pty.pid })
+    if (!this.poll) {
+      // A tick never queues behind a read still under way.
+      this.poll = setInterval(() => {
+        if (this.reading === 0) void this.readActivity()
+      }, ACTIVITY_POLL_MS)
+      this.poll.unref()
+    }
+    pty.onData((data) => {
+      live.pending += data
+      if (live.pending.length >= BATCH_MAX) this.flush(msg.id, live)
+      else live.timer ??= setTimeout(() => this.flush(msg.id, live), BATCH_MS)
+    })
+    pty.onExit(({ exitCode, signal }) => {
+      this.flush(msg.id, live)
+      this.live.delete(msg.id)
+      if (this.live.size === 0 && this.poll) {
+        clearInterval(this.poll)
+        this.poll = null
+      }
+      this.send({ type: 'exit', id: msg.id, exitCode, signal: signal ?? 0 })
+    })
+  }
+
+  private flush(id: string, live: Live): void {
+    if (live.timer) clearTimeout(live.timer)
+    live.timer = null
+    if (!live.pending) return
+    const data = live.pending
+    live.pending = ''
+    this.send({ type: 'data', id, data })
+  }
+
+  private resize(id: string, cols: number, rows: number): void {
+    try {
+      this.live.get(id)?.pty.resize(cols, rows)
+    } catch {
+      // It exited meanwhile: its exit is on its way.
+    }
+  }
+
+  private kill(id: string, signal: 'SIGHUP' | 'SIGKILL'): void {
+    try {
+      this.live.get(id)?.pty.kill(signal)
+    } catch {
+      // Already gone: its exit is on its way.
+    }
+  }
+
+  /** Each terminal's foreground program, and whether its program has children (a script it runs, a job, a stopped editor). */
+  private readActivity(): Promise<void> {
+    this.reading++
+    this.reads = this.reads.then(() => this.readOnce()).finally(() => void this.reading--)
+    return this.reads
+  }
+
+  private async readOnce(): Promise<void> {
+    if (this.live.size === 0) return
+    // A table that cannot be read reads as children: a terminal whose state is unknown is never taken for idle.
+    const counts = await this.children().catch(() => null)
+    for (const [id, live] of this.live) {
+      let foreground = ''
+      try {
+        foreground = live.pty.process
+      } catch {
+        // Unreadable: unknown, below.
+      }
+      // An unreadable foreground is unknown too: it reads as another program in front.
+      const shown = foreground || '?'
+      const children = counts === null || (counts.get(live.pty.pid) ?? 0) > 0
+      const activity = `${shown}\0${children}`
+      if (activity === live.activity) continue
+      live.activity = activity
+      this.send({ type: 'activity', id, foreground: shown, children })
+    }
+  }
+}

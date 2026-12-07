@@ -73,6 +73,7 @@ import type {
   WorktreeCleanup,
 } from '../../shared/types'
 import { NO_UPDATE, shouldDownload } from '../../shared/updates'
+import { fixtureTerminals } from './terminals.fixture'
 
 /** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
 const FIXTURE_JOBS: BackgroundJob[] = [
@@ -1816,6 +1817,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     attachments: {
       url: (path) => imageFiles.get(path) ?? '',
     },
+    terminals: fixtureTerminals(emit),
     onChange(cb) {
       listeners.add(cb)
       return () => listeners.delete(cb)
