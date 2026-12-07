@@ -1,0 +1,153 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { TEXT_VARS, TOKEN_KINDS } from '../../src/shared/textTheme'
+import { checkThemeFile } from '../../src/shared/themes'
+import { PROVIDERS } from '../../src/shared/types'
+import { PROVIDER_NAME } from '../../src/renderer/providerNames'
+import { NOT_SUPPORTED, SUPPORTED } from '../../src/renderer/SupportedFeatures'
+import { COLOR_THEMES } from '../../src/renderer/theme/color'
+import { HUES, ICONS } from '../../src/renderer/theme/icons/glyphs'
+import type { ToolKind } from '../../src/renderer/thread/toolViews'
+
+/**
+ * The website repeats lists the app owns: Settings > Supported features (features.html), and the names a theme file may
+ * use (themes.html). These keep them in step. When one fails, paste the expected text into the page.
+ */
+const page = (name: string) => readFileSync(join(__dirname, '../../docs/site', name), 'utf8')
+
+const START = '<!-- supported:start -->'
+const END = '<!-- supported:end -->'
+
+const html = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+
+function supportedBlock(): string {
+  const head = `<thead><tr><th>Feature</th>${PROVIDERS.map((p) => `<th>${PROVIDER_NAME[p]}</th>`).join('')}</tr></thead>`
+  const rows = SUPPORTED.map((f) => `<tr><th scope="row">${html(f.name)}</th>${PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
+  const table = ['<div class="table-wrap"><table>', head, '<tbody>', ...rows, '</tbody></table></div>']
+  const not = ['<h3>Not supported</h3>', '<ul>', ...NOT_SUPPORTED.map((item) => `<li>${html(item)}</li>`), '</ul>']
+  return [...table, ...not].join('\n')
+}
+
+/** Every tool kind an icon theme can name, in the page's order; the type check keeps it complete. */
+const TOOL_KINDS = { read: 1, edit: 1, search: 1, list: 1, command: 1, web: 1, agent: 1, plan: 1, other: 1 } satisfies Record<ToolKind, 1>
+
+/** A line of themes.html that ends naming a theme vocabulary: `prefix` then every name, in code, comma separated. */
+const oneOf = (prefix: string, names: Iterable<string>) => {
+  const line = `${prefix} ${[...names].map((n) => `<code>${n}</code>`).join(', ')}`
+  return new RegExp(`${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm')
+}
+
+/** A page's block between `open` and `close`, inclusive. */
+const block = (text: string, open: string, close: string) => {
+  const start = text.indexOf(open)
+  const end = text.indexOf(close, start)
+  expect(start, `no ${open}`).toBeGreaterThan(-1)
+  expect(end, `no ${close} after ${open}`).toBeGreaterThan(start)
+  return text.slice(start, end + close.length)
+}
+const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
+
+describe('website', () => {
+  // The pages share one header and footer, written into each (the site has no build step).
+  it('every page has the same header and footer, with only its own link marked current', () => {
+    const headers = Object.entries(PAGES).map(([name, href]) => {
+      const header = block(page(name), '<header class="site-header">', '</header>')
+      expect(header.match(/aria-current="page"/g), name).toHaveLength(1)
+      expect(header, name).toContain(`<a href="${href}" aria-current="page">`)
+      return header.replace(' aria-current="page"', '')
+    })
+    expect(new Set(headers).size).toBe(1)
+    const footers = Object.keys(PAGES).map((name) => block(page(name), '<footer class="site-footer">', '</footer>'))
+    expect(new Set(footers).size).toBe(1)
+  })
+
+  it("features.html's table matches Settings > Supported features", () => {
+    const features = page('features.html')
+    const start = features.indexOf(START)
+    const end = features.indexOf(END)
+    expect(start, `features.html needs the line ${START}`).toBeGreaterThan(-1)
+    expect(end, `features.html needs the line ${END}`).toBeGreaterThan(start)
+    expect(features.slice(start + START.length, end).trim()).toBe(supportedBlock())
+  })
+
+  it("themes.html's example is a theme file Orbit accepts, covering all three levels", () => {
+    const themes = page('themes.html')
+    const json = themes.slice(themes.indexOf('<pre>[') + '<pre>'.length, themes.indexOf(']</pre>') + 1)
+    const defs = checkThemeFile(json)
+    expect(defs.map((d) => d.level)).toEqual(['color', 'text', 'icon'])
+    // The checker takes any icon or hue name (an unknown one draws the plain file icon), so the example's are checked here.
+    for (const value of Object.values(defs[2]!.data as Record<string, string>)) {
+      const [icon, hue] = value.split(' ')
+      expect(Object.keys(ICONS), value).toContain(icon)
+      if (hue) expect([...HUES], value).toContain(hue)
+    }
+  })
+
+  // Each built-in color theme has a gallery tile (its shot on disk, its name as the caption) or is named in the line
+  // under the gallery; the tiles are exactly the themes shoot.sh shoots, so a new theme cannot go unshot.
+  it('themes.html shows or names every built-in color theme, and shoot.sh shoots every tile', () => {
+    const themes = page('themes.html')
+    const tiles = new Map([...themes.matchAll(/src="media\/themes\/([\w-]+)\.avif"[^>]*><\/div><figcaption>([^<]+)</g)].map((m) => [m[1]!, m[2]!]))
+    const also = themes.match(/Also built in: (.+)\.<\/p>/)?.[1]?.split(/, | and /) ?? []
+    for (const { id, label } of COLOR_THEMES) {
+      if (tiles.has(id)) {
+        expect(tiles.get(id), id).toBe(label)
+        expect(existsSync(join(__dirname, '../../docs/site/media/themes', `${id}.avif`)), id).toBe(true)
+      } else expect(also, `${label} has no tile and is not named under the gallery`).toContain(label)
+    }
+    expect(tiles.size + also.length).toBe(COLOR_THEMES.length)
+    const shoot = readFileSync(join(__dirname, '../../docs/site-tools/shoot.sh'), 'utf8')
+    const shot = shoot.match(/^\s*for t in ([\w -]+); do$/m)?.[1]?.split(' ') ?? []
+    // Default dark and Light come from the dark and light runs; every other tile has its own.
+    expect(['default', 'light', ...shot].sort()).toEqual([...tiles.keys()].sort())
+  })
+
+  // The theme is picked before first paint by a script written into each page's <head> (the site has no build step);
+  // Home's also preloads its hero, so only the picking lines are compared.
+  it('every page picks its theme with the same head script lines', () => {
+    const picks = Object.keys(PAGES).map((name) => {
+      const lines = block(page(name), '<script>', '</script>').split('\n')
+      const pick = lines.filter((line) => line.includes("localStorage.getItem('orbit-site-theme')") || line.includes('dataset.theme =')).join('\n')
+      expect(pick.split('\n'), name).toHaveLength(2)
+      return pick
+    })
+    expect(new Set(picks).size).toBe(1)
+  })
+
+  it('every image, video, poster, font and script a page names is on disk', () => {
+    const site = join(__dirname, '../../docs/site')
+    for (const name of Object.keys(PAGES)) {
+      const refs = [...page(name).matchAll(/(?:src|srcset|href|data-(?:dark|light)(?:-poster)?)="([^"#:]+\.(?:avif|png|mp4|js|css|woff2))"/g)].map((m) => m[1]!)
+      expect(refs.length, name).toBeGreaterThan(3)
+      for (const ref of refs) expect(existsSync(join(site, ref)), `${name}: ${ref}`).toBe(true)
+    }
+    for (const t of ['dark', 'light']) expect(existsSync(join(site, `media/board-${t}.avif`)), `preloaded hero, ${t}`).toBe(true)
+    // The stylesheet's own files (the font, through the fonts link into the design system).
+    const css = readFileSync(join(site, 'site.css'), 'utf8')
+    const urls = [...css.matchAll(/url\('([^')]+)'\)/g)].map((m) => m[1]!)
+    expect(urls.length).toBeGreaterThan(0)
+    for (const url of urls) expect(existsSync(join(site, url)), `site.css: ${url}`).toBe(true)
+  })
+
+  it("the README's links into the site name pages and anchors that exist", () => {
+    const readme = readFileSync(join(__dirname, '../../README.md'), 'utf8')
+    const links = [...readme.matchAll(/https:\/\/jinkxed\.github\.io\/orbit\/([^)"\s]*)/g)].map((m) => m[1]!)
+    expect(links.length).toBeGreaterThan(3)
+    for (const link of links) {
+      const [file = '', anchor] = link.split('#')
+      const html = page(file || 'index.html')
+      if (anchor) expect(html, link).toContain(`id="${anchor}"`)
+    }
+  })
+
+  it("themes.html names every text variable, tool kind, icon and hue, and nothing else", () => {
+    const themes = page('themes.html')
+    const plain = TEXT_VARS.filter((v) => !v.startsWith('syn-'))
+    expect(themes).toMatch(oneOf('<code>--text-</code> followed by one of:', plain))
+    expect(themes).toMatch(oneOf('<code>--text-syn-</code> followed by one of:', TOKEN_KINDS))
+    expect(themes).toMatch(oneOf('<code>tool:</code> followed by one of:', Object.keys(TOOL_KINDS)))
+    expect(themes).toMatch(oneOf('Icons, one of:', Object.keys(ICONS)))
+    expect(themes).toMatch(oneOf('Hues, one of:', HUES))
+  })
+})

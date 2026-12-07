@@ -1,0 +1,722 @@
+/* Orbit's website: Orbit's own palette and Inter, light and dark. Nothing here loads from another origin. */
+
+@font-face {
+  font-family: 'Inter';
+  src: url('fonts/Inter-Variable-latin.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  /* Each color is light-dark(light, dark): the system picks, unless the visitor picked (data-theme pins the scheme). */
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #121212);
+  --bg-raised: light-dark(#f6f6f7, #181818);
+  --fg: light-dark(#0d0d0d, #ededed);
+  --fg-2: light-dark(rgba(13, 13, 13, 0.68), rgba(237, 237, 237, 0.7));
+  --fg-3: light-dark(rgba(13, 13, 13, 0.5), rgba(237, 237, 237, 0.5));
+  --line: light-dark(rgba(13, 13, 13, 0.09), rgba(255, 255, 255, 0.08));
+  --line-strong: light-dark(rgba(13, 13, 13, 0.16), rgba(255, 255, 255, 0.16));
+  --accent: light-dark(#0270d8, #339cff);
+  --accent-fg: light-dark(#ffffff, #071321);
+  --code-bg: light-dark(#f3f3f4, #1c1c1c);
+  /* Each scheme's own long shadow; the other's is transparent. */
+  --shadow: 0 1px 2px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.5)), 0 12px 40px -12px light-dark(rgba(0, 0, 0, 0.18), transparent),
+    0 24px 60px -20px light-dark(transparent, rgba(0, 0, 0, 0.8));
+  --ring: light-dark(rgba(2, 112, 216, 0.16), rgba(51, 156, 255, 0.18));
+  --claude: light-dark(#c2602f, #e08a5b);
+  --codex: light-dark(#0d0d0d, #ededed);
+  --gemini: light-dark(#2f6fe4, #6aa1ff);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 80px;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 17px/1.6 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+code,
+pre {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 0.88em;
+}
+:not(pre) > code {
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.08em 0.38em;
+}
+pre {
+  margin: 0;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px;
+  overflow-x: auto;
+  line-height: 1.55;
+  font-size: 13.5px;
+}
+
+.wrap {
+  width: min(1120px, 100% - 48px);
+  margin-inline: auto;
+}
+.narrow {
+  width: min(760px, 100% - 48px);
+  margin-inline: auto;
+}
+
+/* Header */
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.site-header .wrap {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  height: 60px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--fg);
+  font-weight: 650;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+.brand:hover {
+  text-decoration: none;
+}
+.brand img {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+.nav {
+  display: flex;
+  gap: 22px;
+}
+.nav a {
+  color: var(--fg-2);
+  font-size: 15px;
+  font-weight: 500;
+  padding: 18px 0;
+  border-bottom: 2px solid transparent;
+}
+.nav a:hover {
+  color: var(--fg);
+  text-decoration: none;
+}
+.nav a[aria-current='page'] {
+  color: var(--fg);
+  border-bottom-color: var(--fg);
+}
+.header-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.icon-button:hover {
+  background: var(--bg-raised);
+  color: var(--fg);
+  text-decoration: none;
+}
+.icon-button svg {
+  width: 18px;
+  height: 18px;
+}
+.theme-toggle .sun,
+:root[data-theme='dark'] .theme-toggle .moon {
+  display: none;
+}
+:root[data-theme='dark'] .theme-toggle .sun {
+  display: block;
+}
+
+/* Buttons */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 20px;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 15.5px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.button:hover {
+  text-decoration: none;
+}
+.button.primary {
+  background: var(--fg);
+  color: var(--bg);
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.18);
+}
+.button.primary:hover {
+  opacity: 0.88;
+}
+.button.secondary {
+  color: var(--fg);
+  border-color: var(--line-strong);
+}
+.button.secondary:hover {
+  background: var(--bg-raised);
+}
+.button.small {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
+  border-radius: 8px;
+}
+.button svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Hero */
+
+.hero {
+  position: relative;
+  padding: 96px 0 0;
+  text-align: center;
+  overflow: hidden;
+}
+.hero h1 {
+  margin: 0 auto;
+  max-width: 14ch;
+  font-size: clamp(44px, 7.2vw, 84px);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  font-weight: 760;
+}
+.hero .lede {
+  margin: 22px auto 0;
+  max-width: 40rem;
+  font-size: clamp(18px, 2.1vw, 21px);
+  color: var(--fg-2);
+  line-height: 1.5;
+}
+.cta {
+  margin-top: 34px;
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fine {
+  margin-top: 16px;
+  font-size: 14px;
+  color: var(--fg-3);
+}
+.fine span + span::before {
+  content: '·';
+  margin: 0 8px;
+}
+
+/* The stage: the hero shot with its orbit, a faint ring centred on the window and wider than it, so the three agents'
+   dots circle the app, passing behind it and showing only at its sides. */
+.stage {
+  position: relative;
+  margin-top: 64px;
+}
+.orbit {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150%;
+  aspect-ratio: 2.6;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--ring);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+}
+.orbit::before {
+  content: '';
+  position: absolute;
+  inset: 12%;
+  border: 1px solid var(--ring);
+  border-radius: 50%;
+  opacity: 0.6;
+}
+.orbit i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
+  border-radius: 50%;
+  offset-path: ellipse(50% 50% at 50% 50%);
+  animation: circle 48s linear infinite;
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent);
+}
+.orbit i:nth-child(1) {
+  color: var(--claude);
+  animation-delay: 0s;
+}
+.orbit i:nth-child(2) {
+  color: var(--codex);
+  animation-delay: -16s;
+}
+.orbit i:nth-child(3) {
+  color: var(--gemini);
+  animation-delay: -32s;
+}
+@keyframes circle {
+  to {
+    offset-distance: 100%;
+  }
+}
+
+.shot {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  background: var(--bg-raised);
+}
+.shot picture,
+.shot img,
+.shot video {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Without script a video has no source (theme.js names it), so its poster still stands in, and the toggle has nothing to do. */
+@media (scripting: none) {
+  .shot video,
+  .theme-toggle {
+    display: none;
+  }
+}
+
+/* Sections */
+
+section {
+  padding: 112px 0 0;
+}
+.eyebrow {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+h2 {
+  margin: 0;
+  font-size: clamp(30px, 3.8vw, 44px);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  font-weight: 720;
+}
+h3 {
+  margin: 0;
+  font-size: 21px;
+  letter-spacing: -0.02em;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.section-head {
+  max-width: 44rem;
+}
+.section-head p {
+  margin: 16px 0 0;
+  color: var(--fg-2);
+  font-size: 18.5px;
+}
+
+/* Reasons */
+
+.reasons {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 40px 48px;
+}
+.reasons h3 {
+  font-size: 18px;
+}
+.reasons p {
+  margin: 8px 0 0;
+  color: var(--fg-2);
+  font-size: 16px;
+}
+
+/* Feature rows: text beside media, alternating. */
+
+.feature {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: 56px;
+  align-items: center;
+  padding-top: 96px;
+}
+.feature:nth-of-type(even) {
+  grid-template-columns: 7fr 5fr;
+}
+.feature:nth-of-type(even) .feature-text {
+  order: 2;
+}
+.feature-text p {
+  margin: 14px 0 0;
+  color: var(--fg-2);
+}
+.feature-text ul {
+  margin: 14px 0 0;
+  padding-left: 1.1em;
+  color: var(--fg-2);
+}
+.feature-text li + li {
+  margin-top: 4px;
+}
+.feature.wide {
+  grid-template-columns: 1fr;
+  gap: 32px;
+}
+.feature.wide .feature-text {
+  max-width: 44rem;
+}
+.measure {
+  max-width: 760px;
+}
+.out {
+  color: var(--fg-3);
+}
+.more {
+  margin-top: 18px;
+  display: inline-block;
+  font-weight: 600;
+}
+
+/* Trust */
+
+.trust {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 28px;
+  background: var(--bg-raised);
+}
+.panel p,
+.panel li {
+  color: var(--fg-2);
+  font-size: 16px;
+}
+.panel p {
+  margin: 10px 0 0;
+}
+.panel ul {
+  margin: 12px 0 0;
+  padding-left: 1.1em;
+}
+.panel pre {
+  margin-top: 16px;
+}
+.panel.span {
+  grid-column: 1 / -1;
+}
+
+/* Tables */
+
+.table-wrap {
+  margin-top: 32px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+tr:last-child td {
+  border-bottom: 0;
+}
+thead th {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--fg-3);
+  background: var(--bg-raised);
+}
+tbody th {
+  font-weight: 500;
+}
+td {
+  color: var(--fg-2);
+}
+
+/* Themes gallery */
+
+.gallery {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 28px 24px;
+}
+.gallery figure {
+  margin: 0;
+}
+.gallery .shot {
+  border-radius: 10px;
+}
+.gallery figcaption {
+  margin-top: 10px;
+  font-size: 14.5px;
+  font-weight: 550;
+}
+.gallery figcaption small {
+  color: var(--fg-3);
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+/* Closing call to action and footer */
+
+.closing {
+  padding: 128px 0 112px;
+  text-align: center;
+}
+.closing p {
+  color: var(--fg-2);
+  margin: 14px 0 0;
+}
+.site-footer {
+  border-top: 1px solid var(--line);
+  padding: 36px 0 48px;
+  font-size: 14px;
+  color: var(--fg-3);
+}
+.site-footer .wrap {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.site-footer nav {
+  display: flex;
+  gap: 18px;
+}
+.site-footer a {
+  color: var(--fg-2);
+}
+
+/* Page heads on Features and Themes */
+
+.page-head {
+  padding: 88px 0 0;
+}
+.page-head h1 {
+  margin: 0;
+  font-size: clamp(40px, 5.6vw, 64px);
+  letter-spacing: -0.045em;
+  line-height: 1.04;
+  font-weight: 760;
+}
+.page-head p {
+  margin: 18px 0 0;
+  max-width: 42rem;
+  color: var(--fg-2);
+  font-size: 19px;
+}
+
+.prose {
+  margin-top: 28px;
+}
+.prose p,
+.prose li {
+  color: var(--fg-2);
+}
+.prose h3 {
+  margin-top: 36px;
+}
+.prose pre {
+  margin: 18px 0;
+}
+
+/* Entrance: the hero rises in once, in order. */
+@media (prefers-reduced-motion: no-preference) {
+  .rise {
+    animation: rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .rise:nth-child(2) {
+    animation-delay: 0.06s;
+  }
+  .rise:nth-child(3) {
+    animation-delay: 0.12s;
+  }
+  .rise:nth-child(4) {
+    animation-delay: 0.18s;
+  }
+  .stage.rise {
+    animation-delay: 0.26s;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orbit i {
+    animation: none;
+    offset-distance: 30%;
+  }
+  .orbit i:nth-child(2) {
+    offset-distance: 63%;
+  }
+  .orbit i:nth-child(3) {
+    offset-distance: 92%;
+  }
+}
+
+/* Narrow screens */
+
+.menu {
+  display: none;
+}
+@media (max-width: 860px) {
+  .reasons,
+  .trust {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .feature,
+  .feature:nth-of-type(even) {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    padding-top: 72px;
+  }
+  .feature:nth-of-type(even) .feature-text {
+    order: 0;
+  }
+  section {
+    padding-top: 80px;
+  }
+  .hero {
+    padding-top: 64px;
+  }
+}
+@media (max-width: 640px) {
+  .nav,
+  .header-end .button,
+  .header-end .github {
+    display: none;
+  }
+  .menu {
+    display: block;
+    position: relative;
+  }
+  .menu summary {
+    list-style: none;
+  }
+  .menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .menu[open] .menu-list {
+    display: flex;
+  }
+  .menu-list {
+    display: none;
+    position: absolute;
+    right: 0;
+    top: 44px;
+    flex-direction: column;
+    min-width: 180px;
+    padding: 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+  .menu-list a {
+    padding: 8px 10px;
+    border-radius: 8px;
+    color: var(--fg);
+  }
+  .menu-list a:hover {
+    background: var(--bg-raised);
+    text-decoration: none;
+  }
+  .gallery {
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 12px;
+  }
+}

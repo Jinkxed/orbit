@@ -26,8 +26,8 @@ rather stay anonymous.
 ## What Orbit is, for threat modeling
 
 Orbit is a desktop app that runs the Claude Code, Codex and Antigravity (`agy`) command-line tools on your Mac, with
-your accounts. It has no server, no account of its own and no telemetry; the README's
-[Privacy and security](README.md#privacy-and-security) section lists every connection it makes and every file it
+your accounts. It has no server, no account of its own and no telemetry; the website's
+[Privacy and security](https://jinkxed.github.io/orbit/#privacy) section lists every connection it makes and every file it
 changes outside its own data folder.
 
 In scope:

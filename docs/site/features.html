@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features · Orbit</title>
+<meta name="description" content="Everything Orbit does: the board, groups across projects, one composer for Claude, Codex and Gemini, approvals, Tasks, Agents, cost and usage, and where your data lives.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="media/icon.png">
+<script>
+  try { var t = localStorage.getItem('orbit-site-theme') } catch (e) {}
+  t = document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+</script>
+<link rel="stylesheet" href="site.css">
+<script src="theme.js" defer></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="media/icon.png" alt="">Orbit</a>
+    <nav class="nav" aria-label="Site">
+      <a href="./">Home</a>
+      <a href="features.html" aria-current="page">Features</a>
+      <a href="themes.html">Themes</a>
+    </nav>
+    <div class="header-end">
+      <a class="icon-button github" href="https://github.com/Jinkxed/orbit" aria-label="Orbit on GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg></a>
+      <button class="icon-button theme-toggle" type="button" aria-label="Switch light and dark"><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+      <a class="button primary small" href="https://github.com/Jinkxed/orbit/releases/latest">Download</a>
+      <details class="menu">
+        <summary class="icon-button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
+        <div class="menu-list">
+          <a href="./">Home</a><a href="features.html">Features</a><a href="themes.html">Themes</a>
+          <a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/releases/latest">Download</a>
+        </div>
+      </details>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="eyebrow">Features</p>
+    <h1>What Orbit does.</h1>
+    <p>A board for every session, one composer for three agents, and the pieces around them that keep work moving while you're elsewhere.</p>
+  </div>
+
+  <div class="wrap">
+    <article class="feature wide">
+      <div class="feature-text">
+        <p class="eyebrow">The board</p>
+        <h3>One board for every session</h3>
+        <p>Sessions sit in four columns by what they need: <strong>Needs you</strong> (an approval or a question is waiting), <strong>Working</strong>, <strong>Recent · Idle</strong> (finished in the last day) and <strong>Previous work</strong> (kept for 30 days unless you pin it). A card shows the session's folder, the latest update, how long it has been working, its git branch and state (read from your local repo, never fetched), and any Linear tickets it touched. Click a provider's mark to show only its sessions, and press <kbd>⌘K</kbd> to search titles, first messages, folders, decisions and file names.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board with sessions from all three agents in four columns"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Groups</p>
+        <h3>Group sessions across projects</h3>
+        <p>Drag one session card onto another and the two become a group, named after the folder they share or "New group", ready for you to type over.</p>
+        <ul>
+          <li>Drop another session on the group to add it.</li>
+          <li>Drag one to empty space in a column to take it out.</li>
+          <li>Ungroup from the group card, or pin it as a tab.</li>
+        </ul>
+        <p>A group can mix projects, folders and agents, holds up to 100 sessions, and sits in the column of its most pressing one.</p>
+      </div>
+      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/drag-to-group-dark.mp4" data-light="media/drag-to-group-light.mp4" data-dark-poster="media/drag-to-group-dark-poster.avif" data-light-poster="media/drag-to-group-light-poster.avif" aria-label="Dragging sessions from three projects into one group named Pricing launch"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/drag-to-group-light-poster.avif"><img src="media/drag-to-group-dark-poster.avif" width="1440" height="900" alt="Dragging sessions from three projects into one group named Pricing launch"></picture></noscript></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">One composer</p>
+        <h3>Three agents, one box</h3>
+        <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command.</p>
+        <p>Skills you've installed for any agent work in all three: one from <code>~/.claude/skills</code> runs in a Codex session. A session can start side sessions, fresh or forked into another agent, which fold under its card.</p>
+      </div>
+      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box to Claude, Codex and Gemini"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box to Claude, Codex and Gemini"></picture></noscript></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Approvals</p>
+        <h3>Answer without switching apps</h3>
+        <p>When an agent asks to run a command or edit a file, the card moves to Needs you and the request shows the exact command, its folder and the agent's reason. Allow, deny or allow for the rest of the session, and answer multiple-choice questions in place, including for sessions you started in the agents' own apps or a terminal. Every thread also shows the command that resumes it in a terminal.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session asking to run git push, with Allow and Deny"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Tasks</p>
+        <h3>Follow-ups that don't get lost</h3>
+        <p>Orbit keeps a list of what your sessions finish with. Each task is <strong>Auto</strong> (written by Orbit's Tasks session) or <strong>Manual</strong> (yours). <strong>Group similar</strong> sorts them, and <strong>Screen and send</strong> checks each Auto task (Ready, Needs detail, Only you, Not needed) before starting one session per task you tick.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Agents</p>
+        <h3>What runs without you</h3>
+        <p>One read-only list of Claude scheduled tasks and routines, Codex automations and Codex Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Sites</p>
+        <h3>Everything you've published</h3>
+        <p>One list of your published pages: Claude artifacts (read from your Claude Code sessions' own records) and ChatGPT Sites, yours and those shared with you to edit. Each row opens the page or copies its link, and goes to the session that published it.</p>
+        <p>Any MCP server you installed in Claude Code or Codex that hosts sites gets a section of its own, called through the agent that has it, on that agent's sign-in. Orbit has no code for any particular service: a server shows up when its tools meet <a href="https://github.com/Jinkxed/orbit/blob/main/docs/site-mcps.md">the site contract</a>.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="The Sites tab listing Claude artifacts, ChatGPT Sites and a site host's pages"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Cost and usage</p>
+        <h3>What the work would cost</h3>
+        <p>Hover a card's provider mark to see what the session's work would cost at API list prices, side sessions included. You're billed by your plan, not this figure. The window's corner shows how much of each plan's limit you've used, and the composer compares your agents' hours this week with yours.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
+    </article>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">And the rest</p>
+        <h2>The small things that add up.</h2>
+      </div>
+      <div class="reasons">
+        <div><h3>Open in Claude, Open in Codex</h3><p>Continue any session in its own app. A Claude session you started in Orbit is added to the Claude desktop app, history and all, the first time you open it there.</p></div>
+        <div><h3>Dictation and voice</h3><p>Talk instead of typing. Speech is transcribed on your Mac, replies can be read aloud, and Codex sessions can hold a live voice conversation.</p></div>
+        <div><h3>Keeps running when you quit</h3><p>Quitting, a crash or an update leaves Claude and Codex turns running; Orbit picks them back up, and while it's closed, an approval posts a notification.</p></div>
+        <div><h3>Tidies up after itself</h3><p>Marking a session done removes its git worktree and branch (and the remote branch once merged), asking first if anything is uncommitted or still running.</p></div>
+        <div><h3>Themes</h3><p>Color, text and icon themes, including your own. <a href="themes.html">See them →</a></p></div>
+        <div><h3>Agents work in parallel</h3><p>An agent in Orbit can start side sessions of its own through Orbit's session tools, each folded under the card that started it.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="supported">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">What it supports</p>
+        <h2>Per agent, honestly.</h2>
+        <p>Settings › Supported features in the app shows this same table.</p>
+      </div>
+<!-- supported:start -->
+<div class="table-wrap"><table>
+<thead><tr><th>Feature</th><th>Claude</th><th>ChatGPT</th><th>Gemini</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start and resume sessions</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Choose the model</th><td>Yes</td><td>Yes</td><td>What the account offers (Hydrogen on the starter quota)</td></tr>
+<tr><th scope="row">Effort</th><td>Low to Max</td><td>Low to Ultra</td><td>Low to Extra high</td></tr>
+<tr><th scope="row">Fast mode (in the model menu)</th><td>Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">Image attachments</th><td>Yes; only a path into another app's session</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">PDF attachments</th><td>Yes; only a path into another app's session</td><td>Yes; read from its saved path</td><td>Yes; read from its saved path</td></tr>
+<tr><th scope="row">Other file attachments (any type)</th><td>Yes; read from its saved path</td><td>Yes; read from its saved path</td><td>Yes; read from its saved path</td></tr>
+<tr><th scope="row">Answer approvals and questions</th><td>Yes</td><td>Yes</td><td>Approvals, Allow or Deny only</td></tr>
+<tr><th scope="row">Approvals for sessions started outside Orbit</th><td>Yes</td><td>After a one-time trust step</td><td>No</td></tr>
+<tr><th scope="row">Sessions from other apps on the board</th><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">Reply into a session another app holds</th><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">Open in Claude, Open in Codex</th><td>Yes; the Claude app adds one Orbit started</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">Child sessions (fresh or fork)</th><td>Yes</td><td>Yes</td><td>Fresh, or a fork into Claude or ChatGPT</td></tr>
+<tr><th scope="row">Computer use</th><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">MCP servers and plugins from your own setup</th><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">! shell commands</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Slash commands and skills from every provider</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Skills anywhere in a message, not just first</th><td>Yes</td><td>Yes</td><td>Not yet tried</td></tr>
+<tr><th scope="row">@ file mentions in the composer</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Rename synced with the provider</th><td>Claude desktop, while running</td><td>Yes</td><td>Orbit only</td></tr>
+<tr><th scope="row">Housekeeping (titles, update lines, decisions)</th><td>Yes</td><td>Yes; connector lookups run on Claude</td><td>Yes; connector lookups run on Claude</td></tr>
+<tr><th scope="row">Tasks</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Recovery after a restart</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Worktree cleanup when marked done</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Voice</th><td>Turn by turn</td><td>Live in Orbit sessions, else turn by turn</td><td>Turn by turn, not yet tried</td></tr>
+</tbody></table></div>
+<h3>Not supported</h3>
+<ul>
+<li>Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork</li>
+<li>Windows and Linux: Orbit is macOS only</li>
+<li>Embedded terminals</li>
+<li>ChatGPT cloud tasks, mobile, or sync across machines</li>
+<li>Creating worktrees or branches (Orbit only cleans them up)</li>
+<li>Subagent threads as their own cards</li>
+<li>Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)</li>
+<li>Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles</li>
+<li>Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)</li>
+<li>Gemini sessions started outside Orbit, and forking a Gemini session into Gemini</li>
+</ul>
+<!-- supported:end -->
+    </div>
+  </section>
+
+  <section id="data">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Your data</p>
+        <h2>Saved where your tools save it.</h2>
+        <p>Orbit keeps no conversations in a format of its own. Each session is saved by the tool that ran it, so stop using Orbit and every session is still where those tools expect it. Settings › Export opens each folder in Finder.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Sessions</th><th>Saved in</th><th>Without Orbit</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Claude Code</th><td><code>~/.claude/projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code></td><td>Open in Claude adds one to the Claude desktop app. <code>claude --resume &lt;id&gt;</code> in the session's folder.</td></tr>
+          <tr><th scope="row">Codex</th><td><code>~/.codex/sessions</code> and Codex's own index</td><td>Already in the ChatGPT app's Codex sidebar; <code>codex resume</code> lists them.</td></tr>
+          <tr><th scope="row">Gemini</th><td><code>~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code></td><td><code>agy --resume &lt;id&gt;</code> in a terminal.</td></tr>
+          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, decisions, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs.</td></tr>
+        </tbody>
+      </table></div>
+      <div class="prose measure">
+        <p>Orbit clears data it no longer needs (finished task text, unreferenced attachments) after 90 days. Set <code>ORBIT_HOME</code> to keep a separate data folder; <code>ORBIT_USAGE=0</code> stops plan-usage reads.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="build">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Build from source</p>
+        <h2>Run your own copy.</h2>
+        <p>You need Node 22, pnpm 9 and the Xcode Command Line Tools.</p>
+      </div>
+      <div class="prose measure">
+<pre>git clone https://github.com/Jinkxed/orbit && cd orbit
+pnpm install
+ORBIT_HOME=$(mktemp -d) pnpm dev   # run from source on a throwaway data folder
+pnpm package:local                 # build an ad hoc signed Orbit.app</pre>
+        <p>The <a href="https://github.com/Jinkxed/orbit#readme">README</a> covers signed builds from a fork, and <a href="https://github.com/Jinkxed/orbit/blob/main/AGENTS.md">AGENTS.md</a> how changes are made.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="closing narrow">
+    <h2>Try it on your own sessions.</h2>
+    <div class="cta"><a class="button primary" href="https://github.com/Jinkxed/orbit/releases/latest">Download for Mac</a><a class="button secondary" href="themes.html">Browse themes</a></div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Orbit is MIT licensed. Not affiliated with Anthropic, OpenAI or Google.</span>
+    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/blob/main/SECURITY.md">Security</a></nav>
+  </div>
+</footer>
+
+</body>
+</html>
