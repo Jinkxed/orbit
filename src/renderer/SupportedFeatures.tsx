@@ -74,7 +74,7 @@ export const NOT_SUPPORTED: string[] = [
   'Subagent threads as their own cards',
   'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
   'Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles',
-  'Notifications',
+  'Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)',
   'Gemini sessions started outside Orbit, and forking a Gemini session into Gemini',
 ]
 
