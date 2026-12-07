@@ -1,32 +1,74 @@
-# Every 10 minutes, starts a patch release (release.yml) of origin's main when one is due, so merges that land close
-# together go out in one release and a run that never got a macOS runner is started again.
+# Starts a patch release (release.yml) of origin's main when one is due: on every push to main, when a release run ends
+# (release.yml's last job starts it with `after`, that run's id), on a schedule, and by hand. Merges that land while a
+# release runs go out together in the next one, and a run that never got a macOS runner is started again when it ends.
 # `node scripts/release-version.mjs tick` decides and starts it; the `due` function there says when a release is due.
 #
-# GitHub runs a schedule only from the default branch, may start it late when Actions is busy, and turns it off in a
-# public repo after 60 days without activity. `gh workflow run` with this token is a workflow_dispatch event, the one
-# kind a GITHUB_TOKEN may start. Start a tick by hand from the Actions tab to check it.
+# Pushes and release ends start it because GitHub never fired its schedule here (TOOL-308): not one schedule event from
+# 2026-12-07 16:34 UTC, when it reached main, to 20:30 UTC, with the workflow active on the default branch, a valid cron
+# and Jinkxed as its actor, while push and workflow_dispatch events ran throughout. Nothing depends on the schedule
+# now: a run that never gets a macOS runner still ends (on 2026-12-07 GitHub cancelled such a job 15 minutes after its
+# plan, three runs in a row), so its end starts a tick. It stays only in case GitHub fires it. Since a release's end is
+# the only thing that starts a tick for the merges that landed during that release, each GitHub call on that path is
+# retried (reads for two minutes, starts three times) before it fails; when it does fail, the next push to main or
+# `gh workflow run release-tick.yml` starts the tick again.
+# `gh workflow run` with this token is a workflow_dispatch event, the one kind a GITHUB_TOKEN may start. Start a tick by
+# hand from the Actions tab to check it.
 name: Release tick
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '3,13,23,33,43,53 * * * *' # off the top of the hour, when GitHub's schedule queue is longest
   workflow_dispatch:
+    inputs:
+      after:
+        description: The id of a release run to wait for before deciding (release.yml passes its own when it ends)
+        type: string
+        default: ''
 
 permissions:
   contents: read
   actions: write # gh workflow run, and reading the Release workflow's runs
 
-# A tick that starts while another runs waits for it. GitHub lists a started run a moment after `gh workflow run`
-# returns, so a tick that ran right behind one that started a release could still find the queue empty and start a
-# second: that takes ticks seconds apart (one started by hand), and the second only queues behind the first.
-concurrency:
-  group: release-tick
-  cancel-in-progress: false
-
 jobs:
-  tick:
+  # The release run that started this tick reads as in progress until its last job ends, seconds from now. Waiting is a
+  # job of its own, outside the decision's queue, so a tick waiting here never holds up or loses its place to another.
+  wait:
+    if: ${{ inputs.after }} # empty when started by hand, and absent on a push or the schedule
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    steps:
+      - name: Wait for the release run that started this tick to end
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          [[ "$AFTER" =~ ^[0-9]+$ ]] || { echo "::error::after is not a run id: $AFTER"; exit 1; }
+          failures=0
+          while true; do
+            if status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$AFTER" --jq .status); then
+              failures=0
+              [[ "$status" == "completed" ]] && break
+            elif (( ++failures == 24 )); then
+              echo "::error::reading run $AFTER failed for two minutes, so this tick decides nothing"
+              exit 1
+            fi
+            sleep 5
+          done
+
+  # One decision at a time across every tick, and a newer waiting one replaces an older one, which loses nothing: the
+  # newer one reads the same or a later state. GitHub lists a started run a moment after `gh workflow run` returns, so a
+  # tick right behind one that started a release could still find the queue empty and start a second: that one only
+  # queues behind the first, its plan stops it when the first released main's head, and it builds only what landed after.
+  tick:
+    needs: wait
+    if: ${{ !failure() && !cancelled() }} # runs when wait is skipped, which is every tick not started by a release's end
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: release-tick
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -35,7 +77,8 @@ jobs:
           persist-credentials: false
 
       # A repo without every secret a release needs (a fork) starts nothing: release.yml's plan would fail at once.
-      # The same check as that plan's.
+      # The same check as that plan's. An attempt that failed though GitHub took its start is normally listed by the next
+      # attempt, 30 s on, which then starts none; if not, the second release only queues behind the first (see above).
       - name: Start a patch release when one is due
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,4 +88,8 @@ jobs:
             echo "::notice::this repo lacks the signing or notarization secrets, so the tick starts no release"
             exit 0
           fi
-          node scripts/release-version.mjs tick
+          for attempt in 1 2 3; do
+            node scripts/release-version.mjs tick && exit 0
+            if (( attempt < 3 )); then sleep 30; fi
+          done
+          exit 1

@@ -9,7 +9,7 @@
 //   node scripts/release-version.mjs tick                          starts a patch release when `due` prints a head (the release tick)
 import { readFileSync } from 'node:fs'
 import { lines, originRepo, publishedTags, reason, run } from './githubRepo.mjs'
-import { activeRelease, BUMPS, docsOnly, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from './versioning.mjs'
+import { activeRelease, BUMPS, docsOnly, failedInAStep, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from './versioning.mjs'
 
 const fail = (message) => {
   console.error(`release-version: ${message}`)
@@ -94,9 +94,8 @@ function due(repo) {
   if (tag) return notDue(`main's head is already released as ${tag}`)
   let failed = 0
   for (const id of failedReleases(runs, head)) {
-    // A job that never got a runner has no steps (GitHub marks it cancelled, and the run failed): only one that ran counts.
-    const jobs = run('gh', ['api', `repos/${repo}/actions/runs/${id}/jobs`, '--jq', '[.jobs[] | select(.conclusion == "failure" and (.steps | length) > 0)] | length'])
-    if (Number(jobs) > 0) failed++
+    const jobs = JSON.parse(run('gh', ['api', `repos/${repo}/actions/runs/${id}/jobs`, '--jq', '[.jobs[] | {name, conclusion, steps: (.steps | length)}]']))
+    if (failedInAStep(jobs)) failed++
     if (failed === FAILURES_PER_HEAD) {
       return notDue(`${failed} release runs of main's head failed in a step, so the tick starts no more: fix it on main, or run \`pnpm release\``)
     }
@@ -136,7 +135,7 @@ function tick(repo) {
   try {
     run('gh', ['workflow', 'run', 'release.yml', '-R', repo, '-f', 'bump=patch'])
   } catch (err) {
-    fail(`starting a patch release of ${repo} failed: ${reason(err)}. The next tick tries again.`)
+    fail(`starting a patch release of ${repo} failed: ${reason(err)}. The tick tries again.`)
   }
   console.log(`Started a patch release of main at ${head}.`)
 }

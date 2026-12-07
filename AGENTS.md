@@ -86,15 +86,18 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   (`dry_run`) needs no secrets and builds an unsigned dmg and zip of `main`, or of the branch or tag in `ref`. Dry runs
   queue apart from releases.
 - Every change to more than docs is released, by the release tick (`.github/workflows/release-tick.yml`), not by
-  `ship`. Every 10 minutes it starts a patch release when one is due: no release run is queued or running, origin's
-  `main` head is not released, something other than Markdown or `docs/` changed since the last published release, and
-  fewer than three runs of that head failed in a build step (`node scripts/release-version.mjs due` prints the head
-  when one is due, from any checkout, starting nothing). Merges that land close together go out in one release, and a
-  run that never got a macOS runner is started again by the next tick. No one needs to ask Chad first, and there is
-  nothing to run by hand: if a change is not released within half an hour of its ship, read the tick's and the
-  Release workflow's runs (`gh run list -R Jinkxed/orbit`). After three build failures on one head, fix it on `main`
-  (the new head starts again) or run `pnpm release`. Minor and major bumps (`pnpm release minor|major`) follow Chad's
-  word.
+  `ship`. The tick runs on every push to origin's `main` (so each ship's publish starts one) and whenever a release
+  run ends (the Release workflow's last job starts it, and it waits for that run to finish), and starts a patch release
+  when one is due: no release run is queued or running, origin's `main` head is not released, something other than
+  Markdown or `docs/` changed since the last published release, and fewer than three runs of that head failed in a
+  build step (`node scripts/release-version.mjs due` prints the head when one is due, from any checkout, starting
+  nothing). Merges that land while a release runs go out together in the next one, and a run that never got a macOS
+  runner is started again when it ends (GitHub ends such a run after about 15 minutes). A run cancelled by hand starts
+  no tick, so cancelling stops releases until the next push (or a scheduled tick). Nothing depends on its
+  10-minute schedule, which GitHub never fired here (TOOL-308; the workflow's header has the evidence). No one needs to ask Chad first, and there is nothing to run by
+  hand: if a change is not released within half an hour of its ship, read the tick's and the Release workflow's runs
+  (`gh run list -R Jinkxed/orbit`). After three build failures on one head, fix it on `main` (the new head starts
+  again) or run `pnpm release`. Minor and major bumps (`pnpm release minor|major`) follow Chad's word.
 - The Developer ID certificate lives only in the workflow's secrets: no keychain holds a signing identity, and local
   builds (`pnpm package:local`) are ad hoc. `node scripts/release-secrets.mjs` turns Apple's certificate, the private
   key in `~/.orbit-signing` (owner-only) and the App Store Connect API key into those secrets on origin's repo (or

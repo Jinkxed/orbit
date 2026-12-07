@@ -114,8 +114,8 @@ the way this repository does, through `.github/workflows/release.yml`:
    releases.
 4. Run `pnpm release`, which starts the workflow there. It builds your `origin/main` and tags the version when the
    release is published. Once the secrets are set, the release tick (`.github/workflows/release-tick.yml`) also starts
-   a patch release every 10 minutes when `main` has unreleased changes beyond docs; GitHub leaves scheduled workflows
-   off in a fork until you turn them on in its Actions tab.
+   a patch release when you push to `main` and when a release run ends, whenever `main` has unreleased changes beyond
+   docs; GitHub leaves workflows off in a fork until you turn them on in its Actions tab.
 
 Without the secrets, a release stops before it builds and publishes nothing. A dry run (start the workflow by hand
 with `dry_run` checked) needs no secrets and builds an unsigned dmg and zip.

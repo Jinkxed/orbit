@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { activeRelease, BUMPS, docsOnly, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
+import { activeRelease, BUMPS, docsOnly, failedInAStep, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
 import { standIns } from './standIns'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-version.mjs')
@@ -102,6 +102,18 @@ describe('what the release tick asks', () => {
     ]
     expect(failedReleases(runs, HEAD)).toEqual([1, 5])
   })
+
+  it("counts a run as a build failure only when a job of the release itself failed in a step, never the tick it starts", () => {
+    const job = (name: string, conclusion: string, steps: number) => ({ name, conclusion, steps })
+    expect(failedInAStep([job('plan', 'success', 6), job('mac', 'failure', 12), job('tick', 'success', 1)])).toBe(true)
+    expect(failedInAStep([job('plan', 'failure', 2), job('mac', 'skipped', 0), job('tick', 'success', 1)])).toBe(true)
+    // No macOS runner: the mac job is cancelled with no steps, and the tick job started the next tick.
+    expect(failedInAStep([job('plan', 'success', 6), job('mac', 'cancelled', 0), job('tick', 'success', 1)])).toBe(false)
+    expect(failedInAStep([job('plan', 'success', 6), job('mac', 'failure', 0)])).toBe(false)
+    // Starting the tick failed (a GitHub error), after a build that never got a runner: no build failed.
+    expect(failedInAStep([job('plan', 'success', 6), job('mac', 'cancelled', 0), job('tick', 'failure', 1)])).toBe(false)
+    expect(failedInAStep([])).toBe(false)
+  })
 })
 
 describe('the release tick workflow', () => {
@@ -111,7 +123,139 @@ describe('the release tick workflow', () => {
     const secrets = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY_P8', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']
     expect(/CAN_RELEASE: \$\{\{ (.+) \}\}/.exec(TICK)?.[1]).toBe(secrets.map((s) => `secrets.${s} != ''`).join(' && '))
     for (const s of secrets) expect(WORKFLOW).toContain(`secrets.${s} != ''`)
-    expect(TICK.indexOf('if [[ "$CAN_RELEASE" != "true" ]]')).toBeLessThan(TICK.indexOf('\n          node scripts/release-version.mjs tick\n'))
+    expect(TICK.indexOf('if [[ "$CAN_RELEASE" != "true" ]]')).toBeLessThan(TICK.indexOf('node scripts/release-version.mjs tick && exit 0'))
+  })
+
+  it('runs on every push to main, not on the schedule alone, which GitHub never fired here (TOOL-308)', () => {
+    const on = /\non:(\n[\s\S]*?)\n\n/.exec(TICK)?.[1] ?? ''
+    expect(on).toMatch(/\n  push:\n    branches: \[main\]\n/)
+    expect(on).toMatch(/\n  schedule:\n    - cron: /)
+    expect(on).toMatch(/\n  workflow_dispatch:\n    inputs:\n      after:\n/)
+  })
+
+  it('is started by every release run that ends, except a dry run or one cancelled by hand, with that run to wait for', () => {
+    const job = /\n  tick:(\n[\s\S]*)$/.exec(WORKFLOW)?.[1] ?? ''
+    expect(job).toContain('\n    needs: [plan, mac]\n')
+    const condition = /\n    if: \$\{\{ (.+) \}\}\n/.exec(job)?.[1]
+    expect(condition).toBeDefined()
+    // With a status function in it, the job runs whatever plan and mac did (failed, skipped, or a mac job that never got
+    // a runner, which fails the run), and is skipped only when someone cancelled the run.
+    const runs = (cancelled: boolean, dry_run: boolean) => Boolean(new Function('cancelled', 'inputs', `return ${condition}`)(() => cancelled, { dry_run }))
+    expect(condition).toMatch(/\bcancelled\(\)/)
+    expect([runs(false, false), runs(true, false), runs(false, true)]).toEqual([true, false, false])
+    expect(job).toContain('gh workflow run release-tick.yml -R "$GITHUB_REPOSITORY" -f after="$GITHUB_RUN_ID"')
+    // failedInAStep leaves this job out by the name GitHub gives it: its id, since it has no name of its own.
+    expect(job).not.toMatch(/\n    name:/)
+    expect(failedInAStep([{ name: 'tick', conclusion: 'failure', steps: 1 }])).toBe(false)
+  })
+
+  it('waits in a job of its own, only when a release started it, then decides one tick at a time', () => {
+    const wait = /\n  wait:\n([\s\S]*?)\n\n  [#a-z]/.exec(TICK)?.[1] ?? ''
+    expect(wait).toMatch(/^    if: \$\{\{ inputs\.after \}\}/)
+    expect(wait).not.toContain('concurrency:')
+    // The id reaches the shell through env, never pasted into the script.
+    expect(wait).toContain('AFTER: ${{ inputs.after }}')
+    const tick = /\n  tick:(\n[\s\S]*)$/.exec(TICK)?.[1] ?? ''
+    expect(tick).toContain('\n    needs: wait\n')
+    expect(tick).toContain('\n    concurrency:\n      group: release-tick\n      cancel-in-progress: false\n')
+    expect(TICK).not.toMatch(/\nconcurrency:/) // no workflow-wide group: a waiting tick holds no place in the queue
+    // The tick runs when wait was skipped (every tick not started by a release's end) or passed, never after it failed.
+    const condition = /\n    if: \$\{\{ (.+?) \}\}/.exec(tick)?.[1]
+    expect(condition).toBeDefined()
+    const runs = (wait: 'success' | 'skipped' | 'failure' | 'cancelled') =>
+      Boolean(new Function('failure', 'cancelled', `return ${condition}`)(() => wait === 'failure', () => wait === 'cancelled'))
+    expect([runs('skipped'), runs('success'), runs('failure'), runs('cancelled')]).toEqual([true, true, false, false])
+  })
+
+  describe('its scripts, run as GitHub runs them', () => {
+    let cli: ReturnType<typeof standIns>
+    beforeEach(() => {
+      cli = standIns('orbit-release-tick-')
+      // gh and node answer, call by call, with the words of their SEQ (the last word for every call after): `fail`
+      // fails, anything else is printed. sleep returns at once.
+      const answer = (tool: string, seq: string) =>
+        [`n=$(grep -c "^${tool} " "$STANDIN_LOG")`, `s=$(echo "$${seq}" | awk -v n="$n" '{ print (n <= NF ? $n : $NF) }')`, '[ "$s" = fail ] && { echo "HTTP 502: Bad gateway" >&2; exit 1; }', 'echo "$s"'].join('\n')
+      cli.tool('gh', answer('gh', 'GH_SEQ'))
+      cli.tool('node', answer('node', 'NODE_SEQ'))
+      cli.tool('sleep', 'true')
+    })
+    afterEach(() => cli.remove())
+
+    /** The `run: |` script of the step named `name` in `workflow`, unindented. */
+    const script = (workflow: string, name: string) => {
+      const block = new RegExp(`\\n( +)- name: ${name}\\n[\\s\\S]*?\\n +run: \\|\\n((?:\\1    .*\\n|\\n)+)`).exec(workflow)
+      expect(block).not.toBeNull()
+      return block![2].replace(new RegExp(`^${block![1]}    `, 'gm'), '')
+    }
+    const WAIT = script(TICK, 'Wait for the release run that started this tick to end')
+    const DECIDE = script(TICK, 'Start a patch release when one is due')
+    const START = script(WORKFLOW, 'Start the release tick')
+    const env = { GITHUB_REPOSITORY: 'Jinkxed/orbit', AFTER: '47900778486', GITHUB_RUN_ID: '47900778486', CAN_RELEASE: 'true' }
+    const calls = (tool: string) => cli.calls().filter((c) => c.startsWith(`${tool} `))
+
+    const fails = (n: number) => Array(n).fill('fail').join(' ')
+
+    it('waits until the release run reads completed, riding out up to two minutes of failed reads at a time', async () => {
+      // 23 failed reads in a row twice, each run ended by a good read: the count starts over after each.
+      const result = await cli.bash(WAIT, { ...env, GH_SEQ: `in_progress ${fails(23)} in_progress ${fails(23)} completed` })
+
+      expect(result.status).toBe(0)
+      expect(calls('gh')).toHaveLength(49)
+      expect(calls('gh')[0]).toBe('gh api repos/Jinkxed/orbit/actions/runs/47900778486 --jq .status')
+    })
+
+    it('fails, saying so, after 24 failed reads in a row (two minutes), instead of waiting out the job', async () => {
+      const result = await cli.bash(WAIT, { ...env, GH_SEQ: 'in_progress fail' })
+
+      expect(result.status).toBe(1)
+      expect(calls('gh')).toHaveLength(25)
+      expect(result.stdout).toContain('::error::reading run 47900778486 failed for two minutes, so this tick decides nothing')
+    })
+
+    it('refuses an id that is not a run id, reading nothing', async () => {
+      const result = await cli.bash(WAIT, { ...env, AFTER: '1; echo pwned', GH_SEQ: 'completed' })
+
+      expect(result.status).toBe(1)
+      expect(result.stdout).toContain('::error::after is not a run id: 1; echo pwned')
+      expect(result.stdout).not.toContain('\npwned')
+      expect(calls('gh')).toHaveLength(0)
+    })
+
+    it('tries a failed decision again, up to three times', async () => {
+      const again = await cli.bash(DECIDE, { ...env, NODE_SEQ: 'fail fail ok' })
+      expect(again.status).toBe(0)
+      expect(calls('node')).toEqual(Array(3).fill('node scripts/release-version.mjs tick'))
+    })
+
+    it('gives up on the decision after three failures, failing the tick', async () => {
+      const result = await cli.bash(DECIDE, { ...env, NODE_SEQ: 'fail' })
+
+      expect(result.status).toBe(1)
+      expect(calls('node')).toHaveLength(3)
+      expect(calls('sleep')).toEqual(['sleep 30', 'sleep 30']) // between attempts, never after the last
+    })
+
+    it('decides nothing in a repo without the release secrets', async () => {
+      const result = await cli.bash(DECIDE, { ...env, CAN_RELEASE: 'false', NODE_SEQ: 'ok' })
+
+      expect(result.status).toBe(0)
+      expect(calls('node')).toHaveLength(0)
+    })
+
+    it("tries starting the tick from a release's end again, up to three times", async () => {
+      const result = await cli.bash(START, { ...env, GH_SEQ: 'fail fail ok' })
+
+      expect(result.status).toBe(0)
+      expect(calls('gh')).toEqual(Array(3).fill('gh workflow run release-tick.yml -R Jinkxed/orbit -f after=47900778486'))
+    })
+
+    it("fails the release run's last job when the tick cannot be started three times", async () => {
+      const result = await cli.bash(START, { ...env, GH_SEQ: 'fail' })
+
+      expect(result.status).toBe(1)
+      expect(calls('gh')).toHaveLength(3)
+      expect(calls('sleep')).toEqual(['sleep 10', 'sleep 10'])
+    })
   })
 })
 
@@ -163,8 +307,8 @@ describe('release-version', () => {
     // git: origin's URL is ORIGIN_URL; the checkout's own tags are a trap (v9.9.9), since only origin's count.
     cli.tool('git', ['case "$1" in', '  remote) echo "${ORIGIN_URL:-https://github.com/Jinkxed/orbit.git}" ;;', '  tag) echo v9.9.9 ;;', 'esac'].join('\n'))
     // gh: origin has the tags in TAGS (`name commit` lines), main's head is HEAD_SHA, the published releases are the
-    // tags in RELEASED, the Release workflow's runs are RUNS (as its --jq prints them), run N had JOBS_N failed jobs (0
-    // when unset), and the files changed between two commits are FILES. A call whose arguments contain FAIL_GH fails.
+    // tags in RELEASED, the Release workflow's runs are RUNS (as its --jq prints them), run N's jobs are JOBS_N (as its
+    // --jq prints them, none when unset), and the files changed between two commits are FILES. A call whose arguments contain FAIL_GH fails.
     cli.tool(
       'gh',
       [
@@ -175,7 +319,7 @@ describe('release-version', () => {
         '  "release list"*) printf "%s\\n" "$RELEASED" ;;',
         '  *"/actions/workflows/release.yml/runs"*) echo "${RUNS:-[]}" ;;',
         '  *"/compare/"*) printf "%s\\n" "$FILES" ;;',
-        '  *"/actions/runs/"*"/jobs"*) id=$(echo "$*" | sed -n "s#.*/actions/runs/\\([0-9]*\\)/jobs.*#\\1#p"); eval "echo \\${JOBS_$id:-0}" ;;',
+        '  *"/actions/runs/"*"/jobs"*) id=$(echo "$*" | sed -n "s#.*/actions/runs/\\([0-9]*\\)/jobs.*#\\1#p"); printenv "JOBS_$id" || echo "[]" ;;',
         'esac',
       ].join('\n'),
     )
@@ -349,7 +493,10 @@ describe('release-version', () => {
 
     it('stops starting the head once three of its runs failed in a step, and starts a new head again', async () => {
       const failed = [1, 2, 3, 4].map((id) => releaseRun({ id, conclusion: 'failure' }))
-      const jobs = { JOBS_1: '1', JOBS_2: '0', JOBS_3: '2', JOBS_4: '1' } // run 2 never got a runner
+      const built = (mac: { conclusion: string; steps: number }) => JSON.stringify([{ name: 'plan', conclusion: 'success', steps: 6 }, { name: 'mac', ...mac }, { name: 'tick', conclusion: 'success', steps: 1 }])
+      const broke = built({ conclusion: 'failure', steps: 12 })
+      const noRunner = built({ conclusion: 'cancelled', steps: 0 })
+      const jobs = { JOBS_1: broke, JOBS_2: noRunner, JOBS_3: broke, JOBS_4: broke } // run 2 never got a runner
       const [stuck, newHead] = await Promise.all([
         script(['due'], { ...moved, ...runs(...failed), ...jobs }),
         script(['due'], { ...moved, ...runs(...failed.map((r) => ({ ...r, head_sha: OLDER }))), ...jobs }),
@@ -421,11 +568,11 @@ describe('release-version', () => {
       expect(started()).toEqual([])
     })
 
-    it('a start that fails fails the tick, saying the next one tries again', async () => {
+    it('a start that fails fails the tick, saying the tick tries again', async () => {
       const result = await script(['tick'], { ...moved, FAIL_GH: 'workflow run' })
 
       expect(result.status).toBe(1)
-      expect(result.stderr).toContain('starting a patch release of Jinkxed/orbit failed: HTTP 401: Bad credentials. The next tick tries again.')
+      expect(result.stderr).toContain('starting a patch release of Jinkxed/orbit failed: HTTP 401: Bad credentials. The tick tries again.')
     })
   })
 

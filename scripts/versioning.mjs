@@ -47,3 +47,10 @@ export const activeRelease = (runs) => runs.find((r) => r.status !== 'completed'
 
 /** The ids of the release runs among `runs` ({ id, conclusion, head_sha, display_title }) that failed building `head`. */
 export const failedReleases = (runs, head) => runs.filter((r) => r.head_sha === head && r.conclusion === 'failure' && isRelease(r)).map((r) => r.id)
+
+/**
+ * Whether a release run's `jobs` ({ name, conclusion, steps }) failed in a step of the release itself. A job that never
+ * got a runner has no steps (GitHub marks it cancelled, and the run failed), and release.yml's last job, `tick`, only
+ * starts the release tick: neither is a build that failed.
+ */
+export const failedInAStep = (jobs) => jobs.some((job) => job.conclusion === 'failure' && job.steps > 0 && job.name !== 'tick')

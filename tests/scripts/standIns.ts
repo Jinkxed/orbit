@@ -26,6 +26,12 @@ export function standIns(prefix: string) {
     /** Runs a node script in the folder, with `env` on top of this process's. */
     node: (script: string, args: string[], env: Record<string, string> = {}) =>
       run(process.execPath, [script, ...args], { cwd: root, env: { ...process.env, PATH: [...bin, '/usr/bin', '/bin'].join(':'), STANDIN_LOG: log, ...env } }),
+    /** Runs a workflow step's `run:` script in the folder the way GitHub's runners do (bash -eo pipefail), with `env`. */
+    bash: (script: string, env: Record<string, string> = {}) =>
+      run('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+        cwd: root,
+        env: { ...process.env, PATH: [...bin, '/usr/bin', '/bin'].join(':'), STANDIN_LOG: log, ...env },
+      }),
     remove: () => rmSync(root, { recursive: true, force: true }),
   }
 }

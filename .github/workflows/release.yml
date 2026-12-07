@@ -229,7 +229,7 @@ jobs:
       # change under .github/workflows reached main during the build, because this token may not tag a commit whose
       # workflow files differ from the default branch's (the note under "Create a release" in
       # https://docs.github.com/en/rest/releases/releases). It cannot be seen before the build, when main and SHA are
-      # the same commit. Nothing is tagged then, and the merge that changed the workflow started a release of its own.
+      # the same commit. Nothing is tagged then, and the release the tick starts after this run builds the change.
       - name: Publish
         if: ${{ !inputs.dry_run }}
         env:
@@ -241,3 +241,26 @@ jobs:
             echo "::error::Publishing $TAG failed for the reason gh gave above. If it is a 404 or 403, main changed a file under .github/workflows during this build and GitHub will not let this run tag the commit it built: nothing was tagged, and the next release run has the change. Otherwise look for a draft of $TAG among the releases and delete it before the next run."
             exit 1
           fi
+
+  # Every release run that ends, failed or not, starts the release tick, which waits for this run to finish before it
+  # decides (release-tick.yml says why). A run cancelled by hand starts none, so cancelling stops releases until the next
+  # push to main (or a scheduled tick, should GitHub ever fire one); a run whose mac job never got a runner was not
+  # cancelled (it fails), so its end does start one. Dry runs start nothing. scripts/release-version.mjs (failedInAStep)
+  # never counts a failure of this job, by its id `tick` (it has no `name:`), as a build failure.
+  tick:
+    needs: [plan, mac]
+    if: ${{ !cancelled() && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh workflow run
+    steps:
+      - name: Start the release tick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            gh workflow run release-tick.yml -R "$GITHUB_REPOSITORY" -f after="$GITHUB_RUN_ID" && exit 0
+            if (( attempt < 3 )); then sleep 10; fi
+          done
+          exit 1
