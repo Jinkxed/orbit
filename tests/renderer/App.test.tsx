@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
@@ -52,6 +52,42 @@ describe('App', () => {
     await screen.findByRole('region', { name: 'Needs you' })
     expect(filter()).toBeVisible()
     expect(openai()).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it("Home's prompt box keeps unsent text while a card or another page is open", async () => {
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    const homeBox = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
+    fireEvent.change(homeBox(), { target: { value: 'Draft the launch notes' } })
+
+    // Into a card's thread, whose own box starts empty, and back.
+    fireEvent.click(screen.getByRole('button', { name: 'Open Rename the billing webhook handlers' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+    expect(await within(screen.getByRole('main')).findByRole('combobox', { name: 'Message' })).toHaveValue('')
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await screen.findByRole('region', { name: 'Needs you' })
+    expect(homeBox()).toHaveValue('Draft the launch notes')
+
+    // Another page, and back.
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await screen.findByRole('region', { name: 'Needs you' })
+    expect(homeBox()).toHaveValue('Draft the launch notes')
+  })
+
+  it("a prompt sent from Home is gone from its box after the new thread opens and Chad comes back", async () => {
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    const homeBox = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
+    await within(screen.getByRole('main')).findByRole('button', { name: /^Folder: / })
+    fireEvent.change(homeBox(), { target: { value: 'Draft the launch notes' } })
+    fireEvent.keyDown(homeBox(), { key: 'Enter' })
+    // The started session's thread opens in Home's place.
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await screen.findByRole('region', { name: 'Needs you' })
+    expect(homeBox()).toHaveValue('')
   })
 
   it('shows the board at once while main is still launching, with its cards and no checking line', async () => {

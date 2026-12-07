@@ -34,6 +34,28 @@ const start = (onStart = vi.fn(async () => {})): ComposerMode => ({
 })
 
 describe('prompt history', () => {
+  it('a box left while a recalled prompt shows keeps what was typed as its draft, not the recalled prompt', () => {
+    const draft = { current: '' }
+    const view = render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
+    type('half typed')
+    press('ArrowUp')
+    expect(box()).toHaveValue('Tidy the release script')
+    view.unmount()
+    expect(draft.current).toBe('half typed')
+    render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
+    expect(box()).toHaveValue('half typed')
+  })
+
+  it('a recalled prompt edited and then left is the draft', () => {
+    const draft = { current: '' }
+    const view = render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
+    type('half typed')
+    press('ArrowUp')
+    type('Tidy the release script now')
+    view.unmount()
+    expect(draft.current).toBe('Tidy the release script now')
+  })
+
   it("Up steps back through the session's prompts, newest first, and Down returns to the draft", () => {
     render(<SessionComposer mode={reply(['Tidy the release script', 'Now run the tests'])} />)
     type('half typed')

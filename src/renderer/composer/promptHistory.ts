@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { KeyboardEvent } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { shellText } from '../../shared/shell'
@@ -80,6 +80,18 @@ export function usePromptHistory(prompts: () => readonly string[], text: string,
     caret.current.el.setSelectionRange(caret.current.at, caret.current.at)
     caret.current = null
   })
+  // A box left while a recalled prompt shows puts back what was typed, so a box that keeps its draft keeps that.
+  const latest = useRef({ text, setText })
+  useLayoutEffect(() => {
+    latest.current = { text, setText }
+  })
+  useEffect(
+    () => () => {
+      const state = browse.current
+      if (state && state.list[state.at] === latest.current.text) latest.current.setText(state.draft)
+    },
+    [],
+  )
 
   /** Puts `value` in the box with the caret at the start after Up and the end after Down, so the next press keeps going. */
   const show = (el: HTMLTextAreaElement, value: string, at: number) => {

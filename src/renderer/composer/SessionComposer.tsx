@@ -28,6 +28,7 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
+import { useDraft, type Draft } from './drafts'
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { RunSettings, type RunAgent } from './RunSettings'
@@ -125,6 +126,8 @@ export interface SessionComposerProps {
   voice?: Pick<OrbitBridge, 'voice' | 'settings'>
   /** Replying: `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
   onClear?(): void
+  /** Keeps unsent text when the box unmounts (Home's, while a card or another page is open). */
+  draft?: Draft
 }
 
 type StartComposerMode = Extract<ComposerMode, { kind: 'start' }>
@@ -330,8 +333,9 @@ function ComposerShell({
   onVoiceStart,
   prompts = sentPrompts,
   resend = 0,
+  draft,
 }: ComposerShellProps) {
-  const [text, setText] = useState('')
+  const [text, setText] = useDraft(draft)
   const attachments = useAttachments()
   const { run, busy: sending, error } = action
   const empty = text.trim().length === 0 && attachments.files.length === 0

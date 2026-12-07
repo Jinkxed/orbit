@@ -101,6 +101,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const previousFold = usePreviousFold(bridge.settings)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
+  // Home's unsent text, kept here so opening a card or another page and coming back finds it in the box.
+  const homeDraft = useRef('')
   // The board's host filter, kept here so it sits beside search instead of in a row of its own above the columns.
   const hostFilter = useHostFilter()
   const [host, setHost] = hostFilter
@@ -491,6 +493,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               settings: bridge.settings,
                             }}
                             placeholder="Ask Claude, Codex or Gemini to do anything"
+                            draft={homeDraft}
                             voice={bridge}
                           />
                         </div>

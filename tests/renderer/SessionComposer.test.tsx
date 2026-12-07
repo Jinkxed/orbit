@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
@@ -192,6 +192,39 @@ describe('SessionComposer', () => {
     render(<SessionComposer mode={startMode({ settings })} />)
     expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^Could not read: locked$/))
+  })
+})
+
+describe("SessionComposer's draft", () => {
+  it('a box with a draft mounts again with its unsent text; one without starts empty', () => {
+    const draft = { current: '' }
+    render(<SessionComposer mode={startMode()} draft={draft} />)
+    type('Half a thought')
+    cleanup()
+    render(<SessionComposer mode={startMode()} draft={draft} />)
+    expect(box()).toHaveValue('Half a thought')
+    cleanup()
+    render(<SessionComposer mode={startMode()} />)
+    expect(box()).toHaveValue('')
+  })
+
+  it('a sent message leaves no draft behind; a rejected one stays', async () => {
+    const draft = { current: '' }
+    render(<SessionComposer mode={startMode()} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('Ship it')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(box()).toHaveValue(''))
+    cleanup()
+    render(<SessionComposer mode={startMode({ onStart: vi.fn(async () => Promise.reject(new Error('no'))) })} draft={draft} />)
+    expect(box()).toHaveValue('')
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('Try again')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByText('no')).toBeInTheDocument()
+    cleanup()
+    render(<SessionComposer mode={startMode()} draft={draft} />)
+    expect(box()).toHaveValue('Try again')
   })
 })
 
