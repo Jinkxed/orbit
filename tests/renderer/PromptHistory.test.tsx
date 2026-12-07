@@ -4,7 +4,8 @@ import { Composer } from '../../src/renderer/composer/Composer'
 import { recordSent, sentPrompts, threadPrompts } from '../../src/renderer/composer/promptHistory'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
-import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import { CommandList, FileList } from '../../src/renderer/composer/useSlashMenu'
+import type { FileListing } from '../../src/shared/files'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import type { ThreadItem } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
@@ -195,7 +196,23 @@ describe('prompt history', () => {
     expect(sentPrompts()).toEqual([])
   })
 
-  it('a recalled `/` command keeps the arrows for history even though it opens the command menu', async () => {
+  it('a recalled prompt ending in an @ file opens no menu (the caret is at its start), so Enter sends it again', async () => {
+    const onReply = vi.fn(async () => {})
+    const files = vi.fn(async (): Promise<FileListing> => ({ files: ['src/main/ipc.ts'], truncated: false }))
+    render(
+      <FileList.Provider value={files}>
+        <SessionComposer mode={{ ...(reply(['fix the crash in @src/main/ipc.ts'], onReply) as Extract<ComposerMode, { kind: 'reply' }>), session: { type: 'run', id: 'r1' } }} />
+      </FileList.Provider>,
+    )
+    press('ArrowUp')
+    expect(box()).toHaveValue('fix the crash in @src/main/ipc.ts')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Files' })).not.toBeInTheDocument()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('fix the crash in @src/main/ipc.ts', []))
+  })
+
+  it('a recalled `/` command keeps the arrows for history: the caret is at its start, out of the word, so no menu opens', async () => {
     const compact = { name: 'compact', description: 'Compact the context', source: 'claude' } as SlashCommand
     const list = vi.fn(async (_target: CommandTarget): Promise<CommandListing> => ({ commands: [compact], heldElsewhere: false }))
     render(
@@ -207,7 +224,9 @@ describe('prompt history', () => {
     press('ArrowUp')
     press('ArrowUp')
     expect(box()).toHaveValue('/compact')
-    await screen.findByRole('listbox', { name: 'Commands' })
+    expect((box() as HTMLTextAreaElement).selectionStart).toBe(0)
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
     expect(press('ArrowDown')).toBe(true)
     expect(box()).toHaveValue('fix the build')
     press('ArrowDown')

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
-import { CODEX_COMMANDS } from '../../../src/shared/commands'
+import { CODEX_COMMANDS, slashMentions, type SlashCall } from '../../../src/shared/commands'
+import { mentioned, type UserMessage } from '../../../src/shared/attachments'
 import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
@@ -1216,6 +1217,116 @@ describe('CodexAdapter skills and commands', () => {
       'The skill probe-beta is no longer available',
     )
     expect(server().sent('turn/start')).toHaveLength(1)
+  })
+
+  describe('skills named mid-prompt', () => {
+    const skill = (name: string) => ({ ...PROBE, name, description: '', path: `/private/x/${name}/SKILL.md` })
+    const SKILLS = [PROBE, skill('simplify'), skill('code-review')]
+    const input = (name: string) => ({ type: 'skill', name, path: `/private/x/${name}/SKILL.md` })
+    const text = (t: string) => ({ type: 'text', text: t, text_elements: [] })
+    const turnInputs = (server: () => FakeAppServer) => server().sent('turn/start').map((m) => (m['params'] as Json)['input'])
+    /** A message as main hands it over: its `/name` words read from Chad's text where it entered (mentioned). */
+    const typed = (t: string, command?: SlashCall): UserMessage => mentioned({ text: t, images: [], ...(command ? { command } : {}) })
+
+    it('each becomes a skill input, in order and once, after the called skill, from one skills/list', async () => {
+      const { adapter, server, order } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.interrupt('run-1')
+      const said = '/probe-beta then /code-review the diff, then /simplify, and /code-review again; also /probe-beta.'
+      await adapter.send('run-1', typed(said, { name: 'probe-beta', args: said.slice('/probe-beta '.length) }))
+      expect(turnInputs(server)[1]).toEqual([input('probe-beta'), input('code-review'), input('simplify'), text(said)])
+      expect(order().slice(-2)).toEqual(['list /w/a', 'turn/start thr-1'])
+    })
+
+    it('a steer into the running turn carries them too', async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.send('run-1', typed('and /simplify it'))
+      expect((server().sent('turn/steer')[0]!['params'] as Json)['input']).toEqual([input('simplify'), text('and /simplify it')])
+    })
+
+    it('a /word that names no skill, and a path or URL, stay text with no skill input and no error', async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.interrupt('run-1')
+      const said = 'read /usr/bin/env and a/b at http://x/simplify, then /nope or /etc/hosts'
+      await adapter.send('run-1', typed(said))
+      expect(turnInputs(server)[1]).toEqual([text(said)])
+      // /nope is a candidate, so the folder's skills were listed, once.
+      expect(server().sent('skills/list')).toHaveLength(1)
+    })
+
+    it('a message with no /name token lists no skills', async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), typed('fix a/b and see http://x/simplify'))
+      await adapter.send('run-1', typed('and src/main/x.ts too'))
+      expect(server().sent('skills/list')).toHaveLength(0)
+      expect(turnInputs(server)[0]).toEqual([text('fix a/b and see http://x/simplify')])
+    })
+
+    it("a new session's first message gets them", async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), typed('please run /simplify on the diff then /code-review.'))
+      expect(turnInputs(server)[0]).toEqual([input('simplify'), input('code-review'), text('please run /simplify on the diff then /code-review.')])
+    })
+
+    it('a skills list that fails never holds back a message that calls no skill; it still fails one that does', async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.interrupt('run-1')
+      server().handlers.set('skills/list', () => new Reject('skills folder unreadable'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await adapter.send('run-1', typed('put it in /tmp then /simplify'))
+        expect(turnInputs(server)[1]).toEqual([text('put it in /tmp then /simplify')])
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('go as text: skills folder unreadable'))
+        await adapter.interrupt('run-1')
+        await expect(adapter.send('run-1', { text: '/simplify now', images: [], command: { name: 'simplify', args: 'now' } })).rejects.toThrow('skills folder unreadable')
+        expect(server().sent('turn/start')).toHaveLength(2)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it("a /name only in context joined to Chad's words (carried shell output, a handoff's packet) loads no skill", async () => {
+      const { adapter, server } = skillSetup(SKILLS)
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.interrupt('run-1')
+      // Mentions are read before the context joins: Chad's words named none.
+      const sent = { ...typed('look at the output'), text: '$ cat notes\nuse /simplify here\n\nlook at the output' }
+      await adapter.send('run-1', sent)
+      expect(turnInputs(server)[1]).toEqual([text(sent.text)])
+      expect(server().sent('skills/list')).toHaveLength(0)
+    })
+
+    it('of two skills with one name, the first Codex lists is the one handed over, as the menu shows it', async () => {
+      const { adapter, server } = skillSetup([skill('simplify'), { ...skill('simplify'), path: '/private/y/simplify/SKILL.md' }])
+      await adapter.start(cfg({ folder: '/w/a' }), typed('then /simplify'))
+      expect(turnInputs(server)[0]).toEqual([input('simplify'), text('then /simplify')])
+    })
+
+    it("only the called skill's absence fails the send", async () => {
+      const { adapter, server } = skillSetup([skill('simplify')])
+      await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+      await adapter.interrupt('run-1')
+      const said = '/probe-beta then /simplify'
+      await expect(adapter.send('run-1', { text: said, images: [], command: { name: 'probe-beta', args: 'then /simplify' } })).rejects.toThrow(
+        'The skill probe-beta is no longer available',
+      )
+      expect(server().sent('turn/start')).toHaveLength(1)
+    })
+  })
+
+  it('slashMentions finds /name tokens at the start or after whitespace, without trailing punctuation', () => {
+    expect(slashMentions('please run /simplify on the diff then /code-review')).toEqual(['simplify', 'code-review'])
+    // Repeats are kept; the adapter hands each skill over once.
+    expect(slashMentions('/a /b\n/a\t/c')).toEqual(['a', 'b', 'a', 'c'])
+    expect(slashMentions('/simplify, /review. /y!? /z: (see /w)')).toEqual(['simplify', 'review', 'y', 'z', 'w'])
+    // A slash after anything but whitespace starts no token, a parenthesis included.
+    expect(slashMentions('(/x) [/y] "/z"')).toEqual([])
+    expect(slashMentions('/plugin:skill and /a.b')).toEqual(['plugin:skill', 'a.b'])
+    expect(slashMentions('/usr/bin a/b http://x/y x/ / /. path/ /tmp/')).toEqual([])
+    expect(slashMentions('')).toEqual([])
   })
 
   it('/goal sets the goal, /goal clear clears it, and a bare /goal asks for an objective', async () => {

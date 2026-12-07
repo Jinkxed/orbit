@@ -230,13 +230,20 @@ export type Reply = UserMessage & { shells?: ShellRun[] }
 /** A reply Orbit holds until the session's turn ends: its message (images saved under Orbit's attachments folder) and commands, and why sending it failed (`error`). */
 export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null }
 
-/** A reply held for a session, with another sent while it waits joined on: one reply, both texts as paragraphs, both messages' images and commands. */
-export const holdReply = (prev: Reply | null | undefined, next: Reply): HeldReply => ({
-  text: joinParagraphs(prev?.text ?? '', next.text),
-  images: [...(prev?.images ?? []), ...next.images],
-  shells: [...(prev?.shells ?? []), ...(next.shells ?? [])],
-  error: null,
-})
+/**
+ * A reply held for a session, with another sent while it waits joined on: one reply, both texts as paragraphs, both
+ * messages' images, shell commands and `/name` words.
+ */
+export const holdReply = (prev: Reply | null | undefined, next: Reply): HeldReply => {
+  const mentions = [...(prev?.mentions ?? []), ...(next.mentions ?? [])]
+  return {
+    text: joinParagraphs(prev?.text ?? '', next.text),
+    images: [...(prev?.images ?? []), ...next.images],
+    shells: [...(prev?.shells ?? []), ...(next.shells ?? [])],
+    ...(mentions.length ? { mentions } : {}),
+    error: null,
+  }
+}
 
 /** What the thread view shows for one board session. */
 export interface SessionThread {

@@ -11,6 +11,7 @@ const REAL_PROCESSES = [
   'tests/main/approvals/server.test.ts',
   'tests/main/dataRootMove.test.ts',
   'tests/main/detached.test.ts',
+  'tests/main/files.test.ts',
   'tests/main/git/**/*.test.ts',
   'tests/main/hooks/claudeSettings.test.ts',
   'tests/main/housekeeping/**/*.test.ts',

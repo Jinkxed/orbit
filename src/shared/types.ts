@@ -1,4 +1,5 @@
 import type { ShellRun } from './shell'
+import type { FileListing } from './files'
 import type { GitProgress } from './git'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
@@ -451,6 +452,10 @@ export interface SearchResults {
 export interface OrbitBridge {
   commands: {
     list(target: CommandTarget): Promise<CommandListing>
+  }
+  /** The `@` menu's files: the target's working folder, relative paths (none when its folder is not known). */
+  files: {
+    list(target: CommandTarget): Promise<FileListing>
   }
   goals: {
     list(): Promise<Goal[]>

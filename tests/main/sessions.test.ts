@@ -1133,6 +1133,11 @@ describe('replyToSession', () => {
       expect(() => h.held.hold('s-2', { text: 'Second', images: [big('d.pdf')] })).toThrow(FILES_TOO_LARGE)
       expect(h.held.get('s-2')).toMatchObject({ text: 'First', images: [first] })
       expect(existsSync(first.path)).toBe(true)
+      // Joined replies keep every reply's `/name` words, held across successive joins.
+      h.held.hold('s-3', { text: 'please /simplify', images: [], mentions: ['simplify'] })
+      h.held.hold('s-3', { text: 'and more', images: [] })
+      h.held.hold('s-3', { text: 'then /review', images: [], mentions: ['review'] })
+      expect(h.held.get('s-3')).toMatchObject({ text: 'please /simplify\n\nand more\n\nthen /review', mentions: ['simplify', 'review'] })
       h.held.dispose()
     } finally {
       rmSync(dir, { recursive: true, force: true })

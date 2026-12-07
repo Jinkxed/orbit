@@ -14,6 +14,8 @@ import {
   fileNames,
   kindOf,
   MAX_FILE_BYTES,
+  mentioned,
+  withCommand,
   NOT_A_PDF,
   parseAttachments,
   parseMessage,
@@ -265,5 +267,18 @@ describe('holdReply', () => {
       shells: [cmd('ls'), cmd('pwd')],
       error: null,
     })
+  })
+})
+
+describe('mentions', () => {
+  it("mentioned keeps the /name words of the message's text now; withCommand and holdReply carry them", () => {
+    const typed = mentioned({ text: 'run /simplify, then /code-review', images: [] })
+    expect(typed.mentions).toEqual(['simplify', 'code-review'])
+    expect('mentions' in mentioned({ text: 'plain words and /usr/bin', images: [] })).toBe(false)
+    expect(withCommand(typed)).toEqual({ mentions: ['simplify', 'code-review'] })
+    // Two held replies joined: both messages' words, in order.
+    const joined = holdReply(holdReply(null, typed), mentioned({ text: 'and /review', images: [] }))
+    expect(joined.mentions).toEqual(['simplify', 'code-review', 'review'])
+    expect('mentions' in holdReply(null, { text: 'no words', images: [] })).toBe(false)
   })
 })

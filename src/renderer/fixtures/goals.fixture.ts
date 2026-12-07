@@ -897,10 +897,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           { name: 'review', description: 'Review uncommitted changes, or what you describe', source: 'codex' },
           { name: 'simplify', description: 'Review the changed code for reuse, simplification and efficiency, then fix it', source: 'claude' },
           { name: 'release-notes', description: "Draft release notes from the commits since the last tag", source: 'repo' },
-          { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
-          { name: 'context', description: 'Show what fills the context window', source: 'builtin' },
+          { name: 'compact', description: 'Compact the conversation', source: 'builtin', firstWord: true },
+          { name: 'context', description: 'Show what fills the context window', source: 'builtin', firstWord: true },
         ],
         heldElsewhere: false,
+      }),
+    },
+    files: {
+      // A small tree, so the composers' `@` menus show in the preview.
+      list: async () => ({
+        files: ['README.md', 'package.json', 'src/main/app.ts', 'src/main/ipc.ts', 'src/renderer/App.tsx', 'src/renderer/composer/SessionComposer.tsx', 'tests/main/ipc.test.ts'],
+        truncated: false,
       }),
     },
     todos: {

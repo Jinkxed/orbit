@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { shellText } from '../../shared/shell'
 import type { ThreadItem } from '../../shared/thread'
+import { useCaretAfter } from './caret'
 import { composing } from './keys'
 
 /**
@@ -73,13 +74,8 @@ const onLastLine = (el: HTMLTextAreaElement) => el.value.indexOf('\n', el.select
 export function usePromptHistory(prompts: () => readonly string[], text: string, setText: (text: string) => void) {
   // While browsing: the prompts as read when it started, which one shows, and the draft it set aside.
   const browse = useRef<{ list: readonly string[]; at: number; draft: string } | null>(null)
-  // Where the caret goes once a recalled prompt is in the box: before the next key can arrive, so held keys keep going.
-  const caret = useRef<{ el: HTMLTextAreaElement; at: number } | null>(null)
-  useLayoutEffect(() => {
-    if (!caret.current) return
-    caret.current.el.setSelectionRange(caret.current.at, caret.current.at)
-    caret.current = null
-  })
+  // Puts a recalled prompt in the box with the caret at the start after Up and the end after Down, so the next press keeps going.
+  const show = useCaretAfter(setText)
   // A box left while a recalled prompt shows puts back what was typed, so a box that keeps its draft keeps that.
   const latest = useRef({ text, setText })
   useLayoutEffect(() => {
@@ -92,14 +88,6 @@ export function usePromptHistory(prompts: () => readonly string[], text: string,
     },
     [],
   )
-
-  /** Puts `value` in the box with the caret at the start after Up and the end after Down, so the next press keeps going. */
-  const show = (el: HTMLTextAreaElement, value: string, at: number) => {
-    // The same text renders nothing new, so no layout effect would place the caret.
-    if (value === el.value) return el.setSelectionRange(at, at)
-    caret.current = { el, at }
-    setText(value)
-  }
 
   return (e: KeyboardEvent<HTMLTextAreaElement>, menuOpen = false): boolean => {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false

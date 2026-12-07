@@ -5,8 +5,8 @@ import type { ReportedCommand, SlashCall } from '../../shared/commands'
 import type { Provider } from '../../shared/types'
 
 export type FakeCall =
-  | { method: 'start'; cfg: RunConfig; firstMessage: string; images?: readonly StoredAttachment[]; command?: SlashCall }
-  | { method: 'send'; runId: string; text: string; images?: readonly StoredAttachment[]; command?: SlashCall }
+  | { method: 'start'; cfg: RunConfig; firstMessage: string; images?: readonly StoredAttachment[]; command?: SlashCall; mentions?: string[] }
+  | { method: 'send'; runId: string; text: string; images?: readonly StoredAttachment[]; command?: SlashCall; mentions?: string[] }
   | { method: 'resume'; cfg: RunConfig & { nativeRef: string } }
   | { method: 'interrupt'; runId: string; loopCfg?: RunConfig & { nativeRef: string } }
   | { method: 'answer'; runId: string; providerRequestId: string; answer: RequestAnswer }

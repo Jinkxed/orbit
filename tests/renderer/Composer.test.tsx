@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { Composer } from '../../src/renderer/composer/Composer'
-import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import { CommandList, FileList } from '../../src/renderer/composer/useSlashMenu'
+import type { FileListing } from '../../src/shared/files'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import { RunSettings, type RunAgent } from '../../src/renderer/composer/RunSettings'
 import { GoalView } from '../../src/renderer/goal/GoalView'
@@ -806,6 +807,30 @@ describe("the goal composer's / menu", () => {
     fireEvent.keyDown(box(), { key: 'Enter', metaKey: true })
     await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('r9', '/model', [], 'model'))
     expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+  })
+
+  it("lists the run's folder's files on @, completes mid-text, and closes when the box lets go of focus", async () => {
+    const runs = fakeRuns()
+    const files = vi.fn(async (_target: CommandTarget): Promise<FileListing> => ({ files: ['README.md', 'src/app.ts'], truncated: false }))
+    render(
+      <FileList.Provider value={files}>
+        <Composer goalId="g1" lastRun={run({ id: 'r9', goalId: 'g1', provider: 'codex' })} busy={false} onSend={(action, text, images, command) => sendMessage(runs, g, action, text, images, command)} onPreviewHandoff={vi.fn()} />
+      </FileList.Provider>,
+    )
+    fireEvent.change(box(), { target: { value: 'look at @app now' } })
+    ;(box() as HTMLTextAreaElement).setSelectionRange('look at @app'.length, 'look at @app'.length)
+    fireEvent.select(box())
+    const listbox = await screen.findByRole('listbox', { name: 'Files' })
+    expect(files).toHaveBeenCalledWith({ runId: 'r9' })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1)
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('look at @src/app.ts now')
+    expect((box() as HTMLTextAreaElement).selectionStart).toBe('look at @src/app.ts '.length)
+    fireEvent.change(box(), { target: { value: 'and @READ' } })
+    await screen.findByRole('listbox', { name: 'Files' })
+    fireEvent.blur(box())
+    expect(screen.queryByRole('listbox', { name: 'Files' })).not.toBeInTheDocument()
+    expect(box()).toHaveValue('and @READ')
   })
 
   it('a goal with no runs starts on the picked provider, and the target follows the picker', async () => {

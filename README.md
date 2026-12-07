@@ -187,6 +187,8 @@ Settings > Supported features in the app shows this same table.
 | MCP servers and plugins from your own setup | Yes | Yes | No |
 | ! shell commands | Yes | Yes | Yes |
 | Slash commands and skills from every provider | Yes | Yes | Yes |
+| Skills anywhere in a message, not just first | Yes | Yes | Not yet tried |
+| @ file mentions in the composer | Yes | Yes | Yes |
 | Rename synced with the provider | Claude desktop, while running | Yes | Orbit only |
 | Housekeeping (titles, update lines, decisions) | Yes | Yes; connector lookups run on Claude | Yes; connector lookups run on Claude |
 | Tasks | Yes | Yes | Yes |
@@ -200,7 +202,6 @@ Settings > Supported features in the app shows this same table.
 - Windows and Linux: Orbit is macOS only
 - Embedded terminals
 - ChatGPT cloud tasks, mobile, or sync across machines
-- @ mentions in the composer
 - Creating worktrees or branches (Orbit only cleans them up)
 - Subagent threads as their own cards
 - Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)

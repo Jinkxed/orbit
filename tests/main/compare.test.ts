@@ -169,6 +169,15 @@ describe('second opinion', () => {
     expect(codex.callsOf('start')[0]!.firstMessage.startsWith('Be blunt')).toBe(true)
   })
 
+  it("a note's `/name` words go with the run; the answer's, in the packet, never do", async () => {
+    const answered = await answeredRun('Which database, before /deploy now?', 'Postgres')
+    const packet = await previewOpinion(deps, goalId, answered.id)
+    await startComparison(deps, goalId, opinionRequest(packet, { note: 'use /simplify first' }))
+    const sent = codex.callsOf('start')[0]!
+    expect(sent.firstMessage).toContain('/deploy now')
+    expect(sent.mentions).toEqual(['simplify'])
+  })
+
   it('the opinion run\'s first message has no sentinel', async () => {
     addOwn(db, goalId, 'Prices in USD')
     const answered = await answeredRun('Draft the tiers', 'SENTINEL-ANSWER three tiers', { 'sentinel-file.md': 'SENTINEL-BODY' })

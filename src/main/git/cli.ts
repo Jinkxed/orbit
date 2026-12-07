@@ -14,7 +14,7 @@ const GIT_TIMEOUT_MS = 10_000
  * partial clone never fetches a missing object on its own (a read that needs one fails instead of reaching the network,
  * through a remote and ssh command the repository's config chose).
  */
-const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
+export const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
 
 /** How a git command runs: `env` adds to the environment (GIT_ENV always applies). */
 interface GitOptions {

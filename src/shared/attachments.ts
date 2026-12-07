@@ -1,6 +1,6 @@
 import { isRecord } from './guards'
 import { basename } from './text'
-import type { SlashCall } from './commands'
+import { slashMentions, type SlashCall } from './commands'
 
 /** Image types that go to an agent inline: the ones Claude and Codex both read and the thread shows as pictures. */
 export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
@@ -72,13 +72,31 @@ export interface UserMessage {
    * itself (a handoff, a comparison, voice, a prepared first message) never carry one.
    */
   command?: SlashCall
+  /**
+   * The names Chad's typed text's `/name` words call anywhere in it (slashMentions, repeats kept), read where it enters
+   * main before any context joins the text (carried shell output, a handoff's packet), and recorded with the command.
+   * Candidates only: Codex hands over each that names one of its skills. Absent: none, or a message Orbit built.
+   */
+  mentions?: string[]
+}
+
+/** The message with the `/name` words its text holds now (Chad's own words, before any context joins them). */
+export function mentioned<T extends UserMessage>(message: T): T & Pick<UserMessage, 'mentions'> {
+  const mentions = slashMentions(message.text)
+  return mentions.length ? { ...message, mentions } : message
 }
 
 /** `{ images }` when there are any, else nothing: how a recorded message or an IPC call leaves out "no attachments". */
 export const withImages = <T>(images: readonly T[]): { images?: T[] } => (images.length ? { images: [...images] } : {})
 
-/** `{ command }` for a message that calls one, else nothing: how a recorded message leaves out "text". */
-export const withCommand = (message: Pick<UserMessage, 'command'>): { command?: SlashCall } => (message.command ? { command: message.command } : {})
+/**
+ * `{ command, mentions }` for what a message calls (the command, the `/name` words), each only when there is one: how a
+ * recorded message leaves out "text".
+ */
+export const withCommand = (message: Pick<UserMessage, 'command' | 'mentions'>): { command?: SlashCall; mentions?: string[] } => ({
+  ...(message.command ? { command: message.command } : {}),
+  ...(message.mentions?.length ? { mentions: message.mentions } : {}),
+})
 
 /** The scheme main serves saved attached images over, by file name only: orbit-attachment://image/<file name>. */
 export const ATTACHMENT_SCHEME = 'orbit-attachment'

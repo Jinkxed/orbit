@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { CODEX_COMMANDS, commandCall, EVERY_FOLDER_SCOPES, type CommandListing, type CommandTarget, type ReportedCommand, type SlashCall, type SlashCommand } from '../../shared/commands'
+import { CODEX_COMMANDS, commandCall, EVERY_FOLDER_SCOPES, SLASH_NAME, type CommandListing, type CommandTarget, type ReportedCommand, type SlashCall, type SlashCommand } from '../../shared/commands'
 import { errorMessage } from '../../shared/errors'
 import { SCRATCH } from '../../shared/thread'
 import { isProvider, type Provider } from '../../shared/types'
@@ -42,7 +42,7 @@ interface Builtins {
 const builtinsKey = (provider: Provider): string => `commands.builtins.3.${provider}`
 
 /** Text that could call a command at all: its first word a slash and a name, which never holds another slash (a path does). Anything else is never looked up. */
-const SLASH_FIRST = /^\s*\/[^\s/]+(?:\s|$)/
+const SLASH_FIRST = new RegExp(`^\\s*/${SLASH_NAME}(?:\\s|$)`)
 
 /**
  * The commands the composer's `/` menu offers for a target, and whether a message calls one. A session another app
@@ -104,7 +104,7 @@ export class CommandCatalog {
         const own = offered.filter((c) => !where.has(c.name) && (!c.scope || EVERY_FOLDER_SCOPES.has(c.scope)) && !workflows.has(c.name))
         this.save(provider, { commands: own.map(({ name, description }) => ({ name, description })), terminal: [...terminal] })
       }
-      commands.push(...offered.map((c) => ({ name: c.name, description: c.description, source: where.get(c.name) ?? ('builtin' as const) })))
+      commands.push(...offered.map((c) => labeled(provider, c, where.get(c.name) ?? 'builtin')))
     } else {
       const own = skills.filter((s) => s.source.natives.includes(provider))
       let foreign = foreignSkills(provider, skills, builtin)
@@ -112,7 +112,7 @@ export class CommandCatalog {
       commands.push(...[...own, ...foreign].map((s) => ({ name: s.name, description: s.description, source: sourceOf(s, provider) })))
       // Ones named like a workspace workflow are left out (Antigravity's).
       const kept = saved.commands.filter((c) => !workflows.has(c.name))
-      commands.push(...kept.map((c) => ({ name: c.name, description: c.description, source: 'builtin' as const })))
+      commands.push(...kept.map((c) => labeled(provider, c, 'builtin')))
     }
     const seen = new Set<string>()
     return { listing: { commands: commands.filter((c) => !terminal.has(c.name) && !seen.has(c.name) && seen.add(c.name)), heldElsewhere: false }, stale }
@@ -195,6 +195,17 @@ export class CommandCatalog {
     const value = JSON.stringify(builtins)
     if (getSetting(this.deps.db, builtinsKey(provider)) !== value) setSetting(this.deps.db, builtinsKey(provider), value)
   }
+}
+
+/**
+ * A reported command as the menu offers it, from `source`, marked firstWord when it runs only as a message's first
+ * word: one of Codex's own (CODEX_COMMANDS; every other command Codex lists is a skill, which it loads from anywhere
+ * in a message), or another CLI's built-in, but for a plugin's skill, which Claude Code names `plugin:skill` and its
+ * model takes up from anywhere. A skill Orbit found on disk is never one.
+ */
+function labeled(provider: Provider, c: Pick<ReportedCommand, 'name' | 'description'>, source: SlashCommand['source']): SlashCommand {
+  const firstWord = source === 'builtin' && (provider === 'codex' ? CODEX_COMMANDS.some((k) => k.name === c.name) : !c.name.includes(':'))
+  return { name: c.name, description: c.description, source, ...(firstWord ? { firstWord } : {}) }
 }
 
 /** How long after a failed refresh of an Antigravity folder the menu starts none again. */

@@ -6,7 +6,7 @@ import { HostFilter, useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
 import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
-import { CommandList } from './composer/useSlashMenu'
+import { CommandList, FileList } from './composer/useSlashMenu'
 import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -61,14 +61,16 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     // needs a recent enough CLI).
     <ClaudeVersionProvider read={bridge.claudeVersion}>
       <AgentsProvider bridge={bridge}>
-        {/* The composers' `/` menus list commands through it. Every composer's hours ratio reads this week's hours
+        {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
             from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
         <CommandList.Provider value={bridge.commands.list}>
-          <WeekHoursProvider bridge={bridge}>
-            <UsageProvider bridge={bridge}>
-              <Shell bridge={bridge} />
-            </UsageProvider>
-          </WeekHoursProvider>
+          <FileList.Provider value={bridge.files.list}>
+            <WeekHoursProvider bridge={bridge}>
+              <UsageProvider bridge={bridge}>
+                <Shell bridge={bridge} />
+              </UsageProvider>
+            </WeekHoursProvider>
+          </FileList.Provider>
         </CommandList.Provider>
       </AgentsProvider>
     </ClaudeVersionProvider>

@@ -1,36 +1,59 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
-import { CommandList, useSlashMenu } from '../../src/renderer/composer/useSlashMenu'
+import { CommandList, FILE_ROWS, FileList, filterFiles, triggerAt, useSlashMenu } from '../../src/renderer/composer/useSlashMenu'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
+import type { FileListing } from '../../src/shared/files'
 import type { SessionRef } from '../../src/shared/thread'
 
 const COMMANDS: SlashCommand[] = [
   { name: 'review', description: 'Review uncommitted changes, or what you describe', source: 'codex' },
   { name: 'simplify', description: 'Review changed code for reuse and simplification', source: 'claude' },
-  { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+  { name: 'compact', description: 'Compact the conversation', source: 'builtin', firstWord: true },
 ]
 const SESSION: SessionRef = { type: 'run', id: 'r1' }
+const NO_FILES = async (): Promise<FileListing> => ({ files: [], truncated: false })
 
 function renderReply({
   commands = COMMANDS,
   heldElsewhere = false,
   list = vi.fn(async (_target: CommandTarget): Promise<CommandListing> => ({ commands, heldElsewhere })),
+  files = vi.fn(async (_target: CommandTarget): Promise<FileListing> => ({ files: FILES, truncated: false })),
   onClear,
-}: { commands?: SlashCommand[]; heldElsewhere?: boolean; list?: (target: CommandTarget) => Promise<CommandListing>; onClear?: () => void } = {}) {
+}: {
+  commands?: SlashCommand[]
+  heldElsewhere?: boolean
+  list?: (target: CommandTarget) => Promise<CommandListing>
+  files?: (target: CommandTarget) => Promise<FileListing>
+  onClear?: () => void
+} = {}) {
   const onReply = vi.fn(async () => {})
   render(
     <CommandList.Provider value={list}>
-      <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work', onReply, session: SESSION }} {...(onClear ? { onClear } : {})} />
+      <FileList.Provider value={files}>
+        <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work', onReply, session: SESSION }} {...(onClear ? { onClear } : {})} />
+      </FileList.Provider>
     </CommandList.Provider>,
   )
-  return { list, onReply }
+  return { list, files, onReply }
 }
+
+const FILES = ['README.md', 'src/main/app.ts', 'src/main/ipc.ts', 'src/renderer/App.tsx', 'tests/main/app.test.ts']
 
 const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 const menu = () => screen.findByRole('listbox', { name: 'Commands' })
 const names = () => within(screen.getByRole('listbox', { name: 'Commands' })).getAllByRole('option').map((o) => o.querySelector('span > *')?.textContent)
+const fileNames = () => within(screen.getByRole('listbox', { name: 'Files' })).getAllByRole('option').map((o) => o.querySelector('span > *')?.textContent)
+const files = () => screen.findByRole('listbox', { name: 'Files' })
+/** Types `text` with the caret at `caret` (default: its end), as the box reports an edit and a selection move. */
+const typeAt = (text: string, caret = text.length) => {
+  fireEvent.change(box(), { target: { value: text } })
+  const el = box() as HTMLTextAreaElement
+  el.setSelectionRange(caret, caret)
+  fireEvent.select(el)
+}
+const caret = () => (box() as HTMLTextAreaElement).selectionStart
 
 describe('the / menu', () => {
   it("opens on a leading slash and lists the target's commands with source labels", async () => {
@@ -76,13 +99,81 @@ describe('the / menu', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
-  it('does not open for a slash after the first character', async () => {
+  it("opens on a slash later in the message, offering skills, not a CLI's built-ins or Orbit's own", async () => {
+    const onClear = vi.fn()
+    const plugin: SlashCommand = { name: 'superpowers:brainstorming', description: 'Shape an idea', source: 'builtin' }
+    const { list, onReply } = renderReply({ onClear, commands: [...COMMANDS, plugin] })
+    type('please /')
+    await menu()
+    expect(list).toHaveBeenCalledWith({ session: SESSION })
+    // /compact runs only as the first word; a plugin's skill (Claude Code's `plugin:skill`) is read anywhere.
+    expect(names()).toEqual(['/review', '/simplify', '/superpowers:brainstorming'])
+    type('/')
+    expect(names()).toEqual(['/clear', '/review', '/simplify', '/compact', '/superpowers:brainstorming'])
+    type('please /sim')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('please /simplify ')
+    expect(caret()).toBe('please /simplify '.length)
+    type('please /simplify the diff')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    // Not the first word: sent as text, naming no command; Orbit's /clear is never offered or run from here.
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('please /simplify the diff', []))
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('completes the word the caret is in, mid-text, keeping what follows and putting the caret after it', async () => {
+    renderReply()
+    typeAt('run /sim then ship', 'run /sim'.length)
+    await menu()
+    expect(names()).toEqual(['/simplify'])
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    expect(box()).toHaveValue('run /simplify then ship')
+    expect(caret()).toBe('run /simplify '.length)
+    // The caret is out of the word now: no menu.
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+  })
+
+  it('never opens for a path, a slash inside a word, or the caret before the slash', async () => {
     const { list } = renderReply()
-    type('see /review')
-    type('see /')
+    type('see /usr/bin')
+    type('and/or')
     await Promise.resolve()
     expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
     expect(list).not.toHaveBeenCalled()
+    type('fix /review')
+    await menu()
+    // The caret moved to before the slash: out of the word, so the menu closes.
+    typeAt('fix /review', 'fix '.length)
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+  })
+
+  it("with words after the slash word, never offers a row named like Orbit's own, which a send would run on the whole box", async () => {
+    const clear: SlashCommand = { name: 'clear', description: 'Clear the conversation', source: 'builtin', firstWord: true }
+    const onClear = vi.fn()
+    renderReply({ commands: [...COMMANDS, clear], onClear })
+    typeAt('/cl explain the failure', '/cl'.length)
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument())
+    typeAt('/c explain the failure', '/c'.length)
+    await menu()
+    expect(names()).toEqual(['/compact'])
+  })
+
+  it("later in a message offers a provider's skill named like one of Orbit's: a send runs Orbit's only for a first word", async () => {
+    const clearSkill: SlashCommand = { name: 'clear', description: 'A skill named clear', source: 'codex' }
+    renderReply({ commands: [...COMMANDS, clearSkill], onClear: vi.fn() })
+    type('then /cl')
+    await menu()
+    expect(names()).toEqual(['/clear'])
+  })
+
+  it("offers Orbit's own only when the slash word is the whole message", async () => {
+    renderReply({ commands: [], onClear: vi.fn() })
+    type('/cl')
+    await menu()
+    expect(names()).toEqual(['/clear'])
+    // More words after it: Orbit's own, which run on the whole box, are not offered.
+    typeAt('/cl and more', '/cl'.length)
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument())
   })
 
   it('Enter or Tab completes to "/name " without sending', async () => {
@@ -243,7 +334,7 @@ describe('the / menu', () => {
     const answers: ((l: CommandListing) => void)[] = []
     const list = vi.fn(() => new Promise<CommandListing>((r) => answers.push(r)))
     const clear = { command: { name: 'clear', description: 'Start a new session', source: 'orbit' as const }, run }
-    const props = (target: CommandTarget) => ({ text: '/clear', setText: vi.fn(), target, orbit: [clear], canSend: true, list })
+    const props = (target: CommandTarget) => ({ text: '/clear', setText: vi.fn(), target, orbit: [clear], canSend: true, list, files: NO_FILES })
     const { result, rerender } = renderHook((p: ReturnType<typeof props>) => useSlashMenu(p), { initialProps: props({ provider: 'claude', folder: '/w/a' }) })
     act(() => result.current.sendOrRun('/clear', deliver))
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
@@ -262,7 +353,7 @@ describe('the / menu', () => {
     const list = vi.fn(() => new Promise<CommandListing>((r) => answers.push(r)))
     const clear = { command: { name: 'clear', description: 'Start a new session', source: 'orbit' as const }, run }
     const A: CommandTarget = { provider: 'claude', folder: '/w/a' }
-    const props = (text: string, target: CommandTarget) => ({ text, setText: vi.fn(), target, orbit: [clear], canSend: true, list })
+    const props = (text: string, target: CommandTarget) => ({ text, setText: vi.fn(), target, orbit: [clear], canSend: true, list, files: NO_FILES })
     const { result, rerender } = renderHook((p: ReturnType<typeof props>) => useSlashMenu(p), { initialProps: props('/clear', A) })
     act(() => result.current.sendOrRun('/clear', deliver))
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
@@ -283,7 +374,7 @@ describe('the / menu', () => {
     const list = vi.fn(() => new Promise<CommandListing>((r) => (answer = r)))
     const clear = { command: { name: 'clear', description: 'Start a new session', source: 'orbit' as const }, run }
     const A: CommandTarget = { provider: 'claude', folder: '/w/a' }
-    const props = (text: string) => ({ text, setText: vi.fn(), target: A, orbit: [clear], canSend: true, list })
+    const props = (text: string) => ({ text, setText: vi.fn(), target: A, orbit: [clear], canSend: true, list, files: NO_FILES })
     const { result, rerender } = renderHook((p: ReturnType<typeof props>) => useSlashMenu(p), { initialProps: props('/clear') })
     act(() => result.current.sendOrRun('/clear', deliver))
     rerender(props('/clea'))
@@ -357,5 +448,176 @@ describe('the / menu', () => {
     expect(box()).toHaveAttribute('aria-activedescendant', options[1]!.id)
     fireEvent.keyDown(box(), { key: 'Enter' })
     expect(box()).toHaveValue('/review ')
+  })
+})
+
+describe('the @ menu', () => {
+  it("opens on @ anywhere, lists the folder's files, fetches once per opening, and completes to @path", async () => {
+    const { files: list, onReply } = renderReply()
+    type('look at @')
+    const listbox = await files()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledWith({ session: SESSION })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(FILES.length)
+    // Its name, then the folder it is in.
+    expect(within(listbox).getAllByRole('option')[1]).toHaveTextContent('@app.ts')
+    expect(within(listbox).getAllByRole('option')[1]).toHaveTextContent('src/main')
+    type('look at @app')
+    // Names starting with it first, then paths holding it.
+    expect(fileNames()).toEqual(['@app.ts', '@App.tsx', '@app.test.ts'])
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('look at @src/main/app.ts ')
+    expect(caret()).toBe('look at @src/main/app.ts '.length)
+    expect(onReply).not.toHaveBeenCalled()
+    expect(list).toHaveBeenCalledTimes(1)
+    type('look at @src/main/app.ts and fix it')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('look at @src/main/app.ts and fix it', []))
+  })
+
+  it('quotes a path with a space in it', async () => {
+    renderReply({ files: vi.fn(async () => ({ files: ['docs/My Notes.md'], truncated: false })) })
+    type('read @notes')
+    await files()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('read @"docs/My Notes.md" ')
+    expect(caret()).toBe('read @"docs/My Notes.md" '.length)
+  })
+
+  it('matches a folder in the path as typed, slashes included', async () => {
+    renderReply()
+    typeAt('@main/ip')
+    await files()
+    expect(fileNames()).toEqual(['@ipc.ts'])
+  })
+
+  it('works as the first word, and in a session another app holds', async () => {
+    renderReply({ heldElsewhere: true, commands: [] })
+    type('@READ')
+    await files()
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Files' })).getByRole('option', { name: /README/ }))
+    expect(box()).toHaveValue('@README.md ')
+  })
+
+  it('says why when the files did not load, under any query, so no match is never mistaken for no file', async () => {
+    renderReply({ files: vi.fn(async () => Promise.reject(new Error('No such folder'))) })
+    type('@notes')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Files did not load: No such folder')
+  })
+
+  it('says when the folder had more files than the list holds, matches or none, and says nothing when it did not', async () => {
+    const { onReply } = renderReply({ files: vi.fn(async () => ({ files: FILES, truncated: true })) })
+    type('@')
+    await files()
+    expect(screen.getByText('Matches from the first 20,000 files')).toBeInTheDocument()
+    type('@zzz')
+    expect(screen.getByText('No matches from the first 20,000 files')).toBeInTheDocument()
+    // With no row, Enter is a send.
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('@zzz', []))
+  })
+
+  it('shows no footer for a folder listed whole', async () => {
+    renderReply()
+    type('@')
+    await files()
+    expect(screen.queryByText(/from the first/)).not.toBeInTheDocument()
+  })
+
+  it('serves one listing again for ten seconds, then lists again; a failed listing is never served again', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      let fail = true
+      const list = vi.fn(async (): Promise<FileListing> => {
+        if (fail) throw new Error('busy')
+        return { files: FILES, truncated: false }
+      })
+      renderReply({ files: list })
+      type('@')
+      await screen.findByRole('alert')
+      fail = false
+      type('see')
+      type('see @')
+      await files()
+      expect(list).toHaveBeenCalledTimes(2)
+      type('see @src then')
+      type('see @src then @')
+      await files()
+      expect(list).toHaveBeenCalledTimes(2)
+      now += 10_001
+      type('see @src then @ and')
+      type('see @src then @ and @')
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('lists files where the composer has no command target (a handoff, a fork across providers)', async () => {
+    const files = vi.fn(async (): Promise<FileListing> => ({ files: FILES, truncated: false }))
+    const list = vi.fn(async (): Promise<CommandListing> => ({ commands: COMMANDS, heldElsewhere: false }))
+    const target: CommandTarget = { provider: 'claude', folder: '/w/a' }
+    const props = (text: string) => ({ text, setText: vi.fn(), target: null, fileTarget: target, orbit: [], canSend: true, list, files })
+    const { result, rerender } = renderHook((p: ReturnType<typeof props>) => useSlashMenu(p), { initialProps: props('/') })
+    expect(result.current.open).toBe(false)
+    rerender(props('@app'))
+    await waitFor(() => expect(result.current.rows.map((r) => r.name)).toEqual(['src/main/app.ts', 'src/renderer/App.tsx', 'tests/main/app.test.ts']))
+    expect(files).toHaveBeenCalledWith(target)
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('opens no menu in a `!` shell command, whose @ and / are the shell\'s', async () => {
+    const onReply = vi.fn(async () => {})
+    const onShell = vi.fn(async () => {})
+    const files = vi.fn(async (): Promise<FileListing> => ({ files: FILES, truncated: false }))
+    const list = vi.fn(async (): Promise<CommandListing> => ({ commands: COMMANDS, heldElsewhere: false }))
+    render(
+      <CommandList.Provider value={list}>
+        <FileList.Provider value={files}>
+          <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work', onReply, onShell, session: SESSION }} />
+        </FileList.Provider>
+      </CommandList.Provider>,
+    )
+    type('!git show @')
+    type('!ls /')
+    await Promise.resolve()
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(files).not.toHaveBeenCalled()
+    expect(list).not.toHaveBeenCalled()
+    type('!git show @')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onShell).toHaveBeenCalledWith('git show @'))
+  })
+
+  it('Escape closes it, keeping the text', async () => {
+    renderReply()
+    type('see @src')
+    await files()
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    expect(screen.queryByRole('listbox', { name: 'Files' })).not.toBeInTheDocument()
+    expect(box()).toHaveValue('see @src')
+  })
+})
+
+describe('triggerAt', () => {
+  it('finds the / or @ word around the caret', () => {
+    expect(triggerAt('/rev', 4)).toEqual({ kind: '/', start: 0, end: 4, query: 'rev', leading: true })
+    expect(triggerAt('  /rev', 6)).toMatchObject({ start: 2, leading: true })
+    expect(triggerAt('a /rev b', 5)).toEqual({ kind: '/', start: 2, end: 6, query: 're', leading: false })
+    expect(triggerAt('a @src/ma', 9)).toEqual({ kind: '@', start: 2, end: 9, query: 'src/ma', leading: false })
+    expect(triggerAt('/usr/bin', 8)).toBeNull()
+    expect(triggerAt('a/b', 3)).toBeNull()
+    expect(triggerAt('x /rev', 2)).toBeNull()
+    expect(triggerAt('plain', 5)).toBeNull()
+  })
+})
+
+describe('filterFiles', () => {
+  it('ranks names starting with the query, then names holding it, then paths, and shows at most FILE_ROWS', () => {
+    expect(filterFiles('app', ['a/zapp.ts', 'app/x.ts', 'b/app.ts', 'c/App.tsx'])).toEqual(['b/app.ts', 'c/App.tsx', 'a/zapp.ts', 'app/x.ts'])
+    const many = Array.from({ length: FILE_ROWS + 10 }, (_, i) => `f${i}.ts`)
+    expect(filterFiles('', many)).toHaveLength(FILE_ROWS)
+    expect(filterFiles('f', many)).toHaveLength(FILE_ROWS)
   })
 })

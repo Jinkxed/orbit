@@ -274,6 +274,17 @@ describe('a forked child session', () => {
     )
   })
 
+  it("across providers, the `/name` words in Chad's prompt go with it, never ones in the parent's context", async () => {
+    const parent = await parentRun('claude')
+    setThread(parent.nativeRef!, [...PARENT_THREAD.slice(0, -1), { kind: 'assistant', id: 'a2', text: 'Ran /deploy now and it shipped', at: null }])
+    await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, text: 'now /simplify it', parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    const sent = codex.callsOf('start').at(-1)!
+    expect(sent.firstMessage).toMatch(/^now \/simplify it\n\n<orbit_context>/)
+    // The parent's answer, in the context, names /deploy; only Chad's word is a mention.
+    expect(sent.firstMessage).toContain('Ran /deploy now and it shipped')
+    expect(sent.mentions).toEqual(['simplify'])
+  })
+
   it('a fork keeps the attached images: native, and across providers, where an image-only prompt is just the context', async () => {
     const png = { mediaType: 'image/png', data: 'iVBORw0KGgo=' }
     const parent = await parentRun('claude')

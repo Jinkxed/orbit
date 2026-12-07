@@ -1032,7 +1032,7 @@ describe('session channels', () => {
     const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
     const ref = { type: 'run', id: run.id }
     claude.emit(run.id, { type: 'turn.completed' })
-    await call('orbit:sessions:shell', ref, 'echo hi')
+    await call('orbit:sessions:shell', ref, 'echo hi /deploy now')
     await waitUntil(async () => {
       const t = (await call('orbit:sessions:thread', ref)) as { shells: { running: boolean }[] }
       expect(t.shells[0]?.running).toBe(false)
@@ -1043,7 +1043,9 @@ describe('session channels', () => {
     expect(((await call('orbit:sessions:thread', ref)) as { shells: unknown[] }).shells).toHaveLength(1)
     claude.emit(run.id, { type: 'turn.completed' })
     await call('orbit:sessions:reply', ref, 'What did it print?')
-    expect(claude.callsOf('send').at(-1)!.text).toMatch(/^<bash-input>echo hi<\/bash-input><bash-stdout>hi<\/bash-stdout>[\s\S]*\n\nWhat did it print\?$/)
+    expect(claude.callsOf('send').at(-1)!.text).toMatch(/^<bash-input>echo hi \/deploy now<\/bash-input><bash-stdout>hi \/deploy now<\/bash-stdout>[\s\S]*\n\nWhat did it print\?$/)
+    // The carried output's `/deploy` is no word of Chad's: the reply names no skill (Codex would load one it named).
+    expect('mentions' in claude.callsOf('send').at(-1)!).toBe(false)
     expect(((await call('orbit:sessions:thread', ref)) as { shells: unknown[] }).shells).toEqual([])
     shells.dispose()
   })
@@ -1080,6 +1082,15 @@ describe('session channels', () => {
     await call('orbit:sessions:reply', { type: 'run', id: session.id }, '/nope, plain words')
     expect(commands.call.mock.calls.length).toBe(lookups + 1)
     expect('command' in claude.callsOf('send').at(-1)!).toBe(false)
+
+    // The `/name` words anywhere in Chad's text are kept with it, for Codex to hand over the skills they name.
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ mentions: ['nope'] })
+    claude.emit(session.id, { type: 'turn.completed' })
+    await call('orbit:runs:continue', run.id, 'then /simplify and /code-review, not /usr/bin')
+    expect(claude.callsOf('send').at(-1)).toMatchObject({ mentions: ['simplify', 'code-review'] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await call('orbit:runs:continue', run.id, 'plain words')
+    expect('mentions' in claude.callsOf('send').at(-1)!).toBe(false)
   })
 
   it('a command a menu row completed that has gone since is refused, not sent as text, on every path (C5)', async () => {
@@ -1949,5 +1960,28 @@ describe('command channel', () => {
       [{ goalId: 'g-1', provider: 'gemini' }],
       [{ provider: 'codex', folder: root }],
     ])
+  })
+})
+
+describe('file channel', () => {
+  it("orbit:files:list lists the target folder's files and rejects an invalid target", async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const folder = join(root, 'project')
+    mkdirSync(join(folder, 'src'), { recursive: true })
+    writeFileSync(join(folder, 'README.md'), 'readme')
+    writeFileSync(join(folder, 'src', 'main.ts'), 'main')
+    expect(await call('orbit:files:list', { provider: 'claude', folder })).toEqual({ files: ['README.md', 'src/main.ts'], truncated: false })
+    // A new Scratch session's folder is made when it starts: nothing to list, and the scratch root is neither read nor made.
+    expect(await call('orbit:files:list', { provider: 'claude', folder: 'scratch' })).toEqual({ files: [], truncated: false })
+    expect(existsSync(join(root, 'scratch'))).toBe(false)
+    // A goal with no folder yet has none to list.
+    const goalId = createGoal(db, { title: 'No folder', icon: 'rocket', color: 'blue' }).id
+    expect(await call('orbit:files:list', { goalId, provider: 'codex' })).toEqual({ files: [], truncated: false })
+    for (const bad of [{}, null, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder }]) {
+      await expect(call('orbit:files:list', bad)).rejects.toThrow('Invalid command target')
+    }
+    await expect(call('orbit:files:list', { provider: 'claude', folder: join(root, 'gone') })).rejects.toThrow('is not there')
   })
 })

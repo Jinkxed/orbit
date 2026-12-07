@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { checkMessageFiles, parseFileLines, fileNames, withCommand, type StoredAttachment, type UserMessage } from '../shared/attachments'
+import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type StoredAttachment, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { guardedPath } from '../shared/folderAccess'
@@ -285,9 +285,10 @@ export async function startSession(
   const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider) : null
   const message = await acceptMessage(s.text, s.images)
   return sendOrDiscard(message, async () => {
-    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command. A Scratch session's
-    // commands are any scratch folder's, so they are checked before its folder is made.
-    const first = fork?.kind === 'context' ? message : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
+    // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
+    // folder's, so they are checked before its folder is made.
+    const first = fork?.kind === 'context' ? mentioned(message) : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
     let created = false
     try {
@@ -998,9 +999,10 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   // replaced, or failed and the session was filed meanwhile; their output cannot be typed again), then this reply's,
   // then Chad's words.
   const heldShells = (!command && own && deps.held?.get(own.id)?.shells) || []
+  // The `/name` words read from Chad's words where they entered main (mentioned) stay with them, shell output or not.
   const message: UserMessage = command
-    ? { text: reply.text, images: reply.images, command }
-    : { text: withShellContext([...heldShells, ...(reply.shells ?? [])], reply.text), images: reply.images }
+    ? { text: reply.text, images: reply.images, ...withCommand(reply) }
+    : { text: withShellContext([...heldShells, ...(reply.shells ?? [])], reply.text), images: reply.images, ...withCommand(reply) }
   // A reply replaces the one held for the session; a command's keeps its shell output for the next message.
   const clearHeld = (id: string) => {
     keepShells(deps.held?.get(id)?.shells)

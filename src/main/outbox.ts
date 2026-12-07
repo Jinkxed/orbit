@@ -47,7 +47,14 @@ export interface OutboxEntry {
 }
 
 /** An entry as the thread view shows it. */
-export const shownReply = ({ message, error }: OutboxEntry): HeldReply => ({ text: message.text, images: message.images, shells: message.shells ?? [], error })
+export const shownReply = ({ message, error }: OutboxEntry): HeldReply => ({
+  text: message.text,
+  images: message.images,
+  shells: message.shells ?? [],
+  // Its `/name` words, so a reply joined on keeps them (holdReply).
+  ...(message.mentions?.length ? { mentions: message.mentions } : {}),
+  error,
+})
 
 /** Why a held message was not sent because its session's provider is hidden or no longer installed. */
 export const HELD_PROVIDER_HIDDEN = 'Its agent is hidden or not installed; show it in Settings, then Send again'

@@ -37,7 +37,7 @@ import shared from '../goal/shared.module.css'
 import styles from './SessionComposer.module.css'
 import { SlashMenu } from './SlashMenu'
 import { useAttachments } from './useAttachments'
-import { CommandList, useSlashMenu, type OrbitCommand } from './useSlashMenu'
+import { CommandList, FileList, useSlashMenu, type OrbitCommand } from './useSlashMenu'
 
 export const FOLDER_KEY = 'composer.folder'
 /** What a `!` message does, under the box while one is typed. */
@@ -220,6 +220,8 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
       }
       commands={{
         target: picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        // Its files all the same: the fork's first message is Chad's words inside the parent's context.
+        files: picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
       }}
       onSend={(text, images, command) => folderCheck.start(newSession(text, images, command))}
@@ -284,7 +286,7 @@ interface ComposerShellProps extends ShellProps {
   action: ReturnType<typeof useAction>
   pickers: ReactNode
   /** The `/` menu's: whose commands it lists (null: no menu), and Orbit's own this composer runs. */
-  commands: { target: CommandTarget | null; orbit: OrbitCommand[] }
+  commands: { target: CommandTarget | null; files?: CommandTarget | null; orbit: OrbitCommand[] }
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
   /**
@@ -344,7 +346,19 @@ function ComposerShell({
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
-  const slash = useSlashMenu({ text, setText, target: commands.target, orbit: commands.orbit, canSend, list: useContext(CommandList) })
+  // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it. Its words are the
+  // shell's (git's `@`, a path's `/`), so no menu opens in it.
+  const command = onShell ? shellCommand(text) : null
+  const slash = useSlashMenu({
+    text,
+    setText,
+    target: command === null ? commands.target : null,
+    fileTarget: command === null ? (commands.files === undefined ? commands.target : commands.files) : null,
+    orbit: commands.orbit,
+    canSend,
+    list: useContext(CommandList),
+    files: useContext(FileList),
+  })
   const history = usePromptHistory(prompts, text, setText)
 
   /**
@@ -396,8 +410,6 @@ function ComposerShell({
   }
   const voice = useVoiceFor({ bridge: voiceBridge ?? null, session, answer, onFinal: onSpoken })
 
-  // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it.
-  const command = onShell ? shellCommand(text) : null
   const typingShell = command !== null
   useEffect(() => {
     if (typingShell) warmShell?.()
@@ -448,15 +460,12 @@ function ComposerShell({
         <AttachmentStrip attachments={attachments} disabled={sending} />
         <SlashMenu menu={slash} />
         <textarea
-          {...slash.comboboxProps}
+          {...slash.boxProps}
           aria-label="Message"
           rows={1}
           className={styles.input}
           placeholder={placeholder}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          onBlur={slash.close}
         />
         <div className={styles.row}>
           <HStack gap="gap-xs" align="center" className={styles.pickers}>

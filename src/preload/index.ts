@@ -8,6 +8,9 @@ const orbit: OrbitBridge = {
   commands: {
     list: (target) => ipcRenderer.invoke('orbit:commands:list', target),
   },
+  files: {
+    list: (target) => ipcRenderer.invoke('orbit:files:list', target),
+  },
   goals: {
     list: () => ipcRenderer.invoke('orbit:goals:list'),
     create: (input) => ipcRenderer.invoke('orbit:goals:create', input),

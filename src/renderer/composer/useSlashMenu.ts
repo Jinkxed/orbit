@@ -1,14 +1,32 @@
-import { createContext, useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
-import { commandCall, filterCommands } from '../../shared/commands'
+import { createContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, KeyboardEvent, RefObject, SyntheticEvent } from 'react'
+import { commandCall, filterCommands, SOURCE_LABEL } from '../../shared/commands'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../shared/commands'
 import { errorMessage } from '../../shared/errors'
+import type { FileListing } from '../../shared/files'
+import { basename } from '../../shared/text'
+import { useCaretAfter } from './caret'
 import { composing } from './keys'
 
 export type ListCommands = (target: CommandTarget) => Promise<CommandListing>
+type ListFiles = (target: CommandTarget) => Promise<FileListing>
+
+const NO_COMMANDS: CommandListing = { commands: [], heldElsewhere: false }
+const NO_FILES: FileListing = { files: [], truncated: false }
 
 /** Where the composers' `/` menus read a target's commands: the bridge's, set by the app shell. Outside it, none. */
-export const CommandList = createContext<ListCommands>(async () => ({ commands: [], heldElsewhere: false }))
+export const CommandList = createContext<ListCommands>(async () => NO_COMMANDS)
+/** Where the composers' `@` menus read a target's folder's files: the bridge's, set by the app shell. Outside it, none. */
+export const FileList = createContext<ListFiles>(async () => NO_FILES)
+
+/**
+ * How long a folder's files, once listed, serve the `@` menu again without a new listing: the words of one message
+ * share one, and a file made since shows within this.
+ */
+const FILES_FRESH_MS = 10_000
+
+/** The most file rows the `@` menu shows at once; typing narrows the rest in. */
+export const FILE_ROWS = 50
 
 /** How long a send that names one of Orbit's own commands waits for the target's list before deciding. */
 export const LIST_WAIT_MS = 3000
@@ -28,21 +46,80 @@ export interface SlashMenuOptions {
    * where main never reads the message as a command (a handoff, a fork across providers).
    */
   target: CommandTarget | null
+  /**
+   * Whose folder's files the `@` menu lists, where that is not `target` (a handoff, a fork across providers: no
+   * commands, but a folder); null: no `@` menu. Absent: `target`.
+   */
+  fileTarget?: CommandTarget | null
   /** Orbit's own commands this composer runs, listed first, whenever the target is not held by another app. */
   orbit: OrbitCommand[]
   /** Whether a message may be sent now: one of Orbit's own runs only then. */
   canSend: boolean
   list: ListCommands
+  files: ListFiles
 }
 
-/** A target's list as fetched: its commands, whether another app holds it, and why it failed (then it holds nothing). */
-interface Loaded extends CommandListing {
+/** A row of the menu: what it completes to (a command's name, a file's path), and how it reads. */
+interface MenuRow {
+  name: string
+  label: string
+  description?: string
+  /** Where a command comes from (its source's label); none for a file. */
+  count?: string
+}
+
+/** A target's list as fetched, kept by the target it is for, when, and why it failed (then it holds nothing). */
+interface Loaded<T> {
   key: string
+  value: T
   error: string | null
+  at: number
 }
 
-/** The command name being typed: a `/` as the box's first character and the word after it, nothing past it yet. */
-const typedName = (text: string): string | null => /^\/(\S*)$/.exec(text)?.[1] ?? null
+/**
+ * The word the caret is in when it starts with `/` or `@`: the run of non-space text around the caret, what is typed
+ * after the trigger up to the caret (`query`), and whether only space comes before it (`leading`). A `/` word holding
+ * another slash is a path, never a command; the caret before the trigger is not in it.
+ */
+interface Trigger {
+  kind: '/' | '@'
+  start: number
+  end: number
+  query: string
+  leading: boolean
+}
+
+export function triggerAt(text: string, caret: number): Trigger | null {
+  let start = caret
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start--
+  let end = caret
+  while (end < text.length && !/\s/.test(text[end]!)) end++
+  const kind = text[start]
+  if ((kind !== '/' && kind !== '@') || caret === start) return null
+  // A command's name never holds a slash (SLASH_NAME): a word that does is a path.
+  if (kind === '/' && text.slice(start + 1, end).includes('/')) return null
+  return { kind, start, end, query: text.slice(start + 1, caret), leading: text.slice(0, start).trim() === '' }
+}
+
+/** The files matching what was typed after `@`, case-insensitive: names that start with it, then names, then paths that contain it. */
+export function filterFiles(query: string, files: readonly string[]): string[] {
+  const q = query.toLowerCase()
+  if (!q) return files.slice(0, FILE_ROWS)
+  const ranked: string[][] = [[], [], []]
+  for (const path of files) {
+    const lower = path.toLowerCase()
+    const base = basename(lower)
+    const rank = base.startsWith(q) ? 0 : base.includes(q) ? 1 : lower.includes(q) ? 2 : -1
+    if (rank >= 0) ranked[rank]!.push(path)
+  }
+  return ranked.flat().slice(0, FILE_ROWS)
+}
+
+const commandRow = (c: SlashCommand): MenuRow => ({ name: c.name, label: `/${c.name}`, ...(c.description ? { description: c.description } : {}), count: SOURCE_LABEL[c.source] })
+function fileRow(path: string): MenuRow {
+  const slash = path.lastIndexOf('/')
+  return { name: path, label: `@${path.slice(slash + 1)}`, ...(slash > 0 ? { description: path.slice(0, slash) } : {}) }
+}
 
 /** Whether `message` calls the command `name` (its first word, exactly). */
 const calls = (message: string, name: string): boolean => commandCall(message, [{ name, description: '', source: 'builtin' }]) !== null
@@ -54,30 +131,63 @@ function merge(orbit: SlashCommand[], listed: SlashCommand[]): SlashCommand[] {
 }
 
 /**
- * A composer's `/` menu, on the Search bar's combobox pattern: focus stays in the box, which points at the active row.
- * It opens while the box holds `/` and a name being typed, and lists the matching commands (filterCommands). The
- * target's list is fetched once each time it opens. Orbit's own commands are offered whenever the target is not held by
- * another app (heldElsewhere), beside an empty or failed list too; a target held elsewhere offers nothing. Arrow keys
- * move; Enter or Tab completes the box to `/name ` (an input method's Enter never does); Escape, or leaving the box,
- * closes it until the text changes. A row completed, or a message sent, that calls one of Orbit's own commands runs it at
- * once and clears the box (when a message may be sent), whether or not the menu ever opened: a send with no list for
- * the target yet waits up to LIST_WAIT_MS for it, and runs Orbit's command unless the target turns out held elsewhere
- * (a list that fails or is late does not stop it). A target's row that was completed is named with the message
- * (pickedFor), so main refuses it when it has gone since rather than sending it as text.
+ * A target's list from `fetch`, fetched each time the menu asks for it (or, within `freshMs` of a good one for the same
+ * target, that one again): the latest request for the target the composer has now is the one shown (a slower, older
+ * one, for a target since left or asked again since, never replaces it), and a send shares the fetch still out.
  */
-export function useSlashMenu({ text, setText, target, orbit, canSend, list }: SlashMenuOptions) {
-  const query = typedName(text)
-  // The text the menu was closed at (Escape, or the box let go of focus); any edit forgets it.
-  const [closedAt, setClosedAt] = useState<string | null>(null)
-  if (closedAt !== null && closedAt !== text) setClosedAt(null)
-  const targetKey = target ? JSON.stringify(target) : null
-  const showing = query !== null && closedAt !== text && targetKey !== null
+function useTargetList<T>(
+  fetch: (target: CommandTarget) => Promise<T>,
+  empty: T,
+  target: CommandTarget | null,
+  targetKey: string | null,
+  mounted: RefObject<boolean>,
+  freshMs = 0,
+) {
+  const [loaded, setLoaded] = useState<Loaded<T> | null>(null)
+  const latest = useRef({ target, targetKey, fetch })
+  latest.current = { target, targetKey, fetch }
+  const inflight = useRef<{ key: string; promise: Promise<Loaded<T>> } | null>(null)
+  const load = (key: string): Promise<Loaded<T>> => {
+    if (inflight.current?.key === key) return inflight.current.promise
+    if (loaded?.key === key && !loaded.error && Date.now() - loaded.at < freshMs) return Promise.resolve(loaded)
+    const promise = latest.current.fetch(latest.current.target!).then(
+      (value): Loaded<T> => ({ key, value, error: null, at: Date.now() }),
+      (err: unknown): Loaded<T> => ({ key, value: empty, error: errorMessage(err), at: Date.now() }),
+    )
+    inflight.current = { key, promise }
+    void promise.then((done) => {
+      if (inflight.current?.promise !== promise) return
+      inflight.current = null
+      if (mounted.current && latest.current.targetKey === key) setLoaded(done)
+    })
+    return promise
+  }
+  return { mine: targetKey !== null && loaded?.key === targetKey ? loaded : null, load }
+}
 
-  // The target's commands as last fetched, kept by the target they are for; the fetch still out, which a send shares.
-  const [listed, setListed] = useState<Loaded | null>(null)
-  const latest = useRef({ target, targetKey, list })
-  latest.current = { target, targetKey, list }
-  const inflight = useRef<{ key: string; promise: Promise<Loaded> } | null>(null)
+/**
+ * A composer's `/` and `@` menu, on the Search bar's combobox pattern: focus stays in the box, which points at the active
+ * row. It opens while the caret is in a word that starts with `/` or `@` (triggerAt), anywhere in the box.
+ *
+ * `/` lists the matching commands (filterCommands), the target's list fetched once each time it opens. As the box's
+ * only word, Orbit's own commands are offered too, whenever the target is not held by another app (heldElsewhere),
+ * beside an empty or failed list; anywhere else only the target's (Orbit's own run only as the whole message). A target
+ * held elsewhere offers no commands; a row named like one of Orbit's is offered only where Orbit's would be (the box
+ * holds the word alone), as a send runs Orbit's for any message whose first word names it. `@` lists the file target's
+ * folder's files (filterFiles), at most FILE_ROWS at once, fetched once each time it opens (one listing serving again
+ * for FILES_FRESH_MS), held elsewhere or not; a listing that failed, or stopped at FILE_LIST_MAX, says so under any
+ * query.
+ *
+ * Arrow keys move; Enter or Tab completes the word to `/name ` or `@path ` and puts the caret after it (an input
+ * method's Enter never does); Escape, or leaving the box, closes it until the text changes. A row completed, or a
+ * message sent, that calls one of Orbit's own commands runs it at once and clears the box (when a message may be sent),
+ * whether or not the menu ever opened: a send with no list for the target yet waits up to LIST_WAIT_MS for it, and runs
+ * Orbit's command unless the target turns out held elsewhere (a list that fails or is late does not stop it). A
+ * target's row completed as the first word is named with the message (pickedFor), so main refuses it when it has gone
+ * since rather than sending it as text.
+ */
+export function useSlashMenu({ text, setText, target, fileTarget = target, orbit, canSend, list, files }: SlashMenuOptions) {
+  const input = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -85,49 +195,83 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
       mounted.current = false
     }
   }, [])
-  const load = (key: string): Promise<Loaded> => {
-    if (inflight.current?.key === key) return inflight.current.promise
-    const promise = latest.current.list(latest.current.target!).then(
-      (r): Loaded => ({ key, commands: r.commands, heldElsewhere: r.heldElsewhere, error: null }),
-      (err: unknown): Loaded => ({ key, commands: [], heldElsewhere: false, error: errorMessage(err) }),
-    )
-    inflight.current = { key, promise }
-    void promise.then((loaded) => {
-      // Shown only while it is the latest request and for the target the composer has now: a slower, older one (for a
-      // target since left, or asked again since) never replaces what that target shows.
-      if (inflight.current?.promise !== promise) return
-      inflight.current = null
-      if (mounted.current && latest.current.targetKey === key) setListed(loaded)
-    })
-    return promise
-  }
+  // The caret as last read from the box, with the text it was read at. Text set from outside the box (a recalled prompt,
+  // dictation, the box cleared) is read at its end until the box says where the caret went: once the text is in,
+  // after every layout effect has placed the caret (a recalled prompt puts it at the start), it is read again.
+  const [caret, setCaret] = useState<{ text: string; at: number } | null>(null)
   useEffect(() => {
-    if (showing && targetKey) void load(targetKey)
-  }, [showing, targetKey]) // eslint-disable-line react-hooks/exhaustive-deps
+    const el = input.current
+    if (el && el.value === text && (caret?.text !== text || caret.at !== el.selectionStart)) setCaret({ text, at: el.selectionStart })
+  }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The text the menu was closed at (Escape, or the box let go of focus); any edit forgets it.
+  const [closedAt, setClosedAt] = useState<string | null>(null)
+  if (closedAt !== null && closedAt !== text) setClosedAt(null)
+  const targetKey = target ? JSON.stringify(target) : null
+  const fileKey = fileTarget ? JSON.stringify(fileTarget) : null
+  const trigger = closedAt !== text ? triggerAt(text, caret !== null && caret.text === text ? caret.at : text.length) : null
+  const showing = trigger && (trigger.kind === '/' ? targetKey : fileKey) !== null ? trigger : null
 
-  const mine = targetKey !== null && listed?.key === targetKey ? listed : null
-  // Everything the menu offers for this target, before what is typed narrows it.
-  const offered = mine && !mine.heldElsewhere ? merge(orbit.map((o) => o.command), mine.commands) : []
-  const items = showing ? filterCommands(query, offered) : []
-  // A failed list says so while nothing is typed after the slash, or what is typed still matches something.
-  const error = showing && mine?.error && (query === '' || items.length > 0) ? mine.error : null
-  const open = items.length > 0 || error !== null
+  const commands = useTargetList(list, NO_COMMANDS, target, targetKey, mounted)
+  const folderFiles = useTargetList(files, NO_FILES, fileTarget, fileKey, mounted, FILES_FRESH_MS)
+  const showingKind = showing?.kind ?? null
+  useEffect(() => {
+    if (showingKind === '/' && targetKey) void commands.load(targetKey)
+    if (showingKind === '@' && fileKey) void folderFiles.load(fileKey)
+  }, [showingKind, targetKey, fileKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The row picked out by the arrow keys or the pointer, for the name typed then. New text starts from the row named
+  const mine = commands.mine
+  const fileList = folderFiles.mine
+  // Orbit's own only for a message that is the word alone: they take no arguments, and run on the whole box.
+  const whole = showing !== null && showing.leading && text.slice(showing.end).trim() === ''
+  const usable = mine && !mine.value.heldElsewhere ? mine.value.commands : null
+  const showingQuery = showing?.query ?? ''
+  // Filtering 20,000 paths is the costly part: done again only when the word or the list changes, not on every render
+  // (a row hovered, an arrow key).
+  const fileRows = useMemo(
+    () => (showingKind === '@' && fileList ? filterFiles(showingQuery, fileList.value.files).map(fileRow) : []),
+    [showingKind, showingQuery, fileList],
+  )
+  let rows: MenuRow[] = []
+  let shownList: Loaded<unknown> | null = null
+  let truncated = false
+  if (showing?.kind === '/') {
+    // As the first word with words after it, never one named like Orbit's own: a send would run Orbit's on the whole box.
+    // Later in a message only what the agent can take up from text: never a command that runs only as the first word.
+    const own = new Set(orbit.map((o) => o.command.name))
+    const fits = (c: SlashCommand) => (showing.leading ? !own.has(c.name) : !c.firstWord)
+    const offered = usable && whole ? merge(orbit.map((o) => o.command), usable) : (usable ?? []).filter(fits)
+    rows = filterCommands(showing.query, offered).map(commandRow)
+    shownList = mine
+  } else if (showing?.kind === '@') {
+    rows = fileRows
+    shownList = fileList
+    // A folder with more files than the list holds says the rows come from the first FILE_LIST_MAX, matches or none.
+    truncated = fileList?.value.truncated === true
+  }
+  // A failed list says so. A failed command list, while nothing is typed after the slash or what is typed still
+  // matches something (a `/` starts paths too); a failed file list, under any query, so no match is never mistaken for
+  // no file.
+  const error = showing && shownList?.error && (showing.kind === '@' || showing.query === '' || rows.length > 0) ? shownList.error : null
+  const open = rows.length > 0 || error !== null || truncated
+
+  // The row picked out by the arrow keys or the pointer, for the word typed then. New text starts from the row named
   // exactly what is typed, else the first.
-  const [picked, setPicked] = useState<{ query: string; name: string } | null>(null)
-  const pickedAt = picked !== null && picked.query === query ? items.findIndex((c) => c.name === picked.name) : -1
-  const at = pickedAt >= 0 ? pickedAt : Math.max(0, items.findIndex((c) => c.name === query))
-  const activeName = items[at]?.name ?? null
+  const pickKey = showing ? `${showing.kind}${showing.query}` : null
+  const [picked, setPicked] = useState<{ key: string; name: string } | null>(null)
+  const pickedAt = picked !== null && picked.key === pickKey ? rows.findIndex((r) => r.name === picked.name) : -1
+  const at = pickedAt >= 0 ? pickedAt : Math.max(0, rows.findIndex((r) => r.name === showing?.query))
+  const activeName = rows[at]?.name ?? null
 
-  // The target's command a row completed, for as long as the box still calls it.
+  // The target's command a row completed as the first word, for as long as the box still calls it.
   const [completed, setCompleted] = useState<string | null>(null)
   if (completed !== null && !calls(text, completed)) setCompleted(null)
+
+  const show = useCaretAfter(setText)
 
   const listId = useId()
   const optionId = (index: number) => `${listId}-${index}`
   const setActive = (name: string) => {
-    if (query !== null) setPicked({ query, name })
+    if (pickKey !== null) setPicked({ key: pickKey, name })
   }
   const close = () => setClosedAt(text)
 
@@ -154,15 +298,15 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
     if (pending && pending.edit === edits.current.n) return
     const own = targetKey !== null && canSend ? orbit.find((o) => calls(message, o.command.name)) : undefined
     if (!own) return deliver()
-    if (mine) return mine.heldElsewhere ? deliver() : runOwn(own)
+    if (mine) return mine.value.heldElsewhere ? deliver() : runOwn(own)
     const decision = { edit: edits.current.n }
     deciding.current = decision
     const late = new Promise<null>((r) => setTimeout(() => r(null), LIST_WAIT_MS))
-    void Promise.race([load(targetKey!), late]).then((loaded) => {
+    void Promise.race([commands.load(targetKey!), late]).then((loaded) => {
       if (deciding.current !== decision) return
       deciding.current = null
       if (!mounted.current || edits.current.n !== decision.edit) return
-      if (loaded?.heldElsewhere) deliver()
+      if (loaded?.value.heldElsewhere) deliver()
       else runOwn(own)
     })
   }
@@ -170,13 +314,30 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
   /** The target's command `message` calls when a row completed it; undefined for text typed without the menu. */
   const pickedFor = (message: string): string | undefined => (completed !== null && calls(message, completed) ? completed : undefined)
 
-  /** Completes the box to a row: one of Orbit's own runs at once (when a message may be sent); any other leaves `/name ` there for its arguments. */
+  /**
+   * Completes the word to a row: one of Orbit's own runs at once (when a message may be sent); any other puts `/name `
+   * or `@path ` in the word's place, the caret after it and its space.
+   */
   const onPick = (name: string) => {
-    const own = orbit.find((o) => o.command.name === name)
+    if (!showing) return
+    const own = showing.kind === '/' && whole ? orbit.find((o) => o.command.name === name) : undefined
     if (own && canSend) return runOwn(own)
-    setText(`/${name} `)
-    if (!own) setCompleted(name)
+    // A path with a space in it is quoted, as Claude Code writes it, so it reads as one.
+    const word = showing.kind === '@' && /\s/.test(name) ? `@"${name}"` : `${showing.kind}${name}`
+    const before = text.slice(0, showing.start) + word
+    // One space after it: the one already there, else a new one.
+    const after = /^\s/.test(text.slice(showing.end)) ? text.slice(showing.end) : ` ${text.slice(showing.end)}`
+    const value = before + after
+    const at = before.length + 1
+    setCaret({ text: value, at })
+    if (input.current) show(input.current, value, at)
+    else setText(value)
+    if (showing.kind === '/' && showing.leading && !own) setCompleted(name)
   }
+
+  /** Reads the caret from the box: on every edit and every move of the selection (an unmoved one renders nothing). */
+  const track = (box: HTMLTextAreaElement) =>
+    setCaret((c) => (c !== null && c.text === box.value && c.at === box.selectionStart ? c : { text: box.value, at: box.selectionStart }))
 
   /** The menu's keys while it is open; true when it took the key (the composer then does nothing with it). */
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -192,7 +353,7 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const step = e.key === 'ArrowDown' ? 1 : -1
-      setActive(items[(at + step + items.length) % items.length]!.name)
+      setActive(rows[(at + step + rows.length) % rows.length]!.name)
       return true
     }
     if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
@@ -203,15 +364,39 @@ export function useSlashMenu({ text, setText, target, orbit, canSend, list }: Sl
     return false
   }
 
-  const comboboxProps: Record<string, string | boolean> = {
+  /** The box's own props: the combobox's, the ref the caret is read and placed through, and its edits and moves. */
+  const boxProps = {
     role: 'combobox',
     'aria-autocomplete': 'list',
     'aria-expanded': open,
     ...(open ? { 'aria-controls': listId } : {}),
     ...(activeName !== null ? { 'aria-activedescendant': optionId(at) } : {}),
-  }
+    ref: input,
+    value: text,
+    onChange: (e: ChangeEvent<HTMLTextAreaElement>) => {
+      setText(e.target.value)
+      track(e.target)
+    },
+    onSelect: (e: SyntheticEvent<HTMLTextAreaElement>) => track(e.currentTarget),
+    onBlur: close,
+  } as const
 
-  return { open, items, activeName, error, listId, optionId, setActive, onKeyDown, onPick, sendOrRun, pickedFor, close, comboboxProps }
+  return {
+    open,
+    kind: showing?.kind ?? '/',
+    rows,
+    activeName,
+    error,
+    truncated,
+    listId,
+    optionId,
+    setActive,
+    onKeyDown,
+    onPick,
+    sendOrRun,
+    pickedFor,
+    boxProps,
+  }
 }
 
 export type SlashMenuState = ReturnType<typeof useSlashMenu>

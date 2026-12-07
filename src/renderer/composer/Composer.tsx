@@ -18,7 +18,7 @@ import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
 import { RunSettings, type RunAgent } from './RunSettings'
 import { SlashMenu } from './SlashMenu'
-import { CommandList, useSlashMenu } from './useSlashMenu'
+import { CommandList, FileList, useSlashMenu } from './useSlashMenu'
 
 export interface ComposerProps {
   /** The goal a new run starts in: its `/` menu lists that provider's commands for the goal's folder. */
@@ -88,9 +88,12 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
     setText,
     // A handoff's first message is the instruction with its context packet, never a command: no menu there.
     target: handoffFrom ? null : starting || !lastRun ? { goalId, provider: choice.provider } : { runId: lastRun.id },
+    // A handoff's instruction may name files all the same: the goal's folder, as the new run would start in.
+    fileTarget: starting || !lastRun ? { goalId, provider: choice.provider } : { runId: lastRun.id },
     orbit: starting ? [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }] : [],
     canSend,
     list: useContext(CommandList),
+    files: useContext(FileList),
   })
   const history = usePromptHistory(sentPrompts, text, setText)
 
@@ -132,14 +135,11 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
       <AttachmentStrip attachments={attachments} disabled={sending} />
       <SlashMenu menu={slash} />
       <Textarea
-        {...slash.comboboxProps}
+        {...slash.boxProps}
         aria-label="Message"
         rows={3}
         className={styles.input}
         placeholder={starting ? `New ${who} run` : `Message ${who}`}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={slash.close}
         onKeyDown={(e) => {
           // While the `/` menu is open, its keys are its own (Enter and Tab complete), but for the arrows while a
           // recalled prompt shows.

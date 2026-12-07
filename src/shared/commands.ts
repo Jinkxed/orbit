@@ -9,6 +9,8 @@ export interface SlashCommand {
   name: string
   description: string
   source: CommandSource
+  /** It runs only as a message's first word (a CLI's built-in), so the menu never offers it later in one. */
+  firstWord?: true
 }
 
 /**
@@ -71,6 +73,22 @@ export const CODEX_COMMANDS: ReportedCommand[] = [
 export const ORBIT_COMMANDS: { model: SlashCommand; clear: SlashCommand } = {
   model: { name: 'model', description: 'Pick the model', source: 'orbit' },
   clear: { name: 'clear', description: 'Start a fresh session in this card', source: 'orbit' },
+}
+
+/** A command's name in a message: no space and no slash (a word holding a slash is a path). */
+export const SLASH_NAME = '[^\\s/]+'
+/** A `/name` word anywhere in a message: a slash at the start or after whitespace, then a name, ending the word. */
+const SLASH_WORD = new RegExp(`(?<=^|\\s)/(${SLASH_NAME})(?=\\s|$)`, 'g')
+/** Sentence punctuation after a name ("/simplify," "(see /review)"), which is not part of it. */
+const TRAILING = /[.,;:!?)]+$/
+
+/**
+ * The names a message's `/name` words call, anywhere in it, in the order they appear (repeats kept). A slash inside a
+ * word or path (`a/b`, `/usr/bin`, `http://x`) is no word. The names are candidates only: one that names nothing
+ * listed is plain text. Claude reads a `/skill` in the text itself; Codex loads one only when handed it as an input.
+ */
+export function slashMentions(text: string): string[] {
+  return [...text.matchAll(SLASH_WORD)].map((m) => m[1]!.replace(TRAILING, '')).filter(Boolean)
 }
 
 /**

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { mentioned } from '../shared/attachments'
 import { parseFindings, renderOpinion, renderReview, safeFileName, type AnswerFile } from '../shared/compareText'
 import { assertEffort, findModel } from '../shared/models'
 import { runDisplayTitle } from '../shared/runs'
@@ -202,6 +203,11 @@ interface Launch extends AgentChoice {
   kind: NewComparison['kind']
   requestId: string
   instruction: string
+  /**
+   * Chad's own words for it (a review's or second opinion's note): the only text whose `/name` words go with the run
+   * (mentioned), never the packet's. Absent: none (an adoption).
+   */
+  note?: string
   firstMessage: string
   folder: string
   runId?: string
@@ -211,7 +217,8 @@ interface Launch extends AgentChoice {
 }
 
 function launch(deps: CompareDeps, goalId: string, l: Launch): Promise<Run> {
-  return deps.supervisor.startRun(goalId, l.provider, { text: l.instruction, images: [] }, {
+  const mentions = mentioned({ text: l.note ?? '', images: [] }).mentions
+  return deps.supervisor.startRun(goalId, l.provider, { text: l.instruction, images: [], ...(mentions ? { mentions } : {}) }, {
     action: l.kind,
     model: l.model,
     effort: l.effort,

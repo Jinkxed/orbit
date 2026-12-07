@@ -81,7 +81,8 @@ describe('CommandCatalog', () => {
     expect(await catalog.list({ runId: 'run-1' })).toEqual(
       listed([
         { name: 'probe-alpha', description: 'Alpha, as Claude reports it', source: 'codex' },
-        { name: 'compact', description: 'Compact the conversation', source: 'builtin' },
+        // A CLI's built-in runs only as a message's first word.
+        { name: 'compact', description: 'Compact the conversation', source: 'builtin', firstWord: true },
       ]),
     )
   })

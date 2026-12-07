@@ -11,9 +11,11 @@ import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
 import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
+import { SCRATCH } from '../shared/thread'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
 import { previewHandoff } from './context/packet'
 import { acceptMessage, sendOrDiscard } from './attachments'
+import { mentioned } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
@@ -42,7 +44,8 @@ import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
-import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
+import { listFolderFiles } from './files'
+import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -276,11 +279,12 @@ export function registerIpc(
   // same target (or, for a name not on it, that list once Antigravity's stale skill verdicts are refreshed:
   // CommandCatalog.call); no later layer looks it up again. Messages Orbit builds itself are never marked.
   // A message whose command a menu row completed (`picked`) and that no longer calls it (gone since) is refused, never
-  // sent as text; words typed without the menu are classified alone.
+  // sent as text; words typed without the menu are classified alone. The `/name` words anywhere in it are kept too
+  // (mentioned), read from Chad's words before any context (carried shell output, a handoff's packet) joins them.
   const typed: TypedMessage = async (target, message, picked) => {
     const command = commands ? await commands.call(target, message.text) : null
     if (picked !== undefined && command?.name !== picked) throw new Error(`The command /${picked} is no longer available here`)
-    return command ? { ...message, command } : message
+    return mentioned(command ? { ...message, command } : message)
   }
 
   early('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }), { kind: 'goals' })
@@ -313,7 +317,7 @@ export function registerIpc(
     const message = await acceptMessage(instruction, opts.images)
     // A handoff's first message is the instruction with its context packet: Orbit's, never a command.
     return sendOrDiscard(message, async () =>
-      supervisor.startRun(goalId, provider, handoff ? message : await typed({ goalId, provider }, message, picked), { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }),
+      supervisor.startRun(goalId, provider, handoff ? mentioned(message) : await typed({ goalId, provider }, message, picked), { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }),
     )
   }))
   handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
@@ -655,6 +659,15 @@ export function registerIpc(
     const parsed = parseCommandTarget(target)
     if (!commands) throw new Error('Slash commands are not available')
     return oneDiscoveryPerAction(() => commands.list(parsed))
+  })
+  // The `@` menu's files, from the folder the same targets work in. A new Scratch session's folder is made only when it
+  // starts, so it has no files yet (the scratch root holds other sessions' folders); a goal with no folder yet, or an
+  // outside session whose folder is not known, has none to list.
+  handle('orbit:files:list', async (_e, target: unknown) => {
+    const parsed = parseCommandTarget(target)
+    if ('folder' in parsed && parsed.folder === SCRATCH) return { files: [], truncated: false }
+    const { folder } = await resolveCommandTarget(db, parsed)
+    return folder ? listFolderFiles(folder) : { files: [], truncated: false }
   })
   handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown) => {
     if (!shells) throw new Error('Shell commands are not available')

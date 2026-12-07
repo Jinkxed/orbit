@@ -48,10 +48,14 @@ describe('Supported features', () => {
     expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
   })
 
-  // Pinned: slash commands and skills work on every provider (TOOL-29); @ mentions do not.
+  // Pinned: slash commands and skills work on every provider (TOOL-29), anywhere in a message, and @ file mentions in
+  // every composer (TOOL-85).
   it('slash commands are supported on every provider', () => {
-    expect(rows()).toContainEqual(['Slash commands and skills from every provider', 'Yes', 'Yes', 'Yes'])
-    expect(NOT_SUPPORTED).toContain('@ mentions in the composer')
+    const shown = rows()
+    expect(shown).toContainEqual(['Slash commands and skills from every provider', 'Yes', 'Yes', 'Yes'])
+    expect(shown).toContainEqual(['Skills anywhere in a message, not just first', 'Yes', 'Yes', 'Not yet tried'])
+    expect(shown).toContainEqual(['@ file mentions in the composer', 'Yes', 'Yes', 'Yes'])
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/@ mention/i)
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/slash/i)
   })
 

@@ -850,7 +850,7 @@ export class CodexAdapter implements ProviderAdapter {
 
   /**
    * A message as a turn under the session's roots (withRoots): steers the running turn, else starts one. A message that
-   * calls a skill leads with the skill's input, its path as skills/list reports it once the roots are set (the canonical
+   * calls or names skills leads with their inputs (skillInputs), each path as skills/list reports it once the roots are set (the canonical
    * one, the only one Codex loads), so the skill is the one its folder has now. A Stop since the send began (`signal`
    * aborted) keeps it from the thread (StoppedBeforeSendError).
    */
@@ -858,8 +858,7 @@ export class CodexAdapter implements ProviderAdapter {
     // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
     if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
     return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
-      const input = userInput(message)
-      if (message.command) input.unshift(await this.skillInput(session.folder, message.command.name))
+      const input = [...(await this.skillInputs(session.folder, message)), ...userInput(message)]
       // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the message never
       // reaches the thread.
       this.assertStillSending(session, signal)
@@ -1001,11 +1000,34 @@ export class CodexAdapter implements ProviderAdapter {
     if (this.sessions.get(session.runId) !== session) throw new Error(`The Codex session for run ${session.runId} ended before the message was sent`)
   }
 
-  /** The skill's input for a turn; rejects when the folder no longer has it (removed or renamed since the menu listed it). */
-  private async skillInput(folder: string, name: string): Promise<UserInput> {
-    const skill = (await this.listSkills(folder)).find((s) => s.name === name)
-    if (!skill) throw new Error(`The skill ${name} is no longer available`)
-    return { type: 'skill', name, path: skill.path }
+  /**
+   * The skill inputs a turn leads with: the skill the message calls (message.command), then each other skill a `/name`
+   * in Chad's words names (message.mentions, read before any context joined the text), in order, once each. Codex loads
+   * only a skill handed to it as an input, so a skill named mid-prompt needs one too. Rejects when the called skill is
+   * gone (removed or renamed since the menu listed it); a `/name` that names no skill is plain text (a path or a word).
+   * Of two skills with one name, the first listed, as the menu shows it. A message with no candidate lists nothing.
+   */
+  private async skillInputs(folder: string, message: UserMessage): Promise<UserInput[]> {
+    const called = message.command?.name
+    const names = new Set([...(called ? [called] : []), ...(message.mentions ?? [])])
+    if (!names.size) return []
+    let skills: SkillMetadata[]
+    try {
+      skills = await this.listSkills(folder)
+    } catch (err) {
+      // A message that calls no skill is text that may name one: it is never held back by a list that failed (its
+      // `/word`s may be paths). Said so, and it goes without skill inputs.
+      if (called) throw err
+      console.warn(`[orbit] codex did not list the skills for ${folder}, so /names in the message go as text: ${errorMessage(err)}`)
+      return []
+    }
+    const paths = new Map<string, string>()
+    for (const s of skills) if (!paths.has(s.name)) paths.set(s.name, s.path)
+    if (called && !paths.has(called)) throw new Error(`The skill ${called} is no longer available`)
+    return [...names].flatMap((name): UserInput[] => {
+      const path = paths.get(name)
+      return path ? [{ type: 'skill', name, path }] : []
+    })
   }
 
   /**
