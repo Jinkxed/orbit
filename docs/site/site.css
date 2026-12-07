@@ -567,25 +567,27 @@ h3 {
   height: 20px;
 }
 
-/* Why Orbit's points: short lines under their icons, centred in rows like the platforms above them. */
+/* Why Orbit's points: a two-column list of rows, ruled like the site's other lists, centred under the platforms. */
 .points {
-  margin-top: 48px;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 40px 32px;
+  max-width: 920px;
+  margin: 40px auto 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 48px;
 }
 .points li {
-  flex: 0 1 240px;
-  display: grid;
-  justify-items: center;
-  align-content: start;
+  display: flex;
   gap: 14px;
-  text-align: center;
-  font-size: 17px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.points p {
+  margin: 0;
+  color: var(--fg-2);
+}
+.points strong {
+  color: var(--fg);
   font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.4;
 }
 
 .reasons {
@@ -1003,11 +1005,7 @@ td {
 }
 @media (max-width: 640px) {
   .points {
-    gap: 32px 16px;
-  }
-  .points li {
-    flex-basis: calc(50% - 8px);
-    font-size: 15px;
+    grid-template-columns: minmax(0, 1fr);
   }
   .nav,
   .header-end .button,
