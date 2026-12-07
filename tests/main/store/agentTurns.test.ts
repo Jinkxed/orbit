@@ -14,9 +14,9 @@ import {
   upsertOutsideTurns,
 } from '../../../src/main/store/agentTurns'
 import { openDb } from '../../../src/main/store/db'
-import { upsertExternalSession } from '../../../src/main/store/external'
+import { claudeHeldOnly, setClaudeRunning, upsertExternalSession } from '../../../src/main/store/external'
 import { createStepAndRun } from '../../../src/main/store/runs'
-import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
+import { OUTSIDE_STALE_AFTER_MS, turnLive } from '../../../src/shared/status'
 import type { Run, RunStatus } from '../../../src/shared/types'
 
 let root: string
@@ -431,10 +431,65 @@ describe('outsideTurnMs', () => {
       at(9, 30) + OUTSIDE_STALE_AFTER_MS - 1 - at(9),
     )
   })
+
+  it('counts an open Claude turn to now while a live process holds its session, however long its record is silent', () => {
+    // One long command: the record last written at 9:10, the process still holding the session at 23:00.
+    outside('long', null, 'claude', at(9, 10))
+    upsertOutsideTurns(db, 'claude', 'long', [{ startedAt: at(9), endedAt: null }])
+    setClaudeRunning(db, ['long'], true)
+
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(14 * HOUR)
+  })
+
+  it('ends an open Claude turn at its last activity once its process is known gone, however fresh that activity is', () => {
+    outside('died', null, 'claude', at(9, 10))
+    upsertOutsideTurns(db, 'claude', 'died', [{ startedAt: at(9), endedAt: null }])
+    setClaudeRunning(db, ['died'], false)
+
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(9, 15))).toBe(10 * MIN)
+  })
+
+  it('keeps the freshness rule for an open turn whose process is unknown, and bounds a held one by its next turn', () => {
+    outside('unknown', null, 'claude', at(9, 10))
+    upsertOutsideTurns(db, 'claude', 'unknown', [{ startedAt: at(9), endedAt: null }])
+    setClaudeRunning(db, ['unknown'], null)
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(9, 15))).toBe(15 * MIN)
+
+    // Held, read open, then a later turn: the first still ends where the next starts.
+    outside('held', null, 'claude', at(12, 30))
+    upsertOutsideTurns(db, 'claude', 'held', [{ startedAt: at(11), endedAt: null }, { startedAt: at(12), endedAt: at(12, 30) }])
+    setClaudeRunning(db, ['held'], true)
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN + HOUR + 30 * MIN)
+  })
+
+  it("counts an open turn to now exactly when turnLive calls it live, for every process signal, fresh or stale", () => {
+    for (const [i, running] of ([true, false, null] as const).entries()) {
+      for (const [j, quiet] of [MIN, OUTSIDE_STALE_AFTER_MS].entries()) {
+        db.prepare('DELETE FROM agent_turns').run()
+        const ref = `s${i}${j}`
+        outside(ref, null, 'claude', at(9, 10))
+        upsertOutsideTurns(db, 'claude', ref, [{ startedAt: at(9), endedAt: null }])
+        setClaudeRunning(db, [ref], running)
+        const now = at(9, 10) + quiet
+        const live = turnLive(running, new Date(at(9, 10)).toISOString(), now)
+        expect(outsideTurnMs(db, DAY.from, DAY.to, now), `${String(running)}, quiet ${quiet}`).toBe((live ? now : at(9, 10)) - at(9))
+      }
+    }
+  })
+
+  it("stops counting a held turn to now once a launch's first registry read no longer shows its process", () => {
+    // Held when Orbit last ran; the process exited while Orbit was closed.
+    outside('s1', null, 'claude', at(9, 10))
+    upsertOutsideTurns(db, 'claude', 's1', [{ startedAt: at(9), endedAt: null }])
+    setClaudeRunning(db, ['s1'], true)
+    claudeHeldOnly(db, new Set())
+
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
+  })
 })
 
 describe('pruneAgentTurns', () => {
-  it('drops turns that ended before the horizon, open turns whose session was last active before it, and older read marks', () => {
+  it('drops turns that ended before the horizon, open turns whose session was last active before it and no live process holds, and older read marks', () => {
     upsertOutsideTurns(db, 'claude', 's1', [
       { startedAt: at(1), endedAt: at(2) },
       { startedAt: at(3), endedAt: at(5) },
@@ -447,10 +502,15 @@ describe('pruneAgentTurns', () => {
     outside('s3', null, 'claude', at(5))
     upsertOutsideTurns(db, 'claude', 's3', [{ startedAt: at(2), endedAt: null }])
     markTurnsRead(db, 'claude', 's3', at(2, 30))
+    // Open, last active before the horizon, but a live process still holds it: it still counts to now, so it stays.
+    outside('s4', null, 'claude', at(1, 30))
+    upsertOutsideTurns(db, 'claude', 's4', [{ startedAt: at(1), endedAt: null }])
+    setClaudeRunning(db, ['s4'], true)
 
     pruneAgentTurns(db, at(4, 30))
 
     expect(ledger()).toEqual([
+      { provider: 'claude', native_ref: 's4', started_at: at(1), ended_at: null },
       { provider: 'claude', native_ref: 's3', started_at: at(2), ended_at: null },
       { provider: 'claude', native_ref: 's1', started_at: at(3), ended_at: at(5) },
       // s2's open turn went: its session was last active at its start, 4:00 (newer than its read mark), before the horizon.

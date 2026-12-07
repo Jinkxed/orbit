@@ -54,12 +54,21 @@ const LAST_ACTIVITY = `max(
   t.started_at)`
 
 /**
+ * Whether a live process holds the session of the ledger turn `t` (external_sessions.desktop_running: 1 held, 0 gone,
+ * null unknown); null when the session is not listed.
+ */
+const PROCESS_RUNNING = `(SELECT es.desktop_running FROM external_sessions es WHERE es.provider = t.provider AND es.native_ref = t.native_ref)`
+
+/**
  * Drops what the ledger no longer needs before `horizon` (epoch ms): turns that ended before it, open turns whose session
- * was last active before it (LAST_ACTIVITY: however long one still runs, it no longer reaches the week), and the read
- * marks of sessions last active before it (sessionsToScan lists none of them again).
+ * was last active before it (LAST_ACTIVITY: however long one still runs, it no longer reaches the week) unless a live
+ * process holds it (PROCESS_RUNNING: turnEnd counts that one to now), and the read marks of sessions last active before
+ * it (sessionsToScan lists none of them again).
  */
 export function pruneAgentTurns(db: DatabaseSync, horizon: number): void {
-  stmt(db, `DELETE FROM agent_turns AS t WHERE coalesce(t.ended_at, ${LAST_ACTIVITY}) < ?`).run(horizon)
+  stmt(db, `DELETE FROM agent_turns AS t WHERE coalesce(t.ended_at, ${LAST_ACTIVITY}) < ? AND (t.ended_at IS NOT NULL OR ${PROCESS_RUNNING} IS NOT 1)`).run(
+    horizon,
+  )
   stmt(db, 'DELETE FROM agent_turn_reads WHERE activity < ?').run(horizon)
 }
 
@@ -145,17 +154,21 @@ const DRIVEN_SLACK_MS = 1000
 
 /**
  * Where the ledger turn ends, given its recorded end `ended`, its session's last known activity `activity` (LAST_ACTIVITY),
- * now as `now` and OUTSIDE_STALE_AFTER_MS as `staleMs`: its recorded end; else, open, now while that activity is fresh
- * (turnLive's rule for a turn with no process signal), and the activity once it is OUTSIDE_STALE_AFTER_MS old. The ledger
- * applies it in SQL, without the process signal: it stores only what the record says, and a record may never be read again (its listing went with an archive
- * or dismissal, or the record is gone), so an open row must not count to now forever.
+ * the process signal `running` (PROCESS_RUNNING), now as `now` and OUTSIDE_STALE_AFTER_MS as `staleMs`: its recorded end;
+ * else, open, by turnLive's rule, so the hours count a turn while the board shows it live (Working, or waiting on Chad
+ * mid-turn, which drivenTurnMs counts for Orbit's own runs too): now while a live
+ * process holds its session, its last activity once that process is known gone, and with no signal (Codex, or a session
+ * no longer listed) now while that activity is fresh and the activity once it is OUTSIDE_STALE_AFTER_MS old. The signal
+ * cannot hold a turn open forever: every launch's first registry read marks each session it does not show held gone
+ * (claudeHeldOnly), and while Orbit runs each holder's pid is checked (ClaudeLiveness). A row whose listing went (an
+ * archive or dismissal, or the record is gone) has no signal, so an open one never counts to now past the freshness rule.
  */
-const turnEnd = (ended: string, activity: string, now: string, staleMs: string) =>
-  `coalesce(${ended}, CASE WHEN ${now} - ${activity} < ${staleMs} THEN ${now} ELSE ${activity} END)`
+const turnEnd = (ended: string, activity: string, running: string, now: string, staleMs: string) =>
+  `coalesce(${ended}, CASE WHEN coalesce(${running} = 1, ${now} - ${activity} < ${staleMs}) THEN ${now} ELSE ${activity} END)`
 
 /**
  * Time outside sessions spent in turns between `from` and `to`, from the ledger; a turn still open runs until `now` while
- * its session is fresh, and otherwise to its last known activity (turnEnd), and never past the start of the next turn
+ * it is live by turnLive's rule, and otherwise to its last known activity (turnEnd), and never past the start of the next turn
  * of its session: a row read open whose prompt then fell out of Claude's read window is never closed by a later read,
  * which no longer lists it. A turn Orbit drove is counted from Orbit's
  * events, so a ledger turn is left out when a turn.started of its session's run (the run its listing is filed as, or a
@@ -170,6 +183,7 @@ export function outsideTurnMs(db: DatabaseSync, from: number, to: number, now: n
   const sql = `WITH copies AS MATERIALIZED (
       SELECT t.provider, CASE WHEN t.turn_key = '' THEN 'r:' || t.rowid ELSE 'k:' || t.turn_key END AS ident, t.started_at, t.ended_at,
         CASE WHEN t.ended_at IS NULL THEN ${LAST_ACTIVITY} END AS activity,
+        CASE WHEN t.ended_at IS NULL THEN ${PROCESS_RUNNING} END AS running,
         CASE WHEN t.ended_at IS NULL THEN (SELECT min(n.started_at) FROM agent_turns n
           WHERE n.provider = t.provider AND n.native_ref = t.native_ref AND n.started_at > t.started_at) END AS next_start,
         EXISTS (SELECT 1 FROM events d
@@ -180,7 +194,7 @@ export function outsideTurnMs(db: DatabaseSync, from: number, to: number, now: n
       WHERE t.started_at < ?2 AND (t.ended_at IS NULL OR t.ended_at > ?1)
     ),
     ends AS (
-      SELECT provider, ident, started_at, driven, next_start, ${turnEnd('ended_at', 'activity', '?3', '?5')} AS ended_at FROM copies
+      SELECT provider, ident, started_at, driven, next_start, ${turnEnd('ended_at', 'activity', 'running', '?3', '?5')} AS ended_at FROM copies
     ),
     turns AS (
       SELECT min(started_at) AS started_at, max(CASE WHEN next_start < ended_at THEN next_start ELSE ended_at END) AS ended_at FROM ends
@@ -204,8 +218,8 @@ export interface SessionToScan {
  * its listing's (SESSION_ACTIVITY) and the last event of each run Orbit has on it: the watcher lists no session Orbit
  * runs, so one Orbit started and Chad continued in a terminal (`claude --resume`) is known to have moved only by the
  * answers imported into its run as events. Activity recorded late is still past the mark, so it is read whenever it
- * lands. An open turn alone is no reason to read again: whether it counts to now follows its session's activity
- * (turnEnd). outsideTurnMs leaves out the turns Orbit drove. A session with an active run (the one its listing is filed
+ * lands. An open turn alone is no reason to read again: whether it counts to now follows its process, else its session's
+ * activity (turnEnd). outsideTurnMs leaves out the turns Orbit drove. A session with an active run (the one its listing is filed
  * as, or one Orbit has on it) is skipped: Orbit's events count that turn, and its read mark is left as it is, so it is
  * read once the run goes idle.
  */
