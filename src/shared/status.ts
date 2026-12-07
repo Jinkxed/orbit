@@ -1,8 +1,6 @@
 import type { BackgroundJob, GoalStatus, NeedsYouReason, RunOutside, RunStatus } from './types'
 import { knownNames } from './jobs'
 
-/** A run Orbit drives not heard from this long has gone quiet (its CLI wedged): a side session's card no longer counts it. */
-export const STALE_AFTER_MS = 5 * 60_000
 /**
  * An open turn in a session Orbit only observes, where no process signal says whether it still runs (Codex), counts as
  * working only within this long of its record's last write; after that it reads as stopped.
@@ -115,8 +113,8 @@ export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, 
 export const runNeedsYou = (r: { status: RunStatus; waitsOnYou: boolean }, hasOpenPending: boolean): boolean =>
   hasOpenPending || runWaitingReason(r, []) !== undefined
 
-/** Not heard from in `after` (STALE_AFTER_MS by default); never without a time. `lastEventAt` is ISO text or epoch ms. */
-export function isStale(lastEventAt: string | number | null, now: Date | number, after = STALE_AFTER_MS): boolean {
+/** Not heard from in `after` ms; never without a time. `lastEventAt` is ISO text or epoch ms. */
+export function isStale(lastEventAt: string | number | null, now: Date | number, after: number): boolean {
   if (!lastEventAt) return false
   return new Date(now).getTime() - new Date(lastEventAt).getTime() >= after
 }

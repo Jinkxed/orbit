@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, liveBackgroundJobs, needsYouReason, runLooping, runWaitingReason, OUTSIDE_STALE_AFTER_MS, STALE_AFTER_MS, stopOwed, turnLive, type StatusInput } from '../../src/shared/status'
+import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, liveBackgroundJobs, needsYouReason, runLooping, runWaitingReason, OUTSIDE_STALE_AFTER_MS, stopOwed, turnLive, type StatusInput } from '../../src/shared/status'
 import type { BackgroundJob, RunStatus } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
 
@@ -193,15 +193,16 @@ describe('status helpers', () => {
     expect(all.filter(isTerminal)).toEqual(['completed', 'failed', 'interrupted'])
   })
 
-  it('isStale is true from STALE_AFTER_MS on, and never without a time', () => {
+  it('isStale is true from `after` on, and never without a time', () => {
+    const AFTER = 5 * 60_000
     const at = (ms: number) => new Date(NOW.getTime() - ms).toISOString()
-    expect(isStale(at(STALE_AFTER_MS - 1), NOW)).toBe(false)
-    expect(isStale(at(STALE_AFTER_MS), NOW)).toBe(true)
-    expect(isStale(at(STALE_AFTER_MS), NOW.getTime())).toBe(true)
-    expect(isStale(null, NOW)).toBe(false)
+    expect(isStale(at(AFTER - 1), NOW, AFTER)).toBe(false)
+    expect(isStale(at(AFTER), NOW, AFTER)).toBe(true)
+    expect(isStale(at(AFTER), NOW.getTime(), AFTER)).toBe(true)
+    expect(isStale(null, NOW, AFTER)).toBe(false)
     // Epoch ms reads the same as ISO text.
-    expect(isStale(NOW.getTime() - STALE_AFTER_MS + 1, NOW)).toBe(false)
-    expect(isStale(NOW.getTime() - STALE_AFTER_MS, NOW)).toBe(true)
+    expect(isStale(NOW.getTime() - AFTER + 1, NOW, AFTER)).toBe(false)
+    expect(isStale(NOW.getTime() - AFTER, NOW, AFTER)).toBe(true)
   })
 
   it('turnLive: a known process decides; with none known, a record written within OUTSIDE_STALE_AFTER_MS', () => {

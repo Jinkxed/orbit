@@ -23,7 +23,7 @@ import {
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { runState } from '../../../src/shared/runs'
 import { DEFAULT_MODEL } from '../../../src/shared/models'
-import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS, STALE_AFTER_MS } from '../../../src/shared/status'
+import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
 import { fakeJobs } from '../../fakeJobs'
 import { msg } from '../helpers'
@@ -323,7 +323,7 @@ describe('observing filed outside sessions', () => {
       expect(summary(Date.now())).toBe('Placeholder outside session running')
       // An outside session is not Orbit's to hear from every few seconds: with no process signal, its record decides,
       // working through a short quiet and stopped after a long one, never "working" while silent.
-      expect(summary(activity + STALE_AFTER_MS + 1000)).toBe('Placeholder outside session running')
+      expect(summary(activity + OUTSIDE_STALE_AFTER_MS - 60_000)).toBe('Placeholder outside session running')
       expect(summary(activity + OUTSIDE_STALE_AFTER_MS + 1000)).toBe('Placeholder outside session stopped')
       expect(status()).not.toBe('working')
       // Its Claude process runs (the registry): working however long the record is silent.

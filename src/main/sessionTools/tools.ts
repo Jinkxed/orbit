@@ -11,7 +11,7 @@ import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { choiceForModel, DEFAULT_MODEL, findModel } from '../../shared/models'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
-import { isActive, isStale, runWaitingReason, runWorking } from '../../shared/status'
+import { isActive, runWaitingReason, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
 import { sessionLink } from '../deepLink'
@@ -76,12 +76,12 @@ export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>
 }
 
 /**
- * How many runs under the session `top`, at any depth, hold a place under the cap (holdsPlace): their turn working, or
+ * The runs under the session `top`, at any depth, that hold a place under the cap (holdsPlace): their turn working, or
  * work they started going on between turns (a loop, background jobs), which wakes them and spends as a turn does.
  */
-export function liveUnder(db: DatabaseSync, top: string): number {
+export function liveUnder(db: DatabaseSync, top: string): Run[] {
   const now = Date.now()
-  let live = 0
+  const live: Run[] = []
   const visited = new Set([top])
   const stack = [top]
   const visit = (key: string | null) => {
@@ -93,7 +93,7 @@ export function liveUnder(db: DatabaseSync, top: string): number {
   while (stack.length) {
     const key = stack.pop()!
     for (const child of listChildRuns(db, key)) {
-      if (holdsPlace(child, now)) live++
+      if (holdsPlace(child, now)) live.push(child)
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
     // Outside side sessions (Orbit did not start them, so they do not count) can have runs of Orbit's under them.
@@ -103,15 +103,12 @@ export function liveUnder(db: DatabaseSync, top: string): number {
 }
 
 /**
- * Whether a side session takes one of its card's places under MAX_LIVE_SIDE_SESSIONS: at work between turns
- * (runWorking), or its open turn working as the board counts it (runTurnLive: one Orbit only observes stops counting
- * the moment the board shows it stopped). One gone quiet (its CLI wedged: running, quiet past STALE_AFTER_MS) is not
- * held against the card either: a Stop or restart settles it.
+ * Whether a side session takes one of its card's places under MAX_LIVE_SIDE_SESSIONS: while its turn is live, as the
+ * board judges it (runTurnLive: one Orbit drives while its process runs, however quiet; one Orbit only observes until
+ * the board shows it stopped), whether it works or waits on the user; between turns, while work it started goes on
+ * (runWorking). No clock frees it: one that is wedged holds its place until it is stopped, and the refusal names it.
  */
-function holdsPlace(child: Run, now: number): boolean {
-  if (!isActive(child.status)) return runWorking(child, now)
-  return runTurnLive(child, now) && !(child.status === 'running' && isStale(child.lastEventAt, now))
-}
+const holdsPlace = (child: Run, now: number): boolean => (isActive(child.status) ? runTurnLive(child, now) : runWorking(child, now))
 
 /** The outside sessions Orbit lists that were started under the session `key`, as keys. */
 function outsideChildren(db: DatabaseSync, key: string): string[] {
@@ -248,9 +245,15 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
     () =>
       new Promise<void>((written) => {
         const live = liveUnder(deps.db, top)
-        if (live >= MAX_LIVE_SIDE_SESSIONS) {
+        if (live.length >= MAX_LIVE_SIDE_SESSIONS) {
+          // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
+          const now = Date.now()
+          const names = live.map((r) => {
+            const link = r.nativeRef ? `: ${sessionLink(r.provider, r.nativeRef)}` : ''
+            return `- ${JSON.stringify(runDisplayTitle(r))} on ${r.provider}, ${runState(r, now).text.toLowerCase()}${link}`
+          })
           throw new Error(
-            `This session's card already has ${live} side sessions running, the most Orbit runs at once. Wait for one to finish (${LIST_TOOL} shows them), then start the next.`,
+            `This session's card already has ${live.length} side sessions running, the most Orbit runs at once. Wait for one of these to finish, then start the next; if one looks stuck, or waits for the user, ask the user to stop or answer it in Orbit:\n${names.join('\n')}`,
           )
         }
         started = startSession(deps, input, undefined, () => written())

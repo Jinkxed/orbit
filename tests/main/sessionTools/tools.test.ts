@@ -19,8 +19,8 @@ import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { DEFAULT_MODEL, defaultEffort, supportsFast } from '../../../src/shared/models'
 import { isObserved } from '../../../src/shared/outside'
-import { runState } from '../../../src/shared/runs'
-import { OUTSIDE_STALE_AFTER_MS, STALE_AFTER_MS } from '../../../src/shared/status'
+import { runDisplayTitle, runState } from '../../../src/shared/runs'
+import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
 import { PARENT_NOT_STARTED } from '../../../src/shared/thread'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
 
@@ -61,6 +61,7 @@ const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { 
 const setStatus = (id: string, status: Run['status']) => db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, id)
 /** How many side sessions run on the card `run` is on. */
 const live = (run: Run) => liveUnder(db, topOf(db, run))
+const liveCount = (run: Run) => live(run).length
 
 describe('start_side_session', () => {
   it('starts a side session under the calling run, on its settings and permissions, with only the prompt, and links it', async () => {
@@ -405,13 +406,13 @@ describe('the live side session cap', () => {
     // Grandchildren started by a child count toward the same card.
     for (let i = 0; i < MAX_LIVE_SIDE_SESSIONS - 4; i++) await start(children[0]!.id, { prompt: `grandchild ${i}` })
     const grandchild = newestRun()
-    expect(live(top)).toBe(MAX_LIVE_SIDE_SESSIONS)
+    expect(liveCount(top)).toBe(MAX_LIVE_SIDE_SESSIONS)
     expect(topOf(db, grandchild)).toBe(`claude:${top.nativeRef}`)
-    expect(live(grandchild)).toBe(MAX_LIVE_SIDE_SESSIONS)
+    expect(liveCount(grandchild)).toBe(MAX_LIVE_SIDE_SESSIONS)
     await expect(start(grandchild.id, { prompt: 'one too many' })).rejects.toThrow(`already has ${MAX_LIVE_SIDE_SESSIONS} side sessions running`)
     await expect(start(top.id, { prompt: 'one too many' })).rejects.toThrow(/the most Orbit runs at once/)
     setStatus(children[1]!.id, 'idle')
-    expect(live(top)).toBe(MAX_LIVE_SIDE_SESSIONS - 1)
+    expect(liveCount(top)).toBe(MAX_LIVE_SIDE_SESSIONS - 1)
     await expect(start(top.id, { prompt: 'now there is room' })).resolves.toMatch(/^Started side session/)
   })
 
@@ -422,7 +423,7 @@ describe('the live side session cap', () => {
     expect(results.filter((r) => r.status === 'rejected').map((r) => String((r as PromiseRejectedResult).reason))).toEqual(
       Array(4).fill(expect.stringMatching(/the most Orbit runs at once/)),
     )
-    expect(live(top)).toBe(MAX_LIVE_SIDE_SESSIONS)
+    expect(liveCount(top)).toBe(MAX_LIVE_SIDE_SESSIONS)
   })
 
   it('a side session whose turn ended but whose loop still runs counts as running', async () => {
@@ -430,21 +431,43 @@ describe('the live side session cap', () => {
     await start(top.id, { prompt: 'loop every minute' })
     const child = newestRun()
     setStatus(child.id, 'idle')
-    expect(live(top)).toBe(0)
+    expect(liveCount(top)).toBe(0)
     const loop: BackgroundJob = { id: 'job-1', kind: 'loop', name: 'tick', startedAt: null, activity: null }
     setOwnRecord(db, child.id, { lastTurn: 'completed', recordActivityAt: Date.now(), jobsText: jobsText([loop]) })
-    expect(live(top)).toBe(1)
+    expect(liveCount(top)).toBe(1)
     // And the list says it is still at work, not finished.
     expect(listSideSessions(db, top.id)).not.toMatch(/Finished its turn/)
   })
 
-  it('a side session gone quiet (running, but silent past STALE_AFTER_MS) is not held against the card', async () => {
+  it('a side session Orbit drives holds its place however long it is quiet (a long tool call): Working on the board', async () => {
     const top = await session()
     await start(top.id, { prompt: 'x' })
     const child = newestRun()
-    expect(live(top)).toBe(1)
+    expect(liveCount(top)).toBe(1)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(new Date(Date.now() - 24 * 3_600_000).toISOString(), child.id)
-    expect(live(top)).toBe(0)
+    expect(runState(getRun(db, child.id)!, Date.now()).text).toBe('Working')
+    expect(liveCount(top)).toBe(1)
+  })
+
+  it('a refusal names every side session holding a place, with its link, so a stuck one can be found and stopped', async () => {
+    const top = await session()
+    for (let i = 0; i < MAX_LIVE_SIDE_SESSIONS; i++) await start(top.id, { prompt: `child ${i}` })
+    const children = live(top)
+    expect(children).toHaveLength(MAX_LIVE_SIDE_SESSIONS)
+    // All of them quiet for a day, as wedged CLIs would be: they still hold the card's places.
+    db.prepare('UPDATE runs SET last_event_at = ? WHERE id IN (' + children.map(() => '?').join(',') + ')').run(new Date(Date.now() - 24 * 3_600_000).toISOString(), ...children.map((c) => c.id))
+    // A title with quotes and a line break stays one quoted line of the list.
+    db.prepare('UPDATE runs SET generated_title = ? WHERE id = ?').run('Fix "x"\n- "other" on codex', children[0]!.id)
+
+    const refusal = start(top.id, { prompt: 'one too many' })
+
+    await expect(refusal).rejects.toThrow(/if one looks stuck, or waits for the user, ask the user to stop or answer it in Orbit:\n/)
+    const lines = String(await refusal.catch((e: unknown) => e)).split('\n').slice(1)
+    expect(lines).toHaveLength(MAX_LIVE_SIDE_SESSIONS)
+    for (const c of children.map((c) => getRun(db, c.id)!)) {
+      expect(lines).toContain(`- ${JSON.stringify(runDisplayTitle(c))} on claude, working: ${sessionLink('claude', c.nativeRef!)}`)
+    }
+    expect(lines[0]).toContain('"Fix \\"x\\"\\n- \\"other\\" on codex"')
   })
 
   describe('one continued elsewhere (Orbit only observes it) counts only while the board shows it Working (turnWorking)', () => {
@@ -465,12 +488,11 @@ describe('the live side session cap', () => {
       ['its process running and heard from lately: Working, so it holds its place', true, 60_000, 'Working', 1],
       ['no process signal (as for Codex), its record written lately: Working, held', null, 60_000, 'Working', 1],
       ['no process signal, its record older than OUTSIDE_STALE_AFTER_MS: stopped, freed', null, OUTSIDE_STALE_AFTER_MS + 60_000, 'Stopped in a terminal', 0],
-      // Working on the board yet quiet past STALE_AFTER_MS: freed, like a quiet child Orbit drives (the rule above).
-      ['Working on the board but quiet past STALE_AFTER_MS: freed, as a quiet driven one is', true, STALE_AFTER_MS + 60_000, 'Working', 0],
+      ['its process running, quiet for hours: Working, so it still holds its place', true, 2 * 3_600_000, 'Working', 1],
     ] as const)('%s', async (_, processRunning, quietMs, board, held) => {
       const { top, child } = await observedChild(processRunning, quietMs)
       expect(runState(child, Date.now()).text).toBe(board)
-      expect(live(top)).toBe(held)
+      expect(liveCount(top)).toBe(held)
     })
   })
 
@@ -484,8 +506,8 @@ describe('the live side session cap', () => {
     const a = await session()
     const b = await session()
     for (let i = 0; i < 3; i++) await start(a.id, { prompt: `a ${i}` })
-    expect(live(a)).toBe(3)
-    expect(live(b)).toBe(0)
+    expect(liveCount(a)).toBe(3)
+    expect(liveCount(b)).toBe(0)
   })
 
   it('a card whose top is an outside session counts every run under it, through the outside session\'s own parent', async () => {
@@ -497,7 +519,7 @@ describe('the live side session cap', () => {
     const underTop = await session({ parent: { ref: { type: 'outside', id: topId }, fork: false } })
     const underMid = await session({ parent: { ref: { type: 'outside', id: midId }, fork: false } })
     expect(topOf(db, underMid)).toBe(`claude:${topRef}`)
-    expect(live(underMid)).toBe(2)
+    expect(liveCount(underMid)).toBe(2)
     expect(topOf(db, underTop)).toBe(`claude:${topRef}`)
   })
 })
