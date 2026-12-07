@@ -100,9 +100,9 @@ describe('release', () => {
     expect(started()).toEqual([])
   })
 
-  it('tells a minor or major release that a ship can take its place in the queue, and a patch nothing of it', async () => {
+  it('tells a minor or major release that another started by hand can take its place in the queue, and a patch nothing of it', async () => {
     const [minor, major, patch] = await Promise.all([release({}, ['minor']), release({}, ['major']), release()])
-    expect(minor.stdout).toContain('A ship that lands while this run waits replaces it in the queue. If its run shows as cancelled, run this again: pnpm release minor\n')
+    expect(minor.stdout).toContain('A release started by hand while this run waits replaces it in the queue. If its run shows as cancelled, run this again: pnpm release minor\n')
     expect(major.stdout).toContain('run this again: pnpm release major\n')
     expect(patch.stdout).not.toContain('replaces it in the queue')
   })

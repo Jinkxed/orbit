@@ -60,5 +60,6 @@ try {
 console.log(`Started a ${bump} release of origin's main on ${repo}: its run picks the version, and tags it when it publishes.`)
 // gh does not say which run it started, and the newest run in the list is not necessarily it.
 console.log(`Its runs: gh run list -R ${repo} -w release.yml`)
-// The queue holds one waiting run, and every ship starts a patch run: one landing while this waits takes its place.
-if (bump !== 'patch') console.log(`A ship that lands while this run waits replaces it in the queue. If its run shows as cancelled, run this again: pnpm release ${bump}`)
+// The queue holds one waiting run: another started while this waits takes its place. The release tick starts none while
+// a run is queued, so it can only when both start in the same moment; one started by hand is the likely cause.
+if (bump !== 'patch') console.log(`A release started by hand while this run waits replaces it in the queue. If its run shows as cancelled, run this again: pnpm release ${bump}`)

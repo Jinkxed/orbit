@@ -1,6 +1,7 @@
 # Packages Orbit as a signed, notarized macOS app. Releases are GitHub Releases of Jinkxed/orbit, which are also the
 # update feed installed copies poll (`publish` below; see src/main/updater.ts). The release workflow is
-# .github/workflows/release.yml; `pnpm release` starts it. Local check without a certificate: pnpm package:local.
+# .github/workflows/release.yml; the release tick (release-tick.yml) or `pnpm release` starts it. Local check without a
+# certificate: pnpm package:local.
 appId: com.jinkxed.orbit
 productName: Orbit
 # A release fails rather than publish an unsigned app (package:local turns this off for its ad hoc build).

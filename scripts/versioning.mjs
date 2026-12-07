@@ -32,3 +32,18 @@ export function raise(tag, bump) {
  * hand, or outlive a deleted release.
  */
 export const releasedAt = (head, tags, released) => highestVersion(tags.filter((tag) => tag.sha === head && released.includes(tag.name)).map((tag) => tag.name))
+
+/** Whether a change touches only documentation (Markdown anywhere, or anything under docs/): such a change is not released. */
+export const docsOnly = (paths) => paths.every((p) => p.endsWith('.md') || p.startsWith('docs/'))
+
+/** Dry runs (titled "Dry run") queue apart from releases (release.yml `concurrency`) and publish nothing. */
+const isRelease = (run) => !run.display_title.startsWith('Dry run')
+
+/**
+ * The status of a release run that is not finished among the Release workflow's `runs` ({ status, display_title },
+ * newest first), or null.
+ */
+export const activeRelease = (runs) => runs.find((r) => r.status !== 'completed' && isRelease(r))?.status ?? null
+
+/** The ids of the release runs among `runs` ({ id, conclusion, head_sha, display_title }) that failed building `head`. */
+export const failedReleases = (runs, head) => runs.filter((r) => r.head_sha === head && r.conclusion === 'failure' && isRelease(r)).map((r) => r.id)

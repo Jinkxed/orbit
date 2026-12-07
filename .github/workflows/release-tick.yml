@@ -1,0 +1,48 @@
+# Every 10 minutes, starts a patch release (release.yml) of origin's main when one is due, so merges that land close
+# together go out in one release and a run that never got a macOS runner is started again.
+# `node scripts/release-version.mjs tick` decides and starts it; the `due` function there says when a release is due.
+#
+# GitHub runs a schedule only from the default branch, may start it late when Actions is busy, and turns it off in a
+# public repo after 60 days without activity. `gh workflow run` with this token is a workflow_dispatch event, the one
+# kind a GITHUB_TOKEN may start. Start a tick by hand from the Actions tab to check it.
+name: Release tick
+
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *' # off the top of the hour, when GitHub's schedule queue is longest
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # gh workflow run, and reading the Release workflow's runs
+
+# A tick that starts while another runs waits for it. GitHub lists a started run a moment after `gh workflow run`
+# returns, so a tick that ran right behind one that started a release could still find the queue empty and start a
+# second: that takes ticks seconds apart (one started by hand), and the second only queues behind the first.
+concurrency:
+  group: release-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: main
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      # A repo without every secret a release needs (a fork) starts nothing: release.yml's plan would fail at once.
+      # The same check as that plan's.
+      - name: Start a patch release when one is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAN_RELEASE: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+        run: |
+          if [[ "$CAN_RELEASE" != "true" ]]; then
+            echo "::notice::this repo lacks the signing or notarization secrets, so the tick starts no release"
+            exit 0
+          fi
+          node scripts/release-version.mjs tick

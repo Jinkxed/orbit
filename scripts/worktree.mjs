@@ -1,6 +1,6 @@
 // The worktree lifecycle from AGENTS.md as one command per step.
 //   node scripts/worktree.mjs new <slug>              worktree + claude/<slug> branch from local main, deps installed
-//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, release it unless docs-only, remove the worktree and branch, stop what it left running, tidy Codex
+//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, remove the worktree and branch, stop what it left running, tidy Codex
 //   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main, and stop what removed worktrees left running
 //   node scripts/worktree.mjs publish "<summary>"      publish main to origin (what ship does after its merge; a retry)
 //
@@ -22,17 +22,12 @@ const fail = (message) => {
 const bestEffort = (fn, retryHint) => {
   try {
     fn()
-    return true
   } catch (err) {
     // A failed command already wrote its own stderr above; any other error says why here.
     if (typeof err?.status !== 'number') console.log(String(err?.message ?? err))
     console.log(`${retryHint} (its message is above)`)
-    return false
   }
 }
-
-/** Whether a merge changed only documentation (Markdown anywhere, or anything under docs/): those are not released. */
-export const docsOnly = (paths) => paths.length > 0 && paths.every((p) => p.endsWith('.md') || p.startsWith('docs/'))
 
 /**
  * How long ship's push to origin may take before it is stopped and ship goes on to remove the worktree; tests shorten
@@ -282,11 +277,10 @@ const MAIN_LOCK = join(gitDir, 'orbit-main-mutex')
 const O_EXLOCK = 0x20
 
 /**
- * Takes the lock on main and returns its release. Ship holds it from its "main has moved" check through its merge,
- * publish and release, and `publish` while it publishes, so two of them at once can never both pass the check and
- * merge two branches verified apart (untested together), nor publish or release one merge with another's tree or
- * summary (a `pnpm release` run by hand does not take it). A run started meanwhile waits on the one holding it, then
- * checks main itself.
+ * Takes the lock on main and returns its release. Ship holds it from its "main has moved" check through its merge and
+ * publish, and `publish` while it publishes, so two of them at once can never both pass the check and merge two
+ * branches verified apart (untested together), nor publish one merge with another's tree or summary. A run started
+ * meanwhile waits on the one holding it, then checks main itself.
  *
  * The lock is the kernel's (an flock taken as the file opens; macOS's open flag, so it is refused elsewhere): the
  * kernel drops it at the release or when its holder ends in any way, killed included, so a lock never outlives its
@@ -347,7 +341,6 @@ if (command === 'new' && slug) {
   if (behind !== '0') fail(`main has moved: run \`git merge main\` in ${target.path}, re-verify, rerun the gate, then ship`)
   const blocked = blocker(target.path)
   if (blocked) fail(blocked)
-  const before = git(['rev-parse', 'main'])
   try {
     git(['merge', '--no-ff', branch, '-m', `Merge ${branch}: ${summary}`])
   } catch {
@@ -355,25 +348,14 @@ if (command === 'new' && slug) {
     fail(`git refused to merge into ${root} (its message is above); if another session's edits are in the way, tell Chad`)
   }
   console.log(git(['log', '--oneline', '-1']))
-  // origin (Jinkxed/orbit) is the public source the release workflow builds from. Skipped in a repo without origin
+  // origin (Jinkxed/orbit) is the public source the release workflow builds from. Ship starts no release: the release
+  // tick (.github/workflows/release-tick.yml) releases what this publishes. Skipped in a repo without origin
   // (worktree.test.ts ships in throwaway repos).
   if (authorEnv) {
-    const published = bestEffort(
+    bestEffort(
       () => publish(summary, authorEnv),
       `publishing to origin failed: the next ship publishes this change too, or run \`node scripts/worktree.mjs publish ${shellQuote(summary)}\` from the main checkout`,
     )
-    // Every merge that changes the app is released (a patch): only a docs-only merge is not. Best effort, like the
-    // publish it follows; a release that did not start is started by hand, never by shipping again.
-    const releaseScript = process.env['ORBIT_RELEASE_SCRIPT'] || join(root, 'scripts', 'release.mjs')
-    const changed = git(['diff', '--name-only', before, 'main']).split('\n').filter(Boolean)
-    if (published && existsSync(releaseScript) && !docsOnly(changed)) {
-      bestEffort(
-        () => execFileSync(process.execPath, [releaseScript, 'patch'], { cwd: root, stdio: 'inherit', timeout: 120_000 }),
-        'releasing failed: run `pnpm release` from the main checkout',
-      )
-    } else if (published && docsOnly(changed)) {
-      console.log('docs only: no release')
-    }
   }
   unlock()
   try {

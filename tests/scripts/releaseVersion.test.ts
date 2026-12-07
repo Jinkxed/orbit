@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BUMPS, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
+import { activeRelease, BUMPS, docsOnly, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
 import { standIns } from './standIns'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-version.mjs')
@@ -67,6 +67,54 @@ describe('releasedAt', () => {
   })
 })
 
+/** A Release workflow run as `due` reads it: a patch release of HEAD, finished and published unless told otherwise. */
+const releaseRun = (fields: Partial<{ id: number; status: string; conclusion: string; head_sha: string; display_title: string }> = {}) => ({
+  id: 1,
+  status: 'completed',
+  conclusion: 'success',
+  head_sha: HEAD,
+  display_title: 'Release patch',
+  ...fields,
+})
+
+describe('what the release tick asks', () => {
+  it('takes a change of only Markdown or docs/ for docs, and anything else for not', () => {
+    expect(docsOnly(['README.md', 'docs/design/a.png', 'src/notes.md'])).toBe(true)
+    expect(docsOnly(['README.md', 'src/main/index.ts'])).toBe(false)
+    expect(docsOnly(['docsite/a.ts'])).toBe(false)
+  })
+
+  it('finds a release run that is not finished, newest first, whatever its bump, and never a dry run', () => {
+    for (const status of ['queued', 'in_progress', 'pending', 'waiting', 'requested']) {
+      expect(activeRelease([releaseRun(), releaseRun({ status, display_title: 'Release minor' }), releaseRun({ status: 'in_progress' })])).toBe(status)
+    }
+    expect(activeRelease([releaseRun({ status: 'in_progress', display_title: 'Dry run' }), releaseRun()])).toBeNull()
+    expect(activeRelease([])).toBeNull()
+  })
+
+  it("lists the release runs that failed building the head: not other heads', not cancelled ones, not dry runs", () => {
+    const runs = [
+      releaseRun({ id: 1, conclusion: 'failure' }),
+      releaseRun({ id: 2, conclusion: 'cancelled' }),
+      releaseRun({ id: 3, conclusion: 'failure', head_sha: OLDER }),
+      releaseRun({ id: 4, conclusion: 'failure', display_title: 'Dry run' }),
+      releaseRun({ id: 5, conclusion: 'failure', display_title: 'Release major' }),
+    ]
+    expect(failedReleases(runs, HEAD)).toEqual([1, 5])
+  })
+})
+
+describe('the release tick workflow', () => {
+  const TICK = readFileSync(resolve(__dirname, '../../.github/workflows/release-tick.yml'), 'utf8')
+
+  it("starts nothing in a repo without every secret a release needs: the same check as the release's plan", () => {
+    const secrets = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY_P8', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']
+    expect(/CAN_RELEASE: \$\{\{ (.+) \}\}/.exec(TICK)?.[1]).toBe(secrets.map((s) => `secrets.${s} != ''`).join(' && '))
+    for (const s of secrets) expect(WORKFLOW).toContain(`secrets.${s} != ''`)
+    expect(TICK.indexOf('if [[ "$CAN_RELEASE" != "true" ]]')).toBeLessThan(TICK.indexOf('\n          node scripts/release-version.mjs tick\n'))
+  })
+})
+
 describe('the workflow', () => {
   /** The `if:` of the job that builds, as GitHub would evaluate it: its operators read the same in JavaScript. */
   const builds = (inputs: { dry_run: boolean; bump: string }, released: string) => {
@@ -115,8 +163,8 @@ describe('release-version', () => {
     // git: origin's URL is ORIGIN_URL; the checkout's own tags are a trap (v9.9.9), since only origin's count.
     cli.tool('git', ['case "$1" in', '  remote) echo "${ORIGIN_URL:-https://github.com/Jinkxed/orbit.git}" ;;', '  tag) echo v9.9.9 ;;', 'esac'].join('\n'))
     // gh: origin has the tags in TAGS (`name commit` lines), main's head is HEAD_SHA, the published releases are the
-    // tags in RELEASED. A call whose arguments contain
-    // FAIL_GH fails.
+    // tags in RELEASED, the Release workflow's runs are RUNS (as its --jq prints them), run N had JOBS_N failed jobs (0
+    // when unset), and the files changed between two commits are FILES. A call whose arguments contain FAIL_GH fails.
     cli.tool(
       'gh',
       [
@@ -125,6 +173,9 @@ describe('release-version', () => {
         '  *"/tags?"*) printf "%s\\n" "$TAGS" ;;',
         '  *"/git/ref/heads/main"*) echo "$HEAD_SHA" ;;',
         '  "release list"*) printf "%s\\n" "$RELEASED" ;;',
+        '  *"/actions/workflows/release.yml/runs"*) echo "${RUNS:-[]}" ;;',
+        '  *"/compare/"*) printf "%s\\n" "$FILES" ;;',
+        '  *"/actions/runs/"*"/jobs"*) id=$(echo "$*" | sed -n "s#.*/actions/runs/\\([0-9]*\\)/jobs.*#\\1#p"); eval "echo \\${JOBS_$id:-0}" ;;',
         'esac',
       ].join('\n'),
     )
@@ -135,7 +186,7 @@ describe('release-version', () => {
   const calls = (tool: string) => cli.calls().filter((c) => c.startsWith(`${tool} `))
   /** origin's tags as the stand-in gh prints them: each on the older commit unless it names its own. */
   const tags = (...list: (string | [string, string])[]) => ({ TAGS: list.map((t) => (typeof t === 'string' ? `${t} ${OLDER}` : t.join(' '))).join('\n') })
-  const USAGE = 'usage: node scripts/release-version.mjs next <patch|minor|major> | released | unused <vX.Y.Z>'
+  const USAGE = 'usage: node scripts/release-version.mjs next <patch|minor|major> | released | unused <vX.Y.Z> | due | tick'
 
   describe('next', () => {
     it("prints the version after origin's highest tag, read from GitHub and never from the checkout", async () => {
@@ -250,8 +301,136 @@ describe('release-version', () => {
     })
   })
 
+  describe('due and tick', () => {
+    /** origin with v0.3.1 published on the older commit, main moved on to HEAD, and code changed since. */
+    const moved = { ...tags('v0.3.0', 'v0.3.1'), HEAD_SHA: HEAD, RELEASED: 'v0.3.0\nv0.3.1', FILES: 'README.md\nsrc/main/index.ts' }
+    const runs = (...list: ReturnType<typeof releaseRun>[]) => ({ RUNS: JSON.stringify(list) })
+    const started = () => calls('gh').filter((c) => c.startsWith('gh workflow run'))
+
+    it("prints main's head when it is unreleased, nothing is queued, and code changed since the last release", async () => {
+      const result = await script(['due'], { ...moved, ...runs(releaseRun({ head_sha: OLDER })) })
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toBe(`${HEAD}\n`)
+      expect(result.stderr).toContain("main's head is not released (the last release is v0.3.1): a patch release is due")
+      // The change is read from the commit the last published release is on, to main's head.
+      expect(calls('gh')).toContain(`gh api repos/Jinkxed/orbit/compare/${OLDER}...${HEAD} --jq .files[] | .filename, (.previous_filename // empty)`)
+      expect(started()).toEqual([])
+    })
+
+    it('tick starts a patch release of main when one is due, and nothing when none is', async () => {
+      const [due, queued] = await Promise.all([
+        script(['tick'], { ...moved, ...runs() }),
+        script(['tick'], { ...moved, ...runs(releaseRun({ status: 'queued', display_title: 'Release minor' })) }),
+      ])
+
+      expect(due.status).toBe(0)
+      expect(due.stdout).toBe(`Started a patch release of main at ${HEAD}.\n`)
+      expect(queued.status).toBe(0)
+      expect(queued.stdout).toBe('')
+      expect(queued.stderr).toContain('a release run is queued, so the tick starts none')
+      expect(started()).toEqual(['gh workflow run release.yml -R Jinkxed/orbit -f bump=patch'])
+    })
+
+    it('starts none while a release run is queued or running, asking nothing else', async () => {
+      const result = await script(['due'], { ...moved, ...runs(releaseRun({ status: 'in_progress' }), releaseRun()) })
+
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toContain('a release run is in_progress, so the tick starts none')
+      expect(calls('gh')).toHaveLength(1)
+    })
+
+    it('starts the head again after runs that never got a macOS runner (no step failed), however many', async () => {
+      const result = await script(['due'], { ...moved, ...runs(...[1, 2, 3, 4].map((id) => releaseRun({ id, conclusion: 'failure' }))) })
+
+      expect(result.stdout).toBe(`${HEAD}\n`)
+      expect(calls('gh').filter((c) => c.includes('/jobs'))).toHaveLength(4)
+    })
+
+    it('stops starting the head once three of its runs failed in a step, and starts a new head again', async () => {
+      const failed = [1, 2, 3, 4].map((id) => releaseRun({ id, conclusion: 'failure' }))
+      const jobs = { JOBS_1: '1', JOBS_2: '0', JOBS_3: '2', JOBS_4: '1' } // run 2 never got a runner
+      const [stuck, newHead] = await Promise.all([
+        script(['due'], { ...moved, ...runs(...failed), ...jobs }),
+        script(['due'], { ...moved, ...runs(...failed.map((r) => ({ ...r, head_sha: OLDER }))), ...jobs }),
+      ])
+
+      expect(stuck.stdout).toBe('')
+      expect(stuck.stderr).toContain("3 release runs of main's head failed in a step, so the tick starts no more: fix it on main, or run `pnpm release`")
+      expect(newHead.stdout).toBe(`${HEAD}\n`)
+    })
+
+    it("prints nothing when main's head is already released", async () => {
+      const result = await script(['due'], { ...moved, ...tags('v0.3.0', ['v0.3.1', HEAD]) })
+
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toContain("main's head is already released as v0.3.1")
+    })
+
+    it('prints nothing when only docs changed since the last release, or nothing did', async () => {
+      const [docs, none] = await Promise.all([
+        script(['due'], { ...moved, FILES: 'README.md\ndocs/design/sites.png\nAGENTS.md' }),
+        script(['due'], { ...moved, FILES: '' }),
+      ])
+
+      expect(docs.stdout).toBe('')
+      expect(docs.stderr).toContain('only docs changed since v0.3.1, so nothing is released')
+      expect(none.stdout).toBe('')
+      expect(none.stderr).toContain('nothing changed since v0.3.1')
+    })
+
+    it('releases code moved to a docs path: the compare names it by its old path too', async () => {
+      // The stand-in prints what the --jq above yields for `git mv src/main/legacy.ts docs/legacy.md`.
+      const result = await script(['due'], { ...moved, FILES: 'docs/legacy.md\nsrc/main/legacy.ts' })
+
+      expect(result.stdout).toBe(`${HEAD}\n`)
+    })
+
+    it('treats a list GitHub cut off at 300 files as more than docs', async () => {
+      const files = Array.from({ length: 300 }, (_, i) => `docs/page-${i}.md`).join('\n')
+      const result = await script(['due'], { ...moved, FILES: files })
+
+      expect(result.stdout).toBe(`${HEAD}\n`)
+    })
+
+    it('counts the last published release, not a later tag that never became one', async () => {
+      // v0.3.2 is on HEAD but was never published: the change is still read from v0.3.1.
+      const result = await script(['due'], { ...moved, ...tags('v0.3.1', ['v0.3.2', HEAD]), RELEASED: 'v0.3.1' })
+
+      expect(result.stdout).toBe(`${HEAD}\n`)
+      expect(calls('gh')).toContain(`gh api repos/Jinkxed/orbit/compare/${OLDER}...${HEAD} --jq .files[] | .filename, (.previous_filename // empty)`)
+    })
+
+    it('is due before the first release, with nothing to compare against', async () => {
+      const result = await script(['due'], { HEAD_SHA: HEAD, TAGS: '', RELEASED: '' })
+
+      expect(result.stdout).toBe(`${HEAD}\n`)
+      expect(calls('gh').some((c) => c.includes('/compare/'))).toBe(false)
+    })
+
+    it('fails, starting nothing, when any read fails, so the failed tick shows it', async () => {
+      const failing = { ...moved, ...runs(releaseRun({ id: 7, conclusion: 'failure' })) }
+      const reads = ['/runs?', 'heads/main', '/tags?', 'release list', '/jobs', '/compare/']
+      const results = await Promise.all(reads.map((read) => script(['tick'], { ...failing, FAIL_GH: read })))
+
+      for (const result of results) {
+        expect(result.status).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('could not tell whether a release of Jinkxed/orbit is due, so none was started: HTTP 401: Bad credentials')
+      }
+      expect(started()).toEqual([])
+    })
+
+    it('a start that fails fails the tick, saying the next one tries again', async () => {
+      const result = await script(['tick'], { ...moved, FAIL_GH: 'workflow run' })
+
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('starting a patch release of Jinkxed/orbit failed: HTTP 401: Bad credentials. The next tick tries again.')
+    })
+  })
+
   it('fails with usage, calling nothing, for a command or argument it does not know', async () => {
-    const wrong = [['next', 'huge'], ['next', 'patch', '44'], [], ['released', 'now'], ['unused', '0.4.0'], ['refused', HEAD, 'patch']]
+    const wrong = [['next', 'huge'], ['next', 'patch', '44'], [], ['released', 'now'], ['unused', '0.4.0'], ['due', 'now'], ['tick', 'now'], ['refused', HEAD, 'patch']]
 
     for (const result of await Promise.all(wrong.map((args) => script(args, tags('v0.3.1'))))) {
       expect(result.status).toBe(1)

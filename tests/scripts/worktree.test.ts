@@ -2,9 +2,10 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { appendFileSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mayUseSsh, pushEnv } from '../../scripts/pushEnv.mjs'
+import { executable, interpreter } from '../fixtures/nodeLauncher'
 import { killAll, waitUntil } from '../processes'
 import { git, run } from './run'
 
@@ -198,72 +199,28 @@ describe('worktree ship', () => {
     return dir
   }
 
-  /** A stand-in release script that records how it was run (then runs `also`), so a ship's release can be seen without GitHub. */
-  function releaseStub(also = '') {
-    const dir = ownDir('worktree-release-')
-    const log = join(dir, 'release.log')
-    const stub = join(dir, 'release-stub.mjs')
-    writeFileSync(stub, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n${also}\n`)
-    return { stub, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
-  }
-
-  it('releases a patch after publishing a ship that changes the app', async () => {
+  it('holds the lock through its publish, so no other ship merges under it, and lets go after', async () => {
     const root = await repo()
     await bareOrigin(root)
-    const release = releaseStub()
-    const path = await worktree(root, 'feat')
-    await commit(path, 'b.txt')
-
-    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
-
-    expect(r.code, r.out).toBe(0)
-    expect(release.runs(), r.out).toEqual(['patch'])
-  })
-
-  it('holds the lock through its publish and release, so no other ship merges under them, and lets go after', async () => {
-    const root = await repo()
-    await bareOrigin(root)
-    // The release, last under the lock, tries to take it as the next ship would, without waiting: it must be held.
+    // A pre-push hook, run by the publish's push, tries to take the lock as the next ship would, without waiting: it
+    // must be held. The hook's text is the same every run (paths come in its environment), so macOS scans it once.
     const seen = join(ownDir('worktree-lock-seen-'), 'seen')
-    const release = releaseStub(
-      `import { constants, openSync } from 'node:fs'
-try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NONBLOCK); appendFileSync(${JSON.stringify(seen)}, 'free') } catch (e) { appendFileSync(${JSON.stringify(seen)}, e.code) }`,
+    const hook = executable(
+      'pre-push',
+      `#!${interpreter()}
+const { appendFileSync, constants, openSync } = require('node:fs')
+try { openSync(process.env.LOCK_PROBE, ${LOCK_FLAGS} | constants.O_NONBLOCK); appendFileSync(process.env.LOCK_SEEN, 'free') } catch (e) { appendFileSync(process.env.LOCK_SEEN, e.code) }
+`,
     )
+    await git(root, 'config', 'core.hooksPath', dirname(hook))
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 
-    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
+    const r = await scriptWith({ LOCK_PROBE: mainLock(root), LOCK_SEEN: seen }, path, 'ship', 'feat', 'adds b')
 
     expect(r.code).toBe(0)
-    expect(release.runs()).toEqual(['patch'])
     expect(readFileSync(seen, 'utf8')).toBe('EAGAIN')
     expect(mainLockFree(root)).toBe(true)
-  })
-
-  it('does not release a docs-only ship', async () => {
-    const root = await repo()
-    await bareOrigin(root)
-    const release = releaseStub()
-    const path = await worktree(root, 'docs')
-    await commit(path, 'NOTES.md')
-
-    const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'docs', 'notes')
-
-    expect(r.code).toBe(0)
-    expect(r.out).toContain('docs only: no release')
-    expect(release.runs()).toEqual([])
-  })
-
-  it('does not release when publishing failed', async () => {
-    const root = await repo()
-    await git(root, 'remote', 'add', 'origin', join(root, '.no-such-origin'))
-    const release = releaseStub()
-    const path = await worktree(root, 'feat')
-    await commit(path, 'b.txt')
-
-    await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
-
-    expect(release.runs()).toEqual([])
   })
 
   it('publishes the first ship to an empty origin as one root commit of main, never the local history', async () => {

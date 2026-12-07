@@ -79,16 +79,22 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   lives only in the tag: nothing is committed for a release.
 - A run that publishes nothing (it failed, was cancelled, never got a runner, or was replaced while it waited: the
   queue holds one running and one pending release) leaves no tag and uses up no version. For a patch run nothing is
-  lost: the next one builds main's head. A minor or major run that published nothing is run again by hand
-  (`pnpm release minor|major`). A patch run whose main head is already released stops before it builds. Tags the
+  lost: the next tick starts one that builds main's head. A minor or major run that published nothing is run again by
+  hand (`pnpm release minor|major`). A patch run whose main head is already released stops before it builds. Tags the
   old tag-first flow left without a release are skipped, never reused. The workflow's header has the reasoning.
 - Without the signing secrets (a fork), a real release fails before it builds and publishes nothing; a dry run
   (`dry_run`) needs no secrets and builds an unsigned dmg and zip of `main`, or of the branch or tag in `ref`. Dry runs
   queue apart from releases.
-- Every merge that changes more than docs is released: `ship` runs `scripts/release.mjs patch` after publishing (a
-  merge that touches only Markdown or `docs/` is not released). No one needs to ask Chad first. If that release fails
-  or is skipped, run `pnpm release` from the main checkout; never ship again to get one. Minor and major bumps
-  (`pnpm release minor|major`) follow Chad's word.
+- Every change to more than docs is released, by the release tick (`.github/workflows/release-tick.yml`), not by
+  `ship`. Every 10 minutes it starts a patch release when one is due: no release run is queued or running, origin's
+  `main` head is not released, something other than Markdown or `docs/` changed since the last published release, and
+  fewer than three runs of that head failed in a build step (`node scripts/release-version.mjs due` prints the head
+  when one is due, from any checkout, starting nothing). Merges that land close together go out in one release, and a
+  run that never got a macOS runner is started again by the next tick. No one needs to ask Chad first, and there is
+  nothing to run by hand: if a change is not released within half an hour of its ship, read the tick's and the
+  Release workflow's runs (`gh run list -R Jinkxed/orbit`). After three build failures on one head, fix it on `main`
+  (the new head starts again) or run `pnpm release`. Minor and major bumps (`pnpm release minor|major`) follow Chad's
+  word.
 - The Developer ID certificate lives only in the workflow's secrets: no keychain holds a signing identity, and local
   builds (`pnpm package:local`) are ad hoc. `node scripts/release-secrets.mjs` turns Apple's certificate, the private
   key in `~/.orbit-signing` (owner-only) and the App Store Connect API key into those secrets on origin's repo (or
@@ -138,11 +144,12 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    ```
 
    This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
-   file), releases it as a patch unless the merge is docs-only (see Releases), removes the worktree, deletes the branch, stops any
-   parentless process the worktree left running, prints `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
+   file), removes the worktree, deletes the branch, stops any parentless process the worktree left running, prints
+   `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It starts no release (see
+   Releases). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
    process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
    last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
-   no second test run on `main`. Ship holds a lock on `main` from that check through its publish and release (as
+   no second test run on `main`. Ship holds a lock on `main` from that check through its publish (as
    `publish` does), so a ship started meanwhile waits, saying so, then checks `main` itself. The lock ends with the run
    holding it, however it ends: never delete `.git/orbit-main-mutex`. The main checkout may hold another session's
    uncommitted edits; leave them alone (never stash, reset, commit or overwrite them). If git refuses the merge because

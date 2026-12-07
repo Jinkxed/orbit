@@ -1,8 +1,9 @@
 # Builds, signs, notarizes and publishes one Orbit release as a GitHub Release of this repo, which is also the update
-# feed installed copies poll (electron-builder.yml `publish`). Started only by hand or by `pnpm release`
-# (workflow_dispatch), which only people with write access to the repo can do; it never runs on pull requests, so no
-# one else can start it or reach its secrets. The logs are public: nothing secret may be printed. Actions are pinned to
-# commit SHAs because the signing step holds the Developer ID certificate.
+# feed installed copies poll (electron-builder.yml `publish`). Started only by hand, by `pnpm release`, or by the
+# release tick (release-tick.yml), all workflow_dispatch, which only people with write access to the repo and this
+# repo's own workflows can do; it never runs on pull requests, so no one else can start it or reach its secrets. The
+# logs are public: nothing secret may be printed. Actions are pinned to commit SHAs because the signing step holds the
+# Developer ID certificate.
 #
 # Why the version and the tag are made here and not by `pnpm release`: a run can fail, never get a runner, or be
 # replaced while it waits (the queue below holds one running and one pending release, and a newer one replaces the
@@ -42,10 +43,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A run that waited for a runner builds main's head, which the release ahead of it may already have published (two
-  # ships in a row: the first run starts after the second merge and builds both). A patch run would then publish the
-  # same tree again under a new version, so it stops here. What this finds cannot go stale before the build: the queue
-  # holds whole runs, so no other release publishes in between, and main moving on only means there is more to build.
+  # A run that waited for a runner builds main's head, which the release ahead of it may already have published (a
+  # patch run started by hand behind the tick's: the first builds main's head, so the second has nothing new). A patch
+  # run would then publish the same tree again under a new version, so it stops here. What this finds cannot go stale
+  # before the build: the queue holds whole runs, so no other release publishes in between, and main moving on only
+  # means there is more to build.
   # It also checks the inputs and secrets, so a run that cannot release says so in seconds, not after waiting for a Mac.
   plan:
     runs-on: ubuntu-latest
