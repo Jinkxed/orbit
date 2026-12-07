@@ -454,6 +454,7 @@ h3 {
 }
 
 /* Lists drawn as rows, tags or chips, without bullets. */
+.points,
 .worries,
 .platforms ul,
 .egress,
@@ -502,6 +503,7 @@ h3 {
   border-block: 1px solid var(--line);
   display: flex;
   align-items: center;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 14px 40px;
 }
@@ -511,6 +513,7 @@ h3 {
 }
 .platforms ul {
   display: flex;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 14px 36px;
 }
@@ -562,6 +565,27 @@ h3 {
 .tile svg {
   width: 20px;
   height: 20px;
+}
+
+/* Why Orbit's points: short lines under their icons, centred in rows like the platforms above them. */
+.points {
+  margin-top: 48px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 40px 32px;
+}
+.points li {
+  flex: 0 1 240px;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 14px;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
 }
 
 .reasons {
@@ -978,6 +1002,13 @@ td {
   }
 }
 @media (max-width: 640px) {
+  .points {
+    gap: 32px 16px;
+  }
+  .points li {
+    flex-basis: calc(50% - 8px);
+    font-size: 15px;
+  }
   .nav,
   .header-end .button,
   .header-end .github {
