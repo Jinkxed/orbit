@@ -100,6 +100,11 @@ in a terminal.
 
 ### One composer for three agents
 
+https://github.com/user-attachments/assets/b9cba640-6003-4d97-b8d5-9d5a9df110b1
+
+<sub>Three tasks from the same box: one to Claude (Opus 5.5), one to Codex (GPT-6.2 Sol) and one to Gemini (Gemini 4
+Hydrogen). Each lands on the board as a card with its agent's mark.</sub>
+
 The box at the bottom starts a session in any agent: pick the model and effort, the folder (or a fresh scratch
 folder), and **Auto** or **Full access** permissions, then attach images, PDFs or any file. In a session, `/` lists the
 slash commands and skills, and `!` runs a shell command. Skills you have installed for any of the three agents work in
