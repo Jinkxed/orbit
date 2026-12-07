@@ -65,6 +65,7 @@ export function SettingsPage({
   settings,
   approvalHook,
   chrome,
+  remoteControl,
   voice,
   storage,
   updates,
@@ -82,6 +83,8 @@ export function SettingsPage({
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
+  /** Each provider's phone connection and its changes, for the Phone lines in Providers. */
+  remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
   voice: OrbitBridge['voice']
   storage: OrbitBridge['storage']
   /** The update's state and its changes, for the Updates row. */
@@ -142,7 +145,7 @@ export function SettingsPage({
           </div>
         )
       case 'providers':
-        return <ProvidersSettings settings={settings} chrome={chrome} />
+        return <ProvidersSettings settings={settings} chrome={chrome} remoteControl={remoteControl} />
       case 'schedule':
         return <ScheduleSettings settings={settings} />
       case 'approvals':

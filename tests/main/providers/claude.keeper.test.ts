@@ -1800,3 +1800,142 @@ describe('a kept child\'s skills folder', () => {
     }
   })
 })
+
+describe('a kept child\'s Remote Control', () => {
+  /** What each remote_control request written to a kept child asked, from `written` (recordWrites). */
+  const remoteAsks = (written: string[]): Json[] =>
+    written
+      .flatMap((chunk) => chunk.split('\n'))
+      .filter((l) => l.includes('"remote_control"'))
+      .map((l) => (JSON.parse(l) as { request: Json }).request)
+
+  /** A run started with Remote Control on, turned on, its turn held, then let go by its Orbit (a quit). */
+  async function connectedThenQuit(r: Rig, run: RunConfig): Promise<{ nativeRef: string }> {
+    const a = r.make()
+    a.setRemoteControl(true)
+    const { nativeRef } = await a.start(run, msg('hold'))
+    const remote = () => (a as unknown as { sessions: Map<string, { proc: { remote: { on: boolean | null } } | null }> }).sessions.get(run.runId)?.proc?.remote
+    await waitUntil(() => expect(remote()?.on).toBe(true))
+    // Busy, so the quit lets it go and it runs on, still connected.
+    await a.dispose()
+    return { nativeRef }
+  }
+
+  it('a child taken back with the setting now off is turned off, so no session stays reachable from the phone', async () => {
+    const r = rig()
+    const run = newRun()
+    const { nativeRef } = await connectedThenQuit(r, run)
+    // The new Orbit's setting is off, as it is until set.
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: false }]))
+    expect(b.remoteControlStatus()).toEqual({ state: 'off' })
+    expect(r.spawned).toHaveLength(1)
+  })
+
+  it('a child taken back whose initialize no longer says whether it has Remote Control is still turned off while off', async () => {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    a.setRemoteControl(true)
+    const { nativeRef } = await a.start(run, msg('hold'))
+    const remote = () => (a as unknown as { sessions: Map<string, { proc: { remote: { on: boolean | null } } | null }> }).sessions.get(run.runId)?.proc?.remote
+    await waitUntil(() => expect(remote()?.on).toBe(true))
+    // From now on its initialize leaves remote_control_available out; the quit waits for the keeper to take this.
+    keptOf(a, run.runId).stdin.write(fakeLine({ do: 'no-remote' }))
+    await a.dispose()
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: false }]))
+    expect(b.remoteControlStatus()).toEqual({ state: 'off' })
+    // Its availability is unknown, as the fake was told.
+    const bRemote = (b as unknown as { sessions: Map<string, { proc: { remote: { available: boolean | null | undefined } } | null }> }).sessions.get(run.runId)?.proc?.remote
+    expect(bRemote?.available).toBeNull()
+  })
+
+  /** A run turned on in a first Orbit, its child then told `fakes` before the quit; a second Orbit (off) takes it back. */
+  async function takenBackOff(fakes: string[]) {
+    const r = rig()
+    const run = newRun()
+    const a = r.make()
+    a.setRemoteControl(true)
+    const { nativeRef } = await a.start(run, msg('hold'))
+    const aRemote = () => (a as unknown as { sessions: Map<string, { proc: { remote: { on: boolean | null } } | null }> }).sessions.get(run.runId)?.proc?.remote
+    await waitUntil(() => expect(aRemote()?.on).toBe(true))
+    for (const fake of fakes) keptOf(a, run.runId).stdin.write(fakeLine({ do: fake }))
+    await a.dispose()
+    const b = r.make()
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    const remote = () => (b as unknown as { sessions: Map<string, { proc: { remote: { on: boolean | null; failure: unknown } } | null }> }).sessions.get(run.runId)?.proc?.remote
+    return { b, written, remote }
+  }
+
+  it('a turn-off refused by a CLI that does not report Remote Control marks it off, no failure, and is not asked again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { b, written, remote } = await takenBackOff(['no-remote', 'refuse-remote'])
+      await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: false }]))
+      await waitUntil(() => expect(remote()).toMatchObject({ on: false, failure: null }))
+      expect(b.remoteControlStatus()).toEqual({ state: 'off' })
+      // Off again: nothing to ask.
+      b.setRemoteControl(false)
+      expect(remoteAsks(written)).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a turn-off refused by a CLI that reports Remote Control is a failure: the status reads error while off', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { b, written } = await takenBackOff(['refuse-remote'])
+      await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: false }]))
+      await waitUntil(() => expect(b.remoteControlStatus().state).toBe('error'))
+      expect(b.remoteControlStatus()).toEqual({ state: 'error', reason: 'Claude Code could not turn Remote Control off: Unknown control request subtype: remote_control' })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a child taken back with the setting on is asked again, which keeps the session it has', async () => {
+    const r = rig()
+    const run = newRun()
+    const { nativeRef } = await connectedThenQuit(r, run)
+    const b = r.make()
+    b.setRemoteControl(true)
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: true, name: TITLE }]))
+    expect(b.remoteControlStatus()).toEqual({ state: 'on' })
+    // The turn it held goes on in the new Orbit.
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitUntil(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+  })
+
+  it("a bridge_state the keeper replays is an earlier connection's, and changes nothing: the reattach's own initialize decides", async () => {
+    // No ack ever leaves, so every line the first Orbit handled replays to the next.
+    const r = rig({ dropAcksFrom: 1 })
+    const run = newRun()
+    const a = r.make()
+    a.setRemoteControl(true)
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitUntil(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    // The connection was up while the first Orbit ran: the keeper holds the line, unacked, for the next.
+    const bridge = { type: 'system', subtype: 'bridge_state', state: 'connected', session_id: 'fake-session' }
+    keptOf(a, run.runId).stdin.write(fakeLine({ do: 'line', line: bridge }))
+    const buffered = () => parseKeeperBuffer(readFileSync(join(dirOf(run.runId), KEEPER_FILES.buffer), 'utf8'))
+    await waitUntil(() => expect(buffered().some((l) => l.line.includes('bridge_state'))).toBe(true))
+    expect(await r.spawned[0]!.child.detach()).toBe(true)
+
+    // Replayed live, it would mark the child on, and the setting (on) would ask nothing; it is asked again.
+    const b = r.make()
+    b.setRemoteControl(true)
+    expect(await b.reattach({ ...run, nativeRef })).toBe('attached')
+    const written = recordWrites(keptOf(b, run.runId))
+    await waitUntil(() => expect(remoteAsks(written)).toEqual([{ subtype: 'remote_control', enabled: true, name: TITLE }]))
+    expect(b.remoteControlStatus()).toEqual({ state: 'on' })
+  })
+})

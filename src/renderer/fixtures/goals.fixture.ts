@@ -24,6 +24,9 @@ import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, installedAgents, parseHidden, setupState, withHidden } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
+import { offUnlessOn } from '../../shared/onOff'
+import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS } from '../../shared/remoteControl'
+import type { RemoteControlDevices, RemoteControlProvider, RemoteControlStatus } from '../../shared/remoteControl'
 import type { UsageSnapshot } from '../../shared/usage'
 import type { WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
@@ -135,6 +138,15 @@ export interface FixtureSeed {
   approvalHook?: 'unreadable'
   /** Whether Google Chrome is installed; absent: installed. */
   chromeInstalled?: boolean
+  /**
+   * Each provider's phone connection while its setting is on, as main reports it; absent: Claude 'on', and Codex
+   * 'in-use' (the ChatGPT app's Control this Mac holds the Mac's one connection). Off whenever the setting is off.
+   */
+  remoteControl?: Partial<Record<RemoteControlProvider, RemoteControlStatus>>
+  /** The phones paired with this Mac's Codex; absent: one; null: Codex cannot say. */
+  remoteControlDevices?: RemoteControlDevices | null
+  /** Why making a pairing code fails; absent: it makes one that works for 10 minutes. */
+  remoteControlPairError?: string
   /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
   codexApprovalHook?: 'unreadable' | 'needs_trust'
   /** The whole input of a cut approval, by approval id, as Show full input fetches it. */
@@ -1379,6 +1391,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         emit({ kind: 'settings', key })
         // As main does: hiding or showing a provider reads usage again.
         if (key === HIDDEN_KEY) emit({ kind: 'usage' })
+        // As main does: turning remote control on or off changes that provider's phone connection.
+        const phone = REMOTE_CONTROL_PROVIDERS.find((p) => REMOTE_CONTROL_KEYS[p] === key)
+        if (phone) emit({ kind: 'remoteControl', provider: phone })
       },
     },
     agents: {
@@ -1396,6 +1411,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       setGround: async () => {},
     },
     chrome: { installed: async () => seed.chromeInstalled ?? true },
+    // Like main: off while the setting is off, else the seed's state; a pairing code works for 10 minutes.
+    remoteControl: {
+      status: async (provider) =>
+        offUnlessOn(settings.get(REMOTE_CONTROL_KEYS[provider]))
+          ? clone(seed.remoteControl?.[provider] ?? (provider === 'claude' ? { state: 'on' } : { state: 'in-use' }))
+          : { state: 'off' },
+      devices: async () => (seed.remoteControlDevices === undefined ? { paired: 1 } : clone(seed.remoteControlDevices)),
+      pair: async () => {
+        if (seed.remoteControlPairError) throw new Error(seed.remoteControlPairError)
+        return { code: 'K7QM-4XPD', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }
+      },
+    },
     // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
     approvalHook: (() => {
       const FILE: Record<HookProvider, string> = { claude: '~/.claude/settings.json', codex: '~/.codex/hooks.json' }
@@ -1826,6 +1853,31 @@ const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<
     agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
     settings: { [AGENT_PREFERRED_KEY]: 'claude', [HOUSEKEEPING_KEY]: 'codex', [FOR_YOU_PROVIDER_KEY]: 'codex' },
   },
+}
+
+/**
+ * The phone states the fixture preview can open on (`?phone=<name>`), each with Claude's and Codex's remote control
+ * turned on: Claude on with Codex held by the ChatGPT app (in-use), Codex connected with no phone paired yet (pair),
+ * and neither able to (unavailable).
+ */
+const PHONE_PREVIEWS: Record<string, Pick<FixtureSeed, 'remoteControl' | 'remoteControlDevices'>> = {
+  'in-use': { remoteControl: { claude: { state: 'on' }, codex: { state: 'in-use' } }, remoteControlDevices: { paired: 1 } },
+  pair: { remoteControl: { claude: { state: 'on' }, codex: { state: 'connected' } }, remoteControlDevices: { paired: 0 } },
+  unavailable: {
+    remoteControl: {
+      claude: { state: 'unavailable', reason: 'This account cannot use Remote Control: it needs a Claude subscription, not an API key.' },
+      codex: { state: 'error', reason: 'The Codex server stopped before it connected.' },
+    },
+    remoteControlDevices: null,
+  },
+}
+
+/** The seed with a phone preview's states and both providers' remote control on; unchanged for an unknown name. */
+export function withPhonePreview(seed: FixtureSeed, name: string | null): FixtureSeed {
+  const preview = name ? PHONE_PREVIEWS[name] : undefined
+  if (!preview) return seed
+  const on = Object.fromEntries(REMOTE_CONTROL_PROVIDERS.map((p) => [REMOTE_CONTROL_KEYS[p], 'on']))
+  return { ...seed, ...preview, settings: { ...seed.settings, ...on } }
 }
 
 /** The seed with a preview's agents and settings in place of its own preferred agent; unchanged for an unknown name. */

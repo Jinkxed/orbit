@@ -4,6 +4,7 @@ import { effectiveHidden, installedAgents } from '../shared/agents'
 import type { AgentPresence } from '../shared/agents'
 import { isChromeProvider } from '../shared/chrome'
 import { errorMessage } from '../shared/errors'
+import { isRemoteControlProvider } from '../shared/remoteControl'
 import { PROVIDERS } from '../shared/types'
 import type { OrbitBridge, Provider } from '../shared/types'
 import { severityOf } from '../shared/usage'
@@ -12,6 +13,7 @@ import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from './providerNames'
+import { RemoteControlLine } from './RemoteControlSettings'
 import styles from './Settings.module.css'
 import { useAgents } from './state/useAgents'
 import { useNow } from './state/useNow'
@@ -31,9 +33,18 @@ const RESET_TICK_MS = 60_000
  * at once (pickers, setup, defaults, the usage corner); the last installed provider still shown cannot be hidden, so
  * Orbit always has an agent. Usage comes from the UsageProvider; main reads it again itself after a provider is hidden
  * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
- * Check again looks for Google Chrome again too.
+ * Check again looks for Google Chrome again too; then a Phone line (RemoteControlLine), whether their sessions open from
+ * the maker's phone app.
  */
-export function ProvidersSettings({ settings, chrome }: { settings: OrbitBridge['settings']; chrome: OrbitBridge['chrome'] }) {
+export function ProvidersSettings({
+  settings,
+  chrome,
+  remoteControl,
+}: {
+  settings: OrbitBridge['settings']
+  chrome: OrbitBridge['chrome']
+  remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
+}) {
   const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
   const snapshot = useUsage() ?? {}
   const now = useNow(RESET_TICK_MS)
@@ -114,7 +125,12 @@ export function ProvidersSettings({ settings, chrome }: { settings: OrbitBridge[
                 />
               </div>
               {shown && presence === 'installed' && <Usage usage={snapshot[p]} now={now} />}
-              {shown && presence === 'installed' && isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
+              {shown && presence === 'installed' && (isChromeProvider(p) || isRemoteControlProvider(p)) && (
+                <div className={styles.lines}>
+                  {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
+                  {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
+                </div>
+              )}
             </div>
           )
         })}

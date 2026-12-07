@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { type ChildProcess, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -36,6 +36,22 @@ describe('spawnDetached', () => {
     await waitUntil(() => expect(readFileSync(log, 'utf8')).toBe('cwd /\ncwd /\n'), once(b, 'exit'))
     const c = sleeper('tag-c', log, true)
     await waitUntil(() => expect(readFileSync(log, 'utf8')).toBe('cwd /\n'), once(c, 'exit'))
+  })
+})
+
+describe('spawnDetached log', () => {
+  it('is written at its end even when started afresh, so emptying it under the process leaves no hole', async () => {
+    const log = join(dir, 'log')
+    writeFileSync(log, 'an earlier run\n')
+    // Writes one line, then another on SIGUSR2 (SIGUSR1 is Node's inspector).
+    const script = `console.log('one'); process.on('SIGUSR2', () => console.log('two')); setInterval(() => {}, 1000) // tag-append`
+    const child = spawnDetached(process.execPath, ['-e', script], { logPath: log, env: process.env, truncateLog: true })
+    pids.push(child.pid!)
+    await waitUntil(() => expect(readFileSync(log, 'utf8')).toBe('one\n'), once(child, 'exit'))
+    truncateSync(log, 0)
+    process.kill(child.pid!, 'SIGUSR2')
+    // Written at its offset instead, the line would follow four zero bytes.
+    await waitUntil(() => expect(readFileSync(log, 'utf8')).toBe('two\n'), once(child, 'exit'))
   })
 })
 

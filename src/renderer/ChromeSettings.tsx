@@ -22,7 +22,7 @@ export function ChromeLine({ provider, settings, installed }: { provider: Chrome
   const { value, ready, write, error } = useSettingsChoice(settings, 'on', read)
   return (
     <>
-      <div className={styles.chrome}>
+      <div className={styles.line}>
         <Text variant="body-sm" tone="tertiary">
           Chrome
         </Text>

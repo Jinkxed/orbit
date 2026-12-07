@@ -47,6 +47,9 @@ import { removeEmptyScratchProjects, userMcpAllowRules } from './housekeeping/cl
 import { PendingConversations, sweepConversations } from './housekeeping/gemini'
 import { removeStaleScratchFolders } from './housekeeping/types'
 import { allCleanup, QuitTeardown } from './quitTeardown'
+import { offUnlessOn } from '../shared/onOff'
+import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
+import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { broadcast, notifyTodos, registerIpc, registerUpdateIpc, registerUsageIpc, usageOnSetting } from './ipc'
 import { codexBinPath } from './providers/codex/binary'
 import { isExecutable } from './providers/common'
@@ -60,7 +63,8 @@ import { sessionOfIn, sitesHub, type SitesHub } from './sites/index'
 import { claudeSession } from './sites/mcp/claude'
 import { codexSession } from './sites/mcp/codex'
 import { siteCollectionsReader } from './sites/mcp/reader'
-import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, watchStandingFiles, type StandingHub } from './standing/index'
+import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub } from './standing/index'
+import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
 import { Updater } from './updater'
@@ -149,6 +153,13 @@ let db: DatabaseSync
 let claude: ClaudeAdapter | undefined
 let codex: CodexAdapter | undefined
 let gemini: GeminiAdapter | undefined
+/** This Mac's one Codex phone connection, on Orbit's own app-server (Settings > Providers > Phone). */
+let codexRemote: CodexRemoteControl | undefined
+/** A provider's phone connection, as Settings > Providers > Phone drives it: its setting in, its status out. */
+interface RemoteControlTarget {
+  set(on: boolean): void | Promise<void>
+  status(): RemoteControlStatus
+}
 let liveVoice: CodexLiveVoice | undefined
 let speech: DeviceSpeech | undefined
 let jobs: HousekeeperJobs | undefined
@@ -409,13 +420,28 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // once; a Codex reattach reads the item ids Orbit already stored for the run, so each item lands once.
   // Each injects the skills only other providers read, less any named like one of its built-in commands (skillInjector).
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
-    new ClaudeAdapter({ keeperState: keeperStateStore(db), injectSkills: skillInjector(db, 'claude') }),
+    new ClaudeAdapter({
+      keeperState: keeperStateStore(db),
+      injectSkills: skillInjector(db, 'claude'),
+      onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
+    }),
     new CodexAdapter({ storedItemIds: (runId) => storedItemIds(db, runId), lastUserTurn: (runId) => lastUserTurn(db, runId), injectSkills: skillInjector(db, 'codex') }),
     new GeminiAdapter({ injectSkills: skillInjector(db, 'gemini') }),
   ]
   claude = claudeAdapter
   codex = codexAdapter
   gemini = geminiAdapter
+  // Phone access (TOOL-305), off unless Chad turned it on: each Claude session connects to Remote Control on its own,
+  // and Codex's one connection for this Mac rides Orbit's app-server, started only while the setting is on. Each
+  // provider follows its stored setting from launch, and each change of it (onSetting, below).
+  const codexRemoteControl = new CodexRemoteControl({ host: codexAdapter, onChange: () => broadcast({ kind: 'remoteControl', provider: 'codex' }) })
+  codexRemote = codexRemoteControl
+  const remotes: Record<RemoteControlProvider, RemoteControlTarget> = {
+    claude: { set: (on) => claudeAdapter.setRemoteControl(on), status: () => claudeAdapter.remoteControlStatus() },
+    codex: codexRemoteControl,
+  }
+  const applyRemote = (provider: RemoteControlProvider) => void remotes[provider].set(offUnlessOn(getSetting(db, REMOTE_CONTROL_KEYS[provider])))
+  for (const provider of REMOTE_CONTROL_PROVIDERS) applyRemote(provider)
   const adapters: ProviderAdapter[] = [claudeAdapter, codexAdapter, geminiAdapter]
   endingWithOrbit = adapters.filter((a) => !a.reattach).map((a) => a.provider)
   // Which agent CLIs are installed: detected once the terminal's PATH is in (the start, below, and Check again, whose
@@ -621,7 +647,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
   )
   sites = siteHub
-  stopStandingWatch = watchStandingFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
+  stopStandingWatch = watchFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
   // The thread view's live updates: one read-only file watch per session it shows, on that session's record.
   watches = new SessionWatches({
     resolve: (ref) => recordPathOf({ db, sources }, ref),
@@ -641,6 +667,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       approvals?.recheckHolds()
     },
   }
+  const usageSetting = usageOnSetting(usageService)
   registerIpc(db, supervisor, jobs, {
     agents,
     env: envAdopted,
@@ -670,8 +697,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     commands,
     grantFolder: (root) => folderGrants.grant(root),
     folderChecks,
-    // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once.
-    onSetting: usageOnSetting(usageService),
+    // Showing a provider again reads its usage now; hiding one drops it from the snapshot at once. A Phone setting
+    // reaches its provider's sessions at once: off disconnects running ones.
+    onSetting: (key) => {
+      usageSetting(key)
+      for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
+    },
+    remoteControl: {
+      status: (provider) => remotes[provider].status(),
+      devices: () => codexRemoteControl.devices(),
+      pair: () => codexRemoteControl.pair(),
+    },
     // Check again reads usage again too, for the providers it found (the renderer hears it as a usage change).
     onAgentsChecked: () => void usageService.refresh(),
   })
@@ -912,6 +948,8 @@ app.on('before-quit', (event) => {
   }
   speech?.cancelAll()
   gemini?.dispose()
+  // Stops following Orbit's Codex server; the server keeps its phone connection while it runs turns past the quit.
+  codexRemote?.dispose()
   // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The
   // housekeepers' own cleanup (Gemini's saved conversations), the usage reads' and the Agents tab's Codex Cloud fetch's
   // (their CLIs exited, SIGKILLed if need be, and their scratch folders gone) are waited on below, bounded.

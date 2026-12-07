@@ -167,6 +167,22 @@ describe('codexCloudStanding', () => {
     await expect(reader.read()).rejects.toThrow('Codex Cloud task t1 has no time it was updated.')
   })
 
+  it('has no agents and no problem when the CLI retired `codex cloud`, and lists again once a Codex has it', async () => {
+    let out: Answer = exited(["error: unrecognized subcommand 'cloud'", '', 'Usage: codex [OPTIONS] [PROMPT]'], '/fixture/codex exited with 2')
+    const { run, calls } = answering(() => out)
+    const reader = codexCloudStanding({ codexBinary: bin, run, now })
+    await reader.refresh!()
+    expect(await reader.read()).toEqual([])
+    expect(calls).toHaveLength(1)
+    // Any other refusal is still a failure the tab shows.
+    out = exited(["error: unrecognized subcommand 'list'"])
+    await reader.refresh!()
+    await expect(reader.read()).rejects.toThrow("Codex Cloud could not list tasks: error: unrecognized subcommand 'list'")
+    out = ok([task('t1', 'ready')])
+    await reader.refresh!()
+    expect(await reader.read()).toHaveLength(1)
+  })
+
   it('has no agents and no problem when Codex is not installed, and runs nothing', async () => {
     const { run, calls } = answering(ok([task('t1', 'ready')]))
     const reader = codexCloudStanding({ codexBinary: async () => null, run, now })

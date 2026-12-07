@@ -124,10 +124,10 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Codex Cloud', 'ChatGPT Sites', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
+    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
-    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess']) {
+    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)']) {
       expect(privacy, fact).toContain(fact)
     }
   })

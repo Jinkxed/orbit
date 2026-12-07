@@ -44,6 +44,11 @@ export class FakeClaude extends EventEmitter implements ChildLike {
   ackInterrupts = true
   /** How the fake answers reload_skills: success, an error, or never. */
   reloads: 'ack' | 'refuse' | 'ignore' = 'ack'
+  /**
+   * How the fake answers remote_control: as Claude Code 2.1.319 did when probed ('ack': success, then when turned on,
+   * bridge_state ready and connected), with an error, or never.
+   */
+  remoteControl: 'ack' | 'refuse' | 'ignore' = 'ack'
   private cursor = 0
   private queue: Json[] = []
   /** User messages written mid-turn that start a turn each once it ends (queueMidTurn): each one's uuid, if it had one. */
@@ -148,6 +153,8 @@ export class FakeClaude extends EventEmitter implements ChildLike {
           type: 'control_response',
           response: this.reloads === 'ack' ? { subtype: 'success', request_id: id, response: { skills: [] } } : { subtype: 'error', request_id: id, error: 'reload_skills failed' },
         })
+      } else if (request['subtype'] === 'remote_control' && this.remoteControl !== 'ignore') {
+        this.answerRemoteControl(String(m['request_id']), request['enabled'] === true)
       } else if (request['subtype'] === 'interrupt' && this.ackInterrupts) {
         // The CLI acknowledges at once, even while the turn's output is still streaming.
         this.emitLine({
@@ -164,6 +171,18 @@ export class FakeClaude extends EventEmitter implements ChildLike {
       return
     }
     if (m['type'] === 'user' && !this.turnActive) this.nextTurn(uuid)
+  }
+
+  private answerRemoteControl(id: string, enabled: boolean): void {
+    if (this.remoteControl === 'refuse') {
+      this.emitLine({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Remote Control initialization failed' } })
+      return
+    }
+    // The real CLI's answer to a turn-on names the session's url, which Orbit does not read.
+    this.emitLine({ type: 'control_response', response: { subtype: 'success', request_id: id } })
+    if (!enabled) return
+    this.emitLine({ type: 'system', subtype: 'bridge_state', state: 'ready', session_id: 'fake' })
+    this.emitLine({ type: 'system', subtype: 'bridge_state', state: 'connected', bridge_epoch: 1, session_id: 'fake' })
   }
 
   /**

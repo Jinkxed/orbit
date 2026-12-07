@@ -48,7 +48,7 @@ function setup(agents: DetectedAgents = everyAgent('installed'), settings: Recor
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
         <HostFilter host={null} onChange={() => {}} />
-        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} />
+        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
       </UsageProvider>
     </AgentsProvider>,
   )
@@ -251,7 +251,7 @@ describe('ProvidersSettings Chrome', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={chrome} />
+          <ProvidersSettings settings={bridge.settings} chrome={chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )

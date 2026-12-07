@@ -8,6 +8,7 @@ import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
 import type { ReportedCommand } from '../../../shared/commands'
+import type { RemoteControlStatus } from '../../../shared/remoteControl'
 import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
@@ -99,6 +100,8 @@ export interface ClaudeAdapterOptions {
   keeperState?: KeeperStateStore
   /** Brings the folder's injection folder (the other providers' skills under `.claude/skills`) up to date, for --add-dir. Required, so none skips the built-ins (skillInjector). */
   injectSkills: InjectSkills
+  /** remoteControlStatus says something new: the setting, the account's availability, or an error. */
+  onRemoteControlChange?: () => void
 }
 
 /** Where a kept run's turn state is stored (ClaudeAdapterOptions.keeperState). */
@@ -155,6 +158,8 @@ export const LOOP_KEPT_FOR_JOBS =
   'The loop is still scheduled: a background job (a shell or an agent) still runs in this session, and cancelling the loop would stop it. Stop again once it is done.'
 
 export const NOT_LOGGED_IN = 'claude is not logged in. Run `claude` in a terminal and sign in.'
+/** Why Remote Control is unavailable: the latest initialize answered remote_control_available false. */
+export const REMOTE_CONTROL_UNAVAILABLE = 'Your Claude account or plan does not offer Remote Control.'
 export const DECLINED = 'Declined in Orbit'
 const LOGIN_RE = /not logged in|please run \/login/i
 const QUESTION_TOOL = 'AskUserQuestion'
@@ -232,8 +237,12 @@ export const FAST_COOLDOWN = `${FAST_PAUSED} fast mode hit its rate limit and tu
 /** The key of the notification Claude Code sends each turn a fast request is retried at standard speed for want of usage credits. */
 const FAST_OVERAGE_KEY = 'fast-mode-overage-rejected'
 
+/** The CLI answered a control request with an error (one it never answered rejects otherwise). */
+class ControlRefused extends Error {}
+
 interface Control {
-  resolve: () => void
+  /** With the answer's body, when it has one. */
+  resolve: (response: unknown) => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
 }
@@ -291,6 +300,33 @@ interface Proc {
   skillsDir: string | null | undefined
   /** It cannot see the skills it is to load (launched without that folder): relaunched once that is safe (launchStale). */
   blind: boolean
+  remote: RemoteBridge
+}
+
+/**
+ * A child's Remote Control (TOOL-305), which opens its session in the Claude app and claude.ai/code: a control request
+ * (remote_control) after its initialize, never a launch argument, so it can change while the child runs.
+ */
+interface RemoteBridge {
+  /**
+   * What its initialize answered as remote_control_available: undefined before the answer, null when the answer does
+   * not say (a CLI without Remote Control).
+   */
+  available: boolean | null | undefined
+  /**
+   * What Orbit last asked of it: true on, false off (or never asked: a new child starts without it), null unknown (a
+   * child taken back from its keeper, which the last Orbit may have turned on; or a request that failed). A
+   * bridge_state of connected makes it true.
+   */
+  on: boolean | null
+  /** The latest request's number: an answer to an earlier one changes nothing. */
+  seq: number
+  /**
+   * Why its Remote Control last failed, until a request or a connection since says otherwise (or the setting changes);
+   * `off` when it was a turn-off, which leaves the session maybe still reachable from the phone. Null when nothing did.
+   * It ends with the child.
+   */
+  failure: { reason: string; off: boolean } | null
 }
 
 /** A kept run's turn state, as of the last line handled of its keeper `gen`. */
@@ -408,6 +444,12 @@ export class ClaudeAdapter implements ProviderAdapter {
   private resuming = new Map<string, RunConfig & { nativeRef: string }>()
   /** Orbit is quitting (dispose): no restricted child starts any more. */
   private disposed = false
+  /** remote_control_available as the latest initialize of a run with tools answered it; null before any said. */
+  private remoteAvailable: boolean | null = null
+  /** The Remote Control setting (REMOTE_CONTROL_KEYS.claude) as setRemoteControl last gave it: off until then. */
+  private remoteSetting = false
+  /** remoteControlStatus as onRemoteControlChange last reported it. */
+  private remoteTold = JSON.stringify({ state: 'off' } satisfies RemoteControlStatus)
 
   constructor(private opts: ClaudeAdapterOptions) {
     this.env = opts.env ?? process.env
@@ -708,11 +750,15 @@ export class ClaudeAdapter implements ProviderAdapter {
       void child.detach()
       return 'none'
     }
-    // The first Orbit took the answer to its initialize: asked again, so the run's commands are known (commands).
+    // The first Orbit took the answer to its initialize: asked again, so the run's commands are known (commands), and
+    // its Remote Control is brought to the setting (initialized).
     if (session.proc === proc) {
-      this.control(proc, { subtype: 'initialize' }).catch((err: unknown) => {
-        if (session.proc === proc) console.warn(`[orbit] claude run ${cfg.runId} taken back did not list its commands: ${errorMessage(err)}`)
-      })
+      this.control(proc, { subtype: 'initialize' }).then(
+        (answer) => this.initialized(session, proc, answer),
+        (err: unknown) => {
+          if (session.proc === proc) console.warn(`[orbit] claude run ${cfg.runId} taken back did not list its commands: ${errorMessage(err)}`)
+        },
+      )
     }
     return 'attached'
   }
@@ -1233,6 +1279,137 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.armIdle(session, 0)
   }
 
+  /**
+   * The Remote Control setting changed (REMOTE_CONTROL_KEYS.claude): every session asks for it from now, and each live
+   * child is brought to it at once. Off turns it off in every child that may have it, so no session stays reachable
+   * from the phone; on turns it on in each that has tools and is not on yet.
+   */
+  setRemoteControl(on: boolean): void {
+    this.remoteSetting = on
+    for (const session of this.sessions.values()) {
+      if (!session.proc) continue
+      session.proc.remote.failure = null
+      this.applyRemote(session, session.proc)
+    }
+    this.remoteChanged()
+  }
+
+  /**
+   * Where Claude's Remote Control stands: error while a live child's failure matters (remoteFailure), else off by the
+   * setting, unavailable once the latest initialize of a run with tools answered remote_control_available false, else on.
+   */
+  remoteControlStatus(): RemoteControlStatus {
+    const failure = this.remoteFailure()
+    // A turn-off that failed reads as one whatever else is so: its session may still be reachable from the phone.
+    if (failure?.off) return { state: 'error', reason: failure.reason }
+    if (!this.remoteSetting) return { state: 'off' }
+    // The account has none, which says more than a turn-on that failed.
+    if (this.remoteAvailable === false) return { state: 'unavailable', reason: REMOTE_CONTROL_UNAVAILABLE }
+    if (failure) return { state: 'error', reason: failure.reason }
+    return { state: 'on' }
+  }
+
+  /**
+   * A live child's Remote Control failure that matters now: a turn-off that failed (first, whichever child), or, while
+   * the setting is on, any failure of a run with tools. Null when none does.
+   */
+  private remoteFailure(): { reason: string; off: boolean } | null {
+    let found: { reason: string; off: boolean } | null = null
+    for (const session of this.sessions.values()) {
+      const proc = session.proc
+      const failure = proc && !proc.gone ? proc.remote.failure : null
+      if (failure?.off) return failure
+      if (failure && this.remoteSetting && session.cfg.tools !== 'none') found ??= failure
+    }
+    return found
+  }
+
+  /** Calls onRemoteControlChange when remoteControlStatus says something it did not last time. */
+  private remoteChanged(): void {
+    const now = JSON.stringify(this.remoteControlStatus())
+    if (now === this.remoteTold) return
+    this.remoteTold = now
+    this.opts.onRemoteControlChange?.()
+  }
+
+  /** A child's initialize answered: its Remote Control availability is recorded, then brought to the setting. */
+  private initialized(session: Session, proc: Proc, answer: unknown): void {
+    if (session.proc !== proc) return
+    const reported = isRecord(answer) ? answer['remote_control_available'] : undefined
+    proc.remote.available = typeof reported === 'boolean' ? reported : null
+    // A tool-less run starts in safe mode, so its answer is not the account's.
+    if (typeof reported === 'boolean' && session.cfg.tools !== 'none') {
+      this.remoteAvailable = reported
+      this.remoteChanged()
+    }
+    this.applyRemote(session, proc)
+  }
+
+  /**
+   * Asks the child for Remote Control as its session wants it (a run with tools, the setting on, the CLI not saying it
+   * is unavailable), unless it was already asked that. Waits for its initialize's answer. A failure is logged and
+   * shown as the status's error, never the run's: the session goes on without the phone.
+   */
+  private applyRemote(session: Session, proc: Proc): void {
+    const remote = proc.remote
+    if (session.proc !== proc || proc.gone || remote.available === undefined) return
+    const want = session.cfg.tools !== 'none' && this.remoteSetting && remote.available !== false
+    if (want === remote.on) return
+    // Asked even of a CLI whose initialize does not report Remote Control, while it may be on (a child taken back, whose
+    // replayed bridge_state says nothing now): one without it answers a turn-off harmlessly.
+    remote.on = want
+    const seq = ++remote.seq
+    const runId = session.cfg.runId
+    const request = want ? { enabled: true, name: session.cfg.title ?? basename(session.cfg.folder) } : { enabled: false }
+    this.control(proc, { subtype: 'remote_control', ...request }).then(
+      () => {
+        if (seq !== remote.seq) return
+        remote.failure = null
+        this.remoteChanged()
+      },
+      (err: unknown) => {
+        // A child that went took its connection with it.
+        if (proc.gone || seq !== remote.seq) return
+        // A CLI that does not report Remote Control and refuses it has none: off, and a refused turn-off is no failure (an
+        // old CLI with no remote_control has no bridge to turn off, and is not asked again).
+        const without = remote.available === null && err instanceof ControlRefused
+        if (without && !want) {
+          remote.on = false
+          return
+        }
+        // Unknown now (an unanswered turn-on may still connect, and says so in bridge_state): the next change asks again.
+        remote.on = without ? false : null
+        const reason = `Claude Code could not turn Remote Control ${want ? 'on' : 'off'}: ${errorMessage(err)}`
+        console.warn(`[orbit] claude run ${runId}: ${reason}`)
+        remote.failure = { reason, off: !want }
+        this.remoteChanged()
+      },
+    )
+  }
+
+  /**
+   * A child's live bridge_state. Connected marks it on and ends its failure, and one the setting does not want (off, or
+   * a tool-less run) is turned off at once: the CLI's own config can connect it at startup (remoteControlAtStartup),
+   * and Orbit's setting decides for the sessions it runs. A failure says why it stopped.
+   */
+  private bridgeState(session: Session, proc: Proc, m: Record<string, unknown>): void {
+    const state = m['state']
+    if (state === 'connected') {
+      // Connected is on, whatever Orbit thought (a turn-on answered after its timeout, or one the CLI made itself).
+      proc.remote.on = true
+      proc.remote.failure = null
+      this.applyRemote(session, proc)
+      this.remoteChanged()
+      return
+    }
+    if (state === 'failed' || state === 'policy_disabled') {
+      const detail = typeof m['detail'] === 'string' && m['detail'] ? m['detail'] : String(state)
+      const reason = state === 'policy_disabled' ? `Your organization's policy turned Remote Control off: ${detail}` : `Remote Control lost its connection: ${detail}`
+      proc.remote.failure = { reason, off: false }
+      this.remoteChanged()
+    }
+  }
+
   /** Closes the run's child. The session lives on in the CLI's transcript for resume. */
   async stop(runId: string): Promise<void> {
     this.close(runId)
@@ -1545,6 +1722,8 @@ export class ClaudeAdapter implements ProviderAdapter {
       effort: launch.effort,
       skillsDir: launch.skillsDir,
       blind: false,
+      // A child taken back may have been turned on by the last Orbit.
+      remote: { available: undefined, on: kept ? null : false, seq: 0, failure: null },
     }
     const turn = kept ? { busy: kept.busy, dropping: kept.dropping, heldText: kept.heldText, speedNotice: kept.speedNotice } : { busy: false, dropping: false, heldText: null }
     Object.assign(session, { proc, ...turn, authFailed: false, jobsSeenAt: 0, jobsPending: false, releasing: false })
@@ -1704,10 +1883,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.storeState(session, proc)
   }
 
-  private control(proc: Proc, request: { subtype: string; [field: string]: unknown }): Promise<void> {
+  /** Resolves with the answer's body (undefined when it has none). */
+  private control(proc: Proc, request: { subtype: string; [field: string]: unknown }): Promise<unknown> {
     const id = `orbit-${request.subtype}-${++this.controlSeq}`
     const timeoutMs = this.opts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         proc.controls.delete(id)
         reject(new Error(`claude did not acknowledge ${request.subtype} within ${timeoutMs}ms`))
@@ -1732,6 +1912,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   private onProcGone(session: Session, proc: Proc, reason: string, exitedAt?: string): void {
     if (proc.gone) return
     proc.gone = true
+    // Its Remote Control failure, if any, went with it.
+    if (proc.remote.failure) this.remoteChanged()
     if (!proc.stopped) this.noteReleased(session.cfg.runId, proc.child)
     const tail = proc.stderrTail.slice(-STDERR_TAIL)
     const message = withStderr(reason, tail)
@@ -1763,6 +1945,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     switch (m.type) {
       case 'system': {
         if (m['subtype'] === 'commands_changed') proc.commands = claudeCommands(m['commands']) ?? proc.commands
+        // Its Remote Control's connection, which is no turn's activity. A kept line replayed is an earlier connection's
+        // news: the reattach's own initialize brings the child to the setting (attachLive).
+        if (m['subtype'] === 'bridge_state') {
+          if (!this.replayingKept) this.bridgeState(session, proc, m)
+          return
+        }
         // Each turn starts with system/init, whether Orbit's message began it or the CLI dequeued one.
         if (m['subtype'] === 'init') {
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
@@ -1836,14 +2024,16 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (response.subtype === 'success' && isRecord(response.response)) proc.commands = claudeCommands(response.response['commands']) ?? proc.commands
         if (response.request_id === 'init') {
           if (response.subtype === 'error') this.fail(session, `claude failed to initialize: ${response.error ?? 'unknown error'}`)
+          // A replayed answer is an earlier connection's: a child taken back is asked again (attachLive), a dead one is gone.
+          else if (!this.replayingKept) this.initialized(session, proc, response.response)
           return
         }
         const control = proc.controls.get(response.request_id)
         if (!control) return
         proc.controls.delete(response.request_id)
         clearTimeout(control.timer)
-        if (response.subtype === 'error') control.reject(new Error(response.error ?? 'claude control request failed'))
-        else control.resolve()
+        if (response.subtype === 'error') control.reject(new ControlRefused(response.error ?? 'claude control request failed'))
+        else control.resolve(response.response)
         return
       }
       case 'result':

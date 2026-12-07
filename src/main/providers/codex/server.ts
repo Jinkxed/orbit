@@ -4,11 +4,12 @@
  */
 import { type ChildProcess, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
 import { pidAlive } from '../../outside/liveness'
 import { ensurePrivateDir, privateDirRefusal, writeFileAtomicSync } from '../../fsAtomic'
+import { errorMessage } from '../../../shared/errors'
 import { isMissing } from '../../fsErrors'
 import { orbitHome, unixSocketPath } from '../../paths'
 import { parseJsonObject, readTextSync } from '../../jsonl'
@@ -339,8 +340,16 @@ export async function connectCodexServer(sock: string, timeoutMs?: number): Prom
   return connectWsLines(real, timeoutMs)
 }
 
-/** The size of the server's log now, so a later failure can quote only what it wrote since. */
-export function codexServerLogSize(): number {
+/**
+ * The bytes Orbit cut from the server's log in this process (truncateCodexServerLog, and a new server's fresh log).
+ * Offsets into the log (codexServerLogSize) count them, so one taken before a cut names a point in what the server
+ * wrote, never a byte of whatever the log holds after the cut. Offsets live only in this process (a run's connection
+ * and the phone connection's reader keep theirs in memory), so the count does too.
+ */
+let logCut = 0
+
+/** The bytes the log file holds now (not counting what Orbit cut: codexServerLogSize does). */
+export function codexServerLogBytes(): number {
   try {
     return statSync(codexServerLogPath()).size
   } catch (err) {
@@ -349,9 +358,78 @@ export function codexServerLogSize(): number {
   }
 }
 
-/** The last lines the server wrote to its log after byte `from`. */
+/**
+ * Where the server's log ends now, as an offset counting what Orbit cut from it (logCut), so a later failure can quote
+ * only what the server wrote since (codexServerLogSince), across a cut.
+ */
+export function codexServerLogSize(): number {
+  return logCut + codexServerLogBytes()
+}
+
+/**
+ * Empties the server's log (the server appends, spawnDetached, so its next line starts the file), counting what it held
+ * as cut. A log not written yet is left be. What the server appends between the size read and the cut is lost without
+ * being counted, so logCut can fall short by those bytes: an offset taken before the size read, or after the cut, reads
+ * exactly what came after it, but one taken in between may quote a partial first line. No call can read a file's size
+ * and empty it at once, and the window is a few microseconds against a line every half minute or so.
+ */
+export function truncateCodexServerLog(): void {
+  try {
+    const size = codexServerLogBytes()
+    truncateSync(codexServerLogPath(), 0)
+    logCut += size
+  } catch (err) {
+    if (!isMissing(err)) console.warn(`[orbit] could not empty the Codex server log: ${errorMessage(err)}`)
+  }
+}
+
+/**
+ * The log target of the server's phone connection (remote control). Its warnings are the only place the server says
+ * why that connection failed: the status it reports carries no reason (remoteControl.ts reads them).
+ */
+export const REMOTE_CONTROL_LOG_TARGET = 'codex_app_server_transport::transport::remote_control'
+
+/** Whether a line of the server's log is one of its phone connection's (remote control) warnings. */
+export const isRemoteControlLine = (line: string): boolean => line.includes(REMOTE_CONTROL_LOG_TARGET)
+
+/**
+ * The environment Orbit's server runs with: `env`, with the phone connection's warnings added to the server's log
+ * filter. Codex logs errors only when RUST_LOG is unset (tracing's default), so that stays the base; a RUST_LOG of the
+ * user's stays, with the warnings added. Not part of what a server is reused by: one running without it keeps running,
+ * and its phone connection's failures read as errors with no reason until it is next started.
+ */
+export function codexServerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const base = env['RUST_LOG']?.trim() || 'error'
+  return { ...env, RUST_LOG: `${base},${REMOTE_CONTROL_LOG_TARGET}=warn` }
+}
+
+/**
+ * How big the server's log may grow before Orbit empties it (remoteControl.ts, which the server's phone connection
+ * warnings concern). The server appends (spawnDetached), so emptying it is safe.
+ */
+export const CODEX_SERVER_LOG_MAX = 5 * 1024 * 1024
+
+/**
+ * The most of the server's log any read of it scans back (codexServerLogLines), on the main thread: hours of the phone
+ * connection's warnings (one of about 700 bytes every half minute or so).
+ */
+export const CODEX_SERVER_LOG_SCAN_MAX = 1024 * 1024
+
+/**
+ * The last `max` lines `keep` accepts that the server wrote to its log after offset `from` (codexServerLogSize), scanning
+ * back no more than CODEX_SERVER_LOG_SCAN_MAX. An offset from before a cut reads everything written since the cut.
+ */
+export function codexServerLogLines(from: number, max: number, keep: (line: string) => boolean): string[] {
+  return readLastLines(codexServerLogPath(), max, Math.max(0, from - logCut), CODEX_SERVER_LOG_SCAN_MAX, keep)
+}
+
+/**
+ * The last lines the server wrote to its log after offset `from`, without its phone connection's warnings: while
+ * another app holds that connection, the server logs one every half minute or so, and none says why a run's connection
+ * ended. The scan goes past them, so a run's own lines are found under hours of them.
+ */
 export function codexServerLogSince(from: number): string[] {
-  return readLastLines(codexServerLogPath(), STDERR_TAIL, from)
+  return codexServerLogLines(from, STDERR_TAIL, (line) => !isRemoteControlLine(line))
 }
 
 /**
@@ -527,7 +605,9 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
   ensurePrivateDir(dirname(want.sock))
   // A socket left by a server that did not exit cleanly; the new one makes its own.
   removeFile(want.sock)
-  const child = spawnDetached(bin, [...want.args, ...listenArgs(want.sock)], { logPath: codexServerLogPath(), env, truncateLog: true })
+  // The new server's log starts empty: what the last one wrote is cut.
+  logCut += codexServerLogBytes()
+  const child = spawnDetached(bin, [...want.args, ...listenArgs(want.sock)], { logPath: codexServerLogPath(), env: codexServerEnv(env), truncateLog: true })
   const exited = new Promise<string>((resolve) => {
     child.once('error', (err) => resolve(`failed to start: ${err.message}`))
     child.once('exit', (code, signal) => resolve(`exited (${signal ? `signal ${signal}` : `code ${code}`})`))

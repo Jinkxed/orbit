@@ -53,11 +53,13 @@ export const TAIL_MAX_BYTES = 64 * 1024
 const TAIL_CHUNK_BYTES = 8 * 1024
 
 /**
- * The last `max` non-blank lines of the file at `path`, of what it holds from byte `from` on (a process's log, for a
- * failure message). Read backward in chunks until it has them, and never more than `maxBytes` from the end: a line cut
- * at that bound is left out. None when the file is missing.
+ * The last `max` non-blank lines of the file at `path` that `keep` accepts (every one, without it), of what it holds
+ * from byte `from` on (a process's log, for a failure message): none when the file is now shorter than `from` (cut
+ * since), as what it holds now is not what came after `from`. Read backward in chunks until it has them, holding no
+ * more than a chunk and the lines kept, and never more than `maxBytes` from the end: a line cut at that bound is left
+ * out. None when the file is missing.
  */
-export function readLastLines(path: string, max = STDERR_TAIL, from = 0, maxBytes = TAIL_MAX_BYTES): string[] {
+export function readLastLines(path: string, max = STDERR_TAIL, from = 0, maxBytes = TAIL_MAX_BYTES, keep?: (line: string) => boolean): string[] {
   let fd: number
   try {
     fd = openSync(path, 'r')
@@ -68,21 +70,32 @@ export function readLastLines(path: string, max = STDERR_TAIL, from = 0, maxByte
   try {
     const end = fstatSync(fd).size
     const floor = Math.max(from, end - maxBytes)
+    // Newest first.
+    const lines: string[] = []
     let start = end
-    let buf = Buffer.alloc(0)
-    const lines = () => buf.toString('utf8').split('\n').filter((l) => l.trim())
-    // One line more than asked for, so the first one kept is whole (a chunk boundary may cut the one before it).
-    while (start > floor && lines().length <= max) {
+    // The bytes from `start` to the first newline after it: a line that may begin before `start`.
+    let head = Buffer.alloc(0)
+    while (start > floor && lines.length < max) {
       const next = Math.max(floor, start - TAIL_CHUNK_BYTES)
       const chunk = Buffer.alloc(start - next)
       readSync(fd, chunk, 0, chunk.length, next)
-      buf = Buffer.concat([chunk, buf])
       start = next
+      const buf = Buffer.concat([chunk, head])
+      // The first line is whole once the read began at `from` or at a newline; at the byte bound, a cut one is dropped.
+      const whole = start === from || (start === floor && isLineStart(fd, start))
+      const cut = whole ? -1 : buf.indexOf(0x0a)
+      if (!whole && cut === -1) {
+        head = buf
+        continue
+      }
+      if (!whole) head = buf.subarray(0, cut)
+      const parts = buf.subarray(cut + 1).toString('utf8').split('\n')
+      for (let i = parts.length - 1; i >= 0 && lines.length < max; i--) {
+        const line = parts[i]!
+        if (line.trim() && (!keep || keep(line))) lines.push(line)
+      }
     }
-    // A first line that starts before what was read is partial: dropped, unless the read began at `from` or a newline.
-    const raw = buf.toString('utf8').split('\n')
-    if (start > from && !isLineStart(fd, start)) raw.shift()
-    return raw.filter((l) => l.trim()).slice(-max)
+    return lines.reverse()
   } finally {
     closeSync(fd)
   }

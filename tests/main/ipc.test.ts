@@ -2068,3 +2068,29 @@ describe('site collection channel', () => {
     expect(changeAddress).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('remote control channels', () => {
+  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+
+  it('answers each provider from the service, and refuses a provider without a phone connection', async () => {
+    const status = vi.fn((p: string) => (p === 'claude' ? { state: 'on' as const } : { state: 'in-use' as const }))
+    const devices = vi.fn(async () => ({ paired: 1 }))
+    const pair = vi.fn(async () => ({ code: 'ABCD-1234', expiresAt: '2026-12-07T20:00:00.000Z' }))
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, remoteControl: { status, devices, pair } })
+    expect(await call('orbit:remoteControl:status', 'claude')).toEqual({ state: 'on' })
+    expect(await call('orbit:remoteControl:status', 'codex')).toEqual({ state: 'in-use' })
+    expect(await call('orbit:remoteControl:devices')).toEqual({ paired: 1 })
+    expect(await call('orbit:remoteControl:pair')).toEqual({ code: 'ABCD-1234', expiresAt: '2026-12-07T20:00:00.000Z' })
+    await expect(call('orbit:remoteControl:status', 'gemini')).rejects.toThrow('Invalid provider')
+    await expect(call('orbit:remoteControl:status', 42)).rejects.toThrow('Invalid provider')
+    expect(status).toHaveBeenCalledTimes(2)
+  })
+
+  it('without the service every provider is off, Codex has no phones, and pairing says why it cannot', async () => {
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS })
+    expect(await call('orbit:remoteControl:status', 'codex')).toEqual({ state: 'off' })
+    expect(await call('orbit:remoteControl:devices')).toBeNull()
+    await expect(call('orbit:remoteControl:pair')).rejects.toThrow('Codex is not available, so there is no phone to pair.')
+  })
+})

@@ -5,6 +5,7 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
+import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
@@ -168,6 +169,13 @@ function parseNewTodo(v: unknown): NewTodo {
   return { text, dueOn, goalId }
 }
 
+/** What Settings > Providers > Phone reads from main: each provider's phone connection, and Codex's phones. */
+export interface RemoteControlService {
+  status(provider: RemoteControlProvider): RemoteControlStatus
+  devices(): Promise<RemoteControlDevices | null>
+  pair(): Promise<RemoteControlPairing>
+}
+
 export interface IpcOptions {
   /** Agent detection: the launch one, and Check again. */
   agents: Pick<Agents, 'detect'>
@@ -202,6 +210,11 @@ export interface IpcOptions {
   grantFolder?: (path: string) => void
   /** The guarded folder checks (macOSBlocks), shared with the run hook that checks a folder a run got into. */
   folderChecks?: FolderChecks
+  /**
+   * Each provider's phone connection (Settings > Providers > Phone): its status, and Codex's paired phones and pairing
+   * codes. Without it every provider reads as off and Codex has no phones.
+   */
+  remoteControl?: RemoteControlService
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage). */
   onSetting?: (key: string) => void
   /** Check again finished its fresh detection, before it is answered (usage is read again for what it found). */
@@ -241,6 +254,7 @@ export function registerIpc(
     folderChecks = macOSBlocks(),
     onSetting,
     onAgentsChecked,
+    remoteControl,
   }: IpcOptions,
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
@@ -405,6 +419,16 @@ export function registerIpc(
   handle('orbit:approvalHook:status', (_e, p: unknown) => {
     const paths = hookPaths()
     return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
+  })
+  // Settings > Providers > Phone. The renderer names a provider, never anything else.
+  handle('orbit:remoteControl:status', (_e, p: unknown): RemoteControlStatus => {
+    if (!isRemoteControlProvider(p)) throw new Error('Invalid provider')
+    return remoteControl ? remoteControl.status(p) : { state: 'off' }
+  })
+  handle('orbit:remoteControl:devices', () => (remoteControl ? remoteControl.devices() : null))
+  handle('orbit:remoteControl:pair', () => {
+    if (!remoteControl) throw new Error('Codex is not available, so there is no phone to pair.')
+    return remoteControl.pair()
   })
   // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
   handle('orbit:storage:locations', () => storageLocations())

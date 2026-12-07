@@ -3,17 +3,23 @@
  * by a recorded pid. Electron-free: the keeper process imports this.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
-import { closeSync, fchmodSync, openSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, openSync } from 'node:fs'
 import { currentUid } from './fsAtomic'
 import { pidAlive, ps } from './outside/liveness'
 import { sleep } from './timeout'
+
+/** A log opened empty, then written at its end (`truncateLog`). */
+const TRUNCATE_APPEND = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND
 
 /** How long a stopped process may take to exit after each signal. */
 const STOP_TIMEOUT_MS = 5000
 const POLL_MS = 50
 
 export interface SpawnDetachedOptions {
-  /** Where its stdout and stderr go (0600): appended to, or started afresh with `truncateLog`. */
+  /**
+   * Where its stdout and stderr go (0600): appended to, or started afresh with `truncateLog`. Either way it writes at the
+   * file's end (O_APPEND), so another process may empty the file under it without leaving a hole of zeros.
+   */
   logPath: string
   env: NodeJS.ProcessEnv
   truncateLog?: boolean
@@ -30,7 +36,7 @@ export interface SpawnDetachedOptions {
  * it for the process to read even after this one exits. `pid` is undefined when it did not start; its 'error' says why.
  */
 export function spawnDetached(command: string, args: string[], opts: SpawnDetachedOptions): ChildProcess {
-  const logFd = openSync(opts.logPath, opts.truncateLog ? 'w' : 'a', 0o600)
+  const logFd = openSync(opts.logPath, opts.truncateLog ? TRUNCATE_APPEND : 'a', 0o600)
   let child: ChildProcess
   try {
     // The mode applies only to a file this creates; one left looser by anything else is tightened.

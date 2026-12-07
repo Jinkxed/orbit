@@ -1,7 +1,11 @@
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /** Epoch seconds (as Codex's app-server gives times) as ISO text; null stays null. */
-export const isoFromSeconds = (s: number | null): string | null => (s === null ? null : new Date(s * 1000).toISOString())
+export function isoFromSeconds(s: number): string
+export function isoFromSeconds(s: number | null): string | null
+export function isoFromSeconds(s: number | null): string | null {
+  return s === null ? null : new Date(s * 1000).toISOString()
+}
 
 /** An ISO time as epoch ms; null when absent or not a time. */
 export function msFromIso(iso: string | null | undefined): number | null {

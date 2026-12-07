@@ -5,6 +5,7 @@ import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
+import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
@@ -102,6 +103,8 @@ export type ChangeEvent =
   | { kind: 'standing' }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
+  /** A provider's phone connection changed (remote control turned on or off, connected, lost); remoteControl.status() reads it. */
+  | { kind: 'remoteControl'; provider: RemoteControlProvider }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -543,6 +546,18 @@ export interface OrbitBridge {
   chrome: {
     /** Whether Google Chrome is installed, so sessions can be started with it. */
     installed(): Promise<boolean>
+  }
+  /**
+   * Sessions reachable from the phone through each provider's own app (Settings > Providers): each provider's setting is
+   * REMOTE_CONTROL_KEYS in `settings`, off unless turned on.
+   */
+  remoteControl: {
+    /** Where the provider's phone connection stands now. */
+    status(provider: RemoteControlProvider): Promise<RemoteControlStatus>
+    /** Codex only: the phones paired with this Mac's Codex; null when Codex is not installed or cannot say. */
+    devices(): Promise<RemoteControlDevices | null>
+    /** Codex only: a new short-lived pairing code for the ChatGPT app; rejects with why when Codex cannot make one. */
+    pair(): Promise<RemoteControlPairing>
   }
   /** Where session history lives on this Mac (Settings > Export). */
   storage: {

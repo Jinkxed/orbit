@@ -48,6 +48,11 @@ const orbit: OrbitBridge = {
     list: () => ipcRenderer.invoke('orbit:themes:list'),
     setGround: (ground) => ipcRenderer.invoke('orbit:themes:setGround', ground),
   },
+  remoteControl: {
+    status: (provider) => ipcRenderer.invoke('orbit:remoteControl:status', provider),
+    devices: () => ipcRenderer.invoke('orbit:remoteControl:devices'),
+    pair: () => ipcRenderer.invoke('orbit:remoteControl:pair'),
+  },
   approvalHook: {
     status: (provider) => ipcRenderer.invoke('orbit:approvalHook:status', provider),
     set: (provider, on) => ipcRenderer.invoke('orbit:approvalHook:set', provider, on),

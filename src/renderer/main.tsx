@@ -14,11 +14,12 @@ import { registerLevels } from './theme/levels'
 async function boot() {
   // Fixture data only outside Electron (no preload bridge) and only when asked for; the build drops this branch otherwise.
   if (!window.orbit && import.meta.env.VITE_ORBIT_FIXTURES === '1') {
-    const { createFixtureBridge, sampleSeed, withAgentPreview, withTaskGroupsPreview } = await import('./fixtures/goals.fixture')
+    const { createFixtureBridge, sampleSeed, withAgentPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/goals.fixture')
     const params = new URLSearchParams(window.location.search)
     // `?agents=choose|none|one|stale` opens on that agent state, for setup and the Settings rows that follow it;
-    // `?tasks=groups` adds task groups in every state to the Tasks tab.
-    const seed = withTaskGroupsPreview(withAgentPreview(sampleSeed(), params.get('agents')), params.get('tasks'))
+    // `?tasks=groups` adds task groups in every state to the Tasks tab; `?phone=in-use|pair|unavailable` turns remote
+    // control on with that phone state, for its lines in Settings > Providers.
+    const seed = withPhonePreview(withTaskGroupsPreview(withAgentPreview(sampleSeed(), params.get('agents')), params.get('tasks')), params.get('phone'))
     window.orbit = createFixtureBridge(seed, { simulate: true })
   }
   // The chosen themes go on before the first paint, so a light theme never flashes the default dark.

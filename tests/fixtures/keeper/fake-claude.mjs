@@ -6,8 +6,8 @@
 //   `hold`: nothing more until a `{ "type": "fake", "do": "result" }` line (its `text`, if given, is the result's)
 //   `tick <count>`: <count> assistant lines 50 ms apart, then the result
 //   anything else: the result at once
-// A control_request gets a success control_response (initialize's lists COMMANDS). `{ "type": "fake", "do": "stderr", "text" }` writes
-// stderr and `{ "type": "fake", "do": "exit", "code" }` exits. The fake exits when its stdin ends. `--version` prints a
+// A control_request gets a success control_response (initialize's lists COMMANDS and says Remote Control is available).
+// `{ "type": "fake", "do": "line", "line" }` writes `line` to stdout as it is. `{ "type": "fake", "do": "stderr", "text" }` writes stderr and `{ "type": "fake", "do": "exit", "code" }` exits. The fake exits when its stdin ends. `--version` prints a
 // version and exits. Its other arguments (the command line a keeper builds) are ignored; `claude` beside it runs it.
 import { createInterface } from 'node:readline'
 
@@ -67,17 +67,24 @@ const COMMANDS = [{ name: 'fake-skill', description: 'A fake skill (project)' }]
 let refuseReloads = false
 /** Set by `{ "type": "fake", "do": "ignore-reloads" }`: reload_skills is never answered. */
 let ignoreReloads = false
+/** Cleared by `{ "type": "fake", "do": "no-remote" }`: initialize no longer says whether Remote Control is available. */
+let reportsRemote = true
+/** Set by `{ "type": "fake", "do": "refuse-remote" }`: remote_control is answered with an error, as by a CLI without it. */
+let refuseRemote = false
 
 const rl = createInterface({ input: process.stdin })
 rl.on('line', (line) => {
   const m = JSON.parse(line)
   if (m.type === 'user') onUser(typeof m.message?.content === 'string' ? m.message.content : '')
-  else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && ignoreReloads) {
+  else if (m.type === 'control_request' && m.request?.subtype === 'remote_control' && refuseRemote) {
+    out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Unknown control request subtype: remote_control' } })
+  } else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && ignoreReloads) {
     // Never answered.
   } else if (m.type === 'control_request' && m.request?.subtype === 'reload_skills' && refuseReloads) {
     out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'no reload' } })
   } else if (m.type === 'control_request') {
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: m.request?.subtype === 'initialize' ? { commands: COMMANDS } : {} } })
+    const answer = m.request?.subtype === 'initialize' ? { commands: COMMANDS, ...(reportsRemote ? { remote_control_available: true } : {}) } : {}
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: answer } })
   }
   else if (m.type === 'control_response' && m.response?.request_id === open) {
     open = null
@@ -87,7 +94,10 @@ rl.on('line', (line) => {
     if (m.do === 'stderr') process.stderr.write(`${m.text}\n`)
     if (m.do === 'exit') process.exit(m.code)
     if (m.do === 'refuse-reloads') refuseReloads = true
+    if (m.do === 'no-remote') reportsRemote = false
+    if (m.do === 'refuse-remote') refuseRemote = true
     if (m.do === 'ignore-reloads') ignoreReloads = true
+    if (m.do === 'line') out(m.line)
   }
 })
 rl.on('close', () => process.exit(0))

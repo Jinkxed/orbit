@@ -165,6 +165,9 @@ const SHORT = String.raw`\x1b[ -/]*`
 /** Escape sequences (colors, cursor moves, hyperlinks) a command may write without a terminal; the thread shows plain text. */
 const ANSI_RE = new RegExp(String.raw`${CSI}[@-~]|${OSC}(?:\x07|\x1b\\)|${SHORT}[0-~]`, 'g')
 
+/** `text` without its escape sequences (ANSI_RE): a command's output, or a log line, as plain text. */
+export const stripAnsi = (text: string): string => text.replace(ANSI_RE, '')
+
 /** What a chunk may end with that the next one finishes: an escape sequence under way, or a `\r` before its `\n`. */
 const UNFINISHED_RE = new RegExp(String.raw`(?:${CSI}|${OSC}\x1b?|${SHORT}|\r)$`)
 
@@ -204,7 +207,7 @@ class Bounded {
 
   private keep(chunk: string): void {
     if (!chunk) return
-    chunk = chunk.replace(ANSI_RE, '').replace(/\r\n/g, '\n')
+    chunk = stripAnsi(chunk).replace(/\r\n/g, '\n')
     const half = Math.floor(SHELL_OUTPUT_MAX / 2)
     if (this.head.length < half) {
       let room = half - this.head.length

@@ -124,12 +124,33 @@
   padding-left: calc(var(--size-height-contained-xs) + var(--gap-lg));
 }
 
-/* A provider's Chrome line, under its usage and lined up with it. */
-.chrome {
-  display: flex;
+/*
+ * A provider's Chrome and Phone lines, under its usage and lined up with it: each line's label, its control and its note
+ * in one column apiece, so the controls line up down the provider; anything under a line (what it says, an error,
+ * pairing) runs across every column.
+ */
+.lines {
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
   align-items: center;
-  gap: var(--padding-lg);
+  column-gap: var(--padding-lg);
+  row-gap: var(--gap-lg);
   padding-left: calc(var(--size-height-contained-xs) + var(--gap-lg));
+}
+
+.line,
+.phone {
+  display: contents;
+}
+
+/* Each line starts a row of its own, whether or not the line before it has a note. */
+.line > :first-child {
+  grid-column: 1;
+}
+
+.lines > :not(.line, .phone),
+.phone > :not(.line) {
+  grid-column: 1 / -1;
 }
 
 /* A window per line: its label, how much is used, when it resets, each column aligned down the provider's lines. */

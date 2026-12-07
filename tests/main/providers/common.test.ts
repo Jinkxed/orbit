@@ -163,4 +163,29 @@ describe('readLastLines', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('counts only the lines `keep` accepts, scanning past the rest until it has them or reaches its bound', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-tail-'))
+    try {
+      const path = join(dir, 'log')
+      // The lines that matter, then far more than TAIL_MAX_BYTES of noise that comes after them (lines of about 1 KB).
+      const noise = `noise ${'n'.repeat(1100)}\n`
+      writeFileSync(path, `${'é'.repeat(5000)}\nreal one\nreal two\n${noise.repeat(200)}`)
+      const real = (l: string) => !l.startsWith('noise')
+      expect(readLastLines(path, 2, 0, TAIL_MAX_BYTES * 8, real)).toEqual(['real one', 'real two'])
+      // Its multibyte line, cut by many chunk boundaries, reads whole.
+      expect(readLastLines(path, 3, 0, TAIL_MAX_BYTES * 8, real)).toEqual(['é'.repeat(5000), 'real one', 'real two'])
+      // The plain tail of the same bytes holds no real line.
+      expect(readLastLines(path, 2, 0, TAIL_MAX_BYTES, real)).toEqual([])
+      // From a byte offset on: only what came after it.
+      const from = statSync(path).size
+      writeFileSync(path, `real three\n${noise}`, { flag: 'a' })
+      expect(readLastLines(path, 5, from, TAIL_MAX_BYTES * 8, real)).toEqual(['real three'])
+      // A file now shorter than the offset was cut since: what it holds did not come after the offset, so none of it.
+      writeFileSync(path, `fresh\n${noise}`)
+      expect(readLastLines(path, 5, from, TAIL_MAX_BYTES * 8, real)).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

@@ -80,6 +80,13 @@ function parseTasks(stdout: string): CloudTask[] {
   })
 }
 
+/**
+ * How a Codex without `codex cloud` refuses the list: openai/codex PR #65173 (2026-12-02) retired the command, and the
+ * CLI rejects it as clap's InvalidSubcommand, "error: unrecognized subcommand 'cloud'". Such a Codex has no Codex Cloud
+ * list to show, which is not a failure.
+ */
+const RETIRED_RE = /unrecognized subcommand '?cloud'?/i
+
 /** Why a list failed, for the tab: stderr's first line, made one safe line and cut short, else the exit. */
 function failure(err: RunError): string {
   const line = firstLine(err.stderr)
@@ -109,7 +116,7 @@ function agentOf(task: CloudTask, at: string): StandingAgent {
 /**
  * Codex Cloud tasks, from `codex cloud list --json` run by refresh() only (when the tab opens, or on a manual refresh),
  * in a fresh scratch folder removed after it. read() answers from the last fetch, kept in memory with its time: none
- * before the first fetch, none when Codex is not installed, and it throws when the last fetch failed (not signed in,
+ * before the first fetch, none when Codex is not installed or its CLI no longer has `codex cloud`, and it throws when the last fetch failed (not signed in,
  * a list Orbit cannot read), saying why. A refresh while one runs joins it; a forced one (Chad's Refresh) stops it and
  * starts another, so a list stuck on the network never holds the tab. dispose() stops every fetch and settles once
  * each one's process has exited and its scratch folder is gone, so the quit can wait for it.
@@ -142,6 +149,8 @@ export function codexCloudStanding(deps: CodexCloudDeps): StandingReader {
       if (code === 'ABORTED') return
       // A binary gone since it was found is Codex not installed, not a failure.
       if (code === 'ENOENT') last = { at: now().toISOString(), tasks: [] }
+      // A Codex whose CLI retired `codex cloud` has no list: no rows, as when Codex is not installed.
+      else if (code === 'EXIT' && RETIRED_RE.test((err as RunError).stderr)) last = { at: now().toISOString(), tasks: [] }
       else if (code === 'EXIT') last = { at: now().toISOString(), error: failure(err as RunError) }
       else last = { at: now().toISOString(), error: `Codex Cloud could not list tasks: ${errorMessage(err)}` }
     } finally {

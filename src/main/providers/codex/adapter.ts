@@ -40,6 +40,7 @@ import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsParams } from './protocol/v2/GetAccountRateLimitsParams'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot'
+import type { RemoteControlStatusChangedNotification } from './protocol/v2/RemoteControlStatusChangedNotification'
 import { mergeRateLimits } from './rateLimits'
 import type { ThreadQueueAddParams } from './protocol/v2/ThreadQueueAddParams'
 import type { ThreadQueueAddResponse } from './protocol/v2/ThreadQueueAddResponse'
@@ -392,6 +393,8 @@ interface Connection {
   gone: boolean
   /** The app-server runs with --enable default_mode_request_user_input. */
   questionFlag: boolean
+  /** Its handshake passed: the connection was up, so its end is a connection lost (onConnection). */
+  up: boolean
   /**
    * Per thread, the thread/realtime/stop calls sent on this connection not yet answered with a requested close. A
    * stop that timed out stays counted, since the server may still answer it; a connection that ended answers none.
@@ -518,6 +521,8 @@ export class CodexAdapter implements ProviderAdapter {
   private rateLimitListeners = new Set<(limits: RateLimitSnapshot) => void>()
   /** For each rate-limit read in flight, the updates pushed since it was sent, which are newer than its answer. */
   private rateLimitPushes = new Set<RateLimitSnapshot[]>()
+  private remoteControlListeners = new Set<(n: RemoteControlStatusChangedNotification) => void>()
+  private connectionListeners = new Set<(up: boolean) => void>()
   /** The user's MCP server names for tool-less runs, listed again when config.toml changes or a listing failed. */
   private userServers = mcpServerCache()
   /** Keys of requests already answered, so a repeat answer is a no-op, even after the request closed. */
@@ -649,6 +654,24 @@ export class CodexAdapter implements ProviderAdapter {
   onRateLimits(cb: (limits: RateLimitSnapshot) => void): () => void {
     this.rateLimitListeners.add(cb)
     return () => this.rateLimitListeners.delete(cb)
+  }
+
+  /**
+   * The server's phone connection (remote control) each time its status changes. The server sends every connection
+   * the status it has as the connection opens, then each change.
+   */
+  onRemoteControlStatus(cb: (n: RemoteControlStatusChangedNotification) => void): () => void {
+    this.remoteControlListeners.add(cb)
+    return () => this.remoteControlListeners.delete(cb)
+  }
+
+  /**
+   * Each connection to the app-server that comes up (true: its handshake passed, on a server that may be new) and each
+   * one lost (false: the server or its socket ended it). Closing a connection on purpose (a quit) is no loss.
+   */
+  onConnection(cb: (up: boolean) => void): () => void {
+    this.connectionListeners.add(cb)
+    return () => this.connectionListeners.delete(cb)
   }
 
   /** Resolves once Orbit's app-server is started and connected to (started when it is not); no time limit of its own. */
@@ -1767,6 +1790,7 @@ export class CodexAdapter implements ProviderAdapter {
       ready: Promise.resolve(),
       making: true,
       gone: false,
+      up: false,
       questionFlag,
       stopsSent: new Map(),
     }
@@ -1778,9 +1802,26 @@ export class CodexAdapter implements ProviderAdapter {
       const account = (await this.request(rpc, 'account/read', {})) as GetAccountResponse
       if (!account.account && account.requiresOpenaiAuth) throw new Error(NOT_SIGNED_IN)
     })()
-    const made = () => void (conn.making = false)
-    conn.ready.then(made, made)
+    conn.ready.then(
+      () => {
+        conn.making = false
+        if (conn.gone || this.conn !== conn) return
+        conn.up = true
+        this.tellConnection(true)
+      },
+      () => void (conn.making = false),
+    )
     return conn
+  }
+
+  private tellConnection(up: boolean): void {
+    for (const cb of this.connectionListeners) {
+      try {
+        cb(up)
+      } catch (err) {
+        console.warn(`[orbit] a codex connection listener failed: ${errorMessage(err)}`)
+      }
+    }
   }
 
   /**
@@ -1801,6 +1842,8 @@ export class CodexAdapter implements ProviderAdapter {
     this.clearSessions()
     for (const s of active) this.emit(s.runId, { type: 'run.failed', message })
     for (const s of voiced) this.emitRealtime(s.runId, { type: 'error', message })
+    // One that never came up failed its caller already: telling it lost would only start another that fails the same way.
+    if (conn.up) this.tellConnection(false)
   }
 
   private clearSessions(): void {
@@ -1944,6 +1987,9 @@ export class CodexAdapter implements ProviderAdapter {
         for (const cb of this.rateLimitListeners) cb(limits)
         return
       }
+      case 'remoteControl/status/changed':
+        for (const cb of this.remoteControlListeners) cb(n.params)
+        return
       default: {
         // Voice audio, item and started notifications are not the run working.
         if (n.method.startsWith('thread/realtime/')) return
