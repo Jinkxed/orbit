@@ -712,6 +712,9 @@ describe('Board on the fixture bridge', () => {
     const header = await screen.findByRole('heading', { name: 'Collector branch', level: 1 })
     const status = within(header.closest('header')!).getByTitle('Working in background: 2 jobs: Build approval box, codex review')
     expect(status).toHaveTextContent('Working')
+    // A screen reader hears the count, never the names: the titled label is hidden from it.
+    expect(status).toHaveAttribute('aria-hidden', 'true')
+    expect(within(header.closest('header')!).getByText('Working in background: 2 jobs')).toBeInTheDocument()
   })
 
   it('the sample shows a card working in background with a side session also in it', async () => {

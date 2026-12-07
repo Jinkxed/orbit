@@ -115,13 +115,6 @@ export const BOARD_COLUMNS: { column: BoardColumn; label: string; Icon: LucideIc
 
 export const COLUMN_LOOK = Object.fromEntries(BOARD_COLUMNS.map((c) => [c.column, c])) as Record<BoardColumn, (typeof BOARD_COLUMNS)[number]>
 
-/**
- * What a card working in background says on hover and to screen readers, for `count` jobs named `names` as far as
- * known: those names (jobNames) when known, else their count.
- */
-const backgroundHint = (count: number, names?: readonly string[]): string =>
-  `Working in background: ${jobNames(count, names) ?? plural(count, 'job', 'jobs')}`
-
 /** How a placed card or tab shows its state: see placementLook. */
 export interface PlacementLook {
   Icon: LucideIcon
@@ -142,14 +135,17 @@ export interface PlacementLook {
  * A placement's look, in its column's color: Working's spinning arc and Needs you's triangle; on Recent and Previous
  * work a filled dot while it holds output Chad has not looked at, a ring once he has. Working only in background is a
  * still hourglass (nothing is being said in the session itself) that names its jobs on hover. The card's line says only
- * "Working": job names are long (a loop's whole prompt) and would take over the card (Chad, 2026-12-04).
+ * "Working", and a tab reads out only the jobs' count: job names are long (a loop's whole prompt) and would take over the
+ * card or the screen reader (Chad, 2026-12-04).
  */
 export function placementLook({ column, unseen, background, jobs }: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'>): PlacementLook {
   const { Icon, color, label } = COLUMN_LOOK[column]
   const none = { hint: null, note: null, spoken: null, newOutput: false }
   if (column === 'working' && background) {
-    const text = backgroundHint(background, jobs)
-    return { ...none, Icon: Hourglass, color, spin: false, hint: text, note: label, spoken: text }
+    const count = Math.max(background, jobs?.length ?? 0)
+    const spoken = `Working in background: ${plural(count, 'job', 'jobs')}`
+    const named = jobNames(count, jobs)
+    return { ...none, Icon: Hourglass, color, spin: false, hint: named ? `Working in background: ${named}` : spoken, note: label, spoken }
   }
   if (column === 'working' || column === 'needs_you') return { ...none, Icon, color, spin: column === 'working', spoken: label }
   return { ...none, Icon: unseen ? CircleDot : Circle, color, spin: false, newOutput: unseen }

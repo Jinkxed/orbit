@@ -89,6 +89,21 @@ describe('FamilyTabs', () => {
     expect(tab.querySelector('[title="Working in background: 2 jobs"]')).not.toBeNull()
   })
 
+  it("a tab working in background reads out its jobs' count, never their names; the names show on hover", () => {
+    const loop = 'Looping: Check the session-cost implementers in the worktree and run the full suite'
+    render(
+      <FamilyTabs
+        family={family([[row('c1', 'Placeholder child'), { ...at('working'), background: 2, jobs: [loop, 'Run typecheck'] }]])}
+        activeId="p"
+        onSelect={() => {}}
+      />,
+    )
+    const tab = screen.getByRole('tab', { name: /Placeholder child/ })
+    expect(tab.textContent).toBe('Placeholder child, Working in background: 2 jobs')
+    // The hover's title is hidden from screen readers, so no description reads the loop's prompt aloud either.
+    expect(tab.querySelector(`[title="Working in background: 2 jobs: ${loop}, Run typecheck"]`)).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('opens a tab on click, but not the one already open', () => {
     const onSelect = vi.fn()
     render(<FamilyTabs family={family([[row('c1', 'Placeholder child'), at('recent')]])} activeId="p" onSelect={onSelect} />)

@@ -16,17 +16,26 @@ function StatusIcon({ status, size = 14 }: { status: GoalStatus; size?: number }
 /**
  * A status named in its color beside its icon, wherever a goal or request states one (the board's own language).
  * Working only in background (`background` jobs) reads "Working" with the card's still hourglass, and names its jobs
- * (`jobs`, when known; else their count) on hover.
+ * (`jobs`, when known; else their count) on hover. A screen reader hears only their count: the hover's title is hidden
+ * from it, as a description would read a loop's whole prompt aloud.
  */
 export function StatusLabel({ status, background = 0, jobs }: { status: GoalStatus; background?: number; jobs?: string[] }) {
   const look = status === 'working' && background ? placementLook({ column: 'working', unseen: false, background, jobs }) : null
   return (
-    <span className={styles.statusLabel} style={{ color: STATUS_LOOK[status].color }} title={look?.hint ?? undefined}>
-      {look ? <look.Icon size={13} color={look.color} aria-hidden className={styles.statusIcon} /> : <StatusIcon status={status} size={13} />}
-      <Text variant="body-emphasis-sm" as="span" tone="inherit">
-        {STATUS_LABEL[status]}
-      </Text>
-    </span>
+    <>
+      <span
+        className={styles.statusLabel}
+        style={{ color: STATUS_LOOK[status].color }}
+        title={look?.hint ?? undefined}
+        aria-hidden={look ? true : undefined}
+      >
+        {look ? <look.Icon size={13} color={look.color} aria-hidden className={styles.statusIcon} /> : <StatusIcon status={status} size={13} />}
+        <Text variant="body-emphasis-sm" as="span" tone="inherit">
+          {STATUS_LABEL[status]}
+        </Text>
+      </span>
+      {look && <VisuallyHidden>{look.spoken}</VisuallyHidden>}
+    </>
   )
 }
 
@@ -36,11 +45,15 @@ export function ColumnIcon({ column, spin = false }: { column: BoardColumn; spin
   return <Icon size={14} color={color} aria-hidden className={spin ? styles.spin : styles.statusIcon} />
 }
 
-/** A card's or tab's icon as placementLook draws it, naming itself on hover when it has a hint; read out as "New output" when unseen. */
+/**
+ * A card's or tab's icon as placementLook draws it, naming itself on hover when it has a hint; read out as "New output"
+ * when unseen. An icon with a hint is hidden from screen readers, so its title (a background job's whole loop prompt)
+ * is never read out as a description; the card's line and the tab's spoken state say it instead.
+ */
 export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'>) {
   const { Icon, color, spin, hint, newOutput } = placementLook(placement)
   return (
-    <span title={hint ?? undefined} className={styles.iconWrap}>
+    <span title={hint ?? undefined} aria-hidden={hint ? true : undefined} className={styles.iconWrap}>
       <Icon size={14} color={color} aria-hidden className={spin ? styles.spin : styles.statusIcon} />
       {newOutput && <VisuallyHidden>New output</VisuallyHidden>}
     </span>
