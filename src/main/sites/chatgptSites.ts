@@ -3,9 +3,10 @@
  * Codex records hold no structured publish calls for them, and OpenAI has no public API, so the list comes from the
  * connector tool the Sites plugin's skill uses, `sites.list_sites` on the `codex_apps` MCP server, called directly
  * through an app-server (`mcpServer/tool/call` on an ephemeral thread; no turn runs, so no model sees anything).
- * Probed 2026-12-07 on codex-cli 0.173: one page holds up to 50, `cursor` pages on, and the default call lists the
- * Sites the account owns. Each fetch runs its own app-server child, as Codex Cloud's runs its own CLI: its thread, its
- * failure and its stop touch nothing Orbit's runs share, and it ends with the fetch.
+ * Probed 2026-12-07 on codex-cli 0.173: one page holds up to 50, `cursor` pages on, and `include_editable` lists the
+ * Sites shared with the account to edit beside the ones it owns (ChatGPT's own Sites list and its Shared with you).
+ * Each fetch runs its own app-server child, as Codex Cloud's runs its own CLI: its thread, its failure and its stop
+ * touch nothing Orbit's runs share, and it ends with the fetch.
  */
 import { spawn as spawnChild } from 'node:child_process'
 import { errorMessage } from '../../shared/errors'
@@ -102,10 +103,10 @@ export const configuredMcpServers: UserServers = async (rpc) => {
 }
 
 /**
- * Every Site the account owns, through `rpc` (an app-server, initialized): an ephemeral read-only thread in `cwd` with
- * `userServers` off, the Sites tool's presence on codex_apps checked first, then every page. Null when Codex has no Sites connector (the
- * plugin is not installed or is off): nothing to list, not a failure. Throws a sentence when Codex is not signed in,
- * or the connector fails.
+ * Every Site the account owns or has been shared to edit, through `rpc` (an app-server, initialized): an ephemeral
+ * read-only thread in `cwd` with `userServers` off, the Sites tool's presence on codex_apps checked first, then every
+ * page. Null when Codex has no Sites connector (the plugin is not installed or is off): nothing to list, not a failure.
+ * Throws a sentence when Codex is not signed in, or the connector fails.
  */
 export async function listChatgptSites(rpc: Rpc, cwd: string, userServers: UserServers = configuredMcpServers): Promise<ChatgptSite[] | null> {
   // Locked down as Orbit's other Codex threads are, but with apps and plugins on: the Sites connector is one. The
@@ -128,7 +129,8 @@ export async function listChatgptSites(rpc: Rpc, cwd: string, userServers: UserS
       threadId: thread.id,
       server: CODEX_APPS_SERVER,
       tool: LIST_SITES_TOOL,
-      arguments: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) },
+      // A cursor holds only for the arguments that made it, so every page sends include_editable.
+      arguments: { limit: PAGE_LIMIT, include_editable: true, ...(cursor ? { cursor } : {}) },
     })
     const { sites, cursor: nextCursor } = parseSitesPage(result)
     return { data: sites, nextCursor }

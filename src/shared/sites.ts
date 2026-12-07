@@ -1,6 +1,7 @@
 /**
- * Sites: the pages Chad's agents published, across providers (the Sites tab). Claude artifacts, as his sessions' own
- * Artifact calls showed them, and ChatGPT Sites, as Codex's Sites connector lists them. Each source in main
+ * Sites: the pages Chad's agents published or others shared with him, across providers (the Sites tab). Claude
+ * artifacts, as his sessions' own Artifact calls showed them, and ChatGPT Sites, his and those shared with him to edit,
+ * as Codex's Sites connector lists them. Each source in main
  * (src/main/sites/) is the only place that knows its store; the tab renders these records and never branches on
  * provider. Management stays in each provider's own gallery (SITE_SOURCES).
  */

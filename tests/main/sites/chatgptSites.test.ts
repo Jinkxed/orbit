@@ -88,7 +88,7 @@ const none = async () => []
 const withSitesTool = (authStatus = 'bearerToken') => ({ data: [{ name: CODEX_APPS_SERVER, authStatus, tools: { [LIST_SITES_TOOL]: {} } }] })
 
 describe('listChatgptSites', () => {
-  it('starts an ephemeral read-only thread in the folder, then reads every page', async () => {
+  it('starts an ephemeral read-only thread in the folder, then reads every page of owned and shared Sites', async () => {
     const { rpc, calls } = fakeRpc({
       'thread/start': () => ({ thread: { id: 'th' } }),
       'mcpServerStatus/list': () => withSitesTool(),
@@ -110,8 +110,8 @@ describe('listChatgptSites', () => {
     ])
     expect(calls[1]).toEqual(['mcpServerStatus/list', { threadId: 'th', serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }])
     expect(calls.slice(2)).toEqual([
-      ['mcpServer/tool/call', { threadId: 'th', server: CODEX_APPS_SERVER, tool: LIST_SITES_TOOL, arguments: { limit: 50 } }],
-      ['mcpServer/tool/call', { threadId: 'th', server: CODEX_APPS_SERVER, tool: LIST_SITES_TOOL, arguments: { limit: 50, cursor: 'c2' } }],
+      ['mcpServer/tool/call', { threadId: 'th', server: CODEX_APPS_SERVER, tool: LIST_SITES_TOOL, arguments: { limit: 50, include_editable: true } }],
+      ['mcpServer/tool/call', { threadId: 'th', server: CODEX_APPS_SERVER, tool: LIST_SITES_TOOL, arguments: { limit: 50, include_editable: true, cursor: 'c2' } }],
     ])
   })
 

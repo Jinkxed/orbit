@@ -142,10 +142,10 @@ Cloud tasks, and the side sessions running right now. Each row opens in the app 
 
 ### Sites
 
-One list of the pages your agents published: Claude artifacts (read from your Claude Code sessions' own records) and
-ChatGPT Sites (listed through Codex's Sites connector, on Codex's own sign-in). Each row opens the page in your browser
-or copies its link, and goes to the session that published it when Orbit lists that session. Managing a site stays in
-Claude or ChatGPT; each section links there.
+One list of your published pages: Claude artifacts (read from your Claude Code sessions' own records) and ChatGPT
+Sites, yours and those shared with you to edit (listed through Codex's Sites connector, on Codex's own sign-in). Each
+row opens the page in your browser or copies its link, and goes to the session that published it when Orbit lists that
+session. Managing a site stays in Claude or ChatGPT; each section links there.
 
 ### Cost and usage
 
