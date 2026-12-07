@@ -182,4 +182,20 @@ describe('UsageCorner in the shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     expect(within(main).getByRole('group', { name: 'Usage' })).toBeInTheDocument()
   })
+
+  it('floats in the corner beside a composer, and takes its own row under a page that has none, after the view', async () => {
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    const main = screen.getByRole('main')
+    const frame = async () => (await within(main).findByRole('group', { name: 'Usage' })).parentElement!
+    expect((await frame()).className).toMatch(/frame/)
+    for (const tab of [/Tasks/, 'Agents', 'Sites']) {
+      fireEvent.click(screen.getByRole('tab', { name: tab }))
+      await pollUntil(async () => expect((await frame()).className).toMatch(/footer/))
+      // The row comes after the view's scroller, so the view ends above it rather than under it.
+      expect((await frame()).previousElementSibling).toBe(main.firstElementChild)
+    }
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await pollUntil(async () => expect((await frame()).className).toMatch(/frame/))
+  })
 })

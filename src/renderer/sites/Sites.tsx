@@ -37,10 +37,11 @@ export interface SitesProps {
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
 
 /**
- * The Sites tab: the pages Chad's agents published, one section per source in SITE_SOURCES' order, rows in main's order
- * (newest first), then one section per site collection (an MCP server the user installed that meets Orbit's site
- * contract). Each source section hides when it has nothing to show; a source that could not be read says so in its
- * section's place; with nothing at all, one quiet line. Source sections manage nothing (each links to the provider's
+ * The Sites tab: the pages Chad's agents published. First one section per site collection (an MCP server the user
+ * installed that meets Orbit's site contract: the sites the user's own team publishes, the only ones Orbit manages),
+ * then one section per source in SITE_SOURCES' order, rows in main's order (newest first). Each source section hides
+ * when it has nothing to show; a source that could not be read says so in its section's place; with nothing at all, one
+ * quiet line. Source sections manage nothing (each links to the provider's
  * own gallery); a collection changes a site's title or address when its server offers it.
  */
 export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo, onChangeTitle, onChangeAddress }: SitesProps) {
@@ -57,7 +58,7 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
     }
   })
   const shown = sections.filter((s) => s.rows.length > 0 || s.problems.length > 0)
-  // The site MCPs' collections, after the sources: each its own section, narrowed by the CLI whose sign-in it uses.
+  // The site MCPs' collections, before the sources: each its own section, narrowed by the CLI whose sign-in it uses.
   const collections = (sites?.collections ?? []).filter((c) => host === null || c.via === host)
   const collectionProblems = (sites?.collectionProblems ?? []).filter((p) => host === null || p.via === host)
 
@@ -89,6 +90,15 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
           {host === null ? 'No published sites yet.' : `No published sites from ${HOST[host]}.`}
         </Text>
       )}
+      {collections.map((c) => (
+        <CollectionSection key={c.key} collection={c} now={now} onOpen={onOpen} onChangeTitle={onChangeTitle} onChangeAddress={onChangeAddress} />
+      ))}
+      {/* An agent CLI that could not be checked may hold collections the page cannot show: it says so. */}
+      {collectionProblems.map((p) => (
+        <Text key={p.via} variant="body-sm" tone="system-destructive">
+          {p.message}
+        </Text>
+      ))}
       {shown.map(({ id, source, rows, problems }) => (
         <section key={id} aria-label={source.name} className={styles.section}>
           <ColumnHead
@@ -133,15 +143,6 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
             ))}
           </ul>
         </section>
-      ))}
-      {collections.map((c) => (
-        <CollectionSection key={c.key} collection={c} now={now} onOpen={onOpen} onChangeTitle={onChangeTitle} onChangeAddress={onChangeAddress} />
-      ))}
-      {/* An agent CLI that could not be checked may hold collections the page cannot show: it says so. */}
-      {collectionProblems.map((p) => (
-        <Text key={p.via} variant="body-sm" tone="system-destructive">
-          {p.message}
-        </Text>
       ))}
     </div>
   )

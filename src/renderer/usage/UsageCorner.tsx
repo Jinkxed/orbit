@@ -27,15 +27,17 @@ const CHECKED_TICK_MS = 60_000
  * providers Chad has not hidden; one with no usage read yet has no item, and with none there is no corner. Narrow
  * areas stack the items, and an area too narrow to keep them clear of the composer leaves them out
  * (UsageCorner.module.css). `hidden` while something covers the view (Settings, setup), keeping what it read.
+ * `footer` on a view with no composer (Tasks, Agents, Sites): there is no empty corner beside a composer to sit in, so
+ * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
-export function UsageCorner({ hidden = false }: { hidden?: boolean }) {
+export function UsageCorner({ hidden = false, footer = false }: { hidden?: boolean; footer?: boolean }) {
   const usage = useUsage()
   const now = useNow(CHECKED_TICK_MS)
   const shown = usage ? PROVIDERS.flatMap((p) => usage[p] ?? []) : []
   if (shown.length === 0) return null
   return (
-    <div className={styles.frame} hidden={hidden}>
-      <div role="group" aria-label="Usage" className={styles.corner}>
+    <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
+      <div role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
         {shown.map((u) => (
           <UsageItem key={u.provider} usage={u} now={now} />
         ))}

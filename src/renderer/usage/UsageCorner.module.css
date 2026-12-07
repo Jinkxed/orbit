@@ -6,17 +6,43 @@
   container-type: inline-size;
 }
 
+/* The items, side by side. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-lg);
+}
+
 /* The bottom-right corner, in the gutter beside the centred 800px composer, its bottom on the composer box's bottom
    edge (the dock's bottom padding, App.module.css and ThreadView.module.css). No surface of its own: the marks and
    figures sit on the view's background. */
 .corner {
+  composes: row;
   position: absolute;
   right: var(--padding-xl);
   bottom: var(--padding-xl);
-  display: flex;
-  align-items: center;
-  gap: var(--padding-lg);
   pointer-events: auto;
+}
+
+/* A view with no composer (UsageCorner.tsx): its own row under the view's scroller, right-aligned on the corner's
+   edges, so the view ends above it. Under Settings it keeps its height, so the view's scroll is as it was on Back. */
+.footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--gap-sm) var(--padding-xl) var(--padding-xl);
+}
+
+.footer[hidden] {
+  display: flex;
+  visibility: hidden;
+}
+
+/* A window too narrow for every item on one line wraps them, right-aligned, rather than past the edge. */
+.footer > .row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: var(--gap-sm);
 }
 
 /* The figure's type and tone come from its Text (UsageCorner.tsx). */

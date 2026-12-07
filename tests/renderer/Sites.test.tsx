@@ -392,7 +392,7 @@ describe('the Sites tab in the app', () => {
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Sites' }))
     expect(await screen.findByRole('heading', { name: 'Sites' })).toBeInTheDocument()
-    await waitFor(() => expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites', 'Fieldnotes Sites']))
+    await waitFor(() => expect(sectionNames()).toEqual(['Fieldnotes Sites', 'Claude artifacts', 'ChatGPT Sites']))
     expect(rowNames('Claude artifacts')).toEqual([
       'Liability cap comparison',
       'Competitor onboarding teardown',
@@ -412,7 +412,7 @@ describe('the Sites tab in the app', () => {
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
     expect(sectionNames()).toEqual(['ChatGPT Sites'])
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
-    expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites', 'Fieldnotes Sites'])
+    expect(sectionNames()).toEqual(['Fieldnotes Sites', 'Claude artifacts', 'ChatGPT Sites'])
 
     // A site collection (a site MCP) lists the caller's sites first, and changes a title through the bridge.
     expect(rowNames('Fieldnotes Sites')).toEqual(['Renewal pricing one-pager', 'Q4 launch microsite', 'Customer onboarding guide'])

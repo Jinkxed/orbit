@@ -20,6 +20,16 @@ export const BOARD: View = { kind: 'board' }
 export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
 export const SITES: View = { kind: 'sites' }
+/** Whether a view keeps a composer on its bottom edge. Every kind must answer, so a new tab decides where the usage
+ * figures go: beside its composer, or on a row of their own under it (UsageCorner). */
+export const HAS_COMPOSER: Record<View['kind'], boolean> = {
+  board: true,
+  goal: true,
+  session: true,
+  'for-you': false,
+  agents: false,
+  sites: false,
+}
 export const goalView = (id: string): View => ({ kind: 'goal', id })
 export const sessionView = (ref: SessionRef): View => ({ kind: 'session', ref })
 

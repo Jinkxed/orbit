@@ -59,7 +59,7 @@ export interface SiteProblem {
 export interface SiteList {
   sites: Site[]
   problems: SiteProblem[]
-  /** The site MCPs' collections (siteCollections.ts), each a section of its own after the sources'. */
+  /** The site MCPs' collections (siteCollections.ts), each a section of its own before the sources'. */
   collections: SiteCollection[]
   /** Each installed agent CLI that could not be checked for site collections on the last read, and why. */
   collectionProblems: CollectionProblem[]

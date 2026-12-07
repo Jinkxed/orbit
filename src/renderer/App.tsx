@@ -43,7 +43,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
-import { BOARD, goalView, sessionView, viewKey } from './views'
+import { BOARD, goalView, HAS_COMPOSER, sessionView, viewKey } from './views'
 import { inertWhen } from './inert'
 import styles from './App.module.css'
 
@@ -546,9 +546,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   )}
                 </div>
               </Covered.Provider>
-              {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it. Hidden, not unmounted, under
-                  Settings or setup, so it is there at once on Back. */}
-              {viewReady && <UsageCorner hidden={covered} />}
+              {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
+                  row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
+              {viewReady && <UsageCorner hidden={covered} footer={!HAS_COMPOSER[view.kind]} />}
               {settingsOpen && (
                 // Under setup too, Settings stays mounted but unseen and out of reach, like the view under it.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>
