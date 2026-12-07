@@ -106,6 +106,32 @@ const show = (t: SessionThread, ref: SessionRef = t.ref) => {
   return { ...f, onBack, onShow, view }
 }
 
+const approval = (id: string, command: string): PendingRequest =>
+  ({
+    id,
+    runId: 'r1',
+    providerRequestId: id,
+    kind: 'approval',
+    prompt: { tool_name: 'Bash', input: { command } },
+    state: 'open',
+    createdAt: '2026-11-30T10:00:00.000Z',
+    answeredAt: null,
+  }) as unknown as PendingRequest
+
+/** Gives a thread's scroller (which jsdom never lays out) these sizes; scrollTop stays within them, as a browser's does. */
+function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
+  for (const k of Object.keys(size) as (keyof typeof size)[]) {
+    Object.defineProperty(scroller, k, {
+      configurable: true,
+      get: () => size[k],
+      set: (v: number) => {
+        if (k === 'scrollTop') size.scrollTop = Math.max(0, Math.min(v, size.scrollHeight - size.clientHeight))
+      },
+    })
+  }
+  return size
+}
+
 describe('ThreadView', () => {
   it("Up in the reply box recalls the session's own earlier messages", async () => {
     show(thread())
@@ -666,20 +692,62 @@ describe('ThreadView', () => {
   })
 
   it('shows an open approval and answers it', async () => {
-    const approval: PendingRequest = {
-      id: 'p1',
-      runId: 'r1',
-      providerRequestId: '7',
-      kind: 'approval',
-      prompt: { tool_name: 'Bash', input: { command: 'rm -rf build' } },
-      state: 'open',
-      createdAt: '2026-11-30T10:00:00.000Z',
-      answeredAt: null,
-    } as unknown as PendingRequest
-    const { fake } = show(thread({ pending: [approval], status: { text: 'Waiting for you', tone: 'tertiary' } }))
+    const { fake } = show(thread({ pending: [approval('p1', 'rm -rf build')], status: { text: 'Waiting for you', tone: 'tertiary' } }))
     const card = await screen.findByRole('group', { name: 'Needs you' })
     fireEvent.click(within(card).getByRole('button', { name: 'Allow' }))
     await waitFor(() => expect(fake.pending.answer).toHaveBeenCalledWith('p1', { kind: 'approval', decision: 'accept' }))
+  })
+
+  describe('where it opens', () => {
+    // jsdom lays nothing out (and tests/setup.ts's scrollIntoView does nothing): the scroller is 500px tall over 3000px of
+    // thread, and the approvals start 2000px down it.
+    const layout = (view: ReturnType<typeof render>) => {
+      const size = stubScroller(view.container.firstElementChild!.children[1] as HTMLElement, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 })
+      const into = vi.fn(() => void (size.scrollTop = 2000))
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: into })
+      return { size, into }
+    }
+    afterEach(() => void delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView)
+
+    it('with approvals waiting, opens on the first one, not the end, and stays there as the thread re-reads', async () => {
+      const t = thread({ pending: [approval('p1', 'rm -rf build'), approval('p2', 'git push')] })
+      const { view, emit, set } = show(t)
+      const { size, into } = layout(view)
+      await screen.findByText('rm -rf build')
+      expect(into).toHaveBeenCalledTimes(1)
+      expect(into.mock.contexts[0]).toBe(screen.getByRole('region', { name: 'Approvals' }))
+      expect(into).toHaveBeenCalledWith({ block: 'start', container: 'nearest' })
+      expect(size.scrollTop).toBe(2000)
+      // A re-read with Chad still on the first approval leaves him on it rather than following the end.
+      set({ ...t, thread: { items: [...t.thread!.items, { kind: 'assistant', id: 'a2', text: 'Waiting on two approvals.', at: null }] } })
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Waiting on two approvals.')
+      expect(into).toHaveBeenCalledTimes(1)
+      expect(size.scrollTop).toBe(2000)
+    })
+
+    it('when the approvals fit, opening on them leaves the view at the end, and later reads follow it', async () => {
+      const t = thread({ pending: [approval('p1', 'rm -rf build')] })
+      const { view, emit, set } = show(t)
+      const { size, into } = layout(view)
+      into.mockImplementation(() => void (size.scrollTop = 2500))
+      await screen.findByText('rm -rf build')
+      expect(size.scrollTop).toBe(2500)
+      size.scrollHeight = 3400
+      set({ ...t, thread: { items: [...t.thread!.items, { kind: 'assistant', id: 'a2', text: 'Waiting on one approval.', at: null }] } })
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Waiting on one approval.')
+      expect(into).toHaveBeenCalledTimes(1)
+      expect(size.scrollTop).toBe(2900)
+    })
+
+    it('with nothing waiting in the thread, opens at the newest message', async () => {
+      const { view } = show(thread())
+      const { size, into } = layout(view)
+      await screen.findByText('Done: the script now checks the tag first.')
+      expect(into).not.toHaveBeenCalled()
+      expect(size.scrollTop).toBe(2500)
+    })
   })
 
   it('watches the record while shown and re-reads on its thread broadcast only', async () => {
@@ -1130,10 +1198,7 @@ describe('ThreadView: where you left off', () => {
     const { emit, set } = show(thread())
     await screen.findByText('Done: the script now checks the tag first.')
     const scroller = screen.getByRole('list', { name: 'Thread' }).parentElement!.parentElement!
-    const size = { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 }
-    for (const k of Object.keys(size) as (keyof typeof size)[]) {
-      Object.defineProperty(scroller, k, { configurable: true, get: () => size[k], set: (v: number) => (size[k] = k === 'scrollTop' ? v : size[k]) })
-    }
+    const size = stubScroller(scroller, { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 })
     fireEvent.scroll(scroller)
     set(withItems(answer('a2', 'Tagged and pushed.')))
     act(() => emit({ kind: 'thread', key: 'run:r1' }))

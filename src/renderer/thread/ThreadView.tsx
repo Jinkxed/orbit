@@ -47,6 +47,7 @@ import { useCovered } from '../state/covered'
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
 const BOTTOM_SLACK = 48
+const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
 
 export interface ThreadViewProps {
   bridge: OrbitBridge
@@ -197,16 +198,27 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
   const failure = run?.status === 'failed' && run.error ? run.error : null
 
-  // Opens at the newest message and stays there while Chad is at the bottom; scrolled up, it leaves him be.
+  // Opens at the first of this run's approvals and questions, its top at the top of the view (the browser stops at the
+  // end when what follows fits), else at the newest message; it stays at the end while Chad is there, and scrolled up, it
+  // leaves him be. What the session waits on in its own app sits in the dock, always on screen.
+  const pendingRef = useRef<HTMLElement>(null)
+  const placed = useRef(false)
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+    if (!el || !data) return
+    const first = placed.current ? null : pendingRef.current
+    placed.current = true
+    if (first) {
+      // `container`: only the thread scrolls, never what holds it (Chromium 140+; not yet in TypeScript's DOM types).
+      first.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+      atBottom.current = nearEnd(el)
+    } else if (atBottom.current) el.scrollTop = el.scrollHeight
   }, [data])
   useEffect(noteSeen, [last?.id, lastSize, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = () => {
     const el = scrollRef.current
-    if (el) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
+    if (el) atBottom.current = nearEnd(el)
     noteSeen()
   }
 
@@ -483,7 +495,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             </Text>
           )}
           {open.length > 0 && (
-            <section aria-label="Approvals" className={styles.pending}>
+            <section ref={pendingRef} aria-label="Approvals" className={styles.pending}>
               {open.map((p) => (
                 <PendingCard key={p.id} pending={p} folder={data?.folder ?? null} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
