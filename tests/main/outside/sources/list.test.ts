@@ -398,11 +398,16 @@ describe('listCodexSessions', () => {
       { provider: 'codex', nativeRef: ids.a, folder: FOLDER, title: 'Placeholder thread name', firstMessage: 'Placeholder codex ask', lastActivityAt: sec(AFTER) * 1000, startedAt: (sec(AFTER) - 60) * 1000, startedIn: 'terminal', excluded: null, parentRef: null },
       { provider: 'codex', nativeRef: ids.b, folder: '/Users/placeholder/fixture/other', title: null, firstMessage: 'Placeholder second ask', lastActivityAt: (sec(AFTER) - 3600) * 1000, startedAt: (sec(AFTER) - 3660) * 1000, startedIn: 'terminal', excluded: null, parentRef: null },
     ])
-    // Newest first in pages of 50, interactive sources only; paging stops at the first thread older than the cursor.
+    // Newest first in pages of 50, interactive sources only, from the state database alone (the rollout-scanning
+    // listing drops threads an agent started, a ChatGPT dot's among them); paging stops at the first thread older than
+    // the cursor.
     expect(codex.calls.map((c) => c.method)).toEqual(['thread/list', 'thread/list'])
-    expect(codex.calls[0]!.params).toMatchObject({ limit: CODEX_PAGE_SIZE, sortKey: 'updated_at', sortDirection: 'desc', sourceKinds: ['cli', 'vscode'] })
+    const listed = { limit: CODEX_PAGE_SIZE, sortKey: 'updated_at', sortDirection: 'desc', sourceKinds: ['cli', 'vscode'], useStateDbOnly: true }
+    expect(codex.calls.map((c) => c.params)).toEqual([
+      { ...listed, cursor: null },
+      { ...listed, cursor: 'p2' },
+    ])
     expect(CODEX_PAGE_SIZE).toBe(50)
-    expect(codex.calls[1]!.params.cursor).toBe('p2')
   })
 
   it('restricts the codex listing to ORBIT_OUTSIDE_CODEX_CWD folders when set, and not otherwise', async () => {

@@ -78,6 +78,10 @@ runSourceContract('the Codex source', () => {
 })
 
 describe('codexSource', () => {
+  it('lists under version 2, so an install that listed before relists the first-scan window and finds the agent-started threads the old listing missed', () => {
+    expect(make().listingVersion).toBe(2)
+  })
+
   it('a sub-agent thread names its parent thread; any other names none', async () => {
     const codex = fakeCodex()
     codex.threads.push({ ...thread('child', 2_000), parentThreadId: 'parent' }, thread('parent', 1_000))

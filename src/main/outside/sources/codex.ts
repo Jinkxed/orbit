@@ -65,6 +65,10 @@ export async function listCodexSessions(codex: CodexCaller, since: number, env: 
     sortKey: 'updated_at',
     sortDirection: 'desc',
     sourceKinds: INTERACTIVE_CODEX_SOURCES,
+    // From the state database alone: the default listing scans rollouts and drops threads an agent started, such as a
+    // ChatGPT dot's tasks on this Mac (thread_source cloud_threads.create) or agent_created_thread ones, which the
+    // state database lists like any other.
+    useStateDbOnly: true,
     ...(cwd ? { cwd } : {}),
   }
   for await (const page of codexThreadPages(codex, params)) {
@@ -175,6 +179,8 @@ export function codexSource(deps: {
   const env = deps.env ?? process.env
   return {
     provider: 'codex',
+    // 2: threads an agent started (a ChatGPT dot's tasks among them) are found; the rollout-scanning listing missed them.
+    listingVersion: 2,
     list: (since) => listCodexSessions(deps.codex, since, env),
     // The app-server keeps whole seconds, so a cursor never takes the listing start's partial second.
     cursorCap: (listStart) => Math.floor(listStart / 1000) * 1000,
