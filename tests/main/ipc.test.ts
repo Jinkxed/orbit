@@ -348,6 +348,27 @@ describe('outside session channels', () => {
     ])
   })
 
+  it("orbit:outside:open hands an idle Claude run to the Claude app by its resume link, letting Orbit's process go", async () => {
+    const { setNativeRef, setRunStatus } = await import('../../src/main/store/runs')
+    const { looseRun } = await import('./outside/builders')
+    const { REAL_SOURCES } = await import('./outside/fakeSources')
+    const { shell } = await import('electron')
+    const openExternal = vi.mocked(shell.openExternal)
+    openExternal.mockClear()
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const release = vi.spyOn(sup, 'releaseWhenIdle')
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {} } })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const ref = 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2'
+    const run = looseRun(db, { provider: 'claude' })
+    setNativeRef(db, run.id, ref)
+    setRunStatus(db, run.id, 'idle')
+
+    await call('orbit:outside:open', run.id)
+    expect(openExternal.mock.calls.map((c) => c[0])).toEqual([`claude://resume?session=${ref}`])
+    expect(release).toHaveBeenCalledWith(run.id)
+  })
+
   it('dismiss hides the session from the list', async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
@@ -1227,7 +1248,7 @@ describe('session channels', () => {
     expect(await call('orbit:sessions:chooseFolder')).toBeNull()
   })
 
-  it('orbit:outside:open opens a goal-less Codex run in the Codex app, marks its output seen, and refuses a Claude run', async () => {
+  it('orbit:outside:open opens a goal-less Codex run in the Codex app, marks its output seen, and refuses a Claude run mid-turn', async () => {
     const { REAL_SOURCES } = await import('./outside/fakeSources')
     const { shell, BrowserWindow } = await import('electron')
     const { setNativeRef, setRunStatus, getRun } = await import('../../src/main/store/runs')
@@ -1250,7 +1271,9 @@ describe('session channels', () => {
       expect(getRun(db, codexRun.id)!.outputSeenAt).not.toBeNull()
       expect(sent).toEqual([{ kind: 'sessions' }])
 
-      await expect(call('orbit:outside:open', claudeRun.id)).rejects.toThrow('This session has no app to open it in.')
+      // Just started, its turn runs: it goes to the Claude app only once that turn ends (one writer at a time).
+      const { CLAUDE_HANDOFF_BUSY } = await import('../../src/main/sessions')
+      await expect(call('orbit:outside:open', claudeRun.id)).rejects.toThrow(CLAUDE_HANDOFF_BUSY)
       await expect(call('orbit:outside:open', 'nope')).rejects.toThrow('This session has no app to open it in.')
       expect(openExternal).toHaveBeenCalledTimes(1)
 

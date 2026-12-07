@@ -140,7 +140,7 @@ export function outsideRows(
  * Titled by its session's own name, else the generated title, else the instruction; working while active; needs Chad
  * while a request is open; seen unless its output is new since he looked (a run with no output has nothing to see).
  * It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app; a Claude
- * run Orbit started has no desktop session to open). A run started under a card from its thread view folds under that
+ * run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its thread view folds under that
  * card's row while it is on the board. While its turn runs it shows that turn's latest step: its record's while Orbit only
  * observes it, else Orbit's own events' (LooseRun.eventStep).
  */
@@ -297,7 +297,11 @@ export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'prov
   return sources.find((source) => source.provider === s.provider)?.open(s) ?? { url: null, resume: null }
 }
 
-/** How a run's session opens, by its provider and native ref (a run has no desktop session id); none before it has a native ref. */
+/**
+ * How a run's session opens, by its provider and native ref: a Claude one by the link that hands it to the Claude app
+ * (claudeResumeLink, which imports it the first time); none before it has a native ref.
+ */
 export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef'>): OpenWays {
-  return run.nativeRef ? openWays(sources, { provider: run.provider, nativeRef: run.nativeRef, desktopSessionId: null }) : { url: null, resume: null }
+  const source = run.nativeRef ? sources.find((s) => s.provider === run.provider) : undefined
+  return source && run.nativeRef ? source.open({ nativeRef: run.nativeRef, desktopSessionId: null, ofRun: true }) : { url: null, resume: null }
 }

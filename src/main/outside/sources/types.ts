@@ -140,6 +140,9 @@ export interface SessionSource {
   subRecords?(recordPath: string, nativeRef: string): Promise<string[]>
   /** A record's lines as the thread view's messages and tool calls; pure. */
   parseThread: ThreadParser
-  /** How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. */
-  open(session: Pick<ExternalSession, 'nativeRef' | 'desktopSessionId'>): OpenWays
+  /**
+   * How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. `ofRun`: the
+   * session is a run's (runOpenWays), which its app may take over by link even when it has no record of it yet.
+   */
+  open(session: Pick<ExternalSession, 'nativeRef' | 'desktopSessionId'> & { ofRun?: boolean }): OpenWays
 }

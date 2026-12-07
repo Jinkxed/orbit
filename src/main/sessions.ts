@@ -533,7 +533,30 @@ function outsideReply(s: ExternalSession, now: number): ReplyMode {
 }
 
 /** A Claude session a live process held when last read: a reply goes into that process. */
-const heldLive = (s: ExternalSession): boolean => s.provider === 'claude' && s.processRunning === true
+const heldLive = (s: Pick<ExternalSession, 'provider' | 'processRunning'>): boolean => s.provider === 'claude' && s.processRunning === true
+
+/** Why a Claude run cannot go to the Claude app now: Orbit is running a turn in it. */
+export const CLAUDE_HANDOFF_BUSY = `Open it in ${OUTSIDE_PLACE.claude} once this turn ends, or stop the turn first: one app writes a session at a time.`
+/** Why a Claude run cannot go to the Claude app now: a terminal is running it. */
+export const CLAUDE_HANDOFF_TERMINAL = `This session is open in ${OUTSIDE_PLACE.terminal}. Quit it there (or run /desktop in it) to continue it in ${OUTSIDE_PLACE.claude}.`
+
+/**
+ * Why a run's Claude session cannot go to the Claude app now (Open in Claude, claudeResumeLink), or null when it can:
+ * one process writes a session at a time. Never while Orbit runs a turn in it. One the Claude app already has (`filed`,
+ * its session's row, names the app's own id) just opens there. Otherwise a process outside Orbit that holds it live, as
+ * the reply routes read it, is a terminal's (Orbit cannot stop it), and so is an observed session its record shows
+ * working or just written (continueBlock), however the registry read. Not a Claude run: null (its link is its app's own).
+ */
+export function claudeHandoffRefusal(
+  run: Pick<Run, 'provider' | 'status' | 'outside'>,
+  filed: Pick<ExternalSession, 'provider' | 'processRunning' | 'desktopSessionId'> | null,
+  now = Date.now(),
+): string | null {
+  if (run.provider !== 'claude') return null
+  if (isActive(run.status) && !isObserved(run)) return CLAUDE_HANDOFF_BUSY
+  if (filed?.desktopSessionId) return null
+  return (filed && heldLive(filed)) || continueBlock(run, now) ? CLAUDE_HANDOFF_TERMINAL : null
+}
 
 /**
  * Who takes a reply to a session, as last known. `orbit`: Orbit's own process, resumed when need be. `live`: a live

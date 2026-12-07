@@ -32,13 +32,16 @@
 <sub>Screenshots and recordings use Orbit's built-in sample data.</sub>
 
 > [!IMPORTANT]
-> **Claude Code sessions you start in Orbit don't show up in the Claude desktop app.**
+> **Claude Code sessions you start in Orbit reach the Claude desktop app only when you send them there.**
 > Orbit runs the `claude` command-line tool, which saves each session's transcript in `~/.claude/projects`. The Claude
 > desktop app lists only the sessions it keeps its own record for, so its sidebar leaves them out, as it does sessions
-> you start by typing `claude` in Terminal. Unlike those, Orbit's can't be brought in with **Help > Troubleshooting >
-> Import Claude Code CLI Sessions…** either: Orbit runs Claude Code in print mode (`claude -p`), and that import skips
-> print-mode sessions. Continue any of them in Orbit, or in a terminal in the session's folder with
-> `claude --resume <session id>` (each thread in Orbit shows the id).
+> you start by typing `claude` in Terminal. Its **Help > Troubleshooting > Import Claude Code CLI Sessions…** skips them
+> too, because Orbit runs Claude Code in print mode (`claude -p`).
+>
+> To continue one in the Claude app, click **Open in Claude** on its card. Orbit hands it over the way Claude Code's own
+> `/desktop` command does: the Claude app adds it to its sidebar with its whole history and opens it. A turn running in
+> Orbit has to end first, so one app writes the session at a time. In a terminal, `claude --resume <session id>` in the
+> session's folder works too.
 >
 > Codex is different: sessions you start in Orbit appear in the ChatGPT app's Codex sidebar right away, beside the ones
 > you started there.
@@ -188,6 +191,7 @@ Settings > Supported features in the app shows this same table.
 | Approvals for sessions started outside Orbit | Yes | After a one-time trust step | No |
 | Sessions from other apps on the board | Yes | Yes | No |
 | Reply into a session another app holds | Yes | Yes | No |
+| Open a session in its app | Yes; the Claude app imports one Orbit started | Yes | No |
 | Child sessions (fresh or fork) | Yes | Yes | Fresh, or a fork into Claude or ChatGPT |
 | Computer use | Yes | Yes | No |
 | MCP servers and plugins from your own setup | Yes | Yes | No |
@@ -271,7 +275,7 @@ tools expect it. **Settings > Export** shows the folders and opens each one in F
 
 | Sessions | Saved in | Reaching them without Orbit |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects/<folder>/<session id>.jsonl`, written by `claude` itself | `claude --resume <session id>` in a terminal, run in the session's folder. The Claude desktop app doesn't list them (see the note at the top). |
+| Claude Code | `~/.claude/projects/<folder>/<session id>.jsonl`, written by `claude` itself | **Open in Claude** on the card hands one to the Claude desktop app, which imports it (see the note at the top). `claude --resume <session id>` in a terminal, run in the session's folder. |
 | Codex | `~/.codex/sessions` and Codex's own index, written by `codex app-server` | Nothing to do: they appear in the ChatGPT app's Codex sidebar, and `codex resume` lists them. |
 | Gemini | `~/.gemini/antigravity-cli/brain/<session id>/`, written by `agy` | `agy --resume <session id>` in a terminal. |
 | Orbit's own data | `~/Library/Application Support/Orbit/Data` | See below. This is the only part that is Orbit's alone. |

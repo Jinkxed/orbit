@@ -18,6 +18,9 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { QueueUnavailableError } from '../../src/main/providers/codex/adapter'
 import { WriterHeldError } from '../../src/main/providers/types'
 import {
+  CLAUDE_HANDOFF_BUSY,
+  CLAUDE_HANDOFF_TERMINAL,
+  claudeHandoffRefusal,
   CODEX_COMMAND_HELD,
   CODEX_WRITER_HELD,
   commandHeldThere,
@@ -53,7 +56,7 @@ import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
 import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
 import { isScratchName, SCRATCH, sessionKey, type SessionRef, type Thread, type ThreadItem, type WaitingMessage } from '../../src/shared/thread'
-import type { BackgroundJob, ChangeEvent, Provider } from '../../src/shared/types'
+import type { BackgroundJob, ChangeEvent, Provider, Run, RunOutside } from '../../src/shared/types'
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
 import { jobsText } from '../../src/main/store/external'
@@ -2107,5 +2110,60 @@ describe('recordPathOf', () => {
     expect(await recordPathOf(deps, { type: 'outside', id })).toBe(recordOf(ref))
     await expect(recordPathOf(deps, { type: 'run', id: 'nope' })).rejects.toThrow('Unknown run nope')
     await expect(recordPathOf(deps, { type: 'outside', id: 'nope' })).rejects.toThrow('Unknown outside session nope')
+  })
+})
+
+describe('claudeHandoffRefusal', () => {
+  const NOW = Date.parse('2026-12-07T16:00:00Z')
+  const ago = (ms: number) => new Date(NOW - ms).toISOString()
+  const outside = (over: Partial<RunOutside> = {}): RunOutside => ({
+    startedIn: 'terminal',
+    driven: false,
+    lastTurn: 'completed',
+    recordActivityAt: ago(60 * 60_000),
+    sessionStartedAt: null,
+    processRunning: null,
+    jobs: [],
+    ...over,
+  })
+  const run = (over: Partial<Pick<Run, 'provider' | 'status' | 'outside'>> = {}): Pick<Run, 'provider' | 'status' | 'outside'> => ({
+    provider: 'claude',
+    status: 'idle',
+    outside: null,
+    ...over,
+  })
+  // The run's session row, as the reply routes read it: the Claude app's own id when it has the session, and whether a
+  // live process outside Orbit holds it.
+  const filed = (desktopSessionId: string | null, processRunning: boolean | null) => ({ provider: 'claude' as const, desktopSessionId, processRunning })
+  const refusal = (r: ReturnType<typeof run>, f: ReturnType<typeof filed> | null) => claudeHandoffRefusal(r, f, NOW)
+
+  it('lets an idle Claude run go to the Claude app', () => {
+    expect(refusal(run(), null)).toBeNull()
+    expect(refusal(run({ status: 'completed' }), filed(null, false))).toBeNull()
+  })
+
+  it('refuses while Orbit runs a turn in it: one app writes a session at a time', () => {
+    expect(refusal(run({ status: 'running' }), null)).toBe(CLAUDE_HANDOFF_BUSY)
+    expect(refusal(run({ status: 'running', outside: outside({ driven: true }) }), filed('local_x', true))).toBe(CLAUDE_HANDOFF_BUSY)
+  })
+
+  it('opens a session the Claude app already has, whatever runs it there', () => {
+    expect(refusal(run({ status: 'running', outside: outside({ startedIn: 'claude', lastTurn: 'in_progress' }) }), filed('local_x', true))).toBeNull()
+  })
+
+  it('refuses a session another process holds live that the Claude app does not have: a terminal, even for a run Orbit started', () => {
+    expect(refusal(run(), filed(null, true))).toBe(CLAUDE_HANDOFF_TERMINAL)
+    expect(refusal(run({ outside: outside({ driven: true }) }), filed(null, true))).toBe(CLAUDE_HANDOFF_TERMINAL)
+    expect(refusal(run({ status: 'running', outside: outside({ lastTurn: 'in_progress', processRunning: true }) }), filed(null, true))).toBe(CLAUDE_HANDOFF_TERMINAL)
+  })
+
+  it('refuses an observed session its record shows just written, though the registry saw no holder', () => {
+    expect(refusal(run({ outside: outside({ recordActivityAt: ago(10_000) }) }), filed(null, null))).toBe(CLAUDE_HANDOFF_TERMINAL)
+    expect(refusal(run({ outside: outside({ lastTurn: 'in_progress' }) }), filed(null, null))).toBe(CLAUDE_HANDOFF_TERMINAL)
+    expect(refusal(run({ outside: outside() }), filed(null, false))).toBeNull()
+  })
+
+  it('says nothing for another provider: its app link is its own', () => {
+    expect(refusal(run({ provider: 'codex', status: 'running' }), null)).toBeNull()
   })
 })

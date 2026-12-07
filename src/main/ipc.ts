@@ -45,7 +45,7 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listFolderFiles } from './files'
-import { childDefaults, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
+import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -54,7 +54,7 @@ import { warmTerminalEnv, type ShellRuns } from './shell'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
-import { getExternalSession, markSeen, setMarkedDone } from './store/external'
+import { externalSessionOfRun, getExternalSession, markSeen, setMarkedDone } from './store/external'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
@@ -507,7 +507,13 @@ export function registerIpc(
       const run = getRun(db, sid)
       const url = run ? runOpenWays(outside.sources, run).url : null
       if (!run || !url) throw new Error('This session has no app to open it in.')
+      // A Claude session goes to the Claude app to continue there, so one process writes it at a time (claudeHandoffRefusal),
+      // and once the app took the link, Orbit's own idle process for it lets go, as when another process takes it over.
+      // A Codex thread is shared with its app by design: nothing lets go.
+      const refused = claudeHandoffRefusal(run, externalSessionOfRun(db, run.id))
+      if (refused) throw new Error(refused)
       await shell.openExternal(url)
+      if (run.provider === 'claude') supervisor.releaseWhenIdle(run.id)
       if (markOutputSeen(db, run.id)) broadcastRun(run.goalId)
       return
     }

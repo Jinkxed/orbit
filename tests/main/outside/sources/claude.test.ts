@@ -133,6 +133,17 @@ describe('claudeSource', () => {
     expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null })).toEqual({ url: null, resume: null })
   })
 
+  // claude://resume is what Claude Code's /desktop opens; the app imports the session by it, sdk-cli ones included.
+  it("a run's session the app does not have opens by the resume link that hands it over; one the app has, by its own id", () => {
+    const source = make()
+    expect(source.open({ nativeRef: 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2', desktopSessionId: null, ofRun: true })).toEqual({
+      url: 'claude://resume?session=a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
+      resume: 'claude --resume a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
+    })
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x', ofRun: true }).url).toBe('claude://code/continue?session=local_x')
+    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, ofRun: true })).toEqual({ url: null, resume: null })
+  })
+
   it("archived is the asked refs the desktop app has archived, or as a scheduled task's run that does not wait on Chad", async () => {
     const [archived, scheduled, open, unknown, waiting] = [
       '1a000000-0000-4000-8000-000000000001',

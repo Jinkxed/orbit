@@ -362,7 +362,10 @@ export interface OutsideRow {
    * drives; null when unknown (Codex sessions Orbit only observes).
    */
   processRunning: boolean | null
-  /** The app a click opens it in (outside.open), or null when it has none: a Claude session run in a terminal. */
+  /**
+   * The app a click opens it in (outside.open), or null when it has none: a listed Claude session the Claude app does not
+   * have. A Claude run's opens there by the link that hands it over (claudeResumeLink).
+   */
   opensIn: Provider | null
   /** The command that resumes it in a terminal; null when its id is not a plain one. */
   resumeCommand: string | null

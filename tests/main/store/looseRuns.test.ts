@@ -214,10 +214,10 @@ describe('looseRunRows', () => {
     })
   })
 
-  it('a Claude run Orbit started has no app link but resumes in a terminal', () => {
+  it('a Claude run Orbit started opens in the Claude app (which imports it) and resumes in a terminal', () => {
     const run = loose()
     setNativeRef(db, run.id, 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a')
-    expect(row(run.id)).toMatchObject({ opensIn: null, resumeCommand: 'claude --resume fa241ef6-2160-48a7-a2ce-1a67b912eb4a' })
+    expect(row(run.id)).toMatchObject({ opensIn: 'claude', resumeCommand: 'claude --resume fa241ef6-2160-48a7-a2ce-1a67b912eb4a' })
   })
 
   it('unseen output reads as unseen until it is marked seen; a run with no output has nothing to see', () => {

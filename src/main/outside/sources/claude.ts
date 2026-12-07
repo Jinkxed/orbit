@@ -5,7 +5,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { startedIn } from '../../../shared/outside'
-import { resumeCommand } from '../../../shared/runs'
+import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { isMissing, isUnreadable } from '../../fsErrors'
 import { claudeProjectsDir, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
 import { AGENT_RECORD_RE, describeJobs, subagentsDir } from '../../providers/claude/jobs'
@@ -47,6 +47,13 @@ export async function subagentRecords(transcriptPath: string): Promise<string[]>
 
 /** The link that opens a desktop session (`local_...`) in the Claude desktop app. */
 export const claudeDesktopLink = (desktopSessionId: string): string => `claude://code/continue?session=${encodeURIComponent(desktopSessionId)}`
+
+/**
+ * The link that hands a Claude Code session to the Claude app by its own id: the app imports it, history and all, and
+ * opens it (once imported, the same link just opens it). It is what Claude Code's own `/desktop` opens, and unlike the
+ * app's Import Claude Code CLI Sessions it takes the `sdk-cli` sessions Orbit runs (docs/feasibility.md).
+ */
+export const claudeResumeLink = (nativeRef: string): string => `claude://resume?session=${encodeURIComponent(nativeRef)}`
 
 /** Where the Claude desktop app keeps per-session metadata: $CLAUDE_DESKTOP_SESSIONS_DIR, else its Application Support folder. */
 export function claudeDesktopSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -449,8 +456,11 @@ export function claudeSource(deps: {
     recordPath: (ref) => claudeTranscriptPath(ref, env),
     subRecords: subagentRecords,
     parseThread: parseClaudeThread,
+    // A run's session (Orbit's, or one filed into Orbit) the app may not have yet goes by the resume link, which imports
+    // it; Open in Claude first refuses while another process writes it (claudeHandoffRefusal). A listed session not
+    // filed, that the app does not have (one in a terminal, say), has no link: it is that terminal's to hand over.
     open: (s) => ({
-      url: s.desktopSessionId ? claudeDesktopLink(s.desktopSessionId) : null,
+      url: s.desktopSessionId ? claudeDesktopLink(s.desktopSessionId) : s.ofRun && isPlainRef(s.nativeRef) ? claudeResumeLink(s.nativeRef) : null,
       resume: resumeCommand({ provider: 'claude' }, s.nativeRef),
     }),
   }

@@ -11,7 +11,7 @@ import styles from './Settings.module.css'
 const ABOUT: Record<StorageKind, { label: string; how: string }> = {
   claude: {
     label: 'Claude Code sessions',
-    how: 'Saved by Claude Code; claude --resume with a session’s id, run in the session’s folder, reopens it in a terminal. The Claude app does not list them, and its Import Claude Code CLI Sessions skips them.',
+    how: 'Saved by Claude Code; claude --resume with a session’s id, run in the session’s folder, reopens it in a terminal. The Claude app lists one once you open it there: Open in Claude on its card hands it over, history and all.',
   },
   codex: {
     label: 'Codex sessions',

@@ -590,7 +590,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       lastTurn: LAST_TURN[r.status],
       recordActivityAt: at,
       processRunning: isActive(r.status),
-      opensIn: r.provider === 'codex' ? 'codex' : null,
+      // As main's runOpenWays: a Claude run opens in the Claude app (the link hands it over), a Codex one in the Codex app.
+      opensIn: r.provider === 'gemini' ? null : r.provider,
       resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
       needsYou: waitingReason !== undefined,
       ...(waitingReason ? { waitingReason } : {}),
