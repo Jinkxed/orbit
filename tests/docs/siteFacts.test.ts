@@ -6,6 +6,8 @@ import { checkThemeFile } from '../../src/shared/themes'
 import { PROVIDERS } from '../../src/shared/types'
 import { PROVIDER_NAME } from '../../src/renderer/providerNames'
 import { NOT_SUPPORTED, SUPPORTED } from '../../src/renderer/SupportedFeatures'
+import { HOUSEKEEPING_BACKENDS, MODEL_NAME } from '../../src/shared/housekeeping'
+import { PATHS } from '../../src/renderer/board/brands'
 import { COLOR_THEMES } from '../../src/renderer/theme/color'
 import { HUES, ICONS } from '../../src/renderer/theme/icons/glyphs'
 import type { ToolKind } from '../../src/renderer/thread/toolViews'
@@ -103,6 +105,44 @@ describe('website', () => {
     expect(['default', 'light', ...shot].sort()).toEqual([...tiles.keys()].sort())
   })
 
+  // Home draws each agent with the app's own mark, lists every agent as a platform, and names the housekeeping models
+  // as Settings does.
+  it("Home's agent marks, platforms and housekeeping models match the app's", () => {
+    const home = page('index.html')
+    for (const p of PROVIDERS) {
+      const symbol = block(home, `<symbol id="m-${p}"`, '</symbol>')
+      expect(symbol, p).toContain(`d="${PATHS[p]}"`)
+    }
+    const platforms = block(home, '<div class="platforms">', '</div>')
+    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...PROVIDERS])
+    const models = block(home, '<ul class="models">', '</ul>')
+    expect([...models.matchAll(/href="#m-(\w+)"\/><\/svg>(\w+) on /g)].map((m) => [m[1], m[2]])).toEqual(
+      HOUSEKEEPING_BACKENDS.map((b) => [b, MODEL_NAME[b]]),
+    )
+  })
+
+  // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
+  it("Home's privacy section keeps every disclosure", () => {
+    const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
+    const connections = ['GitHub releases', 'Codex Cloud', 'ChatGPT Sites', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
+    const egress = block(privacy, '<ul class="egress">', '</ul>')
+    expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
+    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', 'always on Claude', 'Haiku on Claude', 'spctl --assess']) {
+      expect(privacy, fact).toContain(fact)
+    }
+  })
+
+  // A still or video on both Home and Features is described the same way on each.
+  it('a shot on Home and Features has the same description on both', () => {
+    const alts = (name: string) =>
+      new Map([...page(name).matchAll(/data-dark="(media\/[\w-]+\.(?:avif|mp4))"[^>]*(?:alt|aria-label)="([^"]+)"/g)].map((m) => [m[1]!, m[2]!]))
+    const home = alts('index.html')
+    const features = alts('features.html')
+    const shared = [...home.keys()].filter((src) => features.has(src))
+    expect(shared.length).toBeGreaterThan(3)
+    for (const src of shared) expect(home.get(src), src).toBe(features.get(src))
+  })
+
   // The theme is picked before first paint by a script written into each page's <head> (the site has no build step);
   // Home's also preloads its hero, so only the picking lines are compared.
   it('every page picks its theme with the same head script lines', () => {
@@ -122,7 +162,10 @@ describe('website', () => {
       expect(refs.length, name).toBeGreaterThan(3)
       for (const ref of refs) expect(existsSync(join(site, ref)), `${name}: ${ref}`).toBe(true)
     }
-    for (const t of ['dark', 'light']) expect(existsSync(join(site, `media/board-${t}.avif`)), `preloaded hero, ${t}`).toBe(true)
+    // What Home's head script preloads, for each theme, is a file that exists.
+    const preload = page('index.html').match(/hero\.href = '([^']+)' \+ t \+ '([^']+)'/)
+    expect(preload, "Home's head script preloads the hero's poster").not.toBeNull()
+    for (const t of ['dark', 'light']) expect(existsSync(join(site, `${preload![1]}${t}${preload![2]}`)), `preloaded for ${t}`).toBe(true)
     // The stylesheet's own files (the font, through the fonts link into the design system).
     const css = readFileSync(join(site, 'site.css'), 'utf8')
     const urls = [...css.matchAll(/url\('([^')]+)'\)/g)].map((m) => m[1]!)

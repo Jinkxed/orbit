@@ -28,6 +28,7 @@
   --claude: light-dark(#c2602f, #e08a5b);
   --codex: light-dark(#0d0d0d, #ededed);
   --gemini: light-dark(#2f6fe4, #6aa1ff);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 :root[data-theme='light'] {
@@ -206,7 +207,6 @@ pre {
 .button.primary {
   background: var(--fg);
   color: var(--bg);
-  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.18);
 }
 .button.primary:hover {
   opacity: 0.88;
@@ -238,12 +238,15 @@ pre {
   overflow: hidden;
 }
 .hero h1 {
-  margin: 0 auto;
-  max-width: 14ch;
+  margin: 0;
   font-size: clamp(44px, 7.2vw, 84px);
   line-height: 1.02;
   letter-spacing: -0.045em;
   font-weight: 760;
+}
+/* Two lines, one phrase each; a phrase too wide for a phone wraps within itself. */
+.hero h1 span {
+  display: inline-block;
 }
 .hero .lede {
   margin: 22px auto 0;
@@ -263,10 +266,6 @@ pre {
   margin-top: 16px;
   font-size: 14px;
   color: var(--fg-3);
-}
-.fine span + span::before {
-  content: '·';
-  margin: 0 8px;
 }
 
 /* The stage: the hero shot with its orbit, a faint ring centred on the window and wider than it, so the three agents'
@@ -365,7 +364,8 @@ section {
   text-transform: uppercase;
   color: var(--accent);
 }
-h2 {
+h2,
+.punchline {
   margin: 0;
   font-size: clamp(30px, 3.8vw, 44px);
   line-height: 1.1;
@@ -388,15 +388,141 @@ h3 {
   font-size: 18.5px;
 }
 
-/* Reasons */
+/* Text for screen readers only. */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Lists drawn as rows, tags or chips, without bullets. */
+.worries,
+.platforms ul,
+.egress,
+.facts,
+.models {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Why Orbit: the questions you stop carrying, what Orbit shows instead, the agents, the reasons. */
+
+.why-top {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 56px;
+  align-items: end;
+}
+.worries {
+  margin-top: 22px;
+  display: grid;
+  gap: 6px;
+}
+.worries s {
+  text-decoration: inherit;
+}
+.worries li {
+  font-size: clamp(22px, 2.4vw, 27px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fg-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--fg-3) 70%, transparent);
+}
+.answers {
+  border-left: 3px solid var(--accent);
+  padding: 4px 0 4px 28px;
+  display: grid;
+  gap: 32px;
+}
+.punchline {
+  color: var(--accent);
+}
+.answers .lead {
+  font-size: 17px;
+}
+
+.platforms {
+  margin-top: 64px;
+  padding: 22px 0;
+  border-block: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 40px;
+}
+.platforms .eyebrow {
+  margin: 0;
+  color: var(--fg-3);
+}
+.platforms ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 36px;
+}
+.platforms li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.platforms .mark {
+  width: 24px;
+  height: 24px;
+}
+
+/* An agent's mark in its own color (Codex's is the text color). */
+.mark {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+}
+.mark.claude {
+  color: var(--claude);
+}
+.mark.codex {
+  color: var(--codex);
+}
+.mark.gemini {
+  color: var(--gemini);
+}
+
+/* An icon on a soft tile of the accent (or of the text color, for a brand drawn in it). */
+.tile {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.tile.mono {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.tile svg {
+  width: 20px;
+  height: 20px;
+}
 
 .reasons {
   margin-top: 48px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 40px 48px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 44px 48px;
 }
 .reasons h3 {
+  margin-top: 16px;
   font-size: 18px;
 }
 .reasons p {
@@ -451,37 +577,143 @@ h3 {
   font-weight: 600;
 }
 
-/* Trust */
+/* Privacy: what leaves the Mac as a list, then one section per topic, label beside content. */
 
-.trust {
-  margin-top: 48px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+.privacy-block {
+  margin-top: 64px;
 }
-.panel {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 28px;
-  background: var(--bg-raised);
-}
-.panel p,
-.panel li {
-  color: var(--fg-2);
-  font-size: 16px;
-}
-.panel p {
+.lead {
   margin: 10px 0 0;
+  color: var(--fg-2);
 }
-.panel ul {
-  margin: 12px 0 0;
-  padding-left: 1.1em;
+.privacy-block > .lead {
+  max-width: 44rem;
 }
-.panel pre {
-  margin-top: 16px;
+.egress {
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
 }
-.panel.span {
-  grid-column: 1 / -1;
+.egress li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 5fr) minmax(0, 6fr) 9rem;
+  gap: 24px;
+  align-items: start;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+.dest strong {
+  display: block;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.dest span {
+  display: block;
+  margin-top: 4px;
+  font-size: 14.5px;
+  color: var(--fg-2);
+}
+.when {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: 15.5px;
+}
+.tag {
+  justify-self: end;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--accent) 78%, var(--fg));
+  background: var(--accent-soft);
+}
+
+.facts {
+  margin-top: 32px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px 40px;
+}
+.facts li {
+  display: flex;
+  gap: 12px;
+  font-size: 15.5px;
+  color: var(--fg-2);
+}
+.facts strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.topic {
+  margin-top: 72px;
+  padding-top: 40px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 48px;
+}
+.topic + .topic {
+  margin-top: 56px;
+}
+.topic pre {
+  margin-top: 18px;
+}
+.topic pre + .lead {
+  margin-top: 18px;
+}
+.items {
+  margin: 0;
+  display: grid;
+  gap: 26px;
+}
+.items dt {
+  font-weight: 600;
+}
+.items dd {
+  margin: 6px 0 0;
+  color: var(--fg-2);
+}
+.items.pairs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px 40px;
+}
+.models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.models li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 14px;
+  color: var(--fg);
+}
+.callout {
+  margin-top: 32px;
+  display: flex;
+  gap: 14px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.callout p {
+  margin: 0;
+  color: var(--fg-2);
+}
+.callout strong {
+  color: var(--fg);
 }
 
 /* Tables */
@@ -651,9 +883,27 @@ td {
   display: none;
 }
 @media (max-width: 860px) {
+  .why-top,
   .reasons,
-  .trust {
+  .facts,
+  .topic,
+  .items.pairs {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .why-top,
+  .topic {
+    gap: 28px;
+  }
+  .egress li {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 8px 16px;
+  }
+  .egress .when,
+  .egress .tag {
+    grid-column: 2;
+  }
+  .egress .tag {
+    justify-self: start;
   }
   .gallery {
     grid-template-columns: repeat(2, minmax(0, 1fr));

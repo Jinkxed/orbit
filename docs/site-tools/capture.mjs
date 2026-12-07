@@ -5,7 +5,7 @@
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const [wt, out, color, suffix, only] = process.argv.slice(2)
 const req = createRequire(resolve(wt, 'package.json'))
@@ -58,8 +58,11 @@ async function cursor(page) {
   })
 }
 
-/** Records `act` as an MP4 at `<name>-<suffix>.mp4`. */
-async function record(name, act) {
+/**
+ * Records `act` as an MP4 at `<name>-<suffix>.mp4`, with a poster of its `poster` frame: the last (what the loop
+ * settles on) or the first (what plays first). Screencast frames come at the page's CSS size, so recordings are 1440 wide.
+ */
+async function record(name, act, { poster = 'last' } = {}) {
   const { context, page } = await open({ scale: 1 })
   await cursor(page)
   const dir = resolve(out, `frames-${name}-${suffix}`)
@@ -77,20 +80,25 @@ async function record(name, act) {
     await cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {})
   })
   await cdp.send('Page.startScreencast', { format: 'png', maxWidth: size.width, maxHeight: size.height, everyNthFrame: 1 })
+  // The first frames can be the compositor's from before the sample-data chrome was hidden: only frames swapped after
+  // the page has painted twice since the screencast started are kept, by each frame's own timestamp (whatever order
+  // the events arrive in).
+  const settledAt = await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(Date.now() / 1000)))))
   await page.mouse.move(720, 600)
   await page.waitForTimeout(900)
   await act(page)
   await page.waitForTimeout(2200)
   stopped = true
   await cdp.send('Page.stopScreencast')
+  const kept = frames.filter((f) => f.t >= settledAt)
   const list = resolve(dir, 'frames.txt')
-  writeFileSync(list, frames.map((f, i) => `file '${f.file}'\nduration ${((frames[i + 1]?.t ?? f.t + 2) - f.t).toFixed(3)}`).join('\n') + `\nfile '${frames.at(-1).file}'\n`)
+  writeFileSync(list, kept.map((f, i) => `file '${f.file}'\nduration ${((kept[i + 1]?.t ?? f.t + 2) - f.t).toFixed(3)}`).join('\n') + `\nfile '${kept.at(-1).file}'\n`)
   const mp4 = resolve(out, `${name}-${suffix}.mp4`)
   execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-vf', 'fps=30,scale=1440:-2:flags=lanczos,format=yuv420p', '-c:v', 'libx264', '-preset', 'slow', '-crf', '22', '-movflags', '+faststart', '-an', mp4])
-  // A poster: the last frame, what the loop settles on.
-  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-sseof', '-0.1', '-i', mp4, '-frames:v', '1', '-q:v', '3', resolve(out, `${name}-${suffix}-poster.jpg`)])
+  // The poster straight from that frame's lossless capture, not decoded back out of the video.
+  copyFileSync((poster === 'first' ? kept[0] : kept.at(-1)).file, resolve(out, `${name}-${suffix}-poster.png`))
   rmSync(dir, { recursive: true, force: true })
-  console.log(name, suffix, frames.length, 'frames')
+  console.log(name, suffix, kept.length, 'frames')
   await context.close()
 }
 
@@ -146,6 +154,17 @@ const scenes = {
     await still(page, 'cost', { x: b.x - 20, y: b.y - 20, width: b.width + 200, height: 150 }); await context.close()
   },
   async 'drag-video'() { await record('drag-to-group', (page) => group(page, { slow: true })) },
+  // The home page's hero: a session that needs you, answered from its thread, then a new task sent to another agent.
+  async 'hero-video'() {
+    await record('hero', async (page) => {
+      await page.waitForTimeout(900)
+      await click(page, page.locator('li', { hasText: 'Rename the billing webhook handlers' }).last().getByText('Rename the billing webhook handlers').first(), 1600)
+      await click(page, page.getByRole('button', { name: /^Allow/ }).first(), 1500)
+      await click(page, page.getByRole('button', { name: 'Home', exact: true }).first(), 1500)
+      await send(page, 'Check the tier table against the billing code', ['GPT-6.2 Sol'])
+      await page.mouse.move(1430, 890, { steps: 20 })
+    }, { poster: 'first' })
+  },
   async 'composer-video'() {
     await record('composer', async (page) => {
       await send(page, 'Draft the launch email for the new pricing tiers', null)

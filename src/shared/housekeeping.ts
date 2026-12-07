@@ -7,6 +7,8 @@ export const HOUSEKEEPING_OFF = 'off'
 /** The providers housekeeping runs on: every one Orbit drives. */
 export const HOUSEKEEPING_BACKENDS = PROVIDERS
 export type HousekeepingBackend = (typeof HOUSEKEEPING_BACKENDS)[number]
+/** Each backend by the model it runs (main's HOUSEKEEPING_MODELS): Haiku, Terra, and Gemini 4 Hydrogen, low effort. */
+export const MODEL_NAME: Record<HousekeepingBackend, string> = { claude: 'Haiku', codex: 'Terra', gemini: 'Hydrogen' }
 
 export const isHousekeepingBackend = isProvider
 

@@ -9,17 +9,35 @@
 <link rel="icon" href="media/icon.png">
 <script>
   // Before first paint: the visitor's pick, else their system's, so the page never flashes the other theme. The hero
-  // shot for that theme is fetched now, not when the deferred theme.js names it.
+  // video's poster for that theme is fetched now, not when the deferred theme.js names it.
   try { var t = localStorage.getItem('orbit-site-theme') } catch (e) {}
   t = document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   var hero = document.createElement('link')
-  hero.rel = 'preload'; hero.as = 'image'; hero.href = 'media/board-' + t + '.avif'
+  hero.rel = 'preload'; hero.as = 'image'; hero.href = 'media/hero-' + t + '-poster.avif'
   document.head.appendChild(hero)
 </script>
 <link rel="stylesheet" href="site.css">
 <script src="theme.js" defer></script>
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="m-claude" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M13.827 3.52h3.603L24 20h-3.603l-6.57-16.48zm-7.258 0h3.767L16.906 20h-3.674l-1.343-3.461H5.017l-1.344 3.46H0L6.57 3.522zm4.132 9.959L8.453 7.687 6.205 13.48H10.7z"/></symbol>
+    <symbol id="m-codex" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></symbol>
+    <symbol id="m-gemini" viewBox="0 0 24 24"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"/></symbol>
+    <symbol id="m-github" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></symbol>
+    <symbol id="m-apple" viewBox="0 0 24 24"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.96.9-3.76 2.27-1.6 2.78-.41 6.9 1.15 9.16.76 1.1 1.67 2.34 2.87 2.3 1.15-.05 1.59-.75 2.98-.75s1.78.75 3 .72c1.24-.02 2.03-1.12 2.79-2.23.88-1.28 1.24-2.52 1.26-2.58-.03-.01-2.42-.93-2.45-3.67zM14.1 5.86c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-terminal" viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-unlock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-radar" viewBox="0 0 24 24"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  </svg>
 
 <header class="site-header">
   <div class="wrap">
@@ -47,36 +65,60 @@
 <main>
   <div class="hero">
     <div class="wrap">
-      <h1 class="rise">Every agent session, one window.</h1>
-      <p class="lede rise">Orbit runs your Claude Code, Codex and Gemini sessions side by side, on the tools and plans you already have, and shows you what's waiting on you.</p>
+      <h1 class="rise"><span>Every agent session,</span> <span>one window.</span></h1>
+      <p class="lede rise">Orbit runs your Claude Code, Codex and Gemini sessions side by side, on the tools and plans you already have, and shows you what needs you now and what's next.</p>
       <div class="cta rise">
-        <a class="button primary" href="https://github.com/Jinkxed/orbit/releases/latest"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.96.9-3.76 2.27-1.6 2.78-.41 6.9 1.15 9.16.76 1.1 1.67 2.34 2.87 2.3 1.15-.05 1.59-.75 2.98-.75s1.78.75 3 .72c1.24-.02 2.03-1.12 2.79-2.23.88-1.28 1.24-2.52 1.26-2.58-.03-.01-2.42-.93-2.45-3.67zM14.1 5.86c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.02.08 2.07-.52 2.71-1.28z"/></svg>Download for Mac</a>
+        <a class="button primary" href="https://github.com/Jinkxed/orbit/releases/latest"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#m-apple"/></svg>Download for Mac</a>
         <a class="button secondary" href="features.html">See what it does</a>
       </div>
-      <p class="fine rise"><span>Free and open source (MIT)</span><span>macOS 26+ on Apple silicon</span><span>Signed and notarized</span></p>
     </div>
     <div class="stage wrap rise">
       <div class="orbit" aria-hidden="true"><i></i><i></i><i></i></div>
       <div class="shot">
-        <picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture>
+        <video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/hero-dark.mp4" data-light="media/hero-light.mp4" data-dark-poster="media/hero-dark-poster.avif" data-light-poster="media/hero-light-poster.avif" aria-label="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/hero-light-poster.avif"><img src="media/hero-dark-poster.avif" width="1440" height="900" alt="Orbit's board: a session that needs you is opened, its git push allowed, and a new task sent to Codex from the same box"></picture></noscript>
       </div>
     </div>
   </div>
 
   <section>
     <div class="wrap">
-      <div class="section-head">
-        <p class="eyebrow">Why Orbit</p>
-        <h2>You remember the goal. Orbit remembers the rest.</h2>
-        <p>Come back to a piece of work a week later and you know what you were trying to get done, but not which app you asked or what the session was called. With three agents across a dozen projects, the question that matters is simply: what is waiting on me?</p>
+      <div class="why-top">
+        <div class="section-head">
+          <p class="eyebrow">Why Orbit</p>
+          <h2>Stop keeping track. Orbit already is.</h2>
+          <p>Three agents across a dozen projects leave you carrying questions like these:</p>
+          <ul class="worries">
+            <li><s>Where did that run?</s></li>
+            <li><s>Where did I leave off?</s></li>
+            <li><s>Did it ever get done?</s></li>
+          </ul>
+        </div>
+        <div class="answers">
+          <div>
+            <h3 class="punchline">Needs you now</h3>
+            <p class="lead">Every approval and question from every agent, in one column on the board.</p>
+          </div>
+          <div>
+            <h3 class="punchline">What's next</h3>
+            <p class="lead">Follow-ups from where each session left off, waiting on the Tasks page.</p>
+          </div>
+        </div>
+      </div>
+      <div class="platforms">
+        <p class="eyebrow">Supported platforms</p>
+        <ul>
+          <li><svg class="mark claude" aria-hidden="true"><use href="#m-claude"/></svg>Claude Code</li>
+          <li><svg class="mark codex" aria-hidden="true"><use href="#m-codex"/></svg>Codex</li>
+          <li><svg class="mark gemini" aria-hidden="true"><use href="#m-gemini"/></svg>Gemini</li>
+        </ul>
       </div>
       <div class="reasons">
-        <div><h3>Runs the tools you already have</h3><p>Orbit drives the official <code>claude</code>, <code>codex</code> and <code>agy</code> command-line tools, signed in to your own accounts and plans. No API keys, no new account, no Orbit server.</p></div>
-        <div><h3>Nothing is locked in</h3><p>Each session is saved by the tool that ran it, in that tool's own folder. Quit Orbit and every session is still there to resume.</p></div>
-        <div><h3>Sees work you started elsewhere</h3><p>Sessions from the Claude desktop app, the ChatGPT app's Codex and your terminal show up on the board, and you can answer their approvals from Orbit.</p></div>
-        <div><h3>Works across projects and agents</h3><p>Group sessions from different repos and agents, use any agent's skills in the others, and fork a session into another agent with its context.</p></div>
-        <div><h3>Stays on your Mac</h3><p>No telemetry, no analytics, no crash reporting, no connectors of its own. Model traffic goes through each agent's own tool, under your plan.</p></div>
-        <div><h3>Open source</h3><p>MIT licensed, and every release is built in public from the repository, so you can read exactly what you install.</p></div>
+        <div><span class="tile"><svg aria-hidden="true"><use href="#i-terminal"/></svg></span><h3>Runs the tools you already have</h3><p>Orbit drives each agent's official command-line tool (<code>claude</code>, <code>codex</code>, <code>agy</code>), signed in to your own accounts and plans. No API keys, no new account, no Orbit server.</p></div>
+        <div><span class="tile"><svg aria-hidden="true"><use href="#i-unlock"/></svg></span><h3>Nothing is locked in</h3><p>Each session is saved by the tool that ran it, in that tool's own folder. Quit Orbit and every session is still there to resume.</p></div>
+        <div><span class="tile"><svg aria-hidden="true"><use href="#i-radar"/></svg></span><h3>Sees work you started elsewhere</h3><p>Sessions from the Claude desktop app, the ChatGPT app's Codex and your terminal show up on the board, and you can answer their approvals from Orbit.</p></div>
+        <div><span class="tile"><svg aria-hidden="true"><use href="#i-layers"/></svg></span><h3>Works across projects and agents</h3><p>Group sessions from different repos and agents, use any agent's skills in the others, and fork a session into another agent with its context.</p></div>
+        <div><span class="tile"><svg aria-hidden="true"><use href="#i-laptop"/></svg></span><h3>Stays on your Mac</h3><p>No telemetry, no analytics, no crash reporting, no connectors of its own. Model traffic goes through each agent's own tool, under your plan.</p></div>
+        <div><span class="tile"><svg class="mark" aria-hidden="true"><use href="#m-github"/></svg></span><h3>Open source</h3><p>MIT licensed, and every release is built in public from the repository, so you can read exactly what you install.</p></div>
       </div>
     </div>
   </section>
@@ -85,7 +127,7 @@
     <div class="wrap">
       <article class="feature">
         <div class="feature-text">
-          <p class="eyebrow">Approvals</p>
+          <p class="eyebrow">Needs you now</p>
           <h3>Answer without switching apps</h3>
           <p>See the exact command and why the agent wants it, then allow or deny it from Orbit, whichever app or terminal the session started in.</p>
         </div>
@@ -93,8 +135,32 @@
       </article>
       <article class="feature">
         <div class="feature-text">
+          <p class="eyebrow">What's next</p>
+          <h3>Follow-ups that don't get lost</h3>
+          <p>Orbit reads where each session's turn ended and writes down what's left to do. Screen the list, tick what's ready, and each one starts as a session of its own.</p>
+        </div>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
+      </article>
+      <article class="feature">
+        <div class="feature-text">
+          <p class="eyebrow">In the background</p>
+          <h3>What runs without you</h3>
+          <p>Claude scheduled tasks and routines, Codex automations and Cloud tasks, and the side sessions running right now, in one list. Each row opens in the app that owns it.</p>
+        </div>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
+      </article>
+      <article class="feature">
+        <div class="feature-text">
+          <p class="eyebrow">What shipped</p>
+          <h3>Everything you've published</h3>
+          <p>Claude artifacts and ChatGPT Sites in one list, each linked to the session that published it, plus a section for any site-hosting MCP server you've installed.</p>
+        </div>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="The Sites tab listing Claude artifacts, ChatGPT Sites and a site host's pages"></picture></div>
+      </article>
+      <article class="feature">
+        <div class="feature-text">
           <p class="eyebrow">Groups</p>
-          <h3>Drag sessions together, across projects</h3>
+          <h3>Drag sessions together across any provider</h3>
           <p>Drag one card onto another to group work that spans repos and agents, like a launch across the pricing service, the docs site and the marketing page.</p>
         </div>
         <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/drag-to-group-dark.mp4" data-light="media/drag-to-group-light.mp4" data-dark-poster="media/drag-to-group-dark-poster.avif" data-light-poster="media/drag-to-group-light-poster.avif" aria-label="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/drag-to-group-light-poster.avif"><img src="media/drag-to-group-dark-poster.avif" width="1440" height="900" alt="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></picture></noscript></div>
@@ -118,61 +184,146 @@
         <h2>A window onto tools you already trust.</h2>
         <p>Orbit adds no service of its own: no server, no account, no sign-in. Here is everything it does beyond running your agents.</p>
       </div>
-      <div class="trust">
-        <div class="panel span">
-          <h3>What leaves your Mac</h3>
-          <p>Model traffic goes through the agents' own tools, to Anthropic, OpenAI or Google, under your plan and their terms. Orbit itself makes these connections, and no others:</p>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Connection</th><th>When</th><th>Why</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">GitHub (<code>github.com/Jinkxed/orbit</code> releases)</th><td>at launch, every four hours, and when you bring Orbit to the front (at most every ten minutes)</td><td>checking for and downloading updates</td></tr>
-              <tr><th scope="row">Codex Cloud, through <code>codex cloud list</code></th><td>when you open or refresh the Agents tab</td><td>listing your cloud tasks</td></tr>
-              <tr><th scope="row">ChatGPT Sites, through <code>codex app-server</code> and Codex's Sites connector</th><td>when you open or refresh the Sites tab</td><td>listing your ChatGPT Sites</td></tr>
-              <tr><th scope="row">Your site-hosting MCP servers, through <code>claude</code> (<code>mcp_call</code>) or <code>codex app-server</code></th><td>when you open or refresh the Sites tab, and when you change a site's title or address there</td><td>listing and changing those sites</td></tr>
-              <tr><th scope="row">Your git remote, through <code>git push --delete</code></th><td>when you mark a session done whose branch is already merged</td><td>deleting the merged branch</td></tr>
-              <tr><th scope="row">Apple, through macOS</th><td>the first time you dictate</td><td>macOS downloads its on-device speech model</td></tr>
-              <tr><th scope="row">OpenAI's realtime voice service: Orbit's window sends your microphone over WebRTC, and <code>codex app-server</code> sets up the call</th><td>only during a live voice conversation in a Codex session</td><td>live voice</td></tr>
-              <tr><th scope="row">Your plans' usage, through each agent's own usage command (Claude Code's <code>/usage</code>, Codex's rate-limit read, <code>agy usage</code>)</th><td>when Orbit starts, then every five minutes while it is in view (and on coming back into view after that long), 30 seconds after a turn ends, and when you show an agent or check again; for the agents shown. <code>ORBIT_USAGE=0</code> turns it off</td><td>the usage corner (no model runs)</td></tr>
-            </tbody>
-          </table></div>
-          <p>Orbit has no telemetry, analytics or crash reporting, and starts its Gemini sessions and housekeeping with <code>agy</code>'s <code>--disable-telemetry</code> (the <code>agy usage</code> command it runs for the usage corner has no such flag). Links open in your default browser; the app window itself never loads a web page.</p>
-        </div>
-        <div class="panel">
-          <h3>Model calls on your account</h3>
-          <p>To keep the board useful, a small model writes card titles, one-line updates and decisions, and notices when a session ends on a question for you. It runs on the agent you pick in Settings › General › Housekeeping (Haiku on Claude, Terra on Codex, Hydrogen on Gemini; your default agent unless you change it), on locked-down threads with no tools on Codex and Gemini. Set it to Off and only approvals and question cards move sessions to Needs you.</p>
-          <p>Two kinds of lookup always run on Claude: re-reading the state of Linear tickets your sessions mentioned, and checking a goal's open questions against the Slack, Linear, Granola, Google Drive or Google Workspace connectors you've added to Claude (through Google Workspace that includes Gmail, Calendar, Contacts and Tasks). Both may use only an allow-list of those connectors' read tools. Orbit has no connectors or OAuth of its own.</p>
-          <p>The Tasks page runs one session of its own (Settings › Tasks, where you can turn it off), which reads the endings of your sessions' turns to suggest follow-ups. Usage readings use each agent's usage command and run no model.</p>
-        </div>
-        <div class="panel">
+      <div class="privacy-block">
+        <h3>What leaves your Mac</h3>
+        <p class="lead">Model traffic goes through each agent's own tool to Anthropic, OpenAI or Google, under your plan and their terms. Orbit itself makes these connections, and no others:</p>
+        <ul class="egress">
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-github"/></svg></span>
+            <div class="dest"><strong>GitHub releases</strong><span><code>github.com/Jinkxed/orbit</code></span></div>
+            <p class="when"><span class="vh">When: </span>At launch, every four hours, and when you bring Orbit to the front (at most every ten minutes)</p>
+            <span class="tag"><span class="vh">Why: </span>Updates</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>Codex Cloud</strong><span>through <code>codex cloud list</code></span></div>
+            <p class="when"><span class="vh">When: </span>When you open or refresh the Agents tab</p>
+            <span class="tag"><span class="vh">Why: </span>Cloud tasks</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>ChatGPT Sites</strong><span>through <code>codex app-server</code> and Codex's Sites connector</span></div>
+            <p class="when"><span class="vh">When: </span>When you open or refresh the Sites tab</p>
+            <span class="tag"><span class="vh">Why: </span>Your sites</span>
+          </li>
+          <li>
+            <span class="tile"><svg aria-hidden="true"><use href="#i-server"/></svg></span>
+            <div class="dest"><strong>Your site-hosting MCP servers</strong><span>through <code>claude</code> (<code>mcp_call</code>) or <code>codex app-server</code></span></div>
+            <p class="when"><span class="vh">When: </span>When you open or refresh the Sites tab, and when you change a site's title or address there</p>
+            <span class="tag"><span class="vh">Why: </span>Your sites</span>
+          </li>
+          <li>
+            <span class="tile"><svg aria-hidden="true"><use href="#i-branch"/></svg></span>
+            <div class="dest"><strong>Your git remote</strong><span>through <code>git push --delete</code></span></div>
+            <p class="when"><span class="vh">When: </span>When you mark a session done whose branch is already merged</p>
+            <span class="tag"><span class="vh">Why: </span>Branch cleanup</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-apple"/></svg></span>
+            <div class="dest"><strong>Apple</strong><span>through macOS, which downloads its on-device speech model</span></div>
+            <p class="when"><span class="vh">When: </span>The first time you dictate</p>
+            <span class="tag"><span class="vh">Why: </span>Dictation</span>
+          </li>
+          <li>
+            <span class="tile"><svg aria-hidden="true"><use href="#i-mic"/></svg></span>
+            <div class="dest"><strong>OpenAI realtime voice</strong><span>Orbit's window sends your microphone over WebRTC; <code>codex app-server</code> sets up the call</span></div>
+            <p class="when"><span class="vh">When: </span>Only during a live voice conversation in a Codex session</p>
+            <span class="tag"><span class="vh">Why: </span>Live voice</span>
+          </li>
+          <li>
+            <span class="tile"><svg aria-hidden="true"><use href="#i-gauge"/></svg></span>
+            <div class="dest"><strong>Your plans' usage</strong><span>through each agent's own usage command, which runs no model: Claude Code's <code>/usage</code>, Codex's rate-limit read, <code>agy usage</code></span></div>
+            <p class="when"><span class="vh">When: </span>When Orbit starts, then every five minutes while it is in view (and on coming back into view after that long), 30 seconds after a turn ends, and when you show an agent or check again; for the agents shown. <code>ORBIT_USAGE=0</code> turns it off.</p>
+            <span class="tag"><span class="vh">Why: </span>Usage corner</span>
+          </li>
+        </ul>
+        <ul class="facts">
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>No telemetry.</strong> No analytics or crash reporting either.</span></li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Gemini's telemetry off.</strong> Gemini sessions and housekeeping start with <code>agy</code>'s <code>--disable-telemetry</code>; <code>agy usage</code>, run for the usage corner, has no such flag.</span></li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>No web pages in the app.</strong> Links open in your default browser.</span></li>
+        </ul>
+      </div>
+
+      <div class="topic">
+        <h3>Model calls on your account</h3>
+        <dl class="items">
+          <div>
+            <dt>Housekeeping</dt>
+            <dd>A small model writes card titles, one-line updates and decisions, and notices when a session ends on a question for you. It runs on the agent you pick in Settings › General › Housekeeping, your default agent unless you change it:</dd>
+            <dd><ul class="models"><li><svg class="mark claude" aria-hidden="true"><use href="#m-claude"/></svg>Haiku on Claude</li><li><svg class="mark codex" aria-hidden="true"><use href="#m-codex"/></svg>Terra on Codex</li><li><svg class="mark gemini" aria-hidden="true"><use href="#m-gemini"/></svg>Hydrogen on Gemini</li></ul></dd>
+            <dd>On Codex and Gemini it runs on locked-down threads with no tools. Set it to Off and only approvals and question cards move sessions to Needs you.</dd>
+          </div>
+          <div>
+            <dt>Connector lookups, always on Claude</dt>
+            <dd>Whatever Housekeeping is set to, two kinds of lookup run on your Claude account: re-reading the state of Linear tickets your sessions mentioned, and checking a goal's open questions against the Slack, Linear, Granola, Google Drive or Google Workspace connectors you've added to Claude (Google Workspace includes Gmail, Calendar, Contacts and Tasks). Both may use only an allow-list of those connectors' read tools. Orbit has no connectors or OAuth of its own.</dd>
+          </div>
+          <div>
+            <dt>The Tasks session</dt>
+            <dd>The Tasks page runs one session of its own, which reads the endings of your sessions' turns to suggest follow-ups. Turn it off in Settings › Tasks.</dd>
+          </div>
+          <div>
+            <dt>Usage readings</dt>
+            <dd>Each agent's own usage command. No model runs.</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="topic">
+        <div>
           <h3>What Orbit changes on your Mac</h3>
-          <p>Outside its own data folder, only:</p>
-          <ul>
-            <li><strong>Approval hooks</strong>, so you can answer approvals from Orbit for sessions started elsewhere: two entries tagged <code># orbit-approval-box</code> in <code>~/.claude/settings.json</code> and one in <code>~/.codex/hooks.json</code>, each forwarding the request to Orbit over a local socket. When Orbit isn't running, the agent's own prompt decides. Settings › Approvals removes only Orbit's entries.</li>
-            <li>The <code>orbit://</code> link handler, which agents use to link to a session.</li>
-            <li>Empty folders Orbit's own background sessions leave in <code>~/.claude/projects</code>.</li>
-            <li>The git worktree and branch of a session you mark done.</li>
-          </ul>
-          <p>It never asks for Full Disk Access; macOS asks the first time a session needs a protected folder. The sessions you run can change anything their agent is allowed to: Orbit doesn't sandbox agents. <strong>Auto</strong> uses each agent's own automatic mode, and <strong>Full access</strong> turns approvals off.</p>
+          <p class="lead">Outside its own data folder, only these.</p>
         </div>
-        <div class="panel">
-          <h3>How the app is built</h3>
-          <ul>
-            <li>Signed with an Apple Developer ID, notarized, under the hardened runtime</li>
-            <li>The window runs sandboxed, with context isolation and a content security policy that loads only Orbit's own scripts</li>
-            <li>Electron's fuses set so it can't be run as plain Node or inspected, and loads only from its own checked archive</li>
-            <li>Seven runtime dependencies, all listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a></li>
-          </ul>
+        <div>
+          <dl class="items">
+            <div>
+              <dt>Approval hooks</dt>
+              <dd>So you can answer approvals from Orbit for sessions started elsewhere: two entries tagged <code># orbit-approval-box</code> in <code>~/.claude/settings.json</code> and one in <code>~/.codex/hooks.json</code>, each forwarding the request to Orbit over a local socket. When Orbit isn't running, the agent's own prompt decides. Settings › Approvals removes only Orbit's entries.</dd>
+            </div>
+            <div>
+              <dt>The <code>orbit://</code> link handler</dt>
+              <dd>Agents use it to link to a session.</dd>
+            </div>
+            <div>
+              <dt>Empty session folders</dt>
+              <dd>Removed when Orbit's own background sessions leave them in <code>~/.claude/projects</code>.</dd>
+            </div>
+            <div>
+              <dt>Sessions you mark done</dt>
+              <dd>Their git worktree and branch are removed.</dd>
+            </div>
+            <div>
+              <dt>Folder access</dt>
+              <dd>Orbit never asks for Full Disk Access; macOS asks the first time a session needs a protected folder.</dd>
+            </div>
+          </dl>
+          <div class="callout">
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+            <p><strong>Orbit doesn't sandbox agents.</strong> The sessions you run can change anything their agent is allowed to. <strong>Auto</strong> uses each agent's own automatic mode, and <strong>Full access</strong> turns approvals off.</p>
+          </div>
         </div>
-        <div class="panel">
-          <h3>Check your download</h3>
-          <p>Every release is built by a public GitHub Actions workflow, signed with an Apple Developer ID and notarized by Apple. To check a copy yourself:</p>
+      </div>
+
+      <div class="topic">
+        <h3>How the app is built</h3>
+        <dl class="items pairs">
+          <div><dt>Signed and notarized</dt><dd>With an Apple Developer ID, under the hardened runtime.</dd></div>
+          <div><dt>A sandboxed window</dt><dd>Context isolation, and a content security policy that loads only Orbit's own scripts.</dd></div>
+          <div><dt>Locked-down Electron</dt><dd>Its fuses are set so it can't be run as plain Node or inspected, and it loads only from its own checked archive.</dd></div>
+          <div><dt>Seven runtime dependencies</dt><dd>All listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a>.</dd></div>
+        </dl>
+      </div>
+
+      <div class="topic">
+        <h3>Check your download</h3>
+        <div>
+          <p class="lead">Every release is built by a public GitHub Actions workflow. To check that your copy is the one Apple notarized:</p>
 <pre>spctl --assess --verbose=4 --type execute \
   /Applications/Orbit.app
 <span class="out">/Applications/Orbit.app: accepted
 source=Notarized Developer ID
 origin=Developer ID Application:
   CHAD DWAYNE UPTON (326USGX58V)</span></pre>
-          <p>Found a security issue? Report it privately: <a href="https://github.com/Jinkxed/orbit/security">github.com/Jinkxed/orbit/security</a>.</p>
+          <p class="lead">Found a security issue? Report it privately at <a href="https://github.com/Jinkxed/orbit/security">github.com/Jinkxed/orbit/security</a>.</p>
         </div>
       </div>
     </div>

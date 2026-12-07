@@ -9,7 +9,8 @@
 #
 # Stills and gallery tiles are AVIF (CRF 26: small UI text stays as sharp as the PNG at under half its size), 1800 wide
 # (2x for the site's widest frame) and 1000 for tiles; the board also stays a palette PNG, which the README shows.
-# Videos are H.264 with an AVIF poster (their last frame). A shot that only differs in a spinner frame or a clock is not
+# Videos are H.264, 1440 wide, with an AVIF poster as wide: the frame the loop settles on (its last), except the home
+# page's hero, whose poster is its first frame. A shot that only differs in a spinner frame or a clock is not
 # worth a new blob in the public history: commit the ones that changed for real.
 set -e
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -47,6 +48,7 @@ publish() { # <out> <command...>: runs the command with a temporary file beside 
   shift
   tmp=$(mktemp "$out.XXXXXX")
   if "$@" "$tmp" 2>"$tmp.log" && [ -s "$tmp" ]; then
+    chmod 644 "$tmp" # mktemp makes it owner-only; the published file is readable like any other
     mv "$tmp" "$out"
     rm -f "$tmp.log"
   else
@@ -71,8 +73,10 @@ for m in dark light; do
   avif "$raw/cost-$m.png" "$media/cost-$m.avif" 1060
   for v in drag-to-group composer; do
     publish "$media/$v-$m.mp4" cp "$raw/$v-$m.mp4"
-    avif "$raw/$v-$m-poster.jpg" "$media/$v-$m-poster.avif" 1440 30
+    avif "$raw/$v-$m-poster.png" "$media/$v-$m-poster.avif" 1440 30
   done
+  publish "$media/hero-$m.mp4" cp "$raw/hero-$m.mp4"
+  avif "$raw/hero-$m-poster.png" "$media/hero-$m-poster.avif" 1440 30
 done
 avif "$raw/board-dark.png" "$media/themes/default.avif" 1000
 avif "$raw/board-light.png" "$media/themes/light.avif" 1000

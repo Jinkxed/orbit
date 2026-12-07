@@ -1,6 +1,6 @@
 import { DropdownSelect, Text } from '@orbit/design-system'
 import { runnable } from '../shared/agents'
-import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF as OFF, housekeepingChoice } from '../shared/housekeeping'
+import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF as OFF, housekeepingChoice, MODEL_NAME } from '../shared/housekeeping'
 import type { HousekeepingBackend } from '../shared/housekeeping'
 import type { OrbitBridge, Provider } from '../shared/types'
 import { PROVIDER_NAME } from './providerNames'
@@ -8,8 +8,6 @@ import styles from './Settings.module.css'
 import { useAgents } from './state/useAgents'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
-/** Each backend by the model it runs (main's HOUSEKEEPING_MODELS): Haiku, Terra, and Gemini 4 Hydrogen, low effort. */
-const MODEL_NAME: Record<HousekeepingBackend, string> = { claude: 'Haiku', codex: 'Terra', gemini: 'Hydrogen' }
 
 const readStored = (settings: OrbitBridge['settings']) => settings.get(HOUSEKEEPING_KEY)
 

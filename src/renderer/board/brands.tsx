@@ -6,7 +6,7 @@ import type { Provider, Worktree } from '../../shared/types'
  * The Anthropic and OpenAI marks and the Gemini sparkle, as single-colour paths from @lobehub/icons-static-svg 1.102.0
  * (MIT, https://github.com/lobehub/lobe-icons). Inlined so three marks do not pull in the whole set.
  */
-const PATHS: Record<Provider, string> = {
+export const PATHS: Record<Provider, string> = {
   claude:
     'M13.827 3.52h3.603L24 20h-3.603l-6.57-16.48zm-7.258 0h3.767L16.906 20h-3.674l-1.343-3.461H5.017l-1.344 3.46H0L6.57 3.522zm4.132 9.959L8.453 7.687 6.205 13.48H10.7z',
   codex:

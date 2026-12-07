@@ -69,7 +69,11 @@
   // Deferred, so the page is parsed by now; the <head> script has set data-theme.
   apply(root.dataset.theme)
   for (const video of document.querySelectorAll('video')) {
-    near.observe(video)
+    // One already in or near view (the hero) gets its poster and source now, not after the observer's first callback.
+    if (video.getBoundingClientRect().top < window.innerHeight + 800) {
+      video.dataset.near = '1'
+      load(video, root.dataset.theme)
+    } else near.observe(video)
     seen.observe(video)
     video.addEventListener('pause', chooser(video))
     video.addEventListener('play', chooser(video))
