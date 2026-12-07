@@ -71,3 +71,42 @@ export function useDraft(draft: Draft): [string, Dispatch<SetStateAction<string>
   )
   return [text, setText]
 }
+
+/**
+ * Drafts for boxes that come and go one key at a time (a thread's reply box, per session), held by what outlives them,
+ * in memory only.
+ */
+export type Drafts = Map<string, Draft>
+
+/** A Drafts that lasts as long as the component holding it. */
+export const useDrafts = (): Drafts => useState<Drafts>(() => new Map())[0]
+
+/** Holds nothing: no text, no files, no note on a file left out, nothing being read or sent. */
+const empty = (d: Draft) => !d.text && d.files.length === 0 && !d.problem && d.reading.count === 0 && !d.sending
+
+/** Nothing to keep: empty, and no box showing it. */
+const spent = (d: Draft) => empty(d) && d.listeners.size === 0
+
+/**
+ * The `key` box's draft in `drafts`, made on first use. Each call first drops every other draft that is spent, so the
+ * entries are the drafts a box shows and those left with something unsent (or still being read or sent), until Orbit
+ * quits; one whose session is closed meanwhile goes then.
+ */
+export function draftFor(drafts: Drafts, key: string): Draft {
+  for (const [k, d] of drafts) if (k !== key && spent(d)) drafts.delete(k)
+  let draft = drafts.get(key)
+  if (!draft) drafts.set(key, (draft = newDraft()))
+  return draft
+}
+
+/**
+ * Moves the `from` box's draft to `to` (a session that goes on under a new key), as it stands: typed, read or sending.
+ * One `to` already holds is never replaced; the moved one then stays where it was.
+ */
+export function moveDraft(drafts: Drafts, from: string, to: string) {
+  const draft = drafts.get(from)
+  const there = drafts.get(to)
+  if (!draft || (there && !empty(there))) return
+  drafts.set(to, draft)
+  drafts.delete(from)
+}

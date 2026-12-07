@@ -34,7 +34,7 @@ import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
 import { newSessionChoice } from './composer/send'
 import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
-import { newDraft } from './composer/drafts'
+import { newDraft, useDrafts } from './composer/drafts'
 import { familyPanelProps } from './thread/FamilyTabs'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
@@ -109,6 +109,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
+  // Each session's unsent reply, likewise, for a return from another session, card or page.
+  const threadDrafts = useDrafts()
   // The board's host filter, kept here so it sits beside search instead of in a row of its own above the columns.
   const hostFilter = useHostFilter()
   const [host, setHost] = hostFilter
@@ -445,6 +447,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             bridge={bridge}
                             sessionRef={view.ref}
                             opened={orbit.opened}
+                            drafts={threadDrafts}
                             onBack={() => void orbit.select(BOARD)}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
                             // New Child Session starts under the card's top session, so it joins this card's tabs.

@@ -2,12 +2,15 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
+import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { ThreadView } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
+import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { ChangeEvent, OrbitBridge, PendingRequest } from '../../src/shared/types'
-import { run } from './helpers'
+import { attachedFiles } from './attached'
+import { pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
 
@@ -1228,9 +1231,91 @@ describe('markBefore', () => {
   })
 })
 
+describe("ThreadView: a session's unsent reply", () => {
+  const OTHER: SessionRef = { type: 'outside', id: 'o2' }
+  // As App shows a thread: one view per session, keyed by it, with the drafts held above it.
+  function showSessions(drafts: Drafts) {
+    const f = fakeBridge(thread())
+    const at = (ref: SessionRef) => (
+      <ThreadView key={sessionKey(ref)} bridge={f.bridge} sessionRef={ref} onBack={() => {}} onShow={() => {}} drafts={drafts} />
+    )
+    const view = render(at(RUN_REF))
+    const box = () => screen.findByRole('combobox', { name: 'Message' })
+    return { ...f, view, box, open: async (ref: SessionRef) => (view.rerender(at(ref)), box()) }
+  }
+
+  const THIRD: SessionRef = { type: 'outside', id: 'o3' }
+  /** Each held draft's text, by session key. */
+  const texts = (drafts: Drafts) => Object.fromEntries([...drafts].map(([k, d]) => [k, d.text]))
+
+  it("each session's box keeps its own unsent text across switching between them, and none shows in another's", async () => {
+    const drafts: Drafts = new Map()
+    const { box, open } = showSessions(drafts)
+    fireEvent.change(await box(), { target: { value: 'For the run' } })
+    expect(await open(OTHER)).toHaveValue('')
+    fireEvent.change(await box(), { target: { value: 'For the other' } })
+    expect(await open(RUN_REF)).toHaveValue('For the run')
+    expect(await open(OTHER)).toHaveValue('For the other')
+    // A box emptied and left holds nothing, and its entry goes once another session is opened: only the box on screen
+    // and those left with something unsent are held.
+    fireEvent.change(await box(), { target: { value: '' } })
+    expect(await open(RUN_REF)).toHaveValue('For the run')
+    expect(await open(THIRD)).toHaveValue('')
+    expect(texts(drafts)).toEqual({ 'run:r1': 'For the run', 'outside:o3': '' })
+  })
+
+  it("a file attached in one session's box stays with that session", async () => {
+    const drafts: Drafts = new Map()
+    const { box, open } = showSessions(drafts)
+    pasteFiles(await box(), [new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })])
+    await waitFor(() => expect(attachedFiles()).toEqual(['Remove report.pdf']))
+    await open(OTHER)
+    expect(attachedFiles()).toEqual([])
+    await open(RUN_REF)
+    expect(attachedFiles()).toEqual(['Remove report.pdf'])
+  })
+
+  it('a reply still out shows again in a box opened before it lands but cannot go twice; sent, it leaves nothing; failed, it stays', async () => {
+    const drafts: Drafts = new Map()
+    const { box, open, fake } = showSessions(drafts)
+    const settle: Array<(err?: Error) => void> = []
+    fake.sessions.reply.mockImplementation(
+      (ref: SessionRef) => new Promise<SessionRef>((resolve, reject) => settle.push((err) => (err ? reject(err) : resolve(ref)))),
+    )
+    fireEvent.change(await box(), { target: { value: 'Ship it' } })
+    fireEvent.keyDown(await box(), { key: 'Enter' })
+    await waitFor(() => expect(settle).toHaveLength(1))
+    await open(OTHER)
+    // Back while the reply is still out: it shows, and Enter does not send it a second time.
+    expect(await open(RUN_REF)).toHaveValue('Ship it')
+    fireEvent.keyDown(await box(), { key: 'Enter' })
+    expect(fake.sessions.reply).toHaveBeenCalledTimes(1)
+    // It lands while another session is on screen; back, the box is empty.
+    await open(OTHER)
+    await act(async () => settle[0]!())
+    expect(await open(RUN_REF)).toHaveValue('')
+
+    fireEvent.change(await box(), { target: { value: 'Try again' } })
+    fireEvent.keyDown(await box(), { key: 'Enter' })
+    await waitFor(() => expect(settle).toHaveLength(2))
+    await open(OTHER)
+    await act(async () => settle[1]!(new Error('The session is not running')))
+    expect(await open(RUN_REF)).toHaveValue('Try again')
+  })
+
+  it('a session that moves to a new ref takes its unsent text with it', async () => {
+    const drafts: Drafts = new Map()
+    const { box, open, emit } = showSessions(drafts)
+    fireEvent.change(await box(), { target: { value: 'A follow-up' } })
+    act(() => emit({ kind: 'thread', key: 'run:r1', movedTo: OTHER }))
+    expect(texts(drafts)).toEqual({ 'outside:o2': 'A follow-up' })
+    expect(await open(OTHER)).toHaveValue('A follow-up')
+  })
+})
+
 describe('ThreadView: a new session in this card', () => {
   const TOP: SessionRef = { type: 'outside', id: 'top' }
-  function showWithParent(parent: SessionRef | null = TOP, over: Partial<SessionThread> = {}) {
+  function showWithParent(parent: SessionRef | null = TOP, over: Partial<SessionThread> = {}, drafts?: Drafts) {
     const f = fakeBridge(thread(over))
     const extra = {
       childDefaults: vi.fn(async (ref: SessionRef) => ({
@@ -1250,11 +1335,26 @@ describe('ThreadView: a new session in this card', () => {
     const onShow = vi.fn()
     render(
       <CommandList.Provider value={async () => ({ commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], heldElsewhere: false })}>
-        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} />
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} drafts={drafts} />
       </CommandList.Provider>,
     )
     return { ...f, extra, onShow }
   }
+
+  it("the reply box's unsent text stays out of the New Child Session box and is back on Cancel", async () => {
+    const drafts: Drafts = new Map()
+    showWithParent(TOP, {}, drafts)
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Message' }), { target: { value: 'Half a reply' } })
+    fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
+    await screen.findByText('New child session in this card')
+    const childBox = screen.getByRole('combobox', { name: 'Message' })
+    expect(childBox).toHaveValue('')
+    fireEvent.change(childBox, { target: { value: 'A child prompt' } })
+    expect(drafts.get('run:r1')?.text).toBe('Half a reply')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument())
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('Half a reply')
+  })
 
   it('shows no New Child Session button when the session is on no card', async () => {
     showWithParent(null)

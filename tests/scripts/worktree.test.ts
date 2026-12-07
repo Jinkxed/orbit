@@ -180,7 +180,7 @@ describe('worktree ship', () => {
 
   it('shell-quotes the retry command it prints when publishing fails', async () => {
     const root = await repo()
-    await git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
+    await git(root, 'remote', 'add', 'origin', join(root, '.no-such-origin'))
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 
@@ -189,12 +189,20 @@ describe('worktree ship', () => {
     expect(r.out).toContain(`publish 'fix "Send" $(touch x) it'\\''s'`)
   })
 
+  /** A folder of the test's own in the temp folder, removed after it. */
+  // Never a fixed or time-stamped name in the shared temp folder itself: other sessions run this suite at the same time on
+  // the same machine, and such names (once release-<ms>.log) let one run's files land in, or its cleanup remove, another's.
+  function ownDir(prefix: string) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+    dirs.push(dir)
+    return dir
+  }
+
   /** A stand-in release script that records how it was run (then runs `also`), so a ship's release can be seen without GitHub. */
-  function releaseStub(root: string, also = '') {
-    const log = join(root, '..', `release-${Date.now()}.log`)
-    dirs.push(log)
-    const stub = join(root, '..', `release-stub-${Date.now()}.mjs`)
-    dirs.push(stub)
+  function releaseStub(also = '') {
+    const dir = ownDir('worktree-release-')
+    const log = join(dir, 'release.log')
+    const stub = join(dir, 'release-stub.mjs')
     writeFileSync(stub, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n${also}\n`)
     return { stub, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
   }
@@ -202,27 +210,25 @@ describe('worktree ship', () => {
   it('releases a patch after publishing a ship that changes the app', async () => {
     const root = await repo()
     await bareOrigin(root)
-    const release = releaseStub(root)
+    const release = releaseStub()
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 
     const r = await scriptWith({ ORBIT_RELEASE_SCRIPT: release.stub }, path, 'ship', 'feat', 'adds b')
 
-    expect(r.code).toBe(0)
-    expect(release.runs()).toEqual(['patch'])
+    expect(r.code, r.out).toBe(0)
+    expect(release.runs(), r.out).toEqual(['patch'])
   })
 
   it('holds the lock through its publish and release, so no other ship merges under them, and lets go after', async () => {
     const root = await repo()
     await bareOrigin(root)
     // The release, last under the lock, tries to take it as the next ship would, without waiting: it must be held.
-    const seen = join(root, '..', `lock-seen-${Date.now()}`)
+    const seen = join(ownDir('worktree-lock-seen-'), 'seen')
     const release = releaseStub(
-      root,
       `import { constants, openSync } from 'node:fs'
 try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NONBLOCK); appendFileSync(${JSON.stringify(seen)}, 'free') } catch (e) { appendFileSync(${JSON.stringify(seen)}, e.code) }`,
     )
-    dirs.push(seen)
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 
@@ -237,7 +243,7 @@ try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NO
   it('does not release a docs-only ship', async () => {
     const root = await repo()
     await bareOrigin(root)
-    const release = releaseStub(root)
+    const release = releaseStub()
     const path = await worktree(root, 'docs')
     await commit(path, 'NOTES.md')
 
@@ -250,8 +256,8 @@ try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NO
 
   it('does not release when publishing failed', async () => {
     const root = await repo()
-    await git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
-    const release = releaseStub(root)
+    await git(root, 'remote', 'add', 'origin', join(root, '.no-such-origin'))
+    const release = releaseStub()
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 
@@ -340,7 +346,7 @@ try { openSync(${JSON.stringify(mainLock(root))}, ${LOCK_FLAGS} | constants.O_NO
 
   it('still finishes the ship when the push to origin fails, and says so', async () => {
     const root = await repo()
-    await git(root, 'remote', 'add', 'origin', join(tmpdir(), 'worktree-no-such-origin'))
+    await git(root, 'remote', 'add', 'origin', join(root, '.no-such-origin'))
     const path = await worktree(root, 'feat')
     await commit(path, 'b.txt')
 

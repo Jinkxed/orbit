@@ -14,6 +14,7 @@ import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
 import { folderName } from '../board/folders'
 import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
+import { draftFor, moveDraft, type Drafts } from '../composer/drafts'
 import { threadPrompts } from '../composer/promptHistory'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
@@ -71,6 +72,12 @@ export interface ThreadViewProps {
    * load ask main to check a guarded folder Orbit holds no grant for (sessions.thread's `opened`). Reloads never do.
    */
   opened?: boolean
+  /**
+   * Each session's reply draft (its text and attached files), held by what outlives this view, so a session's reply box
+   * finds it again after another session, card or page was open. Not the New Child Session box's: that box closes with
+   * the view.
+   */
+  drafts?: Drafts
 }
 
 interface ThreadCard {
@@ -90,8 +97,9 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false }: ThreadViewProps) {
+export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false, drafts }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
+  const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [data, setData] = useState<SessionThread | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -100,6 +108,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const voiceFollow = useVoiceFollow()
   const moveTo = (next: SessionRef, sent?: string) => {
     voiceFollow(next, sent)
+    // The session goes on under its new ref, and so does its draft: what was typed for it, or a reply still going out,
+    // whose clear then lands in the box the view moves to.
+    if (drafts) moveDraft(drafts, key, sessionKey(next))
     onShow(next)
   }
 
@@ -291,6 +302,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           blocked: data.reply.mode === 'blocked' ? data.reply.message : null,
           note: data.reply.mode !== 'blocked' ? data.reply.message : null,
           ...(parent ? { onClear: () => openChild(parent) } : {}),
+          draft,
         }
 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []

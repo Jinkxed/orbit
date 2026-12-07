@@ -4,6 +4,7 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { deferred } from '../deferred'
+import { attachedFiles } from './attached'
 import { launching, pasteFiles, slowDetail, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
@@ -94,6 +95,46 @@ describe('App', () => {
     expect(homeBox()).toHaveValue('Draft the launch notes')
   })
 
+  it("each session's reply box keeps its own unsent text across the card's tabs, another card and another page", async () => {
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    const replyBox = () => within(screen.getByRole('main')).findByRole('combobox', { name: 'Message' })
+    const sessionTab = (name: string) => within(screen.getByRole('tablist', { name: 'Sessions on this card' })).getByRole('tab', { name: new RegExp(name) })
+    const openCard = async (title: string) => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+      await screen.findByRole('region', { name: 'Needs you' })
+      fireEvent.click(screen.getByRole('button', { name: `Open ${title}` }))
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+    }
+
+    // The card shows the side session waiting on Chad; its top session is another tab.
+    await openCard('Orbit: approval signal')
+    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.change(await replyBox(), { target: { value: 'Reply to the side session' } })
+    // Another session on the card: its own box, empty, then its own text.
+    fireEvent.click(sessionTab('Orbit: child sessions'))
+    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-selected', 'true'))
+    expect(await replyBox()).toHaveValue('')
+    fireEvent.change(await replyBox(), { target: { value: 'Reply to the top session' } })
+    fireEvent.click(sessionTab('Orbit: approval signal'))
+    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-selected', 'true'))
+    expect(await replyBox()).toHaveValue('Reply to the side session')
+
+    // Another card's session starts empty; back on this card, the text is where it was.
+    await openCard('Rename the billing webhook handlers')
+    expect(await replyBox()).toHaveValue('')
+    await openCard('Orbit: approval signal')
+    expect(await replyBox()).toHaveValue('Reply to the side session')
+
+    // Another page, and back to the card's other tab.
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    await openCard('Orbit: approval signal')
+    fireEvent.click(sessionTab('Orbit: child sessions'))
+    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-selected', 'true'))
+    expect(await replyBox()).toHaveValue('Reply to the top session')
+  })
+
   it("a prompt sent from Home is gone from its box after the new thread opens and Chad comes back", async () => {
     await renderHome()
     fireEvent.change(homeBox(), { target: { value: 'Draft the launch notes' } })
@@ -107,10 +148,7 @@ describe('App', () => {
   describe("Home's attached files", () => {
     const ASK = 'What is wrong in this screenshot?'
     /** The files in Home's attachment strip, by the label on each one's remove button. */
-    const attached = () => {
-      const strip = within(screen.getByRole('main')).queryByRole('list', { name: 'Attached files' })
-      return strip ? within(strip).getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label')) : []
-    }
+    const attached = () => attachedFiles(screen.getByRole('main'))
     /** Pastes the files into Home's box and waits until each one's tile shows. */
     async function attach(...files: File[]) {
       const before = attached().length
