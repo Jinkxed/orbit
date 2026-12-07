@@ -127,9 +127,20 @@ describe('website', () => {
     const connections = ['GitHub releases', 'Codex Cloud', 'ChatGPT Sites', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
-    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', 'always on Claude', 'Haiku on Claude', 'spctl --assess']) {
+    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess']) {
       expect(privacy, fact).toContain(fact)
     }
+  })
+
+  // A still or video on both Home and Features is written the same on each (the site has no build step to share it).
+  it('a shot on Home and Features is the same markup on both', () => {
+    const shots = (name: string) =>
+      new Map([...page(name).matchAll(/<div class="shot">(?:<picture>.*?<\/picture>|<video .*?<\/noscript>)<\/div>/g)].map((m) => [m[0].match(/data-dark="([^"]+)"/)![1]!, m[0]]))
+    const home = shots('index.html')
+    const features = shots('features.html')
+    const shared = [...home.keys()].filter((src) => features.has(src))
+    expect(shared.length).toBeGreaterThan(5)
+    for (const src of shared) expect(home.get(src), src).toBe(features.get(src))
   })
 
   // A still or video on both Home and Features is described the same way on each.

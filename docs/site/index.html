@@ -18,6 +18,7 @@
 </script>
 <link rel="stylesheet" href="site.css">
 <script src="theme.js" defer></script>
+<script src="zoom.js" defer></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -167,12 +168,28 @@
       </article>
       <article class="feature">
         <div class="feature-text">
+          <p class="eyebrow">Side sessions</p>
+          <h3>Split the work, keep one card</h3>
+          <p>Start a child session from any thread, fresh or forked from the conversation so far, or let an agent hand pieces to Claude, Codex or Gemini on its own. However many sessions a job splits into, and however deep they go, they stay under one card, so one piece of work is still one thing to keep track of.</p>
+        </div>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sessions-light.avif"><img loading="lazy" src="media/sessions-dark.avif" data-dark="media/sessions-dark.avif" data-light="media/sessions-light.avif" width="1800" height="1125" alt="A session's thread with its card's other sessions listed from the top bar: one finished, one working, one idle"></picture></div>
+      </article>
+      <article class="feature">
+        <div class="feature-text">
           <p class="eyebrow">One composer</p>
-          <h3>Three agents, one box</h3>
+          <h3>Three providers, one starting point</h3>
           <p>Start a session in Claude, Codex or Gemini from the same place, with the skills you installed for any of them.</p>
-          <a class="more" href="features.html">Every feature →</a>
         </div>
         <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
+      </article>
+      <article class="feature">
+        <div class="feature-text">
+          <p class="eyebrow">Cost and hours</p>
+          <h3>See what the work is worth</h3>
+          <p>Your plan doesn't bill you per task, so the size of the work stays invisible. Orbit shows what each session would cost at API list prices, side sessions included, and how many hours your agents worked for every hour you did this week. One shows where the work goes; the other shows whether your agents are multiplying your time or waiting on you.</p>
+          <a class="more" href="features.html">Every feature →</a>
+        </div>
+        <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
       </article>
     </div>
   </section>
@@ -245,60 +262,58 @@
       </div>
 
       <div class="topic">
-        <h3>Model calls on your account</h3>
+        <div>
+          <h3>What runs on your plan</h3>
+          <p class="lead">A few small jobs on your own agents, each one so you don't have to do it by hand. Each can be turned off.</p>
+        </div>
         <dl class="items">
           <div>
-            <dt>Housekeeping</dt>
-            <dd>A small model writes card titles, one-line updates and decisions, and notices when a session ends on a question for you. It runs on the agent you pick in Settings › General › Housekeeping, your default agent unless you change it:</dd>
+            <dt>Cards that keep themselves current</dt>
+            <dd>A small, fast model gives each card its title and a one-line status, picks out the decisions made, and spots when a session is waiting on you, so you can tell where everything stands without opening it.</dd>
             <dd><ul class="models"><li><svg class="mark claude" aria-hidden="true"><use href="#m-claude"/></svg>Haiku on Claude</li><li><svg class="mark codex" aria-hidden="true"><use href="#m-codex"/></svg>Terra on Codex</li><li><svg class="mark gemini" aria-hidden="true"><use href="#m-gemini"/></svg>Hydrogen on Gemini</li></ul></dd>
-            <dd>On Codex and Gemini it runs on locked-down threads with no tools. Set it to Off and only approvals and question cards move sessions to Needs you.</dd>
+            <dd class="detail">It runs on the agent you pick in Settings › General › Housekeeping, your default agent unless you change it, or Off. On Codex and Gemini it runs on locked-down threads with no tools. With it off, only approvals and question cards move a session to Needs you.</dd>
           </div>
           <div>
-            <dt>Connector lookups, always on Claude</dt>
-            <dd>Whatever Housekeeping is set to, two kinds of lookup run on your Claude account: re-reading the state of Linear tickets your sessions mentioned, and checking a goal's open questions against the Slack, Linear, Granola, Google Drive or Google Workspace connectors you've added to Claude (Google Workspace includes Gmail, Calendar, Contacts and Tasks). Both may use only an allow-list of those connectors' read tools. Orbit has no connectors or OAuth of its own.</dd>
+            <dt>Tickets and questions checked for you</dt>
+            <dd>Orbit looks up the Linear tickets your sessions mention, and whether a goal's open questions were answered somewhere else, so the board isn't telling you old news.</dd>
+            <dd class="detail">These run on Claude whichever agent Housekeeping uses, and stop when it's Off. They go through the Slack, Linear, Granola, Google Drive or Google Workspace (Gmail, Calendar, Contacts, Tasks) connectors you've already added to Claude, using only an allow-list of their read tools. Orbit has no connectors or OAuth of its own.</dd>
           </div>
           <div>
-            <dt>The Tasks session</dt>
-            <dd>The Tasks page runs one session of its own, which reads the endings of your sessions' turns to suggest follow-ups. Turn it off in Settings › Tasks.</dd>
-          </div>
-          <div>
-            <dt>Usage readings</dt>
-            <dd>Each agent's own usage command. No model runs.</dd>
+            <dt>Follow-ups suggested</dt>
+            <dd>The Tasks page reads where each of your sessions' turns ends and lists what's left to do, so loose ends don't slip.</dd>
+            <dd class="detail">It's one session of Orbit's own. Turn it off in Settings › Tasks.</dd>
           </div>
         </dl>
       </div>
 
       <div class="topic">
         <div>
-          <h3>What Orbit changes on your Mac</h3>
-          <p class="lead">Outside its own data folder, only these.</p>
+          <h3>What Orbit touches on your Mac</h3>
+          <p class="lead">Outside its own folder, only these, and each saves you a step.</p>
         </div>
         <div>
           <dl class="items">
             <div>
-              <dt>Approval hooks</dt>
-              <dd>So you can answer approvals from Orbit for sessions started elsewhere: two entries tagged <code># orbit-approval-box</code> in <code>~/.claude/settings.json</code> and one in <code>~/.codex/hooks.json</code>, each forwarding the request to Orbit over a local socket. When Orbit isn't running, the agent's own prompt decides. Settings › Approvals removes only Orbit's entries.</dd>
+              <dt>Approvals in one place</dt>
+              <dd>Orbit adds a small hook to Claude Code and Codex, so a session started in the desktop app or a terminal can ask you in Orbit instead. When Orbit is closed, it asks where it always did.</dd>
+              <dd class="detail">Two entries tagged <code># orbit-approval-box</code> in <code>~/.claude/settings.json</code> and one in <code>~/.codex/hooks.json</code>, talking to Orbit over a local socket. Settings › Approvals removes only these.</dd>
             </div>
             <div>
-              <dt>The <code>orbit://</code> link handler</dt>
-              <dd>Agents use it to link to a session.</dd>
+              <dt>Links straight to a session</dt>
+              <dd>An agent can hand you an <code>orbit://</code> link, and it opens that session in Orbit.</dd>
             </div>
             <div>
-              <dt>Empty session folders</dt>
-              <dd>Removed when Orbit's own background sessions leave them in <code>~/.claude/projects</code>.</dd>
+              <dt>Cleanup when you're done</dt>
+              <dd>Marking a session done removes its git worktree and branch, and Orbit deletes the empty folders its own background sessions leave in <code>~/.claude/projects</code>.</dd>
             </div>
             <div>
-              <dt>Sessions you mark done</dt>
-              <dd>Their git worktree and branch are removed.</dd>
-            </div>
-            <div>
-              <dt>Folder access</dt>
-              <dd>Orbit never asks for Full Disk Access; macOS asks the first time a session needs a protected folder.</dd>
+              <dt>No blanket disk access</dt>
+              <dd>Orbit never asks for Full Disk Access. macOS asks once, the first time a session needs a protected folder.</dd>
             </div>
           </dl>
           <div class="callout">
             <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-            <p><strong>Orbit doesn't sandbox agents.</strong> The sessions you run can change anything their agent is allowed to. <strong>Auto</strong> uses each agent's own automatic mode, and <strong>Full access</strong> turns approvals off.</p>
+            <p><strong>Orbit doesn't sandbox agents.</strong> A session can change anything its agent is allowed to. <strong>Auto</strong> uses each agent's own automatic mode, and <strong>Full access</strong> turns approvals off.</p>
           </div>
         </div>
       </div>
@@ -306,10 +321,10 @@
       <div class="topic">
         <h3>How the app is built</h3>
         <dl class="items pairs">
-          <div><dt>Signed and notarized</dt><dd>With an Apple Developer ID, under the hardened runtime.</dd></div>
-          <div><dt>A sandboxed window</dt><dd>Context isolation, and a content security policy that loads only Orbit's own scripts.</dd></div>
-          <div><dt>Locked-down Electron</dt><dd>Its fuses are set so it can't be run as plain Node or inspected, and it loads only from its own checked archive.</dd></div>
-          <div><dt>Seven runtime dependencies</dt><dd>All listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a>.</dd></div>
+          <div><dt>Checked by Apple</dt><dd>Signed with an Apple Developer ID and notarized, so macOS confirms it came from us, unchanged. It runs under the hardened runtime.</dd></div>
+          <div><dt>A window that only runs Orbit</dt><dd>The window is sandboxed, with context isolation and a content security policy that loads only Orbit's own scripts.</dd></div>
+          <div><dt>Hard to tamper with</dt><dd>Electron's fuses are set so the app can't be run as plain Node or opened for inspection, and it loads only from its own checked archive.</dd></div>
+          <div><dt>Few moving parts</dt><dd>Seven runtime dependencies, all listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a>.</dd></div>
         </dl>
       </div>
 

@@ -13,6 +13,7 @@
 </script>
 <link rel="stylesheet" href="site.css">
 <script src="theme.js" defer></script>
+<script src="zoom.js" defer></script>
 </head>
 <body>
 
@@ -73,8 +74,19 @@
 
     <article class="feature">
       <div class="feature-text">
+        <p class="eyebrow">Side sessions</p>
+        <h3>Split the work, keep one card</h3>
+        <p>The + on any thread starts a child session in the same card: fresh, or forked with the conversation so far. On the same agent that's the agent's own fork (Claude's <code>--fork-session</code>, Codex's thread fork), which leaves the original untouched; on another agent it starts with the original's title, folder, first message and last answer.</p>
+        <p>Agents can start side sessions themselves through Orbit's session tools: a Codex session can hand a piece to Claude, and that one can start its own. Every level folds under the first card, agents can have up to 8 of them running at once per card, and the top bar's <strong>+N side sessions</strong> takes you between them. A side session works in its parent's folder or a folder inside it; a Claude session can also start a Claude one in another repo or worktree, and on Full access any folder goes.</p>
+        <p>However many sessions a job takes, it stays one card: you can split work up without losing track of it, and its cost counts every session in it.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sessions-light.avif"><img loading="lazy" src="media/sessions-dark.avif" data-dark="media/sessions-dark.avif" data-light="media/sessions-light.avif" width="1800" height="1125" alt="A session's thread with its card's other sessions listed from the top bar: one finished, one working, one idle"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
         <p class="eyebrow">One composer</p>
-        <h3>Three agents, one box</h3>
+        <h3>Three providers, one starting point</h3>
         <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command.</p>
         <p>Skills you've installed for any agent work in all three: one from <code>~/.claude/skills</code> runs in a Codex session. A session can start side sessions, fresh or forked into another agent, which fold under its card.</p>
       </div>
@@ -120,13 +132,31 @@
 
     <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Cost and usage</p>
-        <h3>What the work would cost</h3>
-        <p>Hover a card's provider mark to see what the session's work would cost at API list prices, side sessions included. You're billed by your plan, not this figure. The window's corner shows how much of each plan's limit you've used, and the composer compares your agents' hours this week with yours.</p>
+        <p class="eyebrow">Cost and hours</p>
+        <h3>See what the work is worth</h3>
+        <p>Hover a card's provider mark, or look at an open session's prompt box, to see what its work would cost at API list prices, side sessions and subagents included. You're billed by your plan, not this figure: it shows where the work goes, and sessions Orbit runs can read it with their <code>session_cost</code> tool, to leave it on a ticket they close.</p>
+        <p>The prompt box also shows this week's agents-to-you ratio, such as <strong>2.5x</strong>: your agents' hours (every session Orbit runs, plus Claude and Codex sessions you ran elsewhere) per hour of the work time you set in Settings › Schedule, which shows the full line, such as <strong>Agents 61h · You 24h · 2.5x</strong>. It's the plainest measure of whether agents are multiplying your time or waiting on you. The window's corner shows how much of each plan's limit you've used.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
     </article>
   </div>
+
+  <section id="developers">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">For developers</p>
+        <h2>Built around how you ship.</h2>
+      </div>
+      <div class="reasons">
+        <div><h3>Linear tickets on the card</h3><p>A ticket a Claude or Codex session works with through Linear's tools shows as a chip on its card: click it to open it in Linear, hover for its state and description. While Housekeeping is on, Orbit keeps the state current, read-only, through the Linear connector you added to Claude.</p></div>
+        <div><h3>Git progress at a glance</h3><p>Each card shows its branch and whether the work is uncommitted, committed or merged (by merge, squash or rebase). Orbit reads the local repository only: it never fetches and never writes.</p></div>
+        <div><h3>Worktrees followed and tidied</h3><p>A session that moves into a worktree shows that worktree's branch. Marking it done removes its worktree and branch, and the remote branch once merged, asking first if anything is uncommitted or still running.</p></div>
+        <div><h3>Commands and skills on every agent</h3><p>Type <code>/</code> for a session's commands and skills, labelled by where each comes from: skills from Claude, Codex and Antigravity load in every agent's sessions. Type <code>@</code> to pick a file from the session's folder.</p></div>
+        <div><h3>Tools for your agents</h3><p>Sessions Orbit runs can start and list side sessions on any agent and read their own cost, through Orbit's session tools, with no setup.</p></div>
+        <div><h3>Prompt history</h3><p>Up and Down recall earlier prompts, as in a shell: a thread's own messages, or anything typed into an Orbit prompt box, kept across restarts.</p></div>
+      </div>
+    </div>
+  </section>
 
   <section>
     <div class="wrap">
@@ -138,9 +168,7 @@
         <div><h3>Open in Claude, Open in Codex</h3><p>Continue any session in its own app. A Claude session you started in Orbit is added to the Claude desktop app, history and all, the first time you open it there.</p></div>
         <div><h3>Dictation and voice</h3><p>Talk instead of typing. Speech is transcribed on your Mac, replies can be read aloud, and Codex sessions can hold a live voice conversation.</p></div>
         <div><h3>Keeps running when you quit</h3><p>Quitting, a crash or an update leaves Claude and Codex turns running; Orbit picks them back up, and while it's closed, an approval posts a notification.</p></div>
-        <div><h3>Tidies up after itself</h3><p>Marking a session done removes its git worktree and branch (and the remote branch once merged), asking first if anything is uncommitted or still running.</p></div>
         <div><h3>Themes</h3><p>Color, text and icon themes, including your own. <a href="themes.html">See them →</a></p></div>
-        <div><h3>Agents work in parallel</h3><p>An agent in Orbit can start side sessions of its own through Orbit's session tools, each folded under the card that started it.</p></div>
       </div>
     </div>
   </section>

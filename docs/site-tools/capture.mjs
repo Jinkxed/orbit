@@ -145,6 +145,16 @@ const scenes = {
   async thread() { const { context, page } = await open(); await page.locator('li', { hasText: 'Rename the billing webhook handlers' }).last().getByText('Rename the billing webhook handlers').first().click(); await page.waitForTimeout(1500); await still(page, 'thread'); await context.close() },
   async tasks() { const { context, page } = await open({ query: '?tasks=groups' }); await tab(page, 'Tasks'); await page.waitForTimeout(1300); await still(page, 'tasks'); await context.close() },
   async agents() { const { context, page } = await open(); await tab(page, 'Agents'); await page.waitForTimeout(1300); await still(page, 'agents'); await context.close() },
+  // A session with side sessions, its card's list of them open from the top bar's '+N side sessions'.
+  async sessions() {
+    const { context, page } = await open()
+    await page.locator('li', { hasText: 'Orbit: child sessions' }).last().getByText('Orbit: child sessions').first().click()
+    await page.waitForTimeout(1500)
+    await page.getByText(/^\+\d+ side sessions?$/).first().hover()
+    await page.waitForTimeout(900)
+    await still(page, 'sessions')
+    await context.close()
+  },
   async sites() { const { context, page } = await open(); await tab(page, 'Sites'); await page.waitForTimeout(1300); await still(page, 'sites'); await context.close() },
   async appearance() { const { context, page } = await open(); await page.getByRole('button', { name: /settings/i }).first().click(); await page.waitForTimeout(800); await page.getByText('Appearance', { exact: true }).first().click(); await page.waitForTimeout(1300); await still(page, 'appearance'); await context.close() },
   async cost() {

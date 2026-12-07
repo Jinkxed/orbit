@@ -325,15 +325,19 @@ pre {
   }
 }
 
+/* A screenshot's frame, inline and opened larger. */
+.shot,
+.zoom img {
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  background: var(--bg-raised);
+}
 .shot {
   position: relative;
   z-index: 1;
   margin: 0;
-  border-radius: 14px;
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow);
   overflow: hidden;
-  background: var(--bg-raised);
 }
 .shot picture,
 .shot img,
@@ -341,6 +345,58 @@ pre {
   display: block;
   width: 100%;
   height: auto;
+}
+
+/* A screenshot opened larger (zoom.js). */
+.shot img {
+  cursor: zoom-in;
+}
+.zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 4vmin;
+  color: inherit;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  cursor: zoom-out;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.zoom[open] {
+  display: grid;
+  place-items: center;
+}
+.zoom::backdrop {
+  background: transparent;
+}
+.zoom.shown {
+  opacity: 1;
+}
+.zoom:focus {
+  outline: none;
+}
+.zoom img {
+  max-width: calc(100vw - 8vmin);
+  max-height: calc(100dvh - 8vmin);
+  transform: scale(0.96);
+  transition: transform 0.18s ease;
+}
+.zoom.shown img {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zoom,
+  .zoom img {
+    transition: none;
+  }
 }
 
 /* Without script a video has no source (theme.js names it), so its poster still stands in, and the toggle has nothing to do. */
@@ -379,10 +435,9 @@ h3 {
   font-weight: 650;
   line-height: 1.3;
 }
-.section-head {
-  max-width: 44rem;
-}
+/* A heading takes the width it needs; the paragraph under it keeps a reading measure. */
 .section-head p {
+  max-width: 44rem;
   margin: 16px 0 0;
   color: var(--fg-2);
   font-size: 18.5px;
@@ -680,6 +735,10 @@ h3 {
 .items dd {
   margin: 6px 0 0;
   color: var(--fg-2);
+}
+.items dd.detail {
+  margin-top: 8px;
+  font-size: 14.5px;
 }
 .items.pairs {
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -65,7 +65,7 @@ png() { # <in> <out> <width>: a palette PNG, for the README
   publish "$2" ffmpeg -loglevel error -y -i "$1" -vf "scale=$3:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none" -f image2 -update 1 -c:v png
 }
 mkdir -p "$media/themes"
-for n in board thread tasks agents sites appearance; do
+for n in board thread tasks agents sites sessions appearance; do
   for m in dark light; do avif "$raw/$n-$m.png" "$media/$n-$m.avif" 1800; done
 done
 for m in dark light; do
