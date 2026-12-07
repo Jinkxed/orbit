@@ -252,6 +252,7 @@
 }
 
 .pre {
+  position: relative;
   overflow-x: auto;
   padding: var(--padding-sm) var(--padding-md);
   border: var(--border-width-thin) solid var(--border-primary);
@@ -320,6 +321,7 @@
 }
 
 .tableScroll {
+  position: relative;
   overflow-x: auto;
 }
 

@@ -17,6 +17,7 @@
 
 /* Takes the height the footer leaves, and scrolls. */
 .list {
+  position: relative;
   flex: 0 1 auto;
   min-height: 0;
   padding: var(--padding-sm) 0;

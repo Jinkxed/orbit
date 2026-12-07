@@ -1,4 +1,4 @@
-import { StrictMode, useEffect } from 'react'
+import { StrictMode, useEffect, useLayoutEffect } from 'react'
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { useVoiceEngine } from '../../src/renderer/voice/useVoiceEngine'
@@ -78,10 +78,10 @@ describe('useVoiceEngine', () => {
     expect(made().stop).toHaveBeenCalledTimes(1)
   })
 
-  it('a start after unmounting makes no engine (nothing would own it)', async () => {
+  it('a start after unmounting makes no engine (nothing would own it) and says why', async () => {
     const { hook } = setup()
     hook.unmount()
-    await hook.result.current.start()
+    await expect(hook.result.current.start()).rejects.toThrow('Voice is not on screen')
     expect(FakeEngine.made).toHaveLength(0)
   })
 
@@ -100,6 +100,21 @@ describe('useVoiceEngine', () => {
     expect(FakeEngine.made).toHaveLength(2)
     expect(FakeEngine.made[0].stop).toHaveBeenCalledTimes(1)
     expect(hook.result.current.engine.current).toBe(FakeEngine.made[1])
+    expect(hook.result.current.state).toBe('starting')
+  })
+
+  it('a start as soon as it is on screen, before passive effects run, makes an engine', async () => {
+    // A click can land between the commit and the passive effects (a loaded renderer runs them late); its start once
+    // found the hook "not mounted", made nothing, and left voice on Starting for good (TOOL-98). A layout effect runs
+    // in that same window.
+    FakeEngine.made = []
+    const hook = renderHook(() => {
+      const voice = useVoiceEngine<string, FakeEngine>((host) => new FakeEngine(host))
+      useLayoutEffect(() => void voice.start(), []) // eslint-disable-line react-hooks/exhaustive-deps
+      return voice
+    })
+    await act(async () => {})
+    expect(FakeEngine.made).toHaveLength(1)
     expect(hook.result.current.state).toBe('starting')
   })
 })

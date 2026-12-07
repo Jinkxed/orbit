@@ -6,6 +6,7 @@
 
 /* The answer under review, exactly as stored: its own scroll, in a thin frame rather than a fill. */
 .answer {
+  position: relative;
   max-height: 16rem;
   overflow-y: auto;
   padding: var(--padding-sm) var(--padding-md);

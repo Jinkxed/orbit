@@ -3,6 +3,7 @@
  * with a hairline between each, as a Settings section's rows are.
  */
 .page {
+  position: relative;
   box-sizing: border-box;
   height: 100%;
   overflow-y: auto;

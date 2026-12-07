@@ -15,6 +15,7 @@
 }
 
 .sidebar {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -43,6 +44,7 @@
 }
 
 .main {
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
@@ -198,6 +200,7 @@
 
 /* Each pane scrolls on its own; the inset keeps a focused row's ring inside the scroll. */
 .appearance > :not(.appearanceErrors) {
+  position: relative;
   grid-row: 2;
   min-height: 0;
   overflow-y: auto;

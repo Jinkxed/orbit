@@ -60,6 +60,7 @@
 
 /* The snapshot as reviewed: scrolls on its own, in a thin frame rather than a fill. */
 .snapshot {
+  position: relative;
   max-height: 20rem;
   overflow-y: auto;
   padding: var(--padding-sm) var(--padding-md);

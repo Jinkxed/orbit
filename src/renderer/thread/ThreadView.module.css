@@ -7,6 +7,7 @@
 }
 
 .scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -284,6 +285,7 @@
 
 /* Long output scrolls inside its block rather than stretching the thread. */
 .shellOutput {
+  position: relative;
   max-height: 360px;
   overflow-y: auto;
 }

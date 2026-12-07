@@ -99,6 +99,7 @@
 
 /* A long list scrolls inside its own space, so the composer never leaves the screen. */
 .steps {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--gap-xs);

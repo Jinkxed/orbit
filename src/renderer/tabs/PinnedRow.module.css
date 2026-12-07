@@ -14,6 +14,7 @@
 /* Pinned cards, then (in a thread) the card's sessions, in the top strip's tab look (underline for the open one, no
    fills), scrolling sideways when they do not fit. */
 .row {
+  position: relative;
   display: flex;
   align-items: stretch;
   align-self: stretch;

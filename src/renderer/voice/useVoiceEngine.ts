@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 /** A voice engine without React: its state, how it starts (rejecting with why) and how it ends. */
 export interface VoiceEngine<S> {
@@ -16,7 +16,7 @@ export interface EngineHost<S> {
 
 /**
  * One engine at a time for a hook: `start` makes one with `create` (read when it starts) and starts it, `stop` ends
- * it, and unmounting ends it too; a start after unmounting makes none (nothing would own it). Its state is mirrored
+ * it, and unmounting ends it too; a start after unmounting makes none (nothing would own it) and rejects. Its state is mirrored
  * for rendering (null while none runs); an engine that is no longer the current one is not heard from.
  */
 export function useVoiceEngine<S, E extends VoiceEngine<S>>(create: (host: EngineHost<S>) => E) {
@@ -34,7 +34,9 @@ export function useVoiceEngine<S, E extends VoiceEngine<S>>(create: (host: Engin
   }, [])
 
   const start = useCallback(async () => {
-    if (engine.current || !mounted.current) return
+    if (engine.current) return
+    // Rejects rather than resolving with no engine, which would leave the caller showing a start that never comes.
+    if (!mounted.current) throw new Error('Voice is not on screen')
     const host: EngineHost<S> = {
       state: (s) => engine.current === made && setState(s),
       ended: () => {
@@ -55,14 +57,19 @@ export function useVoiceEngine<S, E extends VoiceEngine<S>>(create: (host: Engin
     }
   }, [])
 
-  // React's development double run remounts with this hook's refs: the stopped engine is gone, so a start makes a new one.
-  useEffect(() => {
+  // Marked mounted in the commit itself, not after paint: a click can land before passive effects run, and its start
+  // must find the hook mounted. Unmounting stays a passive effect, so a tree only hidden (Suspense) keeps its voice.
+  useLayoutEffect(() => {
     mounted.current = true
-    return () => {
+  }, [])
+  // React's development double run remounts with this hook's refs: the stopped engine is gone, so a start makes a new one.
+  useEffect(
+    () => () => {
       mounted.current = false
       stop()
-    }
-  }, [stop])
+    },
+    [stop],
+  )
 
   return { state, engine, start, stop }
 }
