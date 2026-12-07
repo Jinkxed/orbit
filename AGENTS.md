@@ -30,7 +30,12 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
   the `node` in your PATH: the same agent takes about twice as long to start nvm's 127 MB `node` as the Electron
   binary (measured 2026-12-04 beside a full run: median 0.7 s against 0.4 s, worst 8.5 s against 3.8 s), and every
   test worker, stand-in CLI and keeper is one such start. On `node` the real-process stage failed 9 tests on time
-  limits; on Electron, minutes apart, none.
+  limits; on Electron, minutes apart, none. It runs `Electron Helper.app`'s binary, not `Electron.app`'s: vitest
+  sets `process.title`, which checks the process in with LaunchServices, and under the main bundle every worker
+  became a Foreground app with its own Dock tile; the helper bundle is `LSUIElement`, so it stays out of the Dock
+  (probed 2026-12-07 with `lsappinfo list`: `process.title` set under each binary as Node registered `Foreground` and
+  `UIElement`; without it, neither registered). Stand-ins reach it by `node_modules/.orbit-test-node`, a link with no
+  spaces for their `#!` line (tests/fixtures/nodeLauncher.ts).
 - A flaky test, or one that is not testing the right thing, is fixed at its root in the branch that meets it, whatever
   the branch's change is: no rerunning until green, no longer timeouts, no skipping, no handing it back as "unrelated".
   Find why it fails (a dependency on the machine, its load, the user's shell or data, timing) and remove that cause.

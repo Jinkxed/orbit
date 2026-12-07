@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /**
@@ -11,14 +11,40 @@ import { pathToFileURL } from 'node:url'
  * renamed into place, so workers writing it at once never run a half-written file.
  */
 export function executable(name: string, text: string): string {
-  const dir = join(tmpdir(), 'orbit-test-bin', createHash('sha256').update(text).digest('hex').slice(0, 16))
-  const bin = join(dir, name)
-  if (existsSync(bin)) return bin
-  mkdirSync(dir, { recursive: true })
-  const partial = `${bin}.${randomUUID()}`
-  writeFileSync(partial, text, { mode: 0o755 })
-  renameSync(partial, bin)
+  const bin = join(tmpdir(), 'orbit-test-bin', createHash('sha256').update(text).digest('hex').slice(0, 16), name)
+  if (!existsSync(bin)) placeAtomically(bin, (partial) => writeFileSync(partial, text, { mode: 0o755 }))
   return bin
+}
+
+/** Makes `path` with `make` under a unique name beside it, then renames it into place. */
+function placeAtomically(path: string, make: (partial: string) => void): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const partial = `${path}.${randomUUID()}`
+  make(partial)
+  renameSync(partial, path)
+}
+
+let interpreterPath: string | undefined
+
+/**
+ * The node running the tests, by a path a `#!` line can hold: the suite runs on `Electron Helper.app` (package.json),
+ * whose path has spaces, and a `#!` line ends its interpreter at the first one. A symlink to it in this checkout's
+ * node_modules, so a stand-in's command line still names the checkout (`worktree.mjs clean` finds the strays of a removed
+ * worktree by that) and the link goes with the worktree.
+ */
+export function interpreter(): string {
+  if (interpreterPath) return interpreterPath
+  const link = join(__dirname, '..', '..', 'node_modules', '.orbit-test-node')
+  if (readlinkOrNull(link) !== process.execPath) placeAtomically(link, (partial) => symlinkSync(process.execPath, partial))
+  return (interpreterPath = link)
+}
+
+const readlinkOrNull = (path: string): string | null => {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return null
+  }
 }
 
 /** `s` quoted for the shell. */
@@ -31,7 +57,7 @@ const sh = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`
  * more each.
  */
 export function nodeLauncher(script: string, name = basename(script)): string {
-  return executable(name, `#!${process.execPath}\nimport(${JSON.stringify(pathToFileURL(script).href)})\n`)
+  return executable(name, `#!${interpreter()}\nimport(${JSON.stringify(pathToFileURL(script).href)})\n`)
 }
 
 /** The fake claude a keeper runs (keeper/fake-claude.mjs), launched as `claude`. */

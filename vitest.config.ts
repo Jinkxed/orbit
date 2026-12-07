@@ -8,6 +8,7 @@ import { defineConfig } from 'vitest/config'
  * a second or more to start and these timed out with nothing wrong.
  */
 const REAL_PROCESSES = [
+  'tests/fixtures/nodeLauncher.test.ts',
   'tests/main/approvals/server.test.ts',
   'tests/main/dataRootMove.test.ts',
   'tests/main/detached.test.ts',

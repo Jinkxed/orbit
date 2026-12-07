@@ -675,6 +675,10 @@ describe('CodexAdapter dispose and activeThreads', () => {
       return true
     })
     atQuit.stopServer.mockImplementation(async () => void decided.push(Date.now()))
+    // The waits end a millisecond or two past the quit's bound, timed by timers but bounded by Date.now(), so a check
+    // may get a sliver of time: as a real server's, it does not answer within one (measured 2026-12-07: an instant
+    // answer took that sliver under load and stopped the server).
+    atQuit.busyThreads.mockImplementation(() => new Promise<string[] | null>(() => {}))
     const at = Date.now()
     await letRunsGo([{ provider: 'codex', dispose: () => adapter.dispose() }])
     // Decided inside the quit bound, with room left for the watcher to start; the time ran short, so the watcher has it.
