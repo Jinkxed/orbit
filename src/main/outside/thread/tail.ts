@@ -1,5 +1,8 @@
+import { createReadStream } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { pipeline } from 'node:stream'
+import { createZstdDecompress } from 'node:zlib'
 import { blockedFolders } from '../../../shared/folderAccess'
 import { replayTasks, type TaskCall, type TaskStep } from '../../../shared/taskList'
 import type { ParsedThread, Thread, ThreadItem } from '../../../shared/thread'
@@ -144,6 +147,93 @@ export async function readLinesFrom(
   }
 }
 
+/** The suffix a record its provider compressed carries after its own name (Codex: `.jsonl.zst`). */
+export const COMPRESSED_SUFFIX = '.zst'
+
+/**
+ * A record its provider compressed once its session finished (Codex keeps older rollouts as `.jsonl.zst`): never written
+ * again, and far larger once decompressed (one rollout measured 1.05 GB compressed, 1.99 GB decompressed, 2026-12-07),
+ * so it is streamed through (streamCompressedLines), never held whole or read in windows.
+ */
+export const isCompressedRecord = (path: string): boolean => path.endsWith(COMPRESSED_SUFFIX)
+
+/** How much a compressed record is read and decompressed at a time. */
+const COMPRESSED_CHUNK_BYTES = 1 << 20
+
+/**
+ * Splits a record given chunk by chunk (push), its offsets counted from the first chunk's start, into its lines, handing
+ * each non-empty one to `onLine`: a line not yet ended waits for its newline, or for `end` when it is the record's last.
+ * Each chunk is searched for newlines from its own start only, and a line that spans chunks is kept as their pieces and
+ * joined once, when it ends: the work is linear in the bytes however long a line is (a joined carry, searched again on
+ * every chunk, measured 465 GB copied on a 1.99 GB record with a 14.9 MB line, 2026-12-07).
+ */
+export class LineSplitter {
+  /** Where the line not yet ended starts: everything before it was split into whole lines. */
+  next = 0
+  /** That line's pieces, and how many bytes it has so far. */
+  private pieces: Buffer[] = []
+  private held = 0
+
+  constructor(private readonly onLine: (line: RecordLine) => void) {}
+
+  push(chunk: Buffer): void {
+    const base = this.next + this.held
+    const first = chunk.indexOf(NEWLINE)
+    if (first === -1) {
+      this.pieces.push(chunk)
+      this.held += chunk.length
+      return
+    }
+    // The line the earlier chunks began ends at this chunk's first newline; the chunk's own lines follow it.
+    if (this.held + first > 0) this.onLine({ text: Buffer.concat([...this.pieces, chunk.subarray(0, first)]).toString('utf8'), offset: this.next })
+    const last = chunk.lastIndexOf(NEWLINE)
+    for (const line of splitLines(chunk, base, first + 1, last)) this.onLine(line)
+    this.next = base + last + 1
+    this.held = chunk.length - last - 1
+    this.pieces = this.held > 0 ? [chunk.subarray(last + 1)] : []
+  }
+
+  /** The record ended: a last line with no newline is whole too, and `next` is past it, the record's length. */
+  end(): void {
+    if (this.held > 0) this.onLine({ text: Buffer.concat(this.pieces).toString('utf8'), offset: this.next })
+    this.next += this.held
+    this.held = 0
+    this.pieces = []
+  }
+}
+
+/**
+ * Read only: the lines of the compressed record at `path`, from its start, each given to `onLine` as it is decompressed
+ * (LineSplitter: offsets in decompressed bytes), and where its last line ends (`next`). The record is never written
+ * again, so a last line with no newline is whole, and `next` is then the record's length. `stopped`, asked before each
+ * chunk, ends the read early with the whole lines it read so far (`cut`). Null when the record does not exist.
+ */
+export async function streamCompressedLines(
+  path: string,
+  onLine: (line: RecordLine) => void,
+  stopped: () => boolean = () => false,
+): Promise<{ next: number; cut: boolean } | null> {
+  const lines = new LineSplitter(onLine)
+  const file = createReadStream(path, { highWaterMark: COMPRESSED_CHUNK_BYTES })
+  // A pipeline, not pipe: a file that cannot be opened ends the decompression with its error, never leaves it waiting.
+  const decompressed = pipeline(file, createZstdDecompress({ chunkSize: COMPRESSED_CHUNK_BYTES }), () => {})
+  try {
+    for await (const chunk of decompressed as AsyncIterable<Buffer>) {
+      if (stopped()) {
+        decompressed.destroy()
+        file.destroy()
+        return { next: lines.next, cut: true }
+      }
+      lines.push(chunk)
+    }
+  } catch (err) {
+    if (isMissing(err)) return null
+    throw err
+  }
+  lines.end()
+  return { next: lines.next, cut: false }
+}
+
 /** A record line's own id when it has one, else its byte offset: stable across re-reads either way. */
 export const itemId = (own: unknown, line: RecordLine): string => (typeof own === 'string' && own ? own : `@${line.offset}`)
 
@@ -224,17 +314,31 @@ function lastTurnStart(lines: RecordLine[], parse: ThreadParser): number | null 
 }
 
 /**
+ * Folds `lines` (whole lines from `folded.to` on) into `folded`: up to the last turn starting among them, or all of them
+ * when none does (`end`: where the last of them ends). What is folded keeps at most THREAD_IMAGE_CHARS of images, newest
+ * first. How many of `lines` it folded: at least one.
+ */
+function foldLines(folded: Folded, lines: RecordLine[], end: number, parse: ThreadParser, path: string): number {
+  const turn = lastTurnStart(lines, parse)
+  folded.to = turn === null ? end : lines[turn]!.offset
+  const parsed = parse(turn === null ? lines : lines.slice(0, turn), path)
+  for (const item of parsed.items) folded.items.push(item)
+  folded.items = boundImages(folded.items)
+  folded.calls = succeeded([...folded.calls, ...parsed.taskCalls], new Set(parsed.failedCalls))
+  return turn ?? lines.length
+}
+
+/**
  * `kept` brought forward until at most THREAD_LIVE_MAX_BYTES of the record (`size` bytes) lies past it; `kept` itself is
  * left as it was. The record is read FOLD_CHUNK_BYTES at a time up to THREAD_TAIL_BYTES short of its end (a line longer
- * than that is read whole), and each chunk is folded up to the last turn starting in it, or whole when none does. What
- * is folded keeps at most THREAD_IMAGE_CHARS of images, newest first. Null when the record is gone.
+ * than that is read whole), and each chunk is folded (foldLines). Null when the record is gone.
  */
 async function foldForward(path: string, parse: ThreadParser, size: number, kept: Folded): Promise<Folded | null> {
   if (size - kept.to <= THREAD_LIVE_MAX_BYTES) return kept
   const limit = size - THREAD_TAIL_BYTES
-  let items = [...kept.items]
-  let { to, calls } = kept
-  while (size - to > THREAD_LIVE_MAX_BYTES) {
+  const folded: Folded = { ...kept, items: [...kept.items] }
+  while (size - folded.to > THREAD_LIVE_MAX_BYTES) {
+    const { to } = folded
     let budget = Math.min(FOLD_CHUNK_BYTES, limit - to)
     let read = await readLinesFrom(path, to, budget)
     while (read && read.lines.length === 0 && read.size > to + budget) read = await readLinesFrom(path, to, (budget *= 2))
@@ -242,24 +346,43 @@ async function foldForward(path: string, parse: ThreadParser, size: number, kept
     // A line read whole past the budget may bring later lines with it: only those starting before the limit fold.
     const lines = read.lines.filter((l, i) => i === 0 || l.offset < limit)
     if (lines.length === 0) break
-    const turn = lastTurnStart(lines, parse)
-    const chunk = turn === null ? lines : lines.slice(0, turn)
-    to = turn !== null ? lines[turn]!.offset : (read.lines[lines.length]?.offset ?? read.next)
-    const parsed = parse(chunk, path)
-    for (const item of parsed.items) items.push(item)
-    items = boundImages(items)
-    calls = succeeded([...calls, ...parsed.taskCalls], new Set(parsed.failedCalls))
+    foldLines(folded, lines, read.lines[lines.length]?.offset ?? read.next, parse, path)
   }
-  return { to, items, calls }
+  return folded
+}
+
+/**
+ * The compressed record at `path` (isCompressedRecord) folded as it is decompressed (streamCompressedLines), as
+ * foldForward folds a plain one but without its size known: once more than THREAD_LIVE_MAX_BYTES of lines wait past
+ * what is folded, those within FOLD_CHUNK_BYTES of it and THREAD_TAIL_BYTES short of the newest line fold (foldLines),
+ * and the lines left at the end are its live window, its last line with them though no newline ends it (the record is
+ * final). Read whole in one go, as it is never written again; only the window and a line still being joined are held.
+ * Null when the record is gone.
+ */
+async function foldCompressed(path: string, parse: ThreadParser): Promise<{ folded: Folded; live: RecordLine[] } | null> {
+  const folded: Folded = { to: 0, items: [], calls: [] }
+  let live: RecordLine[] = []
+  const read = await streamCompressedLines(path, (line) => {
+    live.push(line)
+    while (line.offset - folded.to > THREAD_LIVE_MAX_BYTES) {
+      const limit = Math.min(folded.to + FOLD_CHUNK_BYTES, line.offset - THREAD_TAIL_BYTES)
+      const end = live.findIndex((l, i) => i > 0 && l.offset >= limit)
+      if (end === -1) return
+      live = live.slice(foldLines(folded, live.slice(0, end), live[end]!.offset, parse, path))
+    }
+  })
+  return read && { folded, live }
 }
 
 /**
  * Read only: the thread of the record at `path`, the whole of it, and the task list its calls leave; null when it is
  * gone. All but its live window (its last THREAD_TAIL_BYTES to THREAD_LIVE_MAX_BYTES) is folded once (foldForward) and
- * kept, so a read parses only the window and what the record gained. The queued messages and the folders macOS kept
- * its tools from since Chad's last message (as `home` writes them) are the window's. A record whose size and mtime are
- * unchanged since its last read returns that read without reading it again. Reads of one record run one at a time, so
- * a read that comes while a large record is folded waits and keeps that fold rather than folding it again.
+ * kept, so a read parses only the window and what the record gained. A compressed record (isCompressedRecord) is never
+ * written again: it is decompressed and folded whole (foldCompressed), once while its file is unchanged. The queued
+ * messages and the folders macOS kept its tools from since Chad's last message (as `home` writes them) are the
+ * window's. A record whose size and mtime are unchanged since its last read returns that read without reading it again.
+ * Reads of one record run one at a time, so a read that comes while a large record is folded waits and keeps that fold
+ * rather than folding it again.
  */
 export function readThreadRecord(path: string, parse: ThreadParser, home: string = homedir()): Promise<ThreadRecord | null> {
   const read = (reading.get(path) ?? Promise.resolve(null)).catch(() => null).then(() => readOnce(path, parse, home))
@@ -291,12 +414,18 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
     parsedThreads.set(path, cached)
     return cached.record
   }
-  // Only the same file, grown, keeps what was folded: one replaced or rewritten in place (no larger) is read anew.
-  const kept = cached?.parse === parse && cached.ino === ino && size > cached.size ? cached.folded : NOTHING_FOLDED
-  const folded = await foldForward(path, parse, size, kept)
-  const live = folded && (await readLinesFrom(path, folded.to, Infinity, true))
-  if (!folded || !live) return null
-  const parsed = parse(live.lines, path)
+  let read: { folded: Folded; live: RecordLine[] } | null
+  if (isCompressedRecord(path)) read = await foldCompressed(path, parse)
+  else {
+    // Only the same file, grown, keeps what was folded: one replaced or rewritten in place (no larger) is read anew.
+    const kept = cached?.parse === parse && cached.ino === ino && size > cached.size ? cached.folded : NOTHING_FOLDED
+    const folded = await foldForward(path, parse, size, kept)
+    const live = folded && (await readLinesFrom(path, folded.to, Infinity, true))
+    read = folded && live && { folded, live: live.lines }
+  }
+  if (!read) return null
+  const { folded } = read
+  const parsed = parse(read.live, path)
   const failed = new Set(parsed.failedCalls)
   const items = boundImages([...folded.items, ...parsed.items])
   const thread: Thread = { items, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}), ...(parsed.ask ? { ask: parsed.ask } : {}) }

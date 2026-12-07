@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TicketFinds } from '../../shared/tickets'
 import { readForward, type RecordRead, scanRecords, type ScanOptions } from '../outside/sources/records'
 import type { SessionSource } from '../outside/sources/types'
+import { isCompressedRecord } from '../outside/thread/tail'
 import { afterCommit, transaction } from '../store/db'
 import { recordArtifacts } from '../store/claudeArtifacts'
 import { recordRoutines } from '../store/routines'
@@ -86,8 +87,9 @@ function rescanForNewFinds(db: DatabaseSync, now: number): void {
  * Reads what each candidate session's records gained since their last ticket scan (scanRecords over ticket_scans), and
  * stores the Linear tickets the session created and the states it saw, and the Claude cloud routines its RemoteTrigger
  * results showed (newest per routine); a ticket a subagent created is the session's. A record held before a Linear or
- * RemoteTrigger call still waiting for its result is read again next pass, as is one whose wide re-read the pass's
- * remaining budget did not cover. Read only on the records, after rescanForNewFinds.
+ * RemoteTrigger call still waiting for its result is read again next pass (never a compressed one, whose result can no
+ * longer come), as is one whose wide re-read the pass's remaining budget did not cover. Read only on the records, after
+ * rescanForNewFinds.
  */
 export async function scanSessionTickets(db: DatabaseSync, sources: SessionSource[], opts: ScanOptions = {}): Promise<RecordScanChanges> {
   const changed: RecordScanChanges = { tickets: false, routines: false, artifacts: false }
@@ -100,8 +102,15 @@ export async function scanSessionTickets(db: DatabaseSync, sources: SessionSourc
     readBytes: TICKET_READ_BYTES,
     passBytes: TICKET_PASS_BYTES,
     // The wide re-read only when the rest of the budget covers it, or when this is the pass's first read.
-    read: ({ provider, nativeRef }, path, prior, { step, room, now }) =>
-      readRecord(path, prior?.scannedTo ?? 0, step, () => new ToolCallLineReader(provider, now, nativeRef), (read) => room - read >= step * TICKET_WIDE_READ_STEPS),
+    read: ({ provider, nativeRef }, path, prior, { step, room, now, stopped }) =>
+      readRecord(
+        path,
+        prior?.scannedTo ?? 0,
+        step,
+        () => new ToolCallLineReader(provider, now, nativeRef),
+        (read) => room - read >= step * TICKET_WIDE_READ_STEPS,
+        stopped,
+      ),
     commit: ({ provider, nativeRef }, finds, { at }) => {
       let tickets = false
       let routines = false
@@ -126,10 +135,10 @@ export async function scanSessionTickets(db: DatabaseSync, sources: SessionSourc
 /**
  * One record read forward from `scannedTo`, at most `step` bytes (readForward): what it showed (tickets, routines and
  * artifacts), where the next read starts, whether it must be read again next pass (`again`: cut short by the step, or
- * held before a call still waiting for its result, which the reader stops holding after PENDING_HOLD_MS, or deferred),
- * and how many bytes were read. `canWiden(bytes)`, given what was read so far, says whether the pass can afford the wide re-read;
- * when it cannot, the record is deferred whole: nothing found, read again next pass from where it was. Null when the
- * record does not exist.
+ * held before a call still waiting for its result, which the reader stops holding after PENDING_HOLD_MS and never holds
+ * in a compressed record, or deferred), and how many bytes were read; `stopped` ends a compressed record's read early.
+ * `canWiden(bytes)`, given what was read so far, says whether the pass can afford the wide re-read; when it cannot, the
+ * record is deferred whole: nothing found, read again next pass from where it was. Null when the record does not exist.
  */
 async function readRecord(
   path: string,
@@ -137,17 +146,17 @@ async function readRecord(
   step: number,
   reader: () => ToolCallLineReader,
   canWiden: (bytes: number) => boolean,
+  stopped: () => boolean,
 ): Promise<RecordRead<RecordFinds> | null> {
   let from = scannedTo
   let window = step
   let bytes = 0
   for (;;) {
-    const read = await readForward(path, from, window)
+    const read = await readForward(path, from, window, reader, stopped)
     if (!read) return null
+    const { reader: lines } = read
     from = read.from
     bytes += read.bytes
-    const lines = reader()
-    for (const line of read.lines) lines.feed(line.text, line.offset)
     // A call waiting at `from` itself cannot be held (that would read the same window again), so a cut-short read
     // whose earliest waiting call is there reads once more, wider, before passing it. Asked as of a byte before
     // `from`, resumeAt holds that call, so it returns `from` exactly when the call is there.
@@ -156,8 +165,9 @@ async function readRecord(
       window = step * TICKET_WIDE_READ_STEPS
       continue
     }
-    // Cut short: a call whose result lies beyond the window is read again with that result next pass.
-    const next = lines.resumeAt(read.next, read.cut ? { from } : undefined)
+    // Cut short: a call whose result lies beyond the window is read again with that result next pass. A compressed
+    // record is never written again, so a call still waiting at its end never gets its result: it is passed over.
+    const next = isCompressedRecord(path) ? read.next : lines.resumeAt(read.next, read.cut ? { from } : undefined)
     return {
       found: { tickets: lines.finds(), routines: lines.routineFinds(), artifacts: lines.artifactFinds() },
       next,

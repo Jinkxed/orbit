@@ -4,17 +4,31 @@ import { errorMessage } from '../../../shared/errors'
 import type { Provider } from '../../../shared/types'
 import type { ReaderState } from '../../cost/parse'
 import { transaction } from '../../store/db'
-import { forgetScans, keepScans, type Scan, scanCandidates, type ScanTable, scansOf, type SessionRef, setScan } from '../../store/scans'
-import { readLinesFrom, type RecordLine } from '../thread/tail'
+import {
+  forgetScans,
+  keepScans,
+  requeueUnreadScans,
+  type Scan,
+  scanCandidates,
+  scannedPaths,
+  type ScanTable,
+  scansOf,
+  type SessionRef,
+  setScan,
+} from '../../store/scans'
+import { getSetting, setSetting } from '../../store/settings'
+import { exists, isMissing } from '../../fsErrors'
+import { COMPRESSED_SUFFIX, isCompressedRecord, readLinesFrom, streamCompressedLines } from '../thread/tail'
 import type { SessionSource } from './types'
 
 /** A session's records as a scan of them finds them (sessionRecords). */
 export interface SessionRecords {
   /**
-   * Its own record (the source's recordPath) then its subagents' (subRecords), each with its size, read in parallel
-   * (null when it cannot be had: the read then finds out why); [] when it has none yet, or none could be found.
+   * Its own record (the source's recordPath) then its subagents' (subRecords), each where it is (recordOnDisk) with its
+   * size and mtime, read in parallel (null when they cannot be had: the read then finds out why); [] when it has none
+   * yet, or none could be found.
    */
-  records: { path: string; size: number | null }[]
+  records: { path: string; size: number | null; mtimeMs: number | null }[]
   /** Paths a scan read before and keeps though they were not listed now: the subagent records a failed listing had. */
   kept: string[]
 }
@@ -49,36 +63,84 @@ export async function sessionRecords(
     log(`[orbit] reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
     paths = []
   }
-  const records = await Promise.all(paths.map(async (path) => ({ path, size: await stat(path).then((s) => s.size, () => null) })))
+  const found = await Promise.all(paths.map(recordOnDisk))
+  // Two listed paths may be one file once found (a plain path listed beside the compressed record it became).
+  const seen = new Set<string>()
+  const records = found.filter((r) => !seen.has(r.path) && seen.add(r.path))
   return { records, kept }
 }
 
+/**
+ * A listed record where it is on disk, with its size and mtime: the path itself when it exists, else the same path
+ * compressed (COMPRESSED_SUFFIX) when that exists, else the path as given, with neither. Codex lists a thread by the
+ * `.jsonl` path its state keeps even once it compressed the rollout to `.jsonl.zst` (most of the subagent threads on
+ * Chad's machine exist only compressed, 2026-12-07).
+ */
+async function recordOnDisk(path: string): Promise<SessionRecords['records'][number]> {
+  for (const at of [path, path + COMPRESSED_SUFFIX]) {
+    try {
+      const { size, mtimeMs } = await stat(at)
+      return { path: at, size, mtimeMs }
+    } catch (err) {
+      if (!isMissing(err)) break
+    }
+  }
+  return { path, size: null, mtimeMs: null }
+}
+
+/** A scan left to be read again next pass (scanned_at 0): cut short, held, or deferred. */
+const leftToReadAgain = (scan: Scan): boolean => scan.scannedAt === 0
+
+/**
+ * A compressed record's scan says nothing is left to read: it was read to its end (past its start, and not left to be
+ * read again) since its file was last written (`mtimeMs`; its size on disk is never where it was read to).
+ */
+const readThrough = (prior: Scan | undefined, mtimeMs: number | null): boolean =>
+  prior !== undefined && prior.scannedTo > 0 && !leftToReadAgain(prior) && mtimeMs !== null && mtimeMs <= prior.scannedAt
+
 /** One forward read of a record (readForward). */
 export interface ForwardRead {
-  /** The whole lines read; a line still being written is left for the next read. */
-  lines: RecordLine[]
-  /** Where the read started: 0 when the record was shorter than where it was read to (replaced), so read from its start. */
+  /**
+   * Where the read started: 0 when the record was shorter than where it was read to (replaced), so read from its start,
+   * and always for a compressed record.
+   */
   from: number
   /** Where the next read starts: past the last whole line, or past the window when a single line is longer than it. */
   next: number
   /** More was left past the window. */
   cut: boolean
-  /** How many bytes it took from disk. */
+  /** How many bytes it took (decompressed, for a compressed record). */
   bytes: number
 }
 
 /**
- * A record read forward from `from`, at most `window` bytes, whole lines only; null when it does not exist. A record
- * shorter than `from` was replaced and is read from its start; a single line longer than the window is passed over
- * rather than read forever.
+ * A record read forward from `from`, whole lines only, each fed to the reader `open(start)` makes once the read knows
+ * where it starts, which comes back with the read; null when the record does not exist. A record shorter than `from` was
+ * replaced and is read from its start. A plain record is read at most `window` bytes, and a single line longer than the
+ * window is passed over rather than read forever. A compressed record (isCompressedRecord) is never written again, so it
+ * is streamed from its start (whatever `from`) to its end in one read whatever the window, never held whole, its last
+ * line whole though no newline ends it; `stopped` ends that read early, cut short.
  */
-export async function readForward(path: string, from: number, window: number): Promise<ForwardRead | null> {
+export async function readForward<R extends { feed(text: string, offset: number): void }>(
+  path: string,
+  from: number,
+  window: number,
+  open: (start: number) => R,
+  stopped?: () => boolean,
+): Promise<(ForwardRead & { reader: R }) | null> {
+  if (isCompressedRecord(path)) {
+    const reader = open(0)
+    const read = await streamCompressedLines(path, (line) => reader.feed(line.text, line.offset), stopped)
+    return read && { from: 0, next: read.next, cut: read.cut, bytes: read.next, reader }
+  }
   let read = await readLinesFrom(path, from, window)
   if (read && read.size < from) read = await readLinesFrom(path, (from = 0), window)
   if (!read) return null
+  const reader = open(from)
+  for (const line of read.lines) reader.feed(line.text, line.offset)
   const left = read.size - from
   const stuck = read.lines.length === 0 && read.size - read.next > window
-  return { lines: read.lines, from, next: stuck ? read.next + window : read.next, cut: left > window, bytes: Math.min(window, left) }
+  return { from, next: stuck ? read.next + window : read.next, cut: left > window, bytes: Math.min(window, left), reader }
 }
 
 /** What one read of a record (RecordScanner.read) found, and where the next read starts. */
@@ -116,11 +178,17 @@ export interface RecordScanner<T> {
   readBytes: number
   passBytes: number
   /**
-   * Reads one of a session's records forward from where its scan (`prior`; none: never read) left it, at most `step`
-   * bytes unless it widens, which it may only while `room` (what the pass's budget has left; Infinity before the pass's
-   * first read) covers. Null when the record does not exist.
+   * Reads one of a session's records forward from where its scan (`prior`; none: never read, or to be read from its
+   * start) left it, at most `step` bytes unless it widens, which it may only while `room` (what the pass's budget has
+   * left; Infinity before the pass's first read) covers; a compressed record to its end unless `stopped` ends the read.
+   * Null when the record does not exist.
    */
-  read(session: SessionRef, path: string, prior: Scan | undefined, pass: { step: number; room: number; now: () => number }): Promise<RecordRead<T> | null>
+  read(
+    session: SessionRef,
+    path: string,
+    prior: Scan | undefined,
+    pass: { step: number; room: number; now: () => number; stopped: () => boolean },
+  ): Promise<RecordRead<T> | null>
   /**
    * Stores what a session's reads found, in the transaction that writes its scans, after them (so a row can reference
    * its record's scan) and after the scans of records no longer listed went (`dropped`: how many, the empty-path mark
@@ -129,24 +197,53 @@ export interface RecordScanner<T> {
   commit(session: SessionRef, finds: { path: string; found: T }[], pass: { at: number; dropped: number }): boolean
 }
 
+/** The setting saying a scan's table was put back in line for compressed records (requeueForCompressedRecords). */
+export const compressedRequeueKey = (table: ScanTable): string => `scan.${table}.compressed`
+
+/**
+ * Once per scan: Codex sessions whose scans in `table` found nothing before Orbit read compressed records are put back
+ * in line without their moving (requeueUnreadScans), so an idle session whose rollouts are all compressed, or whose
+ * subagent was listed by a plain path only its compressed record is left at, is read now. Before, the first had only an
+ * empty-path mark, and the second a scan at offset 0, both marked read, which a scan never takes up again by itself.
+ * Each scan does its own table, so one whose table fails leaves the other's to go on.
+ */
+async function requeueForCompressedRecords(db: DatabaseSync, table: ScanTable): Promise<void> {
+  const key = compressedRequeueKey(table)
+  if (getSetting(db, key) !== null) return
+  // A rollout read part way, then compressed before Orbit read compressed records, kept its offset under a path that is
+  // gone: put back in line too, its usage kept until the compressed record read from its start replaces it.
+  const gone = (await Promise.all(scannedPaths(db, table, 'codex').map(async (path) => ((await exists(path)) ? null : path)))).filter(
+    (path): path is string => path !== null,
+  )
+  transaction(db, () => {
+    requeueUnreadScans(db, table, 'codex', gone)
+    setSetting(db, key, '1')
+  })
+}
+
 /**
  * One pass of a forward scan over the records of the sessions that moved since it last read them (scanCandidates on
- * its table), most recently active first, for the providers of `sources` it reads. A session's records are its own and
- * its subagents' (sessionRecords), each read forward from its own offset. A record whose size is its offset (nothing
- * new) is not opened. One with more to read, or not read because the pass's remaining budget did not cover a step, is
- * read again next pass (scanned_at 0). One gone since it was listed, or whose read failed (logged), is marked read where
- * it was. Subagent records that cannot be listed keep their offsets, marked read now, and are read once the session
- * moves and they can be listed. A session with no record (yet), or none found, is marked read where it was, so it gives
- * its place to others until it moves. Each session's scans and finds land in one transaction, with the scans of records
- * no longer listed forgotten. A commit that fails is logged and rolled back alone, leaving its session's scans as they
- * were: it does not end the pass, and the session, still a candidate, is read again next pass. A pass starts no read
- * its remaining budget does not cover, except its first, so it never reads more than its budget plus one step (and a
- * scanner's widening). Once `stopped` says so it ends where it is, writing nothing more. Read only on the records. True
- * when any commit said something changed, or, for the usage scan, when a session got its first scans or whether it is
- * read through changed (costShown).
+ * its table), most recently active first, for the providers of `sources` it reads, after requeueForCompressedRecords.
+ * A session's records are its own and its subagents' (sessionRecords), each read forward from its own offset. A record
+ * whose size is its offset (nothing new) is not opened, whatever the budget has left. A compressed record
+ * (isCompressedRecord) is read whole from its start, and not opened again until its file is written again
+ * (readThrough). One with more to read, or not read because the pass's remaining budget did not cover a step, is read
+ * again next pass (scanned_at 0). One gone since it was listed, or whose read failed (logged), is marked read where it
+ * was. Subagent records that cannot be listed keep their offsets, marked read now, and are read once the session moves
+ * and they can be listed, but for one found compressed now, which is read as it is. A session with no record (yet), or
+ * none found, is marked read where it was, so it gives its place to others until it moves. Each session's scans and
+ * finds land in one transaction, with the scans of records no longer listed forgotten. A commit that fails is logged
+ * and rolled back alone, leaving its session's scans as they were: it does not end the pass, and the session, still a
+ * candidate, is read again next pass. A pass starts no read its remaining budget does not cover a step of, except its
+ * first, a compressed one included, so it never reads more than its budget plus one step (and a scanner's widening),
+ * or plus one compressed record, after which the budget is spent. Once `stopped` says so it ends where it is, writing
+ * nothing more: a read under way (a compressed record's, streamed whole) ends early, and nothing of its session is
+ * written. Read only on the records. True when any commit said something changed, or, for the usage scan, when a
+ * session got its first scans or whether it is read through changed (costShown).
  */
 export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[], opts: ScanOptions, scanner: RecordScanner<T>): Promise<boolean> {
   const { table, what } = scanner
+  await requeueForCompressedRecords(db, table)
   const now = opts.now ?? Date.now
   const log = opts.log ?? console.warn
   const stopped = opts.stopped ?? (() => false)
@@ -182,15 +279,21 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
       const prior = scanned.get(path)
       scans.push({ path, scannedTo: prior?.scannedTo ?? 0, scannedAt: when, state: prior?.state })
     }
-    for (const { path, size } of records) {
+    for (const { path, size, mtimeMs } of records) {
       if (stopped()) return changed
       const prior = scanned.get(path)
-      if (!roomForStep()) stay(path, 0)
-      // Nothing written past where it was read to: marked read without opening it, as a read of nothing would be.
-      else if (size === (prior?.scannedTo ?? 0)) stay(path, at)
+      const compressed = isCompressedRecord(path)
+      // Nothing written past where it was read to: marked read without opening it, as a read of nothing would be, and
+      // whatever the budget has left, as a read of nothing spends none of it.
+      if (compressed ? readThrough(prior, mtimeMs) : size === (prior?.scannedTo ?? 0)) stay(path, at)
+      // A compressed record, read whole once started, starts as a plain read does: its size on disk says too little of
+      // what it holds decompressed to weigh it by, and holding it to that would starve it behind a record read first.
+      else if (!roomForStep()) stay(path, 0)
       else {
         try {
-          const read = await scanner.read(session, path, prior, { step, room: spent === 0 ? Infinity : budget - spent, now })
+          // A compressed record is read from its start with no prior, so what it was read to use before is reset.
+          const pass = { step, room: spent === 0 ? Infinity : budget - spent, now, stopped }
+          const read = await scanner.read(session, path, compressed ? undefined : prior, pass)
           if (!read) stay(path, at)
           else {
             spent += read.bytes
@@ -207,13 +310,15 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     const listed = records.map((r) => r.path)
     // Subagent records that could not be listed: kept where they were but marked read now, so a listing that keeps
     // failing waits for the session to move instead of putting it back in line (and logging) every pass. One still to
-    // be read again keeps that (scanned_at 0): marking it read would turn its subtotal into a total.
-    for (const path of kept) if (!listed.includes(path)) stay(path, scanned.get(path)?.scannedAt === 0 ? 0 : at)
+    // be read again keeps that (scanned_at 0): marking it read would turn its subtotal into a total. One found compressed
+    // now (listed with COMPRESSED_SUFFIX) is that record, read as it is: kept too, what it was read to use would count twice.
+    const keep = kept.filter((path) => !listed.includes(path) && !listed.includes(path + COMPRESSED_SUFFIX))
+    for (const path of keep) stay(path, leftToReadAgain(scanned.get(path)!) ? 0 : at)
     try {
       const committed = transaction(db, () => {
         for (const s of scans) setScan(db, table, provider, nativeRef, s.path, s.scannedTo, s.scannedAt, s.state)
         // The empty-path mark, when there was one, always goes once a record is listed.
-        const dropped = forgetScans(db, table, provider, nativeRef, [...listed, ...kept]) - (scanned.has('') ? 1 : 0)
+        const dropped = forgetScans(db, table, provider, nativeRef, [...listed, ...keep]) - (scanned.has('') ? 1 : 0)
         return scanner.commit(session, finds, { at, dropped })
       })
       if (committed || costShown(table, scanned, scans)) changed = true
@@ -228,7 +333,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
 }
 
 /** Any of these scans is to be read again next pass. */
-const readAgain = (scans: Iterable<Scan>): boolean => [...scans].some((s) => s.scannedAt === 0)
+const readAgain = (scans: Iterable<Scan>): boolean => [...scans].some(leftToReadAgain)
 
 /**
  * A usage scan that changed what a card shows whatever its usage did (costsBySession): the session's first (it had no

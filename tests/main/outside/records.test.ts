@@ -1,17 +1,22 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
+import { compressedRequeueKey } from '../../../src/main/outside/sources/records'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
+import { COMPRESSED_SUFFIX } from '../../../src/main/outside/thread/tail'
 import { costsBySession } from '../../../src/main/store/costs'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { scanCandidates, scansOf, type ScanTable } from '../../../src/main/store/scans'
+import { scanCandidates, scansOf, type ScanTable, setScan } from '../../../src/main/store/scans'
+import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { ticketsForSession } from '../../../src/main/store/tickets'
-import { scanSessionTickets } from '../../../src/main/tickets/scan'
-import { recordSessions, recordSources } from './fakeSources'
+import { RECORD_SCAN_VERSION, RECORD_SCAN_VERSION_KEY, scanSessionTickets } from '../../../src/main/tickets/scan'
+import { fakeSource, recordSessions, recordSources } from './fakeSources'
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z')
 let root: string
@@ -238,5 +243,276 @@ describe('scanRecords: stopped', () => {
     expect(asked).toBe(1)
     expect(candidates('usage_scans', NOW)).toEqual(sessions.map((s) => s.nativeRef))
     expect(costsBySession(db).size).toBe(0)
+  })
+})
+
+describe('scanRecords: a compressed record (a finished Codex rollout kept as .jsonl.zst)', () => {
+  /** Session `s`'s only record, compressed, holding `text`. */
+  const compressedRecord = (s: OutsideSession, text: string): string => {
+    const path = join(root, `${s.nativeRef}.jsonl.zst`)
+    writeFileSync(path, zstdCompressSync(Buffer.from(text)))
+    return path
+  }
+  /** Sets the file at `path` as last written at `ms`. */
+  const writtenAt = (path: string, ms: number): void => utimesSync(path, new Date(ms), new Date(ms))
+
+  it('is read whole in one pass for usage, whatever the step, and never opened again once read through', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const first = usageLine(1, 1_000)
+    const path = compressedRecord(s, first + usageLine(2, 2_000))
+    const sources = recordSources(new Map([[s.nativeRef, path]]))
+    // A step of one line: a plain record would take two passes, a compressed one is streamed to its end at once.
+    const opts = { now: () => NOW, readBytes: Buffer.byteLength(first), log: (m: string) => logs.push(m) }
+    expect(await scanSessionUsage(db, sources, opts)).toBe(true)
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.045, 10), unpriced: [], partial: false })
+    expect(scansOf(db, 'usage_scans', 'claude', s.nativeRef)).toEqual([
+      expect.objectContaining({ path, scannedTo: Buffer.byteLength(first + usageLine(2, 2_000)), scannedAt: expect.any(Number) }),
+    ])
+    // The session moves again: its compressed record, read through and not written since, is marked read without being
+    // opened (were it opened, this would be logged as not zstd).
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 60_000 })
+    writeFileSync(path, 'no longer zstd')
+    writtenAt(path, NOW - 60_000)
+    expect(await scanSessionUsage(db, sources, { ...opts, now: () => NOW + 120_000 })).toBe(false)
+    expect(logs).toEqual([])
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.045, 10)
+  })
+
+  it('is read again from its start once its file is written after its scan, its usage replaced, not added to', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const path = compressedRecord(s, usageLine(1, 1_000))
+    writtenAt(path, NOW - 60_000)
+    const sources = recordSources(new Map([[s.nativeRef, path]]))
+    await scanSessionUsage(db, sources, { now: () => NOW })
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.015, 10)
+    // Compressed again, different from its start (the thread was taken up and finished again): read from where it was
+    // read to, its first line would be missed and the old one kept.
+    compressedRecord(s, usageLine(1, 3_000) + usageLine(2, 2_000))
+    writtenAt(path, NOW + 30_000)
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 60_000 })
+    expect(await scanSessionUsage(db, sources, { now: () => NOW + 120_000 })).toBe(true)
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.075, 10), unpriced: [], partial: false })
+  })
+
+  it('read through, stays read in a pass whose budget is spent before it, as nothing is left to read', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const own = join(root, `${s.nativeRef}.jsonl`)
+    writeFileSync(own, usageLine(1, 1_000))
+    const sub = compressedRecord(s, usageLine(2, 2_000))
+    writtenAt(sub, NOW - 60_000)
+    const sources = recordSources(new Map([[s.nativeRef, own]]), { subRecords: async () => [sub] })
+    await scanSessionUsage(db, sources, { now: () => NOW })
+    // The own record grows by a line, and the pass's budget is that line: spent once it is read.
+    const more = usageLine(3, 1_000)
+    appendFileSync(own, more)
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 60_000 })
+    const tight = { now: () => NOW + 120_000, readBytes: Buffer.byteLength(more), passBytes: Buffer.byteLength(more) }
+    await scanSessionUsage(db, sources, tight)
+    expect(scansOf(db, 'usage_scans', 'claude', s.nativeRef).find((x) => x.path === sub)?.scannedAt).toBeGreaterThan(0)
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.06, 10), unpriced: [], partial: false })
+  })
+
+  it('is started whenever the pass has room for a step, as a plain read is, so a record read before it never starves it', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const first = usageLine(1, 1_000)
+    const own = join(root, `${s.nativeRef}.jsonl`)
+    writeFileSync(own, first)
+    // Made-up noise that does not compress: the record is far larger, on disk and decompressed, than what the pass has
+    // left after the own record, which is read first and grows by a step before every pass.
+    const noise = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: randomBytes(4_096).toString('hex') }] } }) + '\n'
+    const sub = compressedRecord(s, usageLine(2, 2_000) + noise)
+    writtenAt(sub, NOW - 60_000)
+    const step = Buffer.byteLength(first)
+    expect(statSync(sub).size).toBeGreaterThan(step)
+    const sources = recordSources(new Map([[s.nativeRef, own]]), { subRecords: async () => [sub] })
+    const opts = (now: number) => ({ now: () => now, readBytes: step, passBytes: 2 * step })
+    await scanSessionUsage(db, sources, opts(NOW))
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.045, 10), unpriced: [], partial: false })
+    // The own record grows again: read first again, it leaves the compressed one, read through, as it was.
+    appendFileSync(own, usageLine(3, 1_000))
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 60_000 })
+    await scanSessionUsage(db, sources, opts(NOW + 120_000))
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.06, 10), unpriced: [], partial: false })
+  })
+
+  it('reads a last line with no newline, as the record is final, to the record\'s whole length, for usage and for tickets', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const usage = usageLine(1, 1_000) + usageLine(2, 2_000).trimEnd()
+    const path = compressedRecord(s, usage)
+    expect(await scanSessionUsage(db, recordSources(new Map([[s.nativeRef, path]])), { now: () => NOW })).toBe(true)
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.045, 10), unpriced: [], partial: false })
+    expect(scansOf(db, 'usage_scans', 'claude', s.nativeRef)).toEqual([expect.objectContaining({ path, scannedTo: Buffer.byteLength(usage) })])
+
+    const t = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, t)
+    const tickets = ticketLines('INT-7002').trimEnd()
+    const ticketPath = compressedRecord(t, tickets)
+    await scanSessionTickets(db, recordSources(new Map([[t.nativeRef, ticketPath]])), { now: () => NOW })
+    expect(ticketsForSession(db, 'claude', t.nativeRef).map((x) => x.id)).toEqual(['INT-7002'])
+    expect(scansOf(db, 'ticket_scans', 'claude', t.nativeRef)).toEqual([expect.objectContaining({ path: ticketPath, scannedTo: Buffer.byteLength(tickets) })])
+  })
+
+  it('found compressed while the subagent listing fails, replaces the plain record kept before rather than counting beside it', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const own = join(root, `${s.nativeRef}.jsonl`)
+    writeFileSync(own, usageLine(1, 1_000))
+    const sub = join(root, `${s.nativeRef}-agent.jsonl`)
+    writeFileSync(sub, usageLine(2, 2_000))
+    let listing: () => Promise<string[]> = async () => [sub]
+    const sources = recordSources(new Map([[s.nativeRef, own]]), { subRecords: () => listing() })
+    await scanSessionUsage(db, sources, { now: () => NOW })
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.045, 10)
+    // The thread finished: its own record is compressed (still listed by its plain path), and the listing fails.
+    writeFileSync(own + COMPRESSED_SUFFIX, zstdCompressSync(Buffer.from(usageLine(1, 1_000))))
+    rmSync(own)
+    listing = async () => {
+      throw new Error('listing down')
+    }
+    upsertExternalSession(db, { ...s, lastActivityAt: NOW + 60_000 })
+    await scanSessionUsage(db, sources, { now: () => NOW + 120_000, log: (m: string) => logs.push(m) })
+    expect(scansOf(db, 'usage_scans', 'claude', s.nativeRef).map((x) => x.path).sort()).toEqual([own + COMPRESSED_SUFFIX, sub].sort())
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.045, 10), unpriced: [], partial: false })
+  })
+
+  it('is read for a subagent Codex lists by its plain path once only the compressed file is left', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const own = join(root, `${s.nativeRef}.jsonl`)
+    writeFileSync(own, textLine)
+    const listed = join(root, `${s.nativeRef}-agent.jsonl`)
+    writeFileSync(listed + COMPRESSED_SUFFIX, zstdCompressSync(Buffer.from(usageLine(1, 2_000))))
+    const sources = recordSources(new Map([[s.nativeRef, own]]), { subRecords: async () => [listed] })
+    expect(await scanSessionUsage(db, sources, { now: () => NOW, log: (m: string) => logs.push(m) })).toBe(true)
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.03, 10), unpriced: [], partial: false })
+    expect(scansOf(db, 'usage_scans', 'claude', s.nativeRef).map((x) => x.path).sort()).toEqual([listed + COMPRESSED_SUFFIX, own].sort())
+    expect(logs).toEqual([])
+  })
+
+  it('asks whether the pass is stopped as it streams, so a quit ends a long read', async () => {
+    // About 3 MB decompressed: several chunks.
+    const text = usageLine(1, 1_000) + Array.from({ length: 3_000 }, () => textLine.replace('Nothing filed or used', 'z'.repeat(1_000))).join('')
+    const asks = async (path: (s: OutsideSession) => string): Promise<number> => {
+      const s = session({ lastActivityAt: NOW - 1_000 })
+      upsertExternalSession(db, s)
+      let asked = 0
+      await scanSessionUsage(db, recordSources(new Map([[s.nativeRef, path(s)]])), { now: () => NOW, stopped: () => (asked++, false) })
+      return asked
+    }
+    const plain = await asks((s) => {
+      writeFileSync(join(root, `${s.nativeRef}.jsonl`), text)
+      return join(root, `${s.nativeRef}.jsonl`)
+    })
+    expect(await asks((s) => compressedRecord(s, text))).toBeGreaterThanOrEqual(plain + 3)
+  })
+
+  it('is read for tickets too', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    const path = compressedRecord(s, ticketLines('INT-7001'))
+    const opts = { now: () => NOW, log: (m: string) => logs.push(m) }
+    expect(await scanSessionTickets(db, recordSources(new Map([[s.nativeRef, path]])), opts)).toEqual({ tickets: true, routines: false, artifacts: false })
+    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-7001'])
+  })
+
+  it('is never held for tickets before a call still waiting at its end, as its result can no longer come', async () => {
+    const s = session({ lastActivityAt: NOW - 1_000 })
+    upsertExternalSession(db, s)
+    // A save_issue call made a minute ago, its result never written: a plain record would hold it for PENDING_HOLD_MS.
+    const call = JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(NOW - 60_000).toISOString(),
+      message: { content: [{ type: 'tool_use', id: 'toolu_waiting', name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Intelligence', title: 'Waiting' } }] },
+    })
+    const text = textLine + call + '\n'
+    const path = compressedRecord(s, text)
+    await scanSessionTickets(db, recordSources(new Map([[s.nativeRef, path]])), { now: () => NOW })
+    expect(scansOf(db, 'ticket_scans', 'claude', s.nativeRef)).toEqual([
+      expect.objectContaining({ path, scannedTo: Buffer.byteLength(text), scannedAt: expect.any(Number) }),
+    ])
+    expect(scansOf(db, 'ticket_scans', 'claude', s.nativeRef)[0]!.scannedAt).toBeGreaterThan(0)
+  })
+})
+
+describe('scanRecords: Codex scans that found nothing before compressed records were read', () => {
+  const tables: ScanTable[] = ['usage_scans', 'ticket_scans']
+  const codexCandidates = (table: ScanTable, now: number) => scanCandidates(db, table, 20, ['codex'], now).map((c) => c.nativeRef)
+
+  it('are read on the next pass without their sessions moving, once, and only Codex ones', async () => {
+    const READ_AT = NOW - 1_000
+    // The ticket scan's own rescan for new finds is done, so it puts back no Claude session either.
+    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION))
+    const codex = () => session({ provider: 'codex', lastActivityAt: NOW - 60_000 })
+    // A session whose rollouts were all compressed: no record was found, so it has only the empty-path mark.
+    const unfound = codex()
+    upsertExternalSession(db, unfound)
+    const rollout = join(root, `${unfound.nativeRef}.jsonl.zst`)
+    writeFileSync(rollout, zstdCompressSync(Buffer.from(textLine)))
+    // A session whose subagent was listed by a plain path that no longer existed: that record was read to nothing.
+    const listed = codex()
+    upsertExternalSession(db, listed)
+    const own = join(root, `${listed.nativeRef}.jsonl`)
+    writeFileSync(own, textLine)
+    const sub = join(root, `${listed.nativeRef}-agent.jsonl`)
+    writeFileSync(sub + COMPRESSED_SUFFIX, zstdCompressSync(Buffer.from(textLine + textLine)))
+    // A session whose plain rollout was read part way, then compressed: its scan's path is gone, its offset past 0.
+    const partRead = codex()
+    upsertExternalSession(db, partRead)
+    const partPlain = join(root, `${partRead.nativeRef}.jsonl`)
+    writeFileSync(partPlain + COMPRESSED_SUFFIX, zstdCompressSync(Buffer.from(textLine + textLine)))
+    // A Claude session with only the mark is left as it was.
+    const claude = session({ lastActivityAt: NOW - 60_000 })
+    upsertExternalSession(db, claude)
+    for (const table of tables) {
+      setScan(db, table, 'codex', unfound.nativeRef, '', 0, READ_AT)
+      setScan(db, table, 'codex', listed.nativeRef, own, Buffer.byteLength(textLine), READ_AT)
+      setScan(db, table, 'codex', listed.nativeRef, sub, 0, READ_AT)
+      setScan(db, table, 'codex', partRead.nativeRef, partPlain, Buffer.byteLength(textLine), READ_AT)
+      setScan(db, table, 'claude', claude.nativeRef, '', 0, READ_AT)
+      expect(codexCandidates(table, NOW)).toEqual([])
+      expect(candidates(table, NOW)).toEqual([])
+    }
+    const paths = new Map([
+      [unfound.nativeRef, rollout],
+      [listed.nativeRef, own],
+      [partRead.nativeRef, partPlain + COMPRESSED_SUFFIX],
+    ])
+    const sources = [
+      fakeSource('codex', { recordPath: async (ref) => paths.get(ref) ?? null, subRecords: async (_own, ref) => (ref === listed.nativeRef ? [sub] : []) }),
+      ...recordSources(new Map()),
+    ]
+    const opts = { now: () => NOW, log: (m: string) => logs.push(m) }
+    await scanSessionUsage(db, sources, opts)
+    await scanSessionTickets(db, sources, opts)
+    for (const table of tables) {
+      expect(getSetting(db, compressedRequeueKey(table))).toBe('1')
+      expect(scansOf(db, table, 'codex', unfound.nativeRef)).toEqual([expect.objectContaining({ path: rollout, scannedTo: Buffer.byteLength(textLine) })])
+      expect(scansOf(db, table, 'codex', listed.nativeRef).map(({ path, scannedTo }) => [path, scannedTo])).toEqual([
+        [own, Buffer.byteLength(textLine)],
+        [sub + COMPRESSED_SUFFIX, 2 * Buffer.byteLength(textLine)],
+      ])
+      // Read again whole where it is now, the gone path forgotten.
+      expect(scansOf(db, table, 'codex', partRead.nativeRef).map(({ path, scannedTo }) => [path, scannedTo])).toEqual([
+        [partPlain + COMPRESSED_SUFFIX, 2 * Buffer.byteLength(textLine)],
+      ])
+      expect(scansOf(db, table, 'claude', claude.nativeRef)).toEqual([expect.objectContaining({ path: '', scannedAt: READ_AT })])
+      expect(codexCandidates(table, NOW)).toEqual([])
+    }
+    expect(logs).toEqual([])
+
+    // Once: a Codex session that finds nothing from now on keeps its mark, read, as any session does.
+    const later = codex()
+    upsertExternalSession(db, later)
+    for (const table of tables) setScan(db, table, 'codex', later.nativeRef, '', 0, READ_AT)
+    await scanSessionUsage(db, sources, { now: () => NOW + 10_000 })
+    await scanSessionTickets(db, sources, { now: () => NOW + 10_000 })
+    for (const table of tables) {
+      expect(scansOf(db, table, 'codex', later.nativeRef)).toEqual([expect.objectContaining({ path: '', scannedAt: READ_AT })])
+    }
   })
 })

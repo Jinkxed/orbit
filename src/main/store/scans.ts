@@ -94,6 +94,29 @@ export function forgetScans(db: DatabaseSync, table: ScanTable, provider: Provid
 }
 
 /**
+ * Puts `provider`'s sessions whose scans in `table` found nothing back in line without their moving: the empty-path mark
+ * of a session none of whose records was found goes (it then reads as never scanned), and a record read to nothing (a
+ * scan at offset 0) is to be read again next pass (scanned_at 0), as is one whose record is `gone` (read part way under
+ * a path its record has left: its usage stays until the read of the record where it is now replaces it). Returns how
+ * many rows.
+ */
+export function requeueUnreadScans(db: DatabaseSync, table: ScanTable, provider: Provider, gone: readonly string[] = []): number {
+  const marks = stmt(db, `DELETE FROM ${table} WHERE provider = ? AND path = ''`).run(provider)
+  const unread = stmt(
+    db,
+    `UPDATE ${table} SET scanned_at = 0
+     WHERE provider = ? AND scanned_at != 0 AND (scanned_to = 0 OR path IN (SELECT value FROM json_each(?)))`,
+  ).run(provider, JSON.stringify(gone))
+  return scansChanged(db, table, Number(marks.changes) + Number(unread.changes))
+}
+
+/** The record paths `provider`'s scans in `table` have, marked read and not empty-path marks. */
+export function scannedPaths(db: DatabaseSync, table: ScanTable, provider: Provider): string[] {
+  const rows = stmt(db, `SELECT DISTINCT path FROM ${table} WHERE provider = ? AND path != '' AND scanned_at != 0`).all(provider) as { path: string }[]
+  return rows.map((r) => r.path)
+}
+
+/**
  * Removes the scans of the sessions no pass reads any more, with the usage read from them, once the newest of a
  * session's scans was made before `cutoff` (epoch ms); returns how many scan rows. A session that is gone (no outside row and no run), or only dismissed,
  * which scanCandidates below never takes. Judged by session, so its rows go together or not at all: a path marked to be

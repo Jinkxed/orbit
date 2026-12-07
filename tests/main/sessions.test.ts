@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { COMPRESSED_SUFFIX } from '../../src/main/outside/thread/tail'
 import { acceptMessage, savedIds } from '../../src/main/attachments'
 import { sweepAttachments } from '../../src/main/retention'
 import { attachmentRefsAmong, getOrSetAttachmentRefsSince } from '../../src/main/store/attachmentRefs'
@@ -101,6 +103,11 @@ const THREAD: Thread = { items: [{ kind: 'user', id: 'u1', text: 'Placeholder as
 const recordOf = (ref: string): string => join(root, 'records', `${ref}.jsonl`)
 const setThread = (ref: string, thread: Thread = THREAD, tasks?: TaskStep[]): void =>
   writeFileSync(recordOf(ref), [...thread.items, ...(tasks ? [{ tasks }] : [])].map((i) => JSON.stringify(i)).join('\n') + '\n')
+/** A session's record compressed as Codex keeps a finished rollout: the plain one gone, its lines in `.jsonl.zst`. */
+const compressThread = (ref: string): void => {
+  writeFileSync(recordOf(ref) + COMPRESSED_SUFFIX, zstdCompressSync(readFileSync(recordOf(ref))))
+  rmSync(recordOf(ref))
+}
 const STEPS: TaskStep[] = [
   { text: 'Read the record', status: 'completed' },
   { text: 'Show the list', status: 'in_progress' },
@@ -118,7 +125,8 @@ beforeEach(() => {
   mkdirSync(join(root, 'records'))
   const source = (provider: Provider) =>
     fakeSource(provider, {
-      recordPath: async (ref) => (existsSync(recordOf(ref)) ? recordOf(ref) : null),
+      // A record compressed once its session finished (compressThread) is found once the plain one is gone, as Codex's.
+      recordPath: async (ref) => [recordOf(ref), recordOf(ref) + COMPRESSED_SUFFIX].find((p) => existsSync(p)) ?? null,
       parseThread: (lines) => {
         const parsed = lines.map((l) => JSON.parse(l.text) as ThreadItem | { tasks: TaskStep[] } | { waiting: WaitingMessage[] } | { outputs: string[] })
         const steps = parsed.find((p): p is { tasks: TaskStep[] } => 'tasks' in p)?.tasks
@@ -2110,6 +2118,15 @@ describe('recordPathOf', () => {
     expect(await recordPathOf(deps, { type: 'outside', id })).toBe(recordOf(ref))
     await expect(recordPathOf(deps, { type: 'run', id: 'nope' })).rejects.toThrow('Unknown run nope')
     await expect(recordPathOf(deps, { type: 'outside', id: 'nope' })).rejects.toThrow('Unknown outside session nope')
+  })
+
+  it('gives a compressed record like any other, so it is watched rather than looked for again as missing, and its thread reads', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000c3'
+    setThread(ref)
+    compressThread(ref)
+    const id = outsideSession('codex', ref)
+    expect(await recordPathOf(deps, { type: 'outside', id })).toBe(recordOf(ref) + COMPRESSED_SUFFIX)
+    expect((await sessionThread(deps, { type: 'outside', id })).thread).toEqual(THREAD)
   })
 })
 

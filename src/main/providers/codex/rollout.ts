@@ -5,7 +5,7 @@ import { sessionStep } from '../../../shared/thread'
 import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
 import { parseCodexThread } from '../../outside/thread/codex'
-import { readTailLines, type RecordLine } from '../../outside/thread/tail'
+import { COMPRESSED_SUFFIX, isCompressedRecord, readTailLines, type RecordLine } from '../../outside/thread/tail'
 import { codexHome } from './lockdown'
 
 /** How much of a rollout's end is read: a turn's end event is among its last lines, so this always holds it. */
@@ -71,24 +71,28 @@ function lifecycle(line: string): 'start' | 'end' | null {
   }
 }
 
-/** Rollouts already found, by Codex home and thread id; a remembered path is checked before it is used again. */
-const found = new Map<string, string>()
+/** Plain rollouts already found, by Codex home and thread id; a remembered path is checked before it is used again. */
+const found = new Map<string, { path: string }>()
 /** When a search found no rollout, by the same key: one is not searched for again within MISS_TTL_MS. */
 const missed = new Map<string, number>()
 /** How long a search that found nothing is remembered: a thread view re-reading on every change walks the folders at most this often. */
 const MISS_TTL_MS = 2_000
-
 /**
  * Read only: the rollout Codex writes a thread to, `rollout-<time>-<thread id>.jsonl`, under $CODEX_HOME's dated
- * `sessions` folders or `archived_sessions`. Several files for one id: the newest. Null when there is none, or for an id
- * that is not a plain token (it could never name a rollout).
+ * `sessions` folders or `archived_sessions`, or, once Codex compressed it after the thread finished, the same name with
+ * `.zst` (isCompressedRecord: read whole). Several files for one id: the newest written, plain or compressed alike, so a
+ * stale plain copy never stands in for a newer compressed one. Null when there is none, or for an id that is not a plain
+ * token (it could never name a rollout).
  */
 export async function findRollout(threadId: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   if (!isPlainRef(threadId)) return null
   const home = codexHome(env)
   const key = `${home}\0${threadId}`
+  // Only a plain rollout is remembered, used until it is gone (compressed, or moved by archiving). A compressed one stays
+  // where it is when its thread is taken up again and Codex writes a plain rollout elsewhere, so it is searched for every
+  // time: a scan of a session that moved must never read the old archive in its place.
   const known = found.get(key)
-  if (known && (await modified(known)) !== null) return known
+  if (known && (await modified(known.path)) !== null) return known.path
   found.delete(key)
   const missedAt = missed.get(key)
   if (missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS) return null
@@ -98,14 +102,14 @@ export async function findRollout(threadId: string, env: NodeJS.ProcessEnv = pro
   for (const dir of [join(home, 'sessions'), join(home, 'archived_sessions')]) {
     for (const name of await listRecursive(dir)) {
       const file = basename(name)
-      if (!file.startsWith('rollout-') || !file.endsWith(suffix)) continue
+      if (!file.startsWith('rollout-') || !(file.endsWith(suffix) || file.endsWith(suffix + COMPRESSED_SUFFIX))) continue
       const path = join(dir, name)
       const mtimeMs = await modified(path)
       if (mtimeMs !== null && (!best || mtimeMs > best.mtimeMs)) best = { path, mtimeMs }
     }
   }
-  if (best) found.set(key, best.path)
-  else missed.set(key, Date.now())
+  if (!best) missed.set(key, Date.now())
+  else if (!isCompressedRecord(best.path)) found.set(key, { path: best.path })
   return best?.path ?? null
 }
 

@@ -1,15 +1,21 @@
 // @vitest-environment node
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   parseJsonObject,
   readLinesFrom,
   readTailLines,
   readThread,
+  readThreadRecord,
   recordEnd,
+  splitLines,
+  streamCompressedLines,
+  COMPRESSED_SUFFIX,
+  LineSplitter,
   FOLD_CHUNK_BYTES,
   THREAD_IMAGE_CHARS,
   THREAD_LIVE_MAX_BYTES,
@@ -289,5 +295,158 @@ describe('readTailLines', () => {
     const tail = await readTailLines(path, 10)
     expect(tail!.lines.map((l) => l.text)).toEqual(['bbbb', 'cccc'])
     expect(tail!.from).toBe(5)
+  })
+})
+
+describe('streamCompressedLines', () => {
+  /** A compressed record of `lines`, each ended by a newline unless `unended` (its last line has none). */
+  const compressed = (lines: string[], unended = false): string => {
+    const path = join(root, 'rollout.jsonl.zst')
+    writeFileSync(path, zstdCompressSync(Buffer.from(lines.join('\n') + (unended ? '' : '\n'))))
+    return path
+  }
+  const read = async (path: string) => {
+    const lines: RecordLine[] = []
+    const end = await streamCompressedLines(path, (line) => lines.push(line))
+    return { lines, end }
+  }
+
+  it('gives every whole line with its decompressed offset, and where the last one ends', async () => {
+    const path = compressed(['first', 'second line', 'third'])
+    expect(await read(path)).toEqual({
+      lines: [
+        { text: 'first', offset: 0 },
+        { text: 'second line', offset: 6 },
+        { text: 'third', offset: 18 },
+      ],
+      end: { next: 24, cut: false },
+    })
+  })
+
+  it('gives a last line with no newline whole, as the record is never written again, and ends past it', async () => {
+    const path = compressed(['first', 'last not ended'], true)
+    expect(await read(path)).toEqual({
+      lines: [
+        { text: 'first', offset: 0 },
+        { text: 'last not ended', offset: 6 },
+      ],
+      end: { next: 20, cut: false },
+    })
+  })
+
+  it('reads a line that spans many decompressed chunks whole', async () => {
+    const long = 'x'.repeat(3 * 1024 * 1024)
+    const path = compressed(['a', long, 'b'])
+    const { lines, end } = await read(path)
+    expect(lines.map((l) => [l.offset, l.text.length])).toEqual([
+      [0, 1],
+      [2, long.length],
+      [3 + long.length, 1],
+    ])
+    expect(end).toEqual({ next: 5 + long.length, cut: false })
+  })
+
+  it('is null for a record that does not exist', async () => {
+    expect(await read(join(root, 'gone.jsonl.zst'))).toEqual({ lines: [], end: null })
+  })
+
+  it('ends once stopped, with the whole lines it read so far, cut short', async () => {
+    // About 3 MB decompressed: several chunks, so the read is asked between them.
+    const all = Array.from({ length: 3000 }, (_, i) => `line-${i} ${'y'.repeat(1000)}`)
+    const path = compressed(all)
+    const lines: RecordLine[] = []
+    const end = await streamCompressedLines(path, (line) => lines.push(line), () => lines.length > 0)
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.length).toBeLessThan(all.length)
+    expect(lines.map((l) => l.text)).toEqual(all.slice(0, lines.length))
+    expect(end).toEqual({ next: lines.at(-1)!.offset + Buffer.byteLength(lines.at(-1)!.text) + 1, cut: true })
+  })
+})
+
+describe('LineSplitter', () => {
+  /** `text` pushed `size` bytes at a time: its lines and where the last whole one ends, then both once it is ended. */
+  const split = (text: Buffer, size: number) => {
+    const lines: RecordLine[] = []
+    const splitter = new LineSplitter((line) => lines.push(line))
+    for (let at = 0; at < text.length; at += size) splitter.push(text.subarray(at, at + size))
+    const pushed = { lines: [...lines], next: splitter.next }
+    splitter.end()
+    return { pushed, ended: { lines, next: splitter.next } }
+  }
+
+  it('gives the lines splitLines gives, whatever the chunk size, and a last line with no newline once ended', () => {
+    // An empty line, a two-byte and a three-byte character that chunks can cut, and a last line not ended.
+    const text = Buffer.from('a\n\nbb\nccc\ndddd\né€ end\nlast not ended')
+    const end = text.lastIndexOf(0x0a) + 1
+    for (const size of [1, 2, 3, 5, 8, 64]) {
+      expect(split(text, size)).toEqual({
+        pushed: { lines: splitLines(text, 0, 0, end), next: end },
+        ended: { lines: splitLines(text, 0, 0, text.length), next: text.length },
+      })
+    }
+    // Ended after its last newline, nothing more is given.
+    expect(split(text.subarray(0, end), 3).ended).toEqual({ lines: splitLines(text, 0, 0, end), next: end })
+  })
+
+  it('joins a 20 MB line pushed 1 KiB at a time once, whole and at its offset, as the lines around it', () => {
+    // Joined anew on every chunk (and searched again from its start), this line would be copied about 200 GB.
+    const long = 'z'.repeat(20 * 1024 * 1024)
+    const text = Buffer.from(`head\n${long}\ntail\n`)
+    const { lines, next } = split(text, 1024).pushed
+    expect(lines.map((l) => [l.offset, l.text.length])).toEqual([
+      [0, 4],
+      [5, long.length],
+      [6 + long.length, 4],
+    ])
+    expect(lines[1]!.text === long).toBe(true)
+    expect([lines[0]!.text, lines[2]!.text]).toEqual(['head', 'tail'])
+    expect(next).toBe(text.length)
+  })
+})
+
+describe('readThreadRecord on a compressed record', () => {
+  /** The same text as a plain record and as a compressed one (its path with COMPRESSED_SUFFIX). */
+  const both = (name: string, text: string) => {
+    const plain = join(root, `${name}.jsonl`)
+    writeFileSync(plain, text)
+    writeFileSync(plain + COMPRESSED_SUFFIX, zstdCompressSync(Buffer.from(text)))
+    return { plain, compressed: plain + COMPRESSED_SUFFIX }
+  }
+
+  it('reads the same thread and task list as the same lines in a plain record', async () => {
+    const { plain, compressed } = both('small', 'one\ntwo\n\nthree\n')
+    const record = await readThreadRecord(compressed, counting())
+    expect(texts(record?.thread.items)).toEqual(['one', 'two', 'three'])
+    expect(record).toEqual(await readThreadRecord(plain, counting()))
+  })
+
+  it('reads a last line with no newline, as a plain record reads the line still being written', async () => {
+    const { plain, compressed } = both('unended', 'one\ntwo')
+    const record = await readThreadRecord(compressed, counting())
+    expect(texts(record?.thread.items)).toEqual(['one', 'two'])
+    expect(record).toEqual(await readThreadRecord(plain, counting()))
+  })
+
+  it('folds a record larger than its live window a chunk at a time, as a plain one, never parsing it whole', async () => {
+    const { plain, compressed } = both('large', kbLines('old', Math.ceil((FOLD_CHUNK_BYTES * 2.5) / 1024)))
+    const parse = counting()
+    const record = await readThreadRecord(compressed, parse)
+    expect(texts(record?.thread.items)).toEqual(allLines(plain))
+    expect(record).toEqual(await readThreadRecord(plain, counting()))
+    const bytes = parse.mock.calls.map(([lines]) => lines.reduce((n, l) => n + Buffer.byteLength(l.text) + 1, 0))
+    expect(Math.max(...bytes)).toBeLessThanOrEqual(FOLD_CHUNK_BYTES)
+    // The live window is the record's tail, as a plain record's is.
+    expect(windowStart(parse)).toBeGreaterThan(0)
+    expect(statSync(plain).size - windowStart(parse)).toBeGreaterThanOrEqual(THREAD_TAIL_BYTES)
+  })
+
+  it('is decompressed once while its file is unchanged, and is null once it is gone', async () => {
+    const { compressed } = both('cached', 'one\n')
+    const parse = counting()
+    const first = await readThreadRecord(compressed, parse)
+    expect(await readThreadRecord(compressed, parse)).toBe(first)
+    expect(parse).toHaveBeenCalledTimes(1)
+    rmSync(compressed)
+    expect(await readThreadRecord(compressed, parse)).toBeNull()
   })
 })

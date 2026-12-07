@@ -1,9 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseCodexThread, unwrappedScript } from '../../../../src/main/outside/thread/codex'
-import { readThread, readThreadRecord, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
+import { COMPRESSED_SUFFIX, readThread, readThreadRecord, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
 
 const FIXTURE = readFileSync(join(__dirname, '../../../fixtures/codex/rollout-thread.jsonl'), 'utf8')
 
@@ -261,6 +262,20 @@ describe('readCodexThread', () => {
 
   it('a missing rollout reads as null', async () => {
     expect(await readCodexThread(join(root, 'missing.jsonl'))).toBeNull()
+  })
+
+  it('a rollout Codex compressed reads as the same rollout plain, small or past the live window', async () => {
+    const filler = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', pad: 'x'.repeat(4096) } })
+    const lines = Array.from({ length: Math.ceil((THREAD_TAIL_BYTES * 2.5) / filler.length) }, () => filler)
+    const early = JSON.stringify({ type: 'response_item', payload: { type: 'message', id: 'msg_early', role: 'user', content: [{ type: 'input_text', text: 'The first ask' }] } })
+    for (const content of [FIXTURE, [early, ...lines].join('\n') + '\n' + FIXTURE]) {
+      const plain = write(content)
+      const compressed = `${plain}${COMPRESSED_SUFFIX}`
+      writeFileSync(compressed, zstdCompressSync(Buffer.from(content)))
+      const record = await readCodexRecord(compressed)
+      expect(record!.thread.items.length).toBeGreaterThan(0)
+      expect(record).toEqual(await readCodexRecord(plain))
+    }
   })
 })
 

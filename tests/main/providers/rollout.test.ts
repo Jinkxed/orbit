@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -152,6 +152,25 @@ describe('findRollout', () => {
     unlinkSync(live)
     const archived = place('archived_sessions', `rollout-2026-11-30T10-00-00-${ID}.jsonl`)
     expect(await findRollout(ID, { CODEX_HOME: dir })).toBe(archived)
+  })
+
+  it('finds a rollout Codex compressed once its thread finished, the newest written whether plain or compressed', async () => {
+    const compressed = place('sessions', '2026', '11', '30', `rollout-2026-11-30T10-00-00-${ID}.jsonl.zst`)
+    utimesSync(compressed, new Date('2026-11-30T12:00:00Z'), new Date('2026-11-30T12:00:00Z'))
+    // A stale plain copy, written before the rollout was compressed, does not stand in for it.
+    const stale = place('archived_sessions', `rollout-2026-11-30T10-00-00-${ID}.jsonl`)
+    utimesSync(stale, new Date('2026-11-30T11:00:00Z'), new Date('2026-11-30T11:00:00Z'))
+    expect(await findRollout(ID, { CODEX_HOME: dir })).toBe(compressed)
+  })
+
+  it('never remembers a compressed rollout, so the plain one its thread is written to again is found at once', async () => {
+    const compressed = place('sessions', '2026', '11', '30', `rollout-2026-11-30T10-00-00-${ID}.jsonl.zst`)
+    utimesSync(compressed, new Date('2026-11-30T12:00:00Z'), new Date('2026-11-30T12:00:00Z'))
+    expect(await findRollout(ID, { CODEX_HOME: dir })).toBe(compressed)
+    // The thread taken up again: Codex writes a new plain rollout elsewhere, and the compressed one stays.
+    const plain = place('sessions', '2026', '12', '07', `rollout-2026-12-07T09-00-00-${ID}.jsonl`)
+    utimesSync(plain, new Date('2026-12-07T09:00:00Z'), new Date('2026-12-07T09:00:00Z'))
+    expect(await findRollout(ID, { CODEX_HOME: dir })).toBe(plain)
   })
 
   it('remembers a miss for 2 seconds, then searches again', async () => {

@@ -41,7 +41,7 @@ export const scanSessionUsage = (db: DatabaseSync, sources: SessionSource[], opt
     limit: USAGE_SCANS_PER_PASS,
     readBytes: USAGE_READ_BYTES,
     passBytes: USAGE_PASS_BYTES,
-    read: ({ provider, nativeRef }, path, prior, { step }) => readUsage(provider, nativeRef, path, prior, step),
+    read: ({ provider, nativeRef }, path, prior, { step, stopped }) => readUsage(provider, nativeRef, path, prior, step, stopped),
     // The scans are written first: each record_usage row references its record's.
     commit: ({ provider, nativeRef }, finds, { dropped }) => {
       let changed = dropped > 0
@@ -64,11 +64,13 @@ async function readUsage(
   path: string,
   prior: Scan | undefined,
   step: number,
+  stopped: () => boolean,
 ): Promise<RecordRead<UsageRead> | null> {
-  const read = await readForward(path, prior?.scannedTo ?? 0, step)
+  // The reader is made once the read knows where it starts: a fresh one from the record's start, else the saved state's.
+  const open = (start: number) => new UsageLineReader(provider, start === 0 ? undefined : prior?.state, nativeRef)
+  const read = await readForward(path, prior?.scannedTo ?? 0, step, open, stopped)
   if (!read) return null
-  const reader = new UsageLineReader(provider, read.from === 0 ? undefined : prior?.state, nativeRef)
-  for (const line of read.lines) reader.feed(line.text)
+  const { reader } = read
   return {
     found: { buckets: bucketize(reader.entries()), reset: read.from === 0 },
     next: read.next,

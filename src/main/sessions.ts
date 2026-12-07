@@ -1479,5 +1479,7 @@ export async function recordPathOf(deps: Pick<SessionsDeps, 'db' | 'sources'>, r
   const resolved = resolveSession(deps.db, ref)
   const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
   if (!nativeRef) return null
+  // A compressed record too: never written again, so its watch never fires, but watched, it is not looked for again
+  // as a missing one is; its watch ends once it is removed, and the record is looked for then.
   return (await sourceOf(deps.sources, provider)?.recordPath(nativeRef)) ?? null
 }
