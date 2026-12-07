@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { costLines } from '../../src/renderer/board/SessionCard'
-import { addCosts, formatUsd, type SessionCost } from '../../src/shared/cost'
+import { addCosts, costLines, formatUsd, type SessionCost } from '../../src/shared/cost'
 
 /** A session's cost, read through and with every model priced unless `over` says otherwise. */
 const cost = (usd: number, over: Partial<SessionCost> = {}): SessionCost => ({ usd, unpriced: [], partial: false, ...over })

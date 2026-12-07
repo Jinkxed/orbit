@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatElapsed, jobNames, knownNames } from '../../src/shared/jobs'
-import { continueBlock, familyOf, familyOpens, goalPlacement, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
+import { continueBlock, familyOf, familyOpens, goalPlacement, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement, sideSessionsUnder } from '../../src/shared/outside'
 import { BACKGROUND_STALE_AFTER_MS, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { Goal, OutsideRow, Run, RunOutside } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
@@ -264,6 +264,18 @@ describe('sessionFamilies', () => {
     expect(familyOf(families, 'p')?.children.map((c) => c.row.id).sort()).toEqual(['c', 'g'])
     expect(familyOf(families, 'solo')?.children).toEqual([])
     expect(familyOf(families, 'missing')).toBeNull()
+  })
+
+  it('sideSessionsUnder gives every side session for the top session, those under it for a side session', () => {
+    const rows = [row('p'), row('c', { parentId: 'p' }), row('g', { parentId: 'c' }), row('d', { parentId: 'p' })]
+    const family = familyOf(sessionFamilies(rows, NOW), 'p')!
+    const under = (id: string) => sideSessionsUnder(family, id).map((r) => r.id).sort()
+    expect(under('p')).toEqual(['c', 'd', 'g'])
+    expect(under('c')).toEqual(['g'])
+    expect(under('g')).toEqual([])
+    expect(under('d')).toEqual([])
+    // A session just started under the card, not listed in it yet, has none.
+    expect(under('new')).toEqual([])
   })
 
   it('a child whose parent is not on the board, or not tracked, is its own card', () => {

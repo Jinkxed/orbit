@@ -63,11 +63,19 @@
   flex-wrap: wrap;
 }
 
-/* The week's agents-to-you hours ratio, last in the row and pushed to its right end, beside the mic and Send; the
-   other controls start where they did without it. Quiet words (RatioChip sets their type and tone), like a reply's
-   fixed model and folder. */
-.ratio {
+/* The row's right end: a reply's session cost and the week's agents-to-you hours ratio, pushed there together beside
+   the mic and Send, and kept on one line, so a wrapping row never parts them. The other controls start where they did
+   without it. */
+.end {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+
+/* Quiet words (CostChip and RatioChip set their type and tone), like a reply's fixed model and folder. */
+.ratio,
+.cost {
   padding: 0 var(--padding-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

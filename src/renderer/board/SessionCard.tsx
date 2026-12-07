@@ -2,8 +2,7 @@ import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '
 import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
-import { addCosts, formatUsd } from '../../shared/cost'
-import type { SessionCost } from '../../shared/cost'
+import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { formatElapsed } from '../../shared/jobs'
 import { formatAgo } from '../../shared/status'
@@ -36,24 +35,6 @@ function dotted(parts: ReactNode[]): ReactNode {
       {part}
     </Fragment>
   ))
-}
-
-/**
- * The lines a card's host tooltip adds under "Hosted by ...": what the card's work (`own`, and its `sides` sessions')
- * would cost at API list prices ("$4.12 at API prices", "so far" after it while any of their costs is partial: not
- * read through, or not read yet; then ", side sessions included" when a side session added dollars or an unpriced
- * model), then the models left out of that sum for want of a price. When nothing was priced at all, one line names the
- * models instead. None when nothing was priced and no model is unpriced, so far or not. A session with no cost has no
- * record to read (main's rowCost) and adds nothing.
- */
-export function costLines(own: SessionCost | undefined, sides: readonly (SessionCost | undefined)[]): string[] {
-  const cost = addCosts([own, ...sides])
-  if (!cost) return []
-  const models = cost.unpriced.join(', ')
-  if (cost.usd === 0) return models ? [`Cost not known for ${models}`] : []
-  const sidesAdd = sides.some((s) => s && (s.usd > 0 || s.unpriced.length > 0))
-  const total = `${formatUsd(cost.usd)} at API prices${cost.partial ? ' so far' : ''}${sidesAdd ? ', side sessions included' : ''}`
-  return models ? [total, `Not counted, no price yet: ${models}`] : [total]
 }
 
 /** A card active this recently shows its title on a band of its column's color. */

@@ -4,6 +4,7 @@ import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
 import type { OutsideApproval } from './outsideApproval'
 import { splitShellBlocks, type RecordedShell, type ShellRun } from './shell'
 import type { GitProgress } from './git'
+import type { SessionCost } from './cost'
 import type { LinearTicket } from './tickets'
 import type { TaskCall, TaskStep } from './taskList'
 import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionStep, SessionSync, Worktree } from './types'
@@ -299,6 +300,12 @@ export interface SessionThread {
   tasks: SessionTasks | null
   /** Linear tickets the session created, in creation order; absent when none. */
   tickets?: LinearTicket[]
+  /**
+   * What the session's own work cost at API list prices (its record's and its subagents'), as its board row carries it
+   * (rowCost): nothing so far until its records are read; absent when it has no record to read. Its side sessions' are
+   * on their own rows: the thread view adds them as its card does.
+   */
+  cost?: SessionCost
   /**
    * Folders macOS kept its tools from since Chad's last message, for a run Orbit drives (its CLI runs as Orbit, so
    * Orbit is what Chad allows); absent when none, and for a session Orbit only observes (its own app was blocked).

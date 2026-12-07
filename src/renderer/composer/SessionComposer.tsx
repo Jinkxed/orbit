@@ -19,6 +19,7 @@ import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import { SettingsError } from '../HousekeepingPicker'
 import { useSettingsChoice } from '../state/useSettingsChoice'
+import { CostChip, type CostChipProps } from '../usage/CostChip'
 import { RatioChip } from '../usage/RatioChip'
 import type { VoiceStart } from '../views'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
@@ -108,6 +109,8 @@ export type ComposerMode =
       agent?: RunAgent
       /** The session's earlier prompts, oldest first, read when Up is pressed: what Up and Down step through. */
       prompts?(): readonly string[]
+      /** What the session's work cost, its own and its side sessions', shown just before the week's ratio; none without it. */
+      cost?: Pick<CostChipProps, 'own' | 'sides'>
     }
 
 export interface SessionComposerProps {
@@ -278,6 +281,7 @@ function ReplyComposer({ mode, onClear, ...shell }: ShellProps & { mode: ReplyCo
       answer={mode.answer ?? null}
       prompts={mode.prompts}
       pickers={<ReplyFacts mode={mode} />}
+      cost={mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
     />
   )
 }
@@ -289,6 +293,8 @@ interface ComposerShellProps extends ShellProps {
   commands: { target: CommandTarget | null; files?: CommandTarget | null; orbit: OrbitCommand[] }
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
+  /** A reply's session cost, kept with the week's ratio at the row's right end. */
+  cost?: ReactNode
   /**
    * Sends the trimmed text and the attached files (empty when none); a rejection keeps both, and so does resolving
    * HELD (it did not go, with nothing wrong to show). `command` names the command a `/` menu row completed, when the
@@ -318,6 +324,7 @@ function ComposerShell({
   pickers,
   commands,
   lead = null,
+  cost = null,
   onSend,
   onShell,
   warmShell,
@@ -484,7 +491,11 @@ function ComposerShell({
           <HStack gap="gap-xs" align="center" className={styles.pickers}>
             <AttachButton attachments={attachments} disabled={sending} />
             {pickers}
-            <RatioChip className={styles.ratio} />
+            {/* The session's cost and the week's ratio stay together at the row's right end, on one line. */}
+            <span className={styles.end}>
+              {cost}
+              <RatioChip className={styles.ratio} />
+            </span>
           </HStack>
           <HStack gap="gap-xs" align="center" className={styles.actions}>
             {voice.available && <VoiceControls voice={voice} />}

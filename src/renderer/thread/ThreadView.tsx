@@ -6,6 +6,7 @@ import { runAgent } from '../composer/RunSettings'
 import { isObserved, outsideLine } from '../../shared/outside'
 import { stopOwed } from '../../shared/status'
 import type { ShellRun } from '../../shared/shell'
+import type { SessionCost } from '../../shared/cost'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
 import type { OrbitBridge, Provider } from '../../shared/types'
@@ -45,6 +46,7 @@ import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
 
+
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
 const BOTTOM_SLACK = 48
 const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
@@ -79,6 +81,11 @@ export interface ThreadViewProps {
    * the view.
    */
   drafts?: Drafts
+  /**
+   * The costs of this session's side sessions on its card (sideSessionsUnder), which its composer adds to the session's
+   * own, as the card does; none when it has none or sits on no card.
+   */
+  sideCosts?: readonly (SessionCost | undefined)[]
 }
 
 interface ThreadCard {
@@ -98,7 +105,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false, drafts }: ThreadViewProps) {
+export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false, drafts, sideCosts }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [data, setData] = useState<SessionThread | null>(null)
@@ -299,6 +306,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             // Replies still queued or held count too: the one just sent is the first Up recalls.
             prompts: () =>
               threadPrompts(data.thread?.items ?? [], [...data.queued.map((q) => shellsOf(q.id, q.text).text), ...data.held.map((h) => h.text)]),
+            cost: { own: data.cost, sides: sideCosts },
           },
           // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
           // otherwise it stops the shell commands running here.

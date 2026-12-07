@@ -11,7 +11,10 @@ import { sweepAttachments } from '../../src/main/retention'
 import { attachmentRefsAmong, getOrSetAttachmentRefsSince } from '../../src/main/store/attachmentRefs'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
-import { fileOutsideSession, looseRunRows } from '../../src/main/outside/file'
+import { fileOutsideSession, looseRunRows, outsideRows } from '../../src/main/outside/file'
+import { addRecordUsage } from '../../src/main/store/costs'
+import { setScan } from '../../src/main/store/scans'
+import { NO_TOKENS } from '../../src/main/cost/types'
 import { writeGitProgress } from '../../src/main/store/gitProgress'
 import { recordTickets } from '../../src/main/store/tickets'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
@@ -319,6 +322,27 @@ describe('sessionThread', () => {
     expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('INT-1'), linearTicket('INT-2')])
     const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-1', 'INT-2'])
+  })
+
+  it('carries what its own work cost, as its board row does, as an outside session and once filed as a run', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000e1'
+    const id = outsideSession('claude', ref)
+    // Not read yet: nothing so far, as its card waits on it.
+    expect((await sessionThread(deps, { type: 'outside', id })).cost).toEqual({ usd: 0, unpriced: [], partial: true })
+    const used = (nativeRef: string, path: string, model: string) => {
+      setScan(db, 'usage_scans', 'claude', nativeRef, path, 10, NOW)
+      addRecordUsage(db, 'claude', nativeRef, path, [{ model, variant: '', tokens: { ...NO_TOKENS, input: 1_000_000, output: 10_000 } }])
+    }
+    used(ref, '/records/own.jsonl', 'claude-sonnet-4-5')
+    used(ref, '/records/own/subagents/agent-a1.jsonl', 'made-up-model-9')
+    // Another session's usage is not this one's.
+    used('00000000-0000-4000-8000-0000000000e2', '/records/other.jsonl', 'claude-sonnet-4-5')
+    const own = (await sessionThread(deps, { type: 'outside', id })).cost
+    expect(own).toMatchObject({ unpriced: ['made-up-model-9'], partial: false })
+    expect(own!.usd).toBeGreaterThan(0)
+    expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)?.cost).toEqual(own)
+    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).cost).toEqual(own)
   })
 
   it("carries its folder's stored git progress, as an outside session and once filed as a run", async () => {

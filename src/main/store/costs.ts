@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import type { SessionCost } from '../../shared/cost'
-import type { Provider } from '../../shared/types'
+import type { Provider, Run } from '../../shared/types'
 import { sessionCost } from '../cost/prices'
 import { hasTokens, type Tokens, type UsageBucket } from '../cost/types'
 import { groupBy, onRollback, stmt } from './db'
@@ -56,14 +56,17 @@ export function addRecordUsage(db: DatabaseSync, provider: Provider, nativeRef: 
 }
 
 /** Every session's records' usage summed per model and variant: own and subagents' alike. */
-const SESSION_USAGE = `SELECT provider, native_ref, model, variant, sum(input) AS input, sum(cache_write_5m) AS cacheWrite5m,
+/** Usage summed per model and variant, before its filter and grouping (SESSION_USAGE for every session, costOfSession for one). */
+const SESSION_USAGE_OF = `SELECT provider, native_ref, model, variant, sum(input) AS input, sum(cache_write_5m) AS cacheWrite5m,
     sum(cache_write_1h) AS cacheWrite1h, sum(cache_read) AS cacheRead, sum(output) AS output, sum(web_searches) AS webSearches
-  FROM record_usage GROUP BY provider, native_ref, model, variant`
+  FROM record_usage`
+const SESSION_USAGE = `${SESSION_USAGE_OF} GROUP BY provider, native_ref, model, variant`
 
 type UsageRow = Tokens & { provider: Provider; native_ref: string; model: string; variant: string }
 
 /** Every session a usage scan read, and whether any of its records is to be read again (scanned_at 0). */
-const SESSION_SCANS = `SELECT provider, native_ref, max(scanned_at = 0) AS partial FROM usage_scans GROUP BY provider, native_ref`
+const SESSION_SCANS_OF = `SELECT provider, native_ref, max(scanned_at = 0) AS partial FROM usage_scans`
+const SESSION_SCANS = `${SESSION_SCANS_OF} GROUP BY provider, native_ref`
 
 /**
  * Every session's cost at API list prices, keyed by sessionRefKey(provider, nativeRef): one for each session the usage
@@ -86,6 +89,30 @@ export function costsBySession(db: DatabaseSync): ReadonlyMap<string, SessionCos
   priced.set(db, costs)
   return costs
 }
+
+/**
+ * Session `nativeRef`'s entry as costsBySession has it, read from that map once priced, else for this session alone, so
+ * a thread read between two scan commits never prices every session for one: the board's next build prices them all.
+ */
+export function costOfSession(db: DatabaseSync, provider: Provider, nativeRef: string): ReadonlyMap<string, SessionCost> {
+  const cached = priced.get(db)
+  if (cached) return cached
+  const key = sessionRefKey(provider, nativeRef)
+  // An aggregate over no rows still answers one row, its partial NULL: a session not read yet.
+  const scanned = stmt(db, `${SESSION_SCANS_OF} WHERE provider = ? AND native_ref = ?`).get(provider, nativeRef) as { partial: number | null } | undefined
+  if (!scanned || scanned.partial === null) return new Map()
+  const rows = stmt(db, `${SESSION_USAGE_OF} WHERE provider = ? AND native_ref = ? GROUP BY model, variant`).all(provider, nativeRef) as unknown as UsageRow[]
+  const buckets = rows.map(({ provider: p, native_ref: _ref, model, variant, ...tokens }) => ({ provider: p, bucket: { model, variant, tokens } }))
+  return new Map([[key, { ...sessionCost(buckets), partial: scanned.partial === 1 }]])
+}
+
+/**
+ * A run's cost (rowCost): on its card for a goal-less run, and in its thread for any run, goal-filed ones included (which
+ * have no card that shows it). A run with no native ref yet may still be starting (its provider has not answered), so
+ * it waits on it.
+ */
+export const runCost = (costs: ReadonlyMap<string, SessionCost>, run: Pick<Run, 'provider' | 'nativeRef' | 'status'>): SessionCost | undefined =>
+  rowCost(costs, run.provider, run.nativeRef, run.status === 'starting' || run.status === 'running')
 
 /**
  * The cost a board row shows for session `nativeRef` (costsBySession's `costs`): its cost once read; nothing so far

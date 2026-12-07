@@ -101,8 +101,11 @@ describe('RatioChip', () => {
     await pollUntil(() => expect(screen.getAllByRole('group', { name: /hours/ })).toHaveLength(2))
     const chips = screen.getAllByRole('group', { name: /hours/ })
     screen.getAllByRole('button', { name: 'Attach files' }).forEach((attach, i) => {
-      // In the attach button's row, after everything else in it.
-      expect(chips[i]!.parentElement).toBe(attach.parentElement)
+      // In the attach button's row, last in it: its group at the row's right end (shared with a reply's session cost),
+      // and last in that group.
+      const end = chips[i]!.parentElement!
+      expect(end.parentElement).toBe(attach.parentElement)
+      expect(end.nextElementSibling).toBeNull()
       expect(chips[i]!.nextElementSibling).toBeNull()
     })
   })

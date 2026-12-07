@@ -12,7 +12,7 @@ import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard } from '../shared/board'
-import { familyOf, rowTitle, sessionFamilies } from '../shared/outside'
+import { familyOf, rowTitle, sessionFamilies, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
@@ -156,6 +156,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // board too), or the prompt of one just started that is not listed yet.
   const viewedRow = useMemo(() => (viewedId ? boardRows.find((r) => r.id === viewedId) : undefined), [boardRows, viewedId])
   const sessionTitle = viewedRow ? rowTitle(viewedRow) : joining && joining.id === viewedId ? joining.title : undefined
+  // What the open session's side sessions cost, which its composer adds to its own as its card does.
+  const sideCosts = useMemo(() => (family && viewedId ? sideSessionsUnder(family, viewedId).map((r) => r.cost) : undefined), [family, viewedId])
   // Only a card with side sessions (or one about to join) shows tabs.
   const tabbed = family !== null && (family.children.length > 0 || pending !== null)
   // The card the open session sits on, as the board pins it: its group's when the session is grouped, named by the group.
@@ -466,6 +468,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             sessionRef={view.ref}
                             opened={orbit.opened}
                             drafts={threadDrafts}
+                            sideCosts={sideCosts}
                             onBack={() => void orbit.select(BOARD)}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
                             // New Child Session starts under the card's top session, so it joins this card's tabs.

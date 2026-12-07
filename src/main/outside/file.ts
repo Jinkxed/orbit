@@ -14,7 +14,7 @@ import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
-import { costsBySession, rowCost } from '../store/costs'
+import { costsBySession, rowCost, runCost } from '../store/costs'
 import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
@@ -183,8 +183,7 @@ export function looseRunRows(
       ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
-      // A run with no native ref yet may still be starting (its provider has not answered): its card waits on it.
-      ...costField(rowCost(costs, run.provider, run.nativeRef, run.status === 'starting' || run.status === 'running')),
+      ...costField(runCost(costs, run)),
       ...gitField(at ? git.get(at) : undefined),
     }
   })
@@ -220,7 +219,7 @@ function eventStep(json: string | null, startedAt: string | null): SessionStep |
 /** A row's or thread's `tickets` field: present only when the session created any. */
 export const ticketsField = (tickets: LinearTicket[] | undefined): { tickets?: LinearTicket[] } => (tickets?.length ? { tickets } : {})
 
-/** A row's `cost` field (rowCost): present for any session with a record to read, nothing so far until it is read. */
+/** A row's or thread's `cost` field (rowCost): present for any session with a record to read, nothing so far until it is read. */
 export const costField = (cost: SessionCost | undefined): { cost?: SessionCost } => (cost ? { cost } : {})
 
 /** A row's or thread's `git` field: present only once its folder was read in a repository. */

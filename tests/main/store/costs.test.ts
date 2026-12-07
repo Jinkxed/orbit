@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { priceBucket } from '../../../src/main/cost/prices'
 import { NO_TOKENS, type Tokens, type UsageBucket } from '../../../src/main/cost/types'
-import { addRecordUsage, costsBySession, resetRecordUsage, rowCost } from '../../../src/main/store/costs'
+import { addRecordUsage, costOfSession, costsBySession, resetRecordUsage, rowCost } from '../../../src/main/store/costs'
 import { openDb, transaction } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { forgetScans, keepScans, pruneScans, scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
@@ -143,6 +143,25 @@ describe('session costs', () => {
     expect(costsBySession(db).get(`claude:${REF}`)?.partial).toBe(true)
     keepScans(db, 'usage_scans', 'claude', REF, NOW)
     expect(costsBySession(db).get(`claude:${REF}`)?.partial).toBe(false)
+  })
+})
+
+describe('costOfSession', () => {
+  it("gives one session's cost as costsBySession does, without pricing every session while none is priced", () => {
+    used('claude', OWN, [bucket(PRICED, { output: 1_000 }), bucket(UNPRICED, { input: 9 })])
+    used('codex', OWN, [bucket(PRICED, { output: 3_000 })])
+    // Read alone: only this session, with the same entry the whole map gives it.
+    const alone = costOfSession(db, 'claude', REF)
+    expect([...alone.keys()]).toEqual([`claude:${REF}`])
+    expect(alone.get(`claude:${REF}`)).toEqual(costsBySession(db).get(`claude:${REF}`))
+    // Once the whole map is priced, it is that map.
+    expect(costOfSession(db, 'claude', REF)).toBe(costsBySession(db))
+  })
+
+  it('is empty for a session not read yet, and partial while one of its records is to be read again', () => {
+    expect(costOfSession(db, 'gemini', REF).size).toBe(0)
+    setScan(db, 'usage_scans', 'claude', REF, OWN, 10, 0)
+    expect(costOfSession(db, 'claude', REF).get(`claude:${REF}`)).toEqual({ usd: 0, unpriced: [], partial: true })
   })
 })
 

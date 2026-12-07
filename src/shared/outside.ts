@@ -319,3 +319,17 @@ export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: Ou
 export function familyOf(families: SessionFamily[], id: string): SessionFamily | null {
   return families.find((f) => f.row.id === id || f.children.some((c) => c.row.id === id)) ?? null
 }
+
+/**
+ * The side sessions of session `id` in its card's `family`, at any depth: every side session for the card's top session,
+ * those whose parent chain runs through it for a side session, none for a session not in the family.
+ */
+export function sideSessionsUnder(family: SessionFamily, id: string): OutsideRow[] {
+  const byId = new Map(family.children.map((c) => [c.row.id, c.row]))
+  const under = (row: OutsideRow): boolean => {
+    // Each step is a family member, so the walk is at most the family long (sessionFamilies leaves no loop in it).
+    for (let parent = row.parentId; parent; parent = byId.get(parent)?.parentId ?? null) if (parent === id) return true
+    return false
+  }
+  return family.children.map((c) => c.row).filter(under)
+}

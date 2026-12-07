@@ -8,6 +8,7 @@ import { ThreadView } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
+import type { SessionCost } from '../../src/shared/cost'
 import type { ChangeEvent, OrbitBridge, PendingRequest } from '../../src/shared/types'
 import { attachedFiles } from './attached'
 import { pasteFiles, run } from './helpers'
@@ -1816,5 +1817,41 @@ describe('ThreadView: pinning its card', () => {
     render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
     await screen.findByRole('heading', { name: 'Tidy the release script' })
     expect(screen.queryByRole('button', { name: /^(Un)?[Pp]in / })).not.toBeInTheDocument()
+  })
+})
+
+describe("ThreadView's session cost", () => {
+  const cost = (usd: number): SessionCost => ({ usd, unpriced: [], partial: false })
+  const costChip = () => screen.findByRole('group', { name: /^Session cost/ })
+
+  it("shows the session's cost in its composer, its side sessions' added as its card adds them", async () => {
+    const f = fakeBridge(thread({ cost: cost(5.2) }))
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} sideCosts={[cost(1.6), undefined]} />)
+    expect(await costChip()).toHaveTextContent(/^\$6\.80$/)
+    expect(await costChip()).toHaveAccessibleName('Session cost: $6.80 at API prices, side sessions included')
+  })
+
+  it('shows none while the session has no cost read', async () => {
+    show(thread())
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('group', { name: /^Session cost/ })).toBeNull()
+  })
+
+  // Main tells a cost change as row data: 'outside' (the board lists) and 'sessions' (a run's thread view).
+  it("reads a run's cost again on a sessions broadcast", async () => {
+    const { set, emit } = show(thread({ cost: cost(1) }))
+    expect(await costChip()).toHaveTextContent(/^\$1\.00$/)
+    set(thread({ cost: cost(2.5) }))
+    act(() => emit({ kind: 'sessions' }))
+    await waitFor(async () => expect(await costChip()).toHaveTextContent(/^\$2\.50$/))
+  })
+
+  it("reads an outside session's cost again on an outside broadcast", async () => {
+    const { set, emit } = show(thread({ ref: OUTSIDE_REF, run: null }), OUTSIDE_REF)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('group', { name: /^Session cost/ })).toBeNull()
+    set(thread({ ref: OUTSIDE_REF, run: null, cost: cost(0.004) }))
+    act(() => emit({ kind: 'outside' }))
+    await waitFor(async () => expect(await costChip()).toHaveTextContent(/^<\$0\.01$/))
   })
 })

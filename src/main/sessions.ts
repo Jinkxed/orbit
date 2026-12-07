@@ -26,7 +26,7 @@ import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { scratchRoot } from './paths'
 import { withDeadline } from './timeout'
-import { fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
+import { costField, fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
@@ -39,6 +39,7 @@ import { getRun, latestRunFolder, listOpenPendingForRun, recentUserMessages, run
 import { gitProgressOf } from './store/gitProgress'
 import { workFolderOf } from './store/workFolders'
 import { ticketsForSession } from './store/tickets'
+import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { getGoalMeta } from './store/goals'
@@ -829,6 +830,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     // The jobs its record showed, observed or between Orbit's turns; none while a turn runs in Orbit.
     tasks: sessionTasks(record, openTurn(run, now), isActive(run.status), run.outside, now),
     ...ticketsField(run.nativeRef ? ticketsForSession(db, run.provider, run.nativeRef) : undefined),
+    ...costField(runCost(run.nativeRef ? costOfSession(db, run.provider, run.nativeRef) : new Map(), run)),
     ...gitField(at ? gitProgressOf(db, at) : null),
     ...(blocked.length > 0 ? { blockedFolders: blocked } : {}),
   }
@@ -874,6 +876,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     shellsKey,
     tasks: sessionTasks(record, s.lastTurn, false, { jobs: s.jobs, recordActivityAt: iso(s.recordActivityAt) }, now),
     ...ticketsField(ticketsForSession(deps.db, s.provider, s.nativeRef)),
+    ...costField(rowCost(costOfSession(deps.db, s.provider, s.nativeRef), s.provider, s.nativeRef)),
     ...gitField(at ? gitProgressOf(deps.db, at) : null),
   }
 }

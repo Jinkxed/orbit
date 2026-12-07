@@ -741,6 +741,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       folder: o.folder,
       ...(o.worktree ? { worktree: clone(o.worktree) } : {}),
       ...(o.tickets?.length ? { tickets: clone(o.tickets) } : {}),
+      ...(o.cost ? { cost: clone(o.cost) } : {}),
       ...(o.git ? { git: clone(o.git) } : {}),
       status: working
         ? { text: 'Working', tone: 'tertiary' }

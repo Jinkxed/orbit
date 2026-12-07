@@ -33,3 +33,21 @@ export function formatUsd(usd: number): string {
   if (usd > 0 && usd < 0.01) return '<$0.01'
   return USD.format(usd)
 }
+
+/**
+ * What a session's work cost, as a card's host tooltip says it under "Hosted by ..." and a thread's composer on hover:
+ * what the work (`own`, and its `sides` sessions') would cost at API list prices ("$4.12 at API prices", "so far" after
+ * it while any of their costs is partial: not read through, or not read yet; then ", side sessions included" when a side
+ * session added dollars or an unpriced model), then the models left out of that sum for want of a price. When nothing
+ * was priced at all, one line names the models instead. None when nothing was priced and no model is unpriced, so far or
+ * not. A session with no cost has no record to read (main's rowCost) and adds nothing.
+ */
+export function costLines(own: SessionCost | undefined, sides: readonly (SessionCost | undefined)[] = []): string[] {
+  const cost = addCosts([own, ...sides])
+  if (!cost) return []
+  const models = cost.unpriced.join(', ')
+  if (cost.usd === 0) return models ? [`Cost not known for ${models}`] : []
+  const sidesAdd = sides.some((s) => s && (s.usd > 0 || s.unpriced.length > 0))
+  const total = `${formatUsd(cost.usd)} at API prices${cost.partial ? ' so far' : ''}${sidesAdd ? ', side sessions included' : ''}`
+  return models ? [total, `Not counted, no price yet: ${models}`] : [total]
+}
