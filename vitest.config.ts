@@ -26,6 +26,7 @@ const REAL_PROCESSES = [
   'tests/main/providers/codex.socket.test.ts',
   'tests/main/providers/common.test.ts',
   'tests/main/providers/fakeCodex.test.ts',
+  'tests/main/sessionTools/relay.process.test.ts',
   'tests/main/shell.test.ts',
   'tests/main/sites/**/*.process.test.ts',
   'tests/main/standing/codexCloud.process.test.ts',

@@ -645,7 +645,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     agents,
     env: envAdopted,
     ready,
-    outside: { scan: async () => (await watcher?.scan()) ?? 0, sources, replies },
+    outside: {
+      scan: async () => (await watcher?.scan()) ?? 0,
+      sources,
+      replies,
+      // The watcher is up once the launch's start is (the tools wait on it), unless a quit came first or the launch keeps
+      // it off: then nothing reads the records, and session_cost says its figure is the last one read.
+      readUsage: async (sessions) => {
+        if (!watcher) throw new Error('Orbit is not reading session records in this launch')
+        return watcher.readUsage(sessions)
+      },
+    },
     forYou: () => forYouRunner,
     standing: () => hub,
     sites: () => siteHub,

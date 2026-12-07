@@ -48,6 +48,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       return `Started side session "probe" on claude (claude-haiku-5-5). Link: orbit://session/claude/00000000-0000-4000-8000-000000000001`
     },
     list: async () => 'This session has no side sessions.',
+    cost: async () => '$0.00 at API list prices (this session)',
   }
   beforeAll(async () => {
     await server.open()
@@ -168,7 +169,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     const seen = record(claude)
     const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
     const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
-    const tools = sessionToolHandlers(deps)
+    // This check calls no session_cost, so nothing reads records.
+    const tools = sessionToolHandlers(deps, async () => {})
     server.bind(tools)
     const folder = temp()
     const runs: string[] = []

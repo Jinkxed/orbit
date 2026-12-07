@@ -178,6 +178,52 @@ describe('scanSessionUsage', () => {
     expect(used(older.nativeRef)).toEqual({ input: 200, output: 20 })
   })
 
+  it('reads the sessions named, however long since they moved, leaving each record past the budget to be read again', async () => {
+    const paths = new Map<string, string>()
+    const a = session({ lastActivityAt: NOW - 2_000 })
+    const b = session({ lastActivityAt: NOW - 1_000 })
+    const idle = session({ lastActivityAt: NOW - 500 })
+    const first = message(1, 100, 10)
+    add(a, first, paths)
+    const bPath = add(b, message(2, 200, 20), paths)
+    add(idle, message(3, 300, 30), paths)
+    await scanSessionUsage(db, recordSources(paths), { now: () => NOW })
+    expect(costsBySession(db).get(`claude:${b.nativeRef}`)).toMatchObject({ partial: false })
+    // Written after the pass with nothing moving either session (a turn in progress), and more of b than the budget
+    // covers once a is read.
+    appendFileSync(paths.get(a.nativeRef)!, message(4, 400, 40))
+    appendFileSync(bPath, message(5, 500, 50))
+    const budget = bytes(message(4, 400, 40))
+    const sessions = [a, b].map(({ provider, nativeRef }) => ({ provider, nativeRef }))
+    expect(await scanSessionUsage(db, recordSources(paths), { now: () => NOW + 1_000, readBytes: budget, passBytes: budget, sessions })).toBe(true)
+    expect(used(a.nativeRef)).toEqual({ input: 500, output: 50 })
+    // b was looked at though the budget was spent: its new usage is not read, and its cost reads as so far, not done.
+    expect(used(b.nativeRef)).toEqual({ input: 200, output: 20 })
+    expect(costsBySession(db).get(`claude:${b.nativeRef}`)).toMatchObject({ partial: true })
+    expect(scansOf(db, 'usage_scans', 'claude', b.nativeRef)).toMatchObject([{ path: bPath, scannedAt: 0 }])
+    // Only the sessions named: one not named is not read.
+    expect(used(idle.nativeRef)).toEqual({ input: 300, output: 30 })
+    // The next read takes b up.
+    await scanSessionUsage(db, recordSources(paths), { now: () => NOW + 2_000, sessions })
+    expect(used(b.nativeRef)).toEqual({ input: 700, output: 70 })
+    expect(costsBySession(db).get(`claude:${b.nativeRef}`)).toMatchObject({ partial: false })
+  })
+
+  it('runs one usage scan at a time, so two started together never count what a record gained twice', async () => {
+    const paths = new Map<string, string>()
+    const s = session()
+    const path = add(s, message(1, 100, 10), paths)
+    await scanSessionUsage(db, recordSources(paths), { now: () => NOW })
+    appendFileSync(path, message(2, 200, 20))
+    const sessions = [{ provider: s.provider, nativeRef: s.nativeRef }]
+    // The watcher's pass and a session's own read, both from where the last read stopped.
+    await Promise.all([
+      scanSessionUsage(db, recordSources(paths), { now: () => NOW + 1_000, sessions }),
+      scanSessionUsage(db, recordSources(paths), { now: () => NOW + 1_000, sessions }),
+    ])
+    expect(used(s.nativeRef)).toEqual({ input: 300, output: 30 })
+  })
+
   it('reads a record longer than one step over several passes, counting each request once', async () => {
     const paths = new Map<string, string>()
     const s = session()

@@ -188,6 +188,33 @@ describe('the priced costs kept between reads', () => {
     expect(usdOf()).toBe(0)
   })
 
+  it('are kept when a pass stamps a scan again with nothing new, and priced again when the scan moves', () => {
+    const scan = (path: string, scannedTo: number, at: number, lastKey: string) => setScan(db, 'usage_scans', 'claude', REF, path, scannedTo, at, { lastKey })
+    used('claude', OWN, [bucket(PRICED, { output: 1_000 })])
+    scan(OWN, 10, NOW, 'msg_placeholder_1')
+    const kept = costsBySession(db)
+    // Read again to where it was: a new stamp only.
+    scan(OWN, 10, NOW + 1_000, 'msg_placeholder_1')
+    expect(costsBySession(db)).toBe(kept)
+    const moves: [string, () => void][] = [
+      ['its offset', () => scan(OWN, 20, NOW + 2_000, 'msg_placeholder_1')],
+      ["its reader's state", () => scan(OWN, 20, NOW + 3_000, 'msg_placeholder_2')],
+      ['to be read again', () => scan(OWN, 20, 0, 'msg_placeholder_2')],
+      ['read through', () => scan(OWN, 20, NOW + 4_000, 'msg_placeholder_2')],
+      ['a new record', () => scan(AGENT, 0, NOW + 5_000, 'msg_placeholder_1')],
+    ]
+    for (const [what, move] of moves) {
+      const before = costsBySession(db)
+      move()
+      expect(costsBySession(db), what).not.toBe(before)
+    }
+    // Still to be read again, stamped again: nothing a cost reads moved.
+    scan(OWN, 20, 0, 'msg_placeholder_2')
+    const again = costsBySession(db)
+    scan(OWN, 20, 0, 'msg_placeholder_2')
+    expect(costsBySession(db)).toBe(again)
+  })
+
   it("are priced again after a prune took a session's usage", () => {
     used('claude', OWN, [bucket(PRICED, { output: 1_000 })], NOW - 1_000)
     expect(usdOf()).toBeGreaterThan(0)

@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, LIST_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_RULE, COST_TOOL, LIST_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
   list: vi.fn(async (runId: string) => `list for ${runId}`),
+  cost: vi.fn(async (runId: string) => `cost for ${runId}`),
   ...over,
 })
 
@@ -17,15 +18,28 @@ describe('the orbit MCP server', () => {
     expect(known.result).toMatchObject({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'orbit', version: '1.2.3' } })
     expect(known.result['instructions']).toMatch(/start_side_session/)
     // Files the user should look at come as Markdown links to their absolute paths, which Orbit shows as images.
-    expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\.$/)
+    expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\. /)
+    // A session writes its cost to a ticket itself, only one it created and is closing (TOOL-296): Claude and Codex read
+    // it here.
+    expect(known.result['instructions']).toMatch(
+      /When you move an issue tracker ticket \(such as a Linear issue\) that you created in this session to a completed state, first call session_cost, then add a comment to that ticket with the cost it returns\. Do not add cost to tickets you did not create in this session, and do not close tickets just to add it\.$/,
+    )
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
   })
 
-  it('lists the two tools, start taking a required prompt and an optional provider, model and folder', async () => {
-    const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as { result: { tools: { name: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] } }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL])
-    const [start, list] = res.result.tools
+  it('lists the three tools, start taking a required prompt and an optional provider, model and folder', async () => {
+    const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
+      result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
+    }
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL, COST_TOOL])
+    const [start, list, cost] = res.result.tools
+    // session_cost takes nothing, changes nothing, and carries the ticket rule in its description: the one place agy's
+    // model reads it (agy shows no server instructions).
+    expect(cost!.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false })
+    expect(cost!.annotations['readOnlyHint']).toBe(true)
+    expect(cost!.description).toMatch(/^What this session cost so far at API list prices, the side sessions it started included/)
+    expect(cost!.description.endsWith(COST_RULE)).toBe(true)
     expect(start!.inputSchema['required']).toEqual(['prompt'])
     expect(Object.keys(start!.inputSchema['properties'] as object)).toEqual(['prompt', 'provider', 'model', 'folder'])
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])
@@ -44,6 +58,12 @@ describe('the orbit MCP server', () => {
     expect(await ask({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: LIST_TOOL } }, tools)).toMatchObject({
       result: { content: [{ type: 'text', text: 'list for run-1' }] },
     })
+    expect(await ask({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: COST_TOOL, arguments: {} } }, tools)).toEqual({
+      jsonrpc: '2.0',
+      id: 9,
+      result: { content: [{ type: 'text', text: 'cost for run-1' }] },
+    })
+    expect(tools.cost).toHaveBeenCalledWith('run-1')
   })
 
   it('a tool that fails answers its reason as an error result the model reads', async () => {

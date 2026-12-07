@@ -8,6 +8,7 @@ import type { Housekeeper } from '../housekeeping'
 import { HousekeepingOffError } from '../housekeeping/types'
 import { judgeWaiting } from '../housekeeping/waiting'
 import { stmt } from '../store/db'
+import type { SessionRef } from '../store/scans'
 import {
   getExternalSession, ownRunIds, setAppStates, setSuggestion, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
 } from '../store/external'
@@ -317,6 +318,24 @@ export class SessionWatcher {
         if (again.size > 0 && !this.disposed) void this.scan(again)
       })
     return this.inFlight
+  }
+
+  /**
+   * Reads what `sessions`' records used up to now, outside the passes (one bounded read, after any usage scan under
+   * way: scanSessionUsage), so a session's own figure (session_cost) has the turn it is in; the cards hear of it as of a
+   * pass's. What it could read is kept either way; it then rejects, saying why, when its figure is short of the records:
+   * a record lookup, a subagent listing, a record's read or a commit failed (each logged as a pass logs it), or Orbit
+   * quit before it finished.
+   */
+  async readUsage(sessions: readonly SessionRef[]): Promise<void> {
+    const failures: string[] = []
+    if (!this.disposed) {
+      const opts = { log: this.log, stopped: () => this.disposed, sessions, failed: (why: string) => void failures.push(why) }
+      const changed = await scanSessionUsage(this.db, this.deps.sources, opts)
+      if (changed && !this.disposed) this.deps.onRowDataChange?.({ tickets: false, costs: true })
+    }
+    if (this.disposed) failures.push('Orbit quit before it finished reading')
+    if (failures.length) throw new Error(failures.join('; '))
   }
 
   /** Resolves once the generated suggestions the last scan started have been tried. */

@@ -1,8 +1,9 @@
 /**
  * What the `orbit` MCP server's tools do (mcp.ts): a session Orbit runs starts side sessions under itself, as the
- * thread view's + does, and lists the ones it started. A side session starts on its parent's provider, model, effort,
- * speed and folder, picked again by the + button's rule (choiceForModel) when the agent names another provider or
- * model (any provider), and always on its parent's permission profile and within the folders it reaches.
+ * thread view's + does, lists the ones it started, and says what it and they cost. A side session starts on its
+ * parent's provider, model, effort, speed and folder, picked again by the + button's rule (choiceForModel) when the
+ * agent names another provider or model (any provider), and always on its parent's permission profile and within the
+ * folders it reaches.
  */
 import { realpath } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
@@ -23,6 +24,9 @@ import { serialByKey } from '../serial'
 import { type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
 import { finalAnswers, getRun, listChildRuns, openDelivery, openPendingKinds } from '../store/runs'
+import { costOfSession, rowCost, runCost } from '../store/costs'
+import type { SessionRef } from '../store/scans'
+import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
 import { LIST_TOOL, type SessionToolHandlers } from './mcp'
 
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
@@ -81,25 +85,35 @@ export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>
  */
 export function liveUnder(db: DatabaseSync, top: string): Run[] {
   const now = Date.now()
-  const live: Run[] = []
+  // Outside side sessions (Orbit did not start them, so they do not count) can have runs of Orbit's under them.
+  return sessionsUnder(db, top).runs.filter((child) => holdsPlace(child, now))
+}
+
+/**
+ * Everything under the session `top`, at any depth, parent links walked down through runs and outside sessions alike:
+ * every run started under one (`runs`, a session resumed in several runs once each), and the outside side sessions
+ * Orbit lists (`outside`). Each session is walked once (by its key), so a parent cycle ends.
+ */
+function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: SessionRef[] } {
+  const runs: Run[] = []
+  const outside: SessionRef[] = []
   const visited = new Set([top])
   const stack = [top]
   const visit = (key: string | null) => {
-    if (key && !visited.has(key)) {
-      visited.add(key)
-      stack.push(key)
-    }
+    if (!key || visited.has(key)) return false
+    visited.add(key)
+    stack.push(key)
+    return true
   }
   while (stack.length) {
     const key = stack.pop()!
     for (const child of listChildRuns(db, key)) {
-      if (holdsPlace(child, now)) live.push(child)
+      runs.push(child)
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
-    // Outside side sessions (Orbit did not start them, so they do not count) can have runs of Orbit's under them.
-    for (const child of outsideChildren(db, key)) visit(child)
+    for (const child of outsideChildren(db, key)) if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
   }
-  return live
+  return { runs, outside }
 }
 
 /**
@@ -110,19 +124,31 @@ export function liveUnder(db: DatabaseSync, top: string): Run[] {
  */
 const holdsPlace = (child: Run, now: number): boolean => (isActive(child.status) ? runTurnLive(child, now) : runWorking(child, now))
 
-/** The outside sessions Orbit lists that were started under the session `key`, as keys. */
-function outsideChildren(db: DatabaseSync, key: string): string[] {
+/** The outside sessions Orbit lists that were started under the session `key`. */
+function outsideChildren(db: DatabaseSync, key: string): SessionRef[] {
   const card = parseCardKey(key)
   if (card?.kind !== 'session') return []
   const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ?').all(card.provider, card.nativeRef) as { native_ref: string }[]
-  return rows.map((r) => sessionRefKey(card.provider, r.native_ref))
+  return rows.map((r) => ({ provider: card.provider, nativeRef: r.native_ref }))
 }
 
-/** The run a tool call came from: one Orbit runs, started (it has a provider session to start side sessions under). */
-function callingRun(db: DatabaseSync, runId: string): Run & { nativeRef: string } {
+/** Why a tool refuses a call from a run Orbit has no record of (`unknown`), or one with no provider session yet (`starting`). */
+interface Refusals {
+  unknown: string
+  starting: string
+}
+
+const SIDE_SESSION_REFUSALS: Refusals = { unknown: 'Orbit has no record of this session, so it cannot start side sessions for it', starting: PARENT_NOT_STARTED }
+const COST_REFUSALS: Refusals = {
+  unknown: 'Orbit has no record of this session, so it cannot say what it cost',
+  starting: 'This session is still starting, so it has no cost to read yet',
+}
+
+/** The run a tool call came from: one Orbit runs, started (it has a provider session); else the tool's `refusals`. */
+function callingRun(db: DatabaseSync, runId: string, refusals = SIDE_SESSION_REFUSALS): Run & { nativeRef: string } {
   const run = getRun(db, runId)
-  if (!run) throw new Error('Orbit has no record of this session, so it cannot start side sessions for it')
-  if (!run.nativeRef) throw new Error(PARENT_NOT_STARTED)
+  if (!run) throw new Error(refusals.unknown)
+  if (!run.nativeRef) throw new Error(refusals.starting)
   return run as Run & { nativeRef: string }
 }
 
@@ -317,11 +343,69 @@ function cutReply(reply: string): string {
   return chars.length > REPLY_CHARS ? `${chars.slice(0, REPLY_CHARS).join('')}… (cut; open the link for the rest)` : reply
 }
 
-/** The tools for the MCP server, bound to Orbit's sessions. */
-export function sessionToolHandlers(deps: SessionsDeps): SessionToolHandlers {
+/**
+ * Reads what these sessions' records used up to now into the store (SessionWatcher.readUsage); rejects with why it
+ * could not.
+ */
+export type ReadUsage = (sessions: readonly SessionRef[]) => Promise<void>
+
+/** The sessions under a session, each once by key (sessionsUnder), with the run that stands for it when Orbit started it. */
+type Side = SessionRef | (Omit<SessionRef, 'nativeRef'> & { nativeRef: string | null; run: Run })
+
+/**
+ * The cost of run `runId`'s session and every session under it, at any depth (its card's family, seen from it), as
+ * session_cost says it: what its composer and card say on hover (costLines), "$0.00 at API prices" when that says
+ * nothing (nothing spent, nothing unpriced), then how many side sessions it covers, if any. Their records are read up
+ * to now first (`readUsage`, one bounded read), so the figure has the turn the agent is in; a record that read does not
+ * finish leaves it a sum so far, and a read short of the records (it rejects with why) makes it one too, the reason said
+ * last in general words (the scan logs the detail). Each session counts once, as its card row does (runCost for a run, rowCost for an outside one), and only these
+ * sessions are priced (costOfSession), never the whole history.
+ */
+export async function sessionCostText(db: DatabaseSync, runId: string, readUsage: ReadUsage): Promise<string> {
+  const run = callingRun(db, runId, COST_REFUSALS)
+  const own = sessionRefKey(run.provider, run.nativeRef)
+  const { runs, outside } = sessionsUnder(db, own)
+  // Each side session once: a run of its own session by its key, one with no session yet by its run.
+  const sides = new Map<string, Side>()
+  for (const r of runs) {
+    const key = r.nativeRef ? sessionRefKey(r.provider, r.nativeRef) : r.id
+    if (key !== own && !sides.has(key)) sides.set(key, { provider: r.provider, nativeRef: r.nativeRef, run: r })
+  }
+  for (const ref of outside) {
+    const key = sessionRefKey(ref.provider, ref.nativeRef)
+    if (!sides.has(key)) sides.set(key, ref)
+  }
+  const refs = [run, ...sides.values()].flatMap(({ provider, nativeRef }) => (nativeRef ? [{ provider, nativeRef }] : []))
+  const failed = await readUsage(refs).then(
+    () => false,
+    () => true,
+  )
+  const priced = (provider: Provider, nativeRef: string | null) => (nativeRef ? costOfSession(db, provider, nativeRef) : NONE_PRICED)
+  const sideCosts = [...sides.values()]
+    .map((s) => ('run' in s ? runCost(priced(s.provider, s.nativeRef), s.run) : rowCost(priced(s.provider, s.nativeRef), s.provider, s.nativeRef)))
+    .filter((c) => c !== undefined)
+  const ownCost = rowCost(priced(run.provider, run.nativeRef), run.provider, run.nativeRef)!
+  const cost = failed ? { ...ownCost, partial: true } : ownCost
+  const partial = [cost, ...sideCosts].some((c) => c.partial)
+  const lines = costLines(cost, sideCosts)
+  if (!lines.length) lines.push(`${formatUsd(0)} at API prices${partial ? ' so far' : ''}`)
+  if (sideCosts.length) lines.push(`This session and its ${sideCosts.length} side session${sideCosts.length === 1 ? '' : 's'}.`)
+  // The text goes into a shared ticket: why the read fell short stays in Orbit's log (the scan logged each failure), as
+  // it names local paths and session ids.
+  if (failed) lines.push('Some of its records could not be read, so this is a figure so far.')
+  // A figure with no dollars in it ("Cost not known for ...") carries no "so far" of its own: said apart.
+  else if (partial && !lines[0]!.includes(' so far')) lines.push('Some of its records are still being read, so this may change.')
+  return lines.join('\n')
+}
+
+const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()
+
+/** The tools for the MCP server, bound to Orbit's sessions; session_cost reads usage through `readUsage`. */
+export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
   return {
     start: (runId, args) => startSideSession(deps, oneAtATime, runId, args),
     list: async (runId) => listSideSessions(deps.db, runId),
+    cost: (runId) => sessionCostText(deps.db, runId, readUsage),
   }
 }

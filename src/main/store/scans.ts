@@ -39,7 +39,12 @@ export function scansOf(db: DatabaseSync, table: ScanTable, provider: Provider, 
   })
 }
 
-/** Where one of a session's records was read to, and when (0: read it again next pass); usage_scans keep `state` too. */
+/**
+ * Where one of a session's records was read to, and when (0: read it again next pass); usage_scans keep `state` too. A
+ * usage scan drops the priced costs (usageChanged) only when the row is new, its offset or reader's state moved, or it
+ * starts or stops being read again (scanned_at to or from 0): a pass re-stamps every record it looks at, most with
+ * nothing new, and a cost depends on none of that stamp (costsBySession).
+ */
 export function setScan(
   db: DatabaseSync,
   table: ScanTable,
@@ -51,14 +56,22 @@ export function setScan(
   state?: ReaderState,
 ): void {
   const usage = table === 'usage_scans'
+  const stateJson = state ? JSON.stringify(state) : null
+  const prior = usage
+    ? (stmt(db, 'SELECT scanned_to, scanned_at, reader_state FROM usage_scans WHERE provider = ? AND native_ref = ? AND path = ?').get(provider, nativeRef, path) as
+        | { scanned_to: number; scanned_at: number; reader_state: string | null }
+        | undefined)
+    : undefined
   stmt(
     db,
     `INSERT INTO ${table} (provider, native_ref, path, scanned_to, scanned_at${usage ? ', reader_state' : ''}) VALUES (?, ?, ?, ?, ?${usage ? ', ?' : ''})
      ON CONFLICT (provider, native_ref, path) DO UPDATE SET scanned_to = excluded.scanned_to, scanned_at = excluded.scanned_at${
        usage ? ', reader_state = excluded.reader_state' : ''
      }`,
-  ).run(provider, nativeRef, path, scannedTo, at, ...(usage ? [state ? JSON.stringify(state) : null] : []))
-  scansChanged(db, table, 1)
+  ).run(provider, nativeRef, path, scannedTo, at, ...(usage ? [stateJson] : []))
+  const moved =
+    !prior || prior.scanned_to !== scannedTo || prior.reader_state !== stateJson || (prior.scanned_at === 0) !== (at === 0)
+  if (moved) scansChanged(db, table, 1)
 }
 
 /**

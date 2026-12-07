@@ -49,7 +49,7 @@ import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
-import { sessionToolHandlers } from './sessionTools/tools'
+import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
@@ -175,7 +175,8 @@ export interface IpcOptions {
   env?: Promise<unknown>
   /** The launch's start (see registerIpc). Without one nothing waits, and no window is told anything at its end. */
   ready?: Promise<unknown>
-  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'> }
+  /** `readUsage`: reads named sessions' usage up to now (SessionWatcher.readUsage), for session_cost. */
+  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'>; readUsage: ReadUsage }
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
   /** The Agents tab's hub, once the launch has made it; before that the tab lists nothing. */
   standing?: () => StandingHub | undefined
@@ -222,7 +223,8 @@ export function registerIpc(
     agents,
     env = Promise.resolve(),
     ready: launch,
-    outside = { scan: async () => 0, sources: [], replies: {} },
+    // No watcher and no sources: no records to read, so session_cost's read reads nothing.
+    outside = { scan: async () => 0, sources: [], replies: {}, readUsage: async () => {} },
     forYou = () => undefined,
     standing = () => undefined,
     sites = () => undefined,
@@ -626,10 +628,11 @@ export function registerIpc(
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
   // before its runs are reconciled), and its start of a side session is one action for skill discovery, as Chad's is.
-  const tools = sessionToolHandlers(sessions)
+  const tools = sessionToolHandlers(sessions, outside.readUsage)
   sessionTools?.bind({
     start: (runId, args) => ready.then(() => oneDiscoveryPerAction(() => tools.start(runId, args))),
     list: (runId) => ready.then(() => tools.list(runId)),
+    cost: (runId) => ready.then(() => tools.cost(runId)),
   })
   early('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -8,7 +8,7 @@ import type { Housekeeper, HousekeepingTask } from '../../../src/main/housekeepi
 import { validate } from '../../../src/main/housekeeping/prompts'
 import { outsideRows } from '../../../src/main/outside/file'
 import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
-import type { AppState, OutsideSession } from '../../../src/main/outside/sources/types'
+import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import { loadSuggestContext, suggestGoal } from '../../../src/main/outside/suggest'
 import {
   cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, SUGGEST_PER_SCAN, SUGGEST_RETRY_MS, SUGGEST_WINDOW_MS, WAITING_PER_SCAN, type WatcherDeps,
@@ -1047,6 +1047,91 @@ describe('SessionWatcher tickets', () => {
     expect(costChanges).toEqual([{ tickets: false, costs: true }])
     await w.scan()
     expect(costChanges).toHaveLength(1)
+  })
+
+  it('readUsage reads the sessions named up to now, outside a pass, and tells onRowDataChange as a pass would', async () => {
+    const s = claude()
+    const record = join(root, 'read-now.jsonl')
+    const usage = (id: string) =>
+      JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-4-5', content: [], usage: { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 } } }) + '\n'
+    writeFileSync(record, usage('msg_0001'))
+    const costChanges: RowDataChange[] = []
+    const deps = watcherDeps({
+      listClaude: async () => [s],
+      listCodex: async () => [],
+      housekeeper: () => null,
+      onChange: () => {},
+      onRowDataChange: (changed) => costChanges.push(changed),
+      now: () => NOW,
+      log: () => {},
+    })
+    const sources = deps.sources.map((src) => (src.provider === 'claude' ? { ...src, recordPath: async () => record } : src))
+    const w = new SessionWatcher(db, { ...deps, sources })
+    await w.scan()
+    expect(costChanges).toHaveLength(1)
+    // The turn in progress writes again; nothing lists the session as moved.
+    appendFileSync(record, usage('msg_0002'))
+    await w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])
+    expect(costsBySession(db).get(`claude:${s.nativeRef}`)).toEqual({ usd: expect.closeTo(0.009, 10), unpriced: [], partial: false })
+    expect(costChanges).toEqual([{ tickets: false, costs: true }, { tickets: false, costs: true }])
+    // Nothing new: nothing told.
+    await w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])
+    expect(costChanges).toHaveLength(2)
+    w.dispose()
+  })
+
+  describe('readUsage rejects, saying why, when its figure falls short of the records, keeping what it could read', () => {
+    const usage = (id: string) =>
+      JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-4-5', content: [], usage: { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 } } }) + '\n'
+    /** A watcher whose Claude source is `claudeSource` over the defaults, and what it logged. */
+    const watcherWith = (s: OutsideSession, claudeSource: Partial<SessionSource>) => {
+      const logged: string[] = []
+      const deps = watcherDeps({ listClaude: async () => [s], listCodex: async () => [], housekeeper: () => null, onChange: () => {}, now: () => NOW, log: (m) => logged.push(m) })
+      const sources = deps.sources.map((src) => (src.provider === 'claude' ? { ...src, ...claudeSource } : src))
+      return { w: new SessionWatcher(db, { ...deps, sources }), logged }
+    }
+
+    it('a record lookup that fails', async () => {
+      const s = claude()
+      const { w, logged } = watcherWith(s, { recordPath: async () => Promise.reject(new Error('placeholder lookup failure')) })
+      await expect(w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])).rejects.toThrow(
+        `reading usage from claude session ${s.nativeRef} failed: placeholder lookup failure`,
+      )
+      // Logged as a pass logs it.
+      expect(logged).toContain(`[orbit] reading usage from claude session ${s.nativeRef} failed: placeholder lookup failure`)
+      w.dispose()
+    })
+
+    it('a subagent listing that fails, its own record read all the same', async () => {
+      const s = claude()
+      const record = join(root, 'listing-fails.jsonl')
+      writeFileSync(record, usage('msg_0001'))
+      const { w } = watcherWith(s, { recordPath: async () => record, subRecords: async () => Promise.reject(new Error('placeholder listing failure')) })
+      await expect(w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])).rejects.toThrow(
+        `listing the subagent records of claude session ${s.nativeRef} failed: placeholder listing failure`,
+      )
+      expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.0045, 10)
+      w.dispose()
+    })
+
+    it('a record that cannot be read', async () => {
+      const s = claude()
+      // A folder where the record should be: listed and found, but no read of it can succeed.
+      const record = join(root, 'not-a-file.jsonl')
+      mkdirSync(record)
+      const { w } = watcherWith(s, { recordPath: async () => record })
+      await expect(w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])).rejects.toThrow(
+        `reading usage from claude session ${s.nativeRef} (${record}) failed: `,
+      )
+      w.dispose()
+    })
+
+    it('a watcher disposed before it read', async () => {
+      const s = claude()
+      const { w } = watcherWith(s, {})
+      w.dispose()
+      await expect(w.readUsage([{ provider: 'claude', nativeRef: s.nativeRef }])).rejects.toThrow('Orbit quit before it finished reading')
+    })
   })
 
   it('a scan in which both a ticket and a cost changed calls onRowDataChange once, saying both', async () => {

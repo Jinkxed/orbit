@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { PROVIDERS } from '../../shared/types'
 import { readForward, type RecordRead, scanRecords, type ScanOptions } from '../outside/sources/records'
 import type { SessionSource } from '../outside/sources/types'
+import { serialByKey } from '../serial'
 import { addRecordUsage, resetRecordUsage } from '../store/costs'
 import type { Scan } from '../store/scans'
 import { bucketize, UsageLineReader } from './parse'
@@ -31,9 +32,16 @@ interface UsageRead {
  * adds the tokens they show, by model and variant, to what each record used. Each record is read with its reader's
  * state where the last read stopped, so a request whose lines straddle two reads counts once. A record read from its
  * start (replaced, or seen first) has what it was read to use before dropped, so no record counts twice; one no longer
- * listed is forgotten with its usage. Read only on the records. True when any session's usage changed.
+ * listed is forgotten with its usage. Read only on the records. True when any session's usage changed. One runs at a
+ * time per database (the watcher's pass, a session's own read for session_cost): two reading one record from the same
+ * offset would both add what it gained.
  */
 export const scanSessionUsage = (db: DatabaseSync, sources: SessionSource[], opts: ScanOptions = {}): Promise<boolean> =>
+  oneUsageScanAtATime(db, () => usagePass(db, sources, opts))
+
+const oneUsageScanAtATime = serialByKey<DatabaseSync>()
+
+const usagePass = (db: DatabaseSync, sources: SessionSource[], opts: ScanOptions): Promise<boolean> =>
   scanRecords(db, sources, opts, {
     table: 'usage_scans',
     what: 'usage',

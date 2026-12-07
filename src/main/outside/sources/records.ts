@@ -35,14 +35,14 @@ export interface SessionRecords {
 
 /**
  * The records one scan (`what` it reads them for, as its log names it) reads for a session, read only. A subagent
- * listing that fails is logged and keeps the paths the scan read before (`scanned`, besides an empty-path mark); a
- * record lookup that fails is logged and finds none.
+ * listing that fails is told to `failed` (why, as the log says it) and keeps the paths the scan read before (`scanned`,
+ * besides an empty-path mark); a record lookup that fails is told and finds none.
  */
 export async function sessionRecords(
   source: SessionSource,
   nativeRef: string,
   scanned: Iterable<string>,
-  log: (message: string) => void,
+  failed: (why: string) => void,
   what: string,
 ): Promise<SessionRecords> {
   const { provider } = source
@@ -55,12 +55,12 @@ export async function sessionRecords(
       try {
         paths.push(...(await source.subRecords(own, nativeRef)))
       } catch (err) {
-        log(`[orbit] listing the subagent records of ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
+        failed(`listing the subagent records of ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
         kept = [...scanned].filter((p) => p !== '')
       }
     }
   } catch (err) {
-    log(`[orbit] reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
+    failed(`reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
     paths = []
   }
   const found = await Promise.all(paths.map(recordOnDisk))
@@ -164,6 +164,18 @@ export interface ScanOptions {
   passBytes?: number
   /** True once the pass must end (Orbit quits): asked before each session, each record read and each commit. */
   stopped?: () => boolean
+  /**
+   * Read these sessions now (of the scan's providers), whatever their activity says, in place of the candidates: a
+   * session asking for its own figure up to now (session_cost). Each is looked at however the budget stands, a record
+   * it does not cover left to be read again (its sum so far), so none reads as read through while it is not.
+   */
+  sessions?: readonly SessionRef[]
+  /**
+   * Told each failure the pass logs, as its log says it (without the `[orbit]` tag): a record lookup, a subagent
+   * listing, a record's read, a session's commit. A read of named sessions uses it to know its figure is short of what
+   * the records hold, which the scans alone do not say: a failed read is marked read where it was.
+   */
+  failed?: (why: string) => void
 }
 
 /** One forward scan of session records (scanRecords): where it keeps its offsets, its defaults, and its two steps. */
@@ -223,13 +235,14 @@ async function requeueForCompressedRecords(db: DatabaseSync, table: ScanTable): 
 
 /**
  * One pass of a forward scan over the records of the sessions that moved since it last read them (scanCandidates on
- * its table), most recently active first, for the providers of `sources` it reads, after requeueForCompressedRecords.
+ * its table), most recently active first, or of the sessions named (ScanOptions.sessions), for the providers of
+ * `sources` it reads, after requeueForCompressedRecords.
  * A session's records are its own and its subagents' (sessionRecords), each read forward from its own offset. A record
  * whose size is its offset (nothing new) is not opened, whatever the budget has left. A compressed record
  * (isCompressedRecord) is read whole from its start, and not opened again until its file is written again
  * (readThrough). One with more to read, or not read because the pass's remaining budget did not cover a step, is read
- * again next pass (scanned_at 0). One gone since it was listed, or whose read failed (logged), is marked read where it
- * was. Subagent records that cannot be listed keep their offsets, marked read now, and are read once the session moves
+ * again next pass (scanned_at 0). One gone since it was listed, or whose read failed (logged, and told to
+ * ScanOptions.failed as every failure below is), is marked read where it was. Subagent records that cannot be listed keep their offsets, marked read now, and are read once the session moves
  * and they can be listed, but for one found compressed now, which is read as it is. A session with no record (yet), or
  * none found, is marked read where it was, so it gives its place to others until it moves. Each session's scans and
  * finds land in one transaction, with the scans of records no longer listed forgotten. A commit that fails is logged
@@ -246,6 +259,10 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
   await requeueForCompressedRecords(db, table)
   const now = opts.now ?? Date.now
   const log = opts.log ?? console.warn
+  const fail = (why: string) => {
+    log(`[orbit] ${why}`)
+    opts.failed?.(why)
+  }
   const stopped = opts.stopped ?? (() => false)
   const step = opts.readBytes ?? scanner.readBytes
   const budget = opts.passBytes ?? scanner.passBytes
@@ -255,15 +272,17 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
   // A read starts only when the rest of the budget covers a step, or when nothing has been read yet this pass (so every
   // pass makes progress).
   const roomForStep = () => spent === 0 || budget - spent >= step
-  for (const session of scanCandidates(db, table, opts.limit ?? scanner.limit, [...byProvider.keys()], now())) {
-    // Stopped, or the pass's budget is spent: sessions not reached stay candidates, untouched.
-    if (stopped() || !roomForStep()) break
+  const named = opts.sessions?.filter((s) => byProvider.has(s.provider))
+  for (const session of named ?? scanCandidates(db, table, opts.limit ?? scanner.limit, [...byProvider.keys()], now())) {
+    // Stopped, or the pass's budget is spent: sessions not reached stay candidates, untouched. A named session is looked
+    // at past the budget, each of its records with more to read left to be read again (below).
+    if (stopped() || (!named && !roomForStep())) break
     const { provider, nativeRef } = session
     // Stamped before the reads, so a write landing meanwhile is newer than this scan; and floored to the second, less
     // a millisecond, so activity a record stamps in whole seconds (a Codex rollout) within this second is newer too.
     const at = Math.floor(now() / 1000) * 1000 - 1
     const scanned = new Map(scansOf(db, table, provider, nativeRef).map((s) => [s.path, s]))
-    const { records, kept } = await sessionRecords(byProvider.get(provider)!, nativeRef, scanned.keys(), log, what)
+    const { records, kept } = await sessionRecords(byProvider.get(provider)!, nativeRef, scanned.keys(), fail, what)
     // Stopped while a session is read: nothing of it is written, so it stays a candidate as it was.
     if (stopped()) break
     if (records.length === 0) {
@@ -301,7 +320,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
             finds.push({ path, found: read.found })
           }
         } catch (err) {
-          log(`[orbit] reading ${what} from ${provider} session ${nativeRef} (${path}) failed: ${errorMessage(err)}`)
+          fail(`reading ${what} from ${provider} session ${nativeRef} (${path}) failed: ${errorMessage(err)}`)
           stay(path, at)
         }
       }
@@ -326,7 +345,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
       // Rolled back, so its scans are as they were: still older than its activity, it is a candidate again next pass,
       // and a record cut short stays to be read again (its cost so far). Marking it read here would make a subtotal
       // read as a total, and keep an idle session from being retried.
-      log(`[orbit] reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
+      fail(`reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
     }
   }
   return changed

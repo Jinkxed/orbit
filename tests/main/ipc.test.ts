@@ -50,6 +50,8 @@ const AGENTS: IpcOptions['agents'] = { detect: async () => ({ detected: everyAge
 /** HousekeeperJobs as IPC uses it, with housekeeping off. */
 type IpcJobs = Parameters<typeof registerIpc>[2]
 const NO_JOBS: IpcJobs = { artifactsSettled: async () => {}, housekeeper: () => null, limited: (fn) => fn() }
+/** session_cost's read of records, for the tests that never call it. */
+const NO_USAGE_READ = async () => {}
 
 beforeEach(() => {
   handlers.clear()
@@ -293,7 +295,7 @@ describe('outside session channels', () => {
     const codex = new FakeAdapter('codex')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
     const scan = vi.fn(async () => 0)
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan, sources: [], replies: {} } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const ref = '00000000-0000-4000-8000-00000000ab01'
     const { id } = upsertExternalSession(db, {
@@ -326,7 +328,7 @@ describe('outside session channels', () => {
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {} } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const row = (provider: 'claude' | 'codex', nativeRef: string) =>
       upsertExternalSession(db, { provider, nativeRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
@@ -357,7 +359,7 @@ describe('outside session channels', () => {
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
     const release = vi.spyOn(sup, 'releaseWhenIdle')
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {} } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const ref = 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2'
     const run = looseRun(db, { provider: 'claude' })
@@ -679,7 +681,7 @@ describe('outside session channels', () => {
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {} } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     type Listed = { todos: { id: string; text: string; state: string; createdBy: string; source: { opens: boolean } | null; lastEvent: { id: string; by: string } | null }[] }
 
@@ -821,7 +823,7 @@ describe('orbit:search', () => {
 describe('Tasks channels', () => {
   const setup = (runner?: { tell: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {} }, forYou: () => runner as never })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, forYou: () => runner as never })
     return (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
   }
 
@@ -1017,7 +1019,7 @@ describe('session channels', () => {
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {} }, watches })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, watches })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
     return { call, claude, codex, watches }
   }
@@ -1258,7 +1260,7 @@ describe('session channels', () => {
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
       const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
-      registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {} } })
+      registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
       const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
       const codexRun = (await call('orbit:sessions:start', { ...VALID(root), provider: 'codex', model: 'gpt-6.2-sol' })) as { id: string }
       setNativeRef(db, codexRun.id, '019a0000-0000-7000-8000-00000000cd01')
@@ -1780,7 +1782,7 @@ describe('image attachment channels', () => {
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {} } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
     return { call, claude, codex, sup }
   }

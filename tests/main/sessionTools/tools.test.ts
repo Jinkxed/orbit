@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -10,7 +10,12 @@ import { looseRunRows } from '../../../src/main/outside/file'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
-import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
+import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionCostText, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
+import { scanSessionUsage } from '../../../src/main/cost/scan'
+import { NO_TOKENS } from '../../../src/main/cost/types'
+import { addRecordUsage, costOfSession } from '../../../src/main/store/costs'
+import { type SessionRef, setScan } from '../../../src/main/store/scans'
+import { recordSources } from '../outside/fakeSources'
 import { openDb } from '../../../src/main/store/db'
 import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { appendEvent, fileLooseRun, getRun, openPending } from '../../../src/main/store/runs'
@@ -30,6 +35,8 @@ let db: DatabaseSync
 let adapters: Record<Provider, FakeAdapter>
 let deps: SessionsDeps
 let start: (runId: string, args: Record<string, unknown>) => Promise<string>
+/** session_cost's read of records, for the tests that never call it. */
+const NO_USAGE_READ = async () => {}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-tools-'))
@@ -40,7 +47,7 @@ beforeEach(() => {
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }
   const sup = new RunSupervisor(db, adapters, () => {})
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
-  start = sessionToolHandlers(deps).start
+  start = sessionToolHandlers(deps, NO_USAGE_READ).start
 })
 afterEach(() => {
   db.close()
@@ -128,7 +135,7 @@ describe('start_side_session', () => {
       // The supervisor as it answers once its task was sent, while (or after) Chad's Stop settles the new run.
       const settling = Object.create(deps.supervisor) as RunSupervisor
       settling.startRun = async (...a: Parameters<RunSupervisor['startRun']>) => ({ ...(await deps.supervisor.startRun(...a)), ...left })
-      const startWhileStopping = sessionToolHandlers({ ...deps, supervisor: settling }).start
+      const startWhileStopping = sessionToolHandlers({ ...deps, supervisor: settling }, NO_USAGE_READ).start
       await expect(startWhileStopping(parent.id, { prompt: 'x' }), JSON.stringify(left)).resolves.toMatch(
         /^Started side session .* A Stop was made on it as it started; check list_side_sessions for where it stands\.$/,
       )
@@ -587,3 +594,163 @@ describe('list_side_sessions', () => {
     expect(out).not.toContain('An older reply')
   })
 })
+
+describe('session_cost', () => {
+  /** What a usage scan would leave for a session's record: `input` and `output` tokens of `model`, read through unless `partial`. */
+  const used = (run: Pick<Run, 'provider' | 'nativeRef'>, model: string, input: number, output: number, partial = false) => {
+    const path = join(root, `${run.nativeRef}.jsonl`)
+    setScan(db, 'usage_scans', run.provider, run.nativeRef!, path, 1, partial ? 0 : Date.now())
+    addRecordUsage(db, run.provider, run.nativeRef!, path, [{ model, variant: '', tokens: { ...NO_TOKENS, input, output } }])
+  }
+  /** A read that reads nothing, keeping the sessions it was asked for. */
+  const asked: SessionRef[][] = []
+  const noRead = async (sessions: readonly SessionRef[]) => void asked.push([...sessions])
+  beforeEach(() => void (asked.length = 0))
+
+  it('says this session\'s cost as its composer does on hover, alone when it has no side sessions', async () => {
+    const parent = await session()
+    // claude-opus-5-5: $4 per million input tokens, $20 per million output.
+    used(parent, 'claude-opus-5-5', 1_000_000, 100_000)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$6.00 at API prices')
+    expect(asked).toEqual([[{ provider: 'claude', nativeRef: parent.nativeRef }]])
+  })
+
+  it('adds the side sessions under it at any depth, Orbit\'s and outside ones, says how many, and reads each of them first', async () => {
+    const parent = await session()
+    await start(parent.id, { prompt: 'First side task' })
+    const child = newestRun()
+    await start(child.id, { prompt: 'Its own side task' })
+    const grandchild = newestRun()
+    const outsideRef = '00000000-0000-4000-8000-00000000c0de'
+    upsertExternalSession(db, { provider: 'claude', nativeRef: outsideRef, folder, title: 'Outside', firstMessage: 'x', lastActivityAt: Date.now(), startedIn: 'claude', parentRef: parent.nativeRef })
+    // A side session of another card counts for that card, not this one.
+    const other = await session()
+    await start(other.id, { prompt: 'Not under this one' })
+    const stranger = newestRun()
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    used(child, 'claude-opus-5-5', 500_000, 0)
+    used(grandchild, 'claude-opus-5-5', 250_000, 0)
+    used({ provider: 'claude', nativeRef: outsideRef }, 'claude-opus-5-5', 250_000, 0)
+    used(stranger, 'claude-opus-5-5', 9_000_000, 0)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$8.00 at API prices, side sessions included\nThis session and its 3 side sessions.')
+    expect(asked[0]!.map((s) => s.nativeRef).sort()).toEqual([parent.nativeRef, child.nativeRef, grandchild.nativeRef, outsideRef].sort())
+    // Seen from the side session, its own family: itself and the one under it.
+    expect(await sessionCostText(db, child.id, noRead)).toBe('$3.00 at API prices, side sessions included\nThis session and its 1 side session.')
+  })
+
+  it('prices only the sessions it reads, never every session Orbit has', async () => {
+    const parent = await session()
+    const other = await session()
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    used(other, 'claude-opus-5-5', 1_000_000, 0)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$4.00 at API prices')
+    // Nothing priced every session meanwhile: a read of one session still prices that one alone.
+    expect([...costOfSession(db, 'claude', parent.nativeRef!).keys()]).toEqual([`claude:${parent.nativeRef}`])
+  })
+
+  it('names the models it could not price, on a line of their own', async () => {
+    const parent = await session()
+    await start(parent.id, { prompt: 'x' })
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    used(newestRun(), 'placeholder-unlisted-model', 1_000_000, 0)
+    used(parent, 'another-unlisted-model', 5, 5)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe(
+      '$4.00 at API prices, side sessions included\nNot counted, no price yet: another-unlisted-model, placeholder-unlisted-model\nThis session and its 1 side session.',
+    )
+  })
+
+  it('says the cost is not known when nothing it used has a price, never $0.00', async () => {
+    const parent = await session()
+    used(parent, 'placeholder-unlisted-model', 1_000_000, 0)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('Cost not known for placeholder-unlisted-model')
+  })
+
+  it('keeps an unknown cost read only in part from reading as final', async () => {
+    const parent = await session()
+    used(parent, 'placeholder-unlisted-model', 1_000_000, 0, true)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe(
+      'Cost not known for placeholder-unlisted-model\nSome of its records are still being read, so this may change.',
+    )
+  })
+
+  it('says $0.00 when nothing was spent, so far while nothing was read yet', async () => {
+    const parent = await session()
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$0.00 at API prices so far')
+    setScan(db, 'usage_scans', 'claude', parent.nativeRef!, join(root, 'empty.jsonl'), 0, Date.now())
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$0.00 at API prices')
+  })
+
+  it('says so far while a record is still being read, or a side session has not been read yet', async () => {
+    const parent = await session()
+    used(parent, 'claude-opus-5-5', 1_000_000, 0, true)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$4.00 at API prices so far')
+    const done = await session()
+    used(done, 'claude-opus-5-5', 1_000_000, 0)
+    await start(done.id, { prompt: 'x' })
+    expect(await sessionCostText(db, done.id, noRead)).toBe('$4.00 at API prices so far\nThis session and its 1 side session.')
+  })
+
+  it('counts a side session still starting (no provider session yet) as nothing so far, and one whose start failed not at all', async () => {
+    const parent = await session()
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    await start(parent.id, { prompt: 'x' })
+    const child = newestRun()
+    db.prepare("UPDATE runs SET native_ref = NULL, status = 'starting' WHERE id = ?").run(child.id)
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$4.00 at API prices so far\nThis session and its 1 side session.')
+    // Nothing is read for it: it has no record yet.
+    expect(asked[0]).toEqual([{ provider: 'claude', nativeRef: parent.nativeRef }])
+    setStatus(child.id, 'failed')
+    expect(await sessionCostText(db, parent.id, noRead)).toBe('$4.00 at API prices')
+  })
+
+  it('a read that falls short of the records leaves the figure as last read, so far, and says why', async () => {
+    const parent = await session()
+    const failing = async () => Promise.reject(new Error('the record folder is gone'))
+    // Nothing read yet: $0.00 is no total.
+    expect(await sessionCostText(db, parent.id, failing)).toBe('$0.00 at API prices so far\nSome of its records could not be read, so this is a figure so far.')
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    expect(await sessionCostText(db, parent.id, failing)).toBe('$4.00 at API prices so far\nSome of its records could not be read, so this is a figure so far.')
+  })
+
+  it('counts a usage line written just before the call: the read takes the session\'s records up to now', async () => {
+    const parent = await session()
+    const path = join(root, `${parent.nativeRef}.jsonl`)
+    const sources = recordSources(new Map([[parent.nativeRef!, path]]))
+    const readUsage = (sessions: readonly SessionRef[]) => scanSessionUsage(db, sources, { sessions }).then(() => {})
+    writeFileSync(path, usageLine(1, 1_000_000))
+    expect(await sessionCostText(db, parent.id, readUsage)).toBe('$4.00 at API prices')
+    // The turn in progress: written after the last read, with nothing else moving the session.
+    appendFileSync(path, usageLine(2, 500_000))
+    expect(await sessionCostText(db, parent.id, readUsage)).toBe('$6.00 at API prices')
+  })
+
+  it('refuses in its own words for a run Orbit has no record of, or one still starting', async () => {
+    await expect(sessionCostText(db, 'run-unknown', noRead)).rejects.toThrow(/^Orbit has no record of this session, so it cannot say what it cost$/)
+    const parent = await session()
+    db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(parent.id)
+    await expect(sessionCostText(db, parent.id, noRead)).rejects.toThrow(/^This session is still starting, so it has no cost to read yet$/)
+    expect(asked).toEqual([])
+  })
+
+  it('is one of the handlers, answering for the calling run', async () => {
+    const parent = await session()
+    used(parent, 'claude-opus-5-5', 1_000_000, 0)
+    expect(await sessionToolHandlers(deps, noRead).cost(parent.id)).toBe('$4.00 at API prices')
+  })
+})
+
+/** One assistant message of a Claude record (made-up ids) that used `input` tokens of claude-opus-5-5. */
+const usageLine = (n: number, input: number): string =>
+  JSON.stringify({
+    type: 'assistant',
+    requestId: `req_placeholder_${n}`,
+    timestamp: new Date(Date.now() - 60_000 + n).toISOString(),
+    message: {
+      id: `msg_placeholder_${n}`,
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-opus-5-5',
+      content: [{ type: 'text', text: `Step ${n}` }],
+      usage: { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
+    },
+  }) + '\n'

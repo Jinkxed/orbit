@@ -14,6 +14,7 @@ import { FENCED_PROVIDERS } from './fence'
 export interface SessionToolHandlers {
   start(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
+  cost(runId: string): Promise<string>
 }
 
 /** The protocol version answered when the client asks for one Orbit does not list. */
@@ -22,6 +23,18 @@ const PROTOCOLS = new Set(['2024-11-05', '2025-03-26', LATEST_PROTOCOL])
 
 export const START_TOOL = 'start_side_session'
 export const LIST_TOOL = 'list_side_sessions'
+export const COST_TOOL = 'session_cost'
+
+/**
+ * When a session writes its cost to a ticket (Chad, 2026-12-07, TOOL-296): itself, with its own Linear tool, only for a
+ * ticket it created and is closing. Orbit writes to no ticket. Said in the server's instructions (Claude reads them
+ * with its system prompt, Codex as the server's tool namespace) and in the tool's description, the only place agy
+ * shows its model (probed 2026-12-07: agy listed the server's tools with their descriptions, never its instructions).
+ */
+export const COST_RULE =
+  'When you move an issue tracker ticket (such as a Linear issue) that you created in this session to a completed state, first call ' +
+  `${COST_TOOL}, then add a comment to that ticket with the cost it returns. Do not add cost to tickets you did not ` +
+  'create in this session, and do not close tickets just to add it.'
 
 /** Read by the model with the server's tools: when to reach for them. */
 const INSTRUCTIONS =
@@ -29,7 +42,7 @@ const INSTRUCTIONS =
   `call ${START_TOOL} once per session: each runs on its own, shows under this session in Orbit, and starts knowing only ` +
   `the prompt you give it. Use ${LIST_TOOL} to see how the sessions you started are doing and what they answered. ` +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
-  'as a Markdown link to its absolute path: Orbit shows linked images in the thread.'
+  `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${COST_RULE}`
 
 const TOOLS = [
   {
@@ -66,7 +79,19 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: COST_TOOL,
+    title: 'Session cost',
+    description:
+      'What this session cost so far at API list prices, the side sessions it started included, read up to now (this ' +
+      `turn too), as text to paste. ${COST_RULE}`,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const
+
+/** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
+export const TOOL_NAMES: readonly string[] = TOOLS.map((tool) => tool.name)
 
 const result = (id: RequestId, value: unknown) => ({ jsonrpc: '2.0', id, result: value })
 const failure = (id: RequestId | null, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } })
@@ -110,6 +135,7 @@ export async function answerMcp(runId: string, message: unknown, tools: SessionT
       try {
         if (name === START_TOOL) return text(id, await tools.start(runId, args))
         if (name === LIST_TOOL) return text(id, await tools.list(runId))
+        if (name === COST_TOOL) return text(id, await tools.cost(runId))
       } catch (err) {
         return text(id, errorMessage(err), true)
       }

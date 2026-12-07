@@ -12,7 +12,7 @@ import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
 import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { LIST_TOOL, START_TOOL } from '../../sessionTools/mcp'
+import { TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig } from '../types'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
@@ -77,8 +77,8 @@ interface PermissionToolCall {
   name?: unknown
 }
 
-/** agy's name for an MCP tool: `mcp_<server>_<tool>` (seen live, TOOL-46). */
-const ORBIT_TOOLS = new Set([START_TOOL, LIST_TOOL].map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
+/** agy's names for the Orbit server's tools, every one it lists: `mcp_<server>_<tool>` (seen live, TOOL-46). */
+const ORBIT_TOOLS = new Set(TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
 
 /** Whether a permission request's tool call is one of Orbit's own session tools. */
 const isOrbitTool = (name: unknown): boolean => typeof name === 'string' && ORBIT_TOOLS.has(name)
@@ -790,7 +790,8 @@ export class GeminiAdapter implements ProviderAdapter {
     const profile = session.cfg.permissionProfile
     if (allowOnce && profile === 'full') return allow(allowOnce)
     // Orbit's own session tools go through under auto without asking, as they do in Claude's and Codex's auto: they
-    // start or list side sessions, on this session's permission profile and in a folder it reaches (sessionTools/tools.ts).
+    // start or list side sessions, on this session's permission profile and in a folder it reaches, or read its cost
+    // (sessionTools/tools.ts).
     if (allowOnce && profile === 'auto' && session.cfg.sessionTools && isOrbitTool(p.toolCall?.name)) return allow(allowOnce)
     if (allowOnce && profile === 'auto' && p.toolCall?.kind === 'edit') {
       void autoAllowsEdit(session.cfg.folder, p.toolCall)

@@ -35,6 +35,7 @@ afterEach(() => {
 const handlers: SessionToolHandlers = {
   start: async (runId, args) => `started under ${runId}: ${String(args['prompt'])}`,
   list: async (runId) => `children of ${runId}`,
+  cost: async (runId) => `cost of ${runId}`,
 }
 
 /**
@@ -85,6 +86,7 @@ describe('the session tools relay and socket', () => {
         return 'started'
       },
       list: async () => 'listed',
+      cost: async () => 'cost',
     })
     // The start finishes only once the list's answer was printed: had the relay held the list behind it, neither would end.
     const out = await relay(
@@ -186,7 +188,7 @@ describe('the session tools relay and socket', () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
     const called: string[] = []
-    server.bind({ start: async (runId) => (called.push(runId), 'x'), list: async (runId) => (called.push(runId), 'x') })
+    server.bind({ start: async (runId) => (called.push(runId), 'x'), list: async (runId) => (called.push(runId), 'x'), cost: async (runId) => (called.push(runId), 'x') })
     const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_side_sessions' } }
     const send = (line: string) =>
       new Promise<string>((done, fail) => {
@@ -227,7 +229,7 @@ describe('the session tools relay and socket', () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
     const never = deferred<string>()
-    server.bind({ start: () => never.promise, list: () => never.promise })
+    server.bind({ start: () => never.promise, list: () => never.promise, cost: () => never.promise })
     try {
       const out = await relay(socket, 'run-1', [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'start_side_session', arguments: { prompt: 'x' } } }], undefined, 1)
       expect(out).toEqual([
