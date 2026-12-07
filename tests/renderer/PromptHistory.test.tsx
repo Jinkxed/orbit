@@ -4,6 +4,7 @@ import { Composer } from '../../src/renderer/composer/Composer'
 import { recordSent, sentPrompts, threadPrompts } from '../../src/renderer/composer/promptHistory'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
+import { newDraft } from '../../src/renderer/composer/drafts'
 import { CommandList, FileList } from '../../src/renderer/composer/useSlashMenu'
 import type { FileListing } from '../../src/shared/files'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
@@ -36,25 +37,25 @@ const start = (onStart = vi.fn(async () => {})): ComposerMode => ({
 
 describe('prompt history', () => {
   it('a box left while a recalled prompt shows keeps what was typed as its draft, not the recalled prompt', () => {
-    const draft = { current: '' }
+    const draft = newDraft()
     const view = render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
     type('half typed')
     press('ArrowUp')
     expect(box()).toHaveValue('Tidy the release script')
     view.unmount()
-    expect(draft.current).toBe('half typed')
+    expect(draft.text).toBe('half typed')
     render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
     expect(box()).toHaveValue('half typed')
   })
 
   it('a recalled prompt edited and then left is the draft', () => {
-    const draft = { current: '' }
+    const draft = newDraft()
     const view = render(<SessionComposer mode={reply(['Tidy the release script'])} draft={draft} />)
     type('half typed')
     press('ArrowUp')
     type('Tidy the release script now')
     view.unmount()
-    expect(draft.current).toBe('Tidy the release script now')
+    expect(draft.text).toBe('Tidy the release script now')
   })
 
   it("Up steps back through the session's prompts, newest first, and Down returns to the draft", () => {

@@ -4,7 +4,7 @@ import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { SCRATCH } from '../../src/shared/thread'
-import { memorySettings } from './helpers'
+import { memorySettings, pasteFiles } from './helpers'
 import { FakePeer, fakeDeps, fakeVoiceBridge } from './voiceFakes'
 
 type StartMode = Extract<ComposerMode, { kind: 'start' }>
@@ -37,9 +37,7 @@ const sentPng = (body: string) => ({ mediaType: 'image/png', data: btoa(body) })
 /** Attaches the files by paste and waits until each thumbnail shows. */
 async function attach(files: File[]) {
   const before = thumbs().length
-  fireEvent.paste(box(), {
-    clipboardData: { files, items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })), types: ['Files'], getData: () => '' },
-  })
+  pasteFiles(box(), files)
   await waitFor(() => expect(thumbs()).toHaveLength(before + files.length))
 }
 

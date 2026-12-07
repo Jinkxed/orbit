@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
+import { newDraft } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import { FORK_CONTEXT_AS_OF } from '../../src/shared/thread'
@@ -197,7 +198,7 @@ describe('SessionComposer', () => {
 
 describe("SessionComposer's draft", () => {
   it('a box with a draft mounts again with its unsent text; one without starts empty', () => {
-    const draft = { current: '' }
+    const draft = newDraft()
     render(<SessionComposer mode={startMode()} draft={draft} />)
     type('Half a thought')
     cleanup()
@@ -209,7 +210,7 @@ describe("SessionComposer's draft", () => {
   })
 
   it('a sent message leaves no draft behind; a rejected one stays', async () => {
-    const draft = { current: '' }
+    const draft = newDraft()
     render(<SessionComposer mode={startMode()} draft={draft} />)
     await screen.findByRole('button', { name: 'Folder: vale' })
     type('Ship it')

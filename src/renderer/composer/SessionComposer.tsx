@@ -28,7 +28,7 @@ import { AttachButton, AttachmentProblem, AttachmentStrip } from './Attachments'
 import { FolderPicker } from './FolderPicker'
 import { ModelPicker } from './ModelPicker'
 import { PermissionPicker } from './PermissionPicker'
-import { useDraft, type Draft } from './drafts'
+import { updateDraft, useDraft, useDraftHolder, useDraftValue, type Draft } from './drafts'
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { RunSettings, type RunAgent } from './RunSettings'
@@ -126,7 +126,7 @@ export interface SessionComposerProps {
   voice?: Pick<OrbitBridge, 'voice' | 'settings'>
   /** Replying: `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
   onClear?(): void
-  /** Keeps unsent text when the box unmounts (Home's, while a card or another page is open). */
+  /** Keeps unsent text and attached files when the box unmounts (Home's, while a card or another page is open). */
   draft?: Draft
 }
 
@@ -337,9 +337,14 @@ function ComposerShell({
   resend = 0,
   draft,
 }: ComposerShellProps) {
-  const [text, setText] = useDraft(draft)
-  const attachments = useAttachments()
-  const { run, busy: sending, error } = action
+  const kept = useDraftHolder(draft)
+  const [text, setText] = useDraft(kept)
+  const attachments = useAttachments(kept)
+  const { run, busy, error } = action
+  // A send from this box's draft is going out, perhaps from an earlier mount (Home left and come back while it went):
+  // this box waits on it too, so the same message cannot go twice.
+  const draftSending = useDraftValue(kept, 'sending')
+  const sending = busy || draftSending
   const empty = text.trim().length === 0 && attachments.files.length === 0
   const canSend = attachments.canSend(text) && !sending && !blocked && modeReady
   const showStop = (stopping || working) && !!onStop && empty
@@ -365,21 +370,29 @@ function ComposerShell({
    * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
    * and voice awaits the answer (a no-op in a new-session box, whose start hands the words to its thread instead).
    * Resolves how it went: 'sent', or 'held' (`go` held it back) or 'failed', both keeping the text and the files.
+   * Text typed while it went (in this box, or one mounted again meanwhile) stays, as files attached meanwhile do.
    */
   const submit = async (message: string, go: (text: string, images: Attachment[]) => Promise<unknown>, withFiles = true): Promise<Submitted> => {
+    if (kept.sending) return 'failed'
     const showing = voice.showing()
     const { images, done } = withFiles ? attachments.take() : { images: [], done: () => {} }
+    const typed = kept.text
     let held = false
-    const ok = await run(async () => {
-      if ((await go(message, images)) === HELD) {
-        held = true
-        return
-      }
-      if (withFiles) setText('')
-      voice.expectAnswer(message, showing)
-      done()
-    })
-    return !ok ? 'failed' : held ? 'held' : 'sent'
+    updateDraft(kept, { sending: true })
+    try {
+      const ok = await run(async () => {
+        if ((await go(message, images)) === HELD) {
+          held = true
+          return
+        }
+        if (withFiles) setText((t) => (t === typed ? '' : t))
+        voice.expectAnswer(message, showing)
+        done()
+      })
+      return !ok ? 'failed' : held ? 'held' : 'sent'
+    } finally {
+      updateDraft(kept, { sending: false })
+    }
   }
 
   // Spoken words: replying sends them as typed text would go (files stay attached for a typed send); a new-session box

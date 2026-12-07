@@ -16,6 +16,7 @@ import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import styles from './Composer.module.css'
 import { useAttachments } from './useAttachments'
+import { useDraftHolder } from './drafts'
 import { RunSettings, type RunAgent } from './RunSettings'
 import { SlashMenu } from './SlashMenu'
 import { CommandList, FileList, useSlashMenu } from './useSlashMenu'
@@ -66,7 +67,7 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
   const [preview, setPreview] = useState<HandoffPacket | null>(null)
   // One send at a time: locks from the click until the work settles; a rejection keeps the text and shows the error.
   const { run, busy: sending, error } = useAction()
-  const attachments = useAttachments()
+  const attachments = useAttachments(useDraftHolder(undefined))
 
   const starting = newRun || lastRun === null
   const shown = starting || !lastRun ? choice : continueChoice(lastRun)

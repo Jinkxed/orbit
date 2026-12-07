@@ -4,7 +4,8 @@ import { useRef } from 'react'
 import { isFile } from '../../shared/attachments'
 import { imageDataUrl } from '../../shared/thread'
 import { FileChip } from '../thread/SentAttachments'
-import type { PendingAttachment, PendingAttachments } from './useAttachments'
+import type { PendingAttachment } from './drafts'
+import type { PendingAttachments } from './useAttachments'
 import styles from './Attachments.module.css'
 
 /**

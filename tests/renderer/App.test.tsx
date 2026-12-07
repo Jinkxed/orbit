@@ -1,16 +1,42 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
-import { launching, slowDetail, todo } from './helpers'
+import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
+import { deferred } from '../deferred'
+import { launching, pasteFiles, slowDetail, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
 const SETTLED = { 'agent.preferred': 'claude' }
 
+const homeBridge = () => createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
+const homeBox = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
+/** Renders the app on Home and waits until its box can start a session (its folder is read). */
+async function renderHome(bridge = homeBridge()) {
+  render(<App bridge={bridge} />)
+  await screen.findByRole('region', { name: 'Needs you' })
+  await within(screen.getByRole('main')).findByRole('button', { name: /^Folder: / })
+}
+const leftHome = () => waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+async function openCard() {
+  fireEvent.click(screen.getByRole('button', { name: 'Open Rename the billing webhook handlers' }))
+  await leftHome()
+}
+async function backHome() {
+  fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+  await screen.findByRole('region', { name: 'Needs you' })
+}
+/** Leaves Home for the Tasks page and comes back. */
+async function viaTasks() {
+  fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+  await screen.findByRole('heading', { name: 'Tasks' })
+  await backHome()
+}
+
 describe('App', () => {
   it('renders the shell with the board tab and labels fixture data', async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    render(<App bridge={homeBridge()} />)
     expect(screen.getByRole('main')).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('Fixture data')).toBeInTheDocument()
@@ -55,43 +81,188 @@ describe('App', () => {
   })
 
   it("Home's prompt box keeps unsent text while a card or another page is open", async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
-    await screen.findByRole('region', { name: 'Needs you' })
-    const homeBox = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
+    await renderHome()
     fireEvent.change(homeBox(), { target: { value: 'Draft the launch notes' } })
 
     // Into a card's thread, whose own box starts empty, and back.
-    fireEvent.click(screen.getByRole('button', { name: 'Open Rename the billing webhook handlers' }))
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+    await openCard()
     expect(await within(screen.getByRole('main')).findByRole('combobox', { name: 'Message' })).toHaveValue('')
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-    await screen.findByRole('region', { name: 'Needs you' })
+    await backHome()
     expect(homeBox()).toHaveValue('Draft the launch notes')
 
-    // Another page, and back.
-    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
-    await screen.findByRole('heading', { name: 'Tasks' })
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-    await screen.findByRole('region', { name: 'Needs you' })
+    await viaTasks()
     expect(homeBox()).toHaveValue('Draft the launch notes')
   })
 
   it("a prompt sent from Home is gone from its box after the new thread opens and Chad comes back", async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
-    await screen.findByRole('region', { name: 'Needs you' })
-    const homeBox = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
-    await within(screen.getByRole('main')).findByRole('button', { name: /^Folder: / })
+    await renderHome()
     fireEvent.change(homeBox(), { target: { value: 'Draft the launch notes' } })
     fireEvent.keyDown(homeBox(), { key: 'Enter' })
     // The started session's thread opens in Home's place.
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-    await screen.findByRole('region', { name: 'Needs you' })
+    await leftHome()
+    await backHome()
     expect(homeBox()).toHaveValue('')
   })
 
+  describe("Home's attached files", () => {
+    const ASK = 'What is wrong in this screenshot?'
+    /** The files in Home's attachment strip, by the label on each one's remove button. */
+    const attached = () => {
+      const strip = within(screen.getByRole('main')).queryByRole('list', { name: 'Attached files' })
+      return strip ? within(strip).getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label')) : []
+    }
+    /** Pastes the files into Home's box and waits until each one's tile shows. */
+    async function attach(...files: File[]) {
+      const before = attached().length
+      pasteFiles(homeBox(), files)
+      await waitFor(() => expect(attached()).toHaveLength(before + files.length))
+    }
+    const shot = () => new File(['shot-one'], 'shot.png', { type: 'image/png' })
+    const report = () => new File(['%PDF-1.7 report'], 'report.pdf', { type: 'application/pdf' })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('stay in the strip while a card, a goal or Tasks is open', async () => {
+      await renderHome()
+      fireEvent.change(homeBox(), { target: { value: ASK } })
+      await attach(shot(), report())
+
+      await openCard()
+      // The card's own box has nothing attached.
+      await within(screen.getByRole('main')).findByRole('combobox', { name: 'Message' })
+      expect(attached()).toEqual([])
+      await backHome()
+      expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
+
+      fireEvent.click(screen.getByRole('tab', { name: /Vendor contract review/ }))
+      await screen.findByRole('heading', { name: 'Vendor contract review' })
+      await backHome()
+      expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
+
+      await viaTasks()
+      expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
+      expect(homeBox()).toHaveValue(ASK)
+    })
+
+    it('one removed before leaving stays removed', async () => {
+      await renderHome()
+      await attach(shot(), report())
+      fireEvent.click(screen.getByRole('button', { name: 'Remove image 1' }))
+      expect(attached()).toEqual(['Remove report.pdf'])
+
+      await viaTasks()
+      expect(attached()).toEqual(['Remove report.pdf'])
+    })
+
+    it('go with a send that opens its new thread, and none are left behind', async () => {
+      const bridge = homeBridge()
+      const start = vi.spyOn(bridge.sessions, 'start')
+      await renderHome(bridge)
+      fireEvent.change(homeBox(), { target: { value: ASK } })
+      await attach(shot())
+      // Attached before a trip away from Home: what comes back is what is sent.
+      await viaTasks()
+      await within(screen.getByRole('main')).findByRole('button', { name: /^Folder: / })
+
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      // The started session's thread opens in Home's place.
+      await leftHome()
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ text: ASK, images: [{ mediaType: 'image/png', data: btoa('shot-one') }] }))
+      await backHome()
+      expect(attached()).toEqual([])
+      expect(homeBox()).toHaveValue('')
+    })
+
+    it('stay after a send that failed', async () => {
+      const bridge = homeBridge()
+      bridge.sessions.start = async () => {
+        throw new Error('The session could not start')
+      }
+      await renderHome(bridge)
+      fireEvent.change(homeBox(), { target: { value: ASK } })
+      await attach(shot())
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      expect(await screen.findByText('The session could not start')).toBeInTheDocument()
+      expect(attached()).toEqual(['Remove image 1'])
+
+      await viaTasks()
+      expect(attached()).toEqual(['Remove image 1'])
+      expect(homeBox()).toHaveValue(ASK)
+    })
+
+    /**
+     * Home with a start that waits to be let go: started sessions stay off screen, so Home still shows when it goes.
+     * Sends a screenshot with ASK, then leaves for Tasks and comes back while the start is still out.
+     */
+    async function sendAndComeBack() {
+      const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, [OPEN_STARTED_KEY]: STAY } })
+      const starting = deferred()
+      const start = bridge.sessions.start
+      const starts = vi.fn(async (input: Parameters<typeof start>[0]) => {
+        await starting.promise
+        return start(input)
+      })
+      bridge.sessions.start = starts
+      await renderHome(bridge)
+      fireEvent.change(homeBox(), { target: { value: ASK } })
+      await attach(shot())
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      await viaTasks()
+      return { starts, go: () => act(async () => starting.resolve()) }
+    }
+
+    it('a send still going when Chad leaves Home and comes back cannot go twice, and clears the box once it goes', async () => {
+      const { starts, go } = await sendAndComeBack()
+      expect(attached()).toEqual(['Remove image 1'])
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      expect(starts).toHaveBeenCalledTimes(1)
+
+      await go()
+      await waitFor(() => expect(attached()).toEqual([]))
+      expect(homeBox()).toHaveValue('')
+      expect(starts).toHaveBeenCalledTimes(1)
+    })
+
+    it('words typed in the box Chad came back to while a send went stay once it goes', async () => {
+      const { go } = await sendAndComeBack()
+      fireEvent.change(homeBox(), { target: { value: 'And check the logs' } })
+      await go()
+      await waitFor(() => expect(attached()).toEqual([]))
+      expect(homeBox()).toHaveValue('And check the logs')
+    })
+
+    it('files still being read when Chad leaves Home land in the box he comes back to, which waits for them', async () => {
+      const bridge = homeBridge()
+      const start = vi.spyOn(bridge.sessions, 'start')
+      // Each read waits to be let go; the PDF's then fails.
+      const held: { name: string; go(): void }[] = []
+      const read = FileReader.prototype.readAsDataURL
+      vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader, blob: Blob) {
+        const name = (blob as File).name
+        held.push({ name, go: () => (name === 'report.pdf' ? this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>) : read.call(this, blob)) })
+      })
+      await renderHome(bridge)
+      fireEvent.change(homeBox(), { target: { value: ASK } })
+      pasteFiles(homeBox(), [shot(), report()])
+      expect(held.map((h) => h.name)).toEqual(['shot.png', 'report.pdf'])
+
+      await viaTasks()
+      // Still being read: no tile yet, and the message waits for them rather than going without them.
+      expect(attached()).toEqual([])
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      expect(start).not.toHaveBeenCalled()
+
+      act(() => held.forEach((h) => h.go()))
+      await waitFor(() => expect(attached()).toEqual(['Remove image 1']))
+      expect(within(screen.getByRole('main')).getByText('A file could not be read')).toBeInTheDocument()
+      fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ images: [{ mediaType: 'image/png', data: btoa('shot-one') }] })))
+    })
+  })
+
   it('shows the board at once while main is still launching, with its cards and no checking line', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
+    const bridge = homeBridge()
     // Main's launch never finishes here: the board's lists are all there is to show.
     launching(bridge)
     render(<App bridge={bridge} />)
@@ -169,7 +340,7 @@ describe('App', () => {
   })
 
   it('says nothing, with no empty line, in the moment before the first lists are in', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
+    const bridge = homeBridge()
     const list = bridge.goals.list
     let arrive!: () => void
     const gate = new Promise<void>((r) => (arrive = r))
@@ -183,7 +354,7 @@ describe('App', () => {
   })
 
   it('opening Tasks and typing at once starts a todo with that character', async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    render(<App bridge={homeBridge()} />)
     await screen.findByRole('region', { name: 'Needs you' })
     const tab = screen.getByRole('tab', { name: /Tasks/ })
     tab.focus()
@@ -215,7 +386,7 @@ describe('App', () => {
   })
 
   it('the Tasks tab tells the session, and shows a pause from main until Retry resumes it', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: SETTLED })
+    const bridge = homeBridge()
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
@@ -234,7 +405,7 @@ describe('App', () => {
   })
 
   it('the settings page holds the Tasks group in its own section', async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
+    render(<App bridge={homeBridge()} />)
     const panel = await openSettingsSection('Tasks')
     const group = within(panel).getByRole('group', { name: 'Tasks' })
     expect(within(group).getAllByRole('button').map((b) => b.getAttribute('aria-label')?.split(':')[0])).toEqual(['Mode', 'Provider', 'Model'])

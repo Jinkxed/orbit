@@ -14,7 +14,7 @@ import type { Attachment, ImageMediaType } from '../../src/shared/attachments'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread } from '../../src/shared/thread'
 import type { ChangeEvent, NormalizedEvent, OrbitBridge, Run, RunEvent } from '../../src/shared/types'
-import { goal, imageUrl, memorySettings, run } from './helpers'
+import { goal, imageUrl, memorySettings, pasteFiles, run } from './helpers'
 
 /** A PNG whose bytes are the word `body`, so its base64 is known: btoa(body). */
 const png = (body = 'shot-one', name = 'shot.png') => new File([body], name, { type: 'image/png' })
@@ -32,17 +32,8 @@ const type = (text: string) => fireEvent.change(box(), { target: { value: text }
 const surface = () => box().parentElement!
 const thumbs = () => screen.queryAllByRole('img', { name: /^Attached image \d+$/ })
 
-/** A paste of these files, with text alongside when given (as a browser fills clipboardData). */
-function paste(files: File[], text?: string) {
-  return fireEvent.paste(box(), {
-    clipboardData: {
-      files,
-      items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })),
-      types: [...(files.length ? ['Files'] : []), ...(text !== undefined ? ['text/plain'] : [])],
-      getData: (t: string) => (t === 'text/plain' ? (text ?? '') : ''),
-    },
-  })
-}
+/** A paste of these files into the box, with text alongside when given. */
+const paste = (files: File[], text?: string) => pasteFiles(box(), files, text)
 
 const dragData = (files: File[]) => ({ dataTransfer: { types: ['Files'], files, dropEffect: 'none' } })
 

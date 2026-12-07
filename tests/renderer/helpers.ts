@@ -1,3 +1,4 @@
+import { fireEvent } from '@testing-library/react'
 import { vi } from 'vitest'
 import type { ChangeEvent, Goal, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
 import { deferred } from '../deferred'
@@ -181,3 +182,15 @@ export function memorySettings(seed: Record<string, string> = {}) {
 
 /** A stand-in for the bridge's `attachments.url`: the URL a saved attached image loads from. */
 export const imageUrl = (path: string): string => `orbit-attachment:${path}`
+
+/** A paste of these files onto `target`, with text alongside when given, as a browser fills clipboardData. */
+export function pasteFiles(target: Element, files: File[], text?: string): boolean {
+  return fireEvent.paste(target, {
+    clipboardData: {
+      files,
+      items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })),
+      types: [...(files.length ? ['Files'] : []), ...(text !== undefined ? ['text/plain'] : [])],
+      getData: (t: string) => (t === 'text/plain' ? (text ?? '') : ''),
+    },
+  })
+}
