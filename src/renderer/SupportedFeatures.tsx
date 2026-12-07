@@ -49,7 +49,7 @@ export const SUPPORTED: Feature[] = [
   { name: 'Approvals for sessions started outside Orbit', support: { claude: 'Yes', codex: 'After a one-time trust step', gemini: 'No' } },
   { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
   { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
-  { name: 'Open a session in its app', support: { claude: 'Yes; the Claude app imports one Orbit started', codex: 'Yes', gemini: 'No' } },
+  { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes', gemini: 'No' } },
   { name: 'Child sessions (fresh or fork)', support: { ...both, gemini: 'Fresh, or a fork into Claude or ChatGPT' } },
   { name: 'Computer use', support: { ...both, gemini: 'No' } },
   { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
