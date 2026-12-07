@@ -9,7 +9,7 @@ import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/handoffText'
 import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
-import { runDisplayTitle, runState, STOPPING } from '../shared/runs'
+import { runDisplayTitle, runState, runTurnLive, STOPPING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
@@ -349,7 +349,7 @@ interface ParentFacts {
 function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
   if ('run' in parent) {
     const r = parent.run
-    return { provider: r.provider, nativeRef: r.nativeRef, folder: r.folder || null, title: runTitle(deps.db, r), live: isActive(r.status), model: r.model, fast: r.fast, effort: r.effort }
+    return { provider: r.provider, nativeRef: r.nativeRef, folder: r.folder || null, title: runTitle(deps.db, r), live: runTurnLive(r, (deps.now ?? Date.now)()), model: r.model, fast: r.fast, effort: r.effort }
   }
   const o = parent.outside
   return {

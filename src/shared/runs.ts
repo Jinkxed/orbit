@@ -1,5 +1,5 @@
 import { isObserved, OUTSIDE_PLACE } from './outside'
-import { isActive, liveBackgroundJobs, turnLive, waitsOnYou } from './status'
+import { isActive, liveBackgroundJobs, turnWorking, waitsOnYou } from './status'
 import { COMPARISON_ACTIONS } from './types'
 import type { CompareKind, NormalizedEvent, Provider, Run } from './types'
 
@@ -61,6 +61,10 @@ export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string): st
 /** What a run says while Chad's Stop is under way: its state, the composer's button, and the note under its box. */
 export const STOPPING = 'Stopping'
 
+/** A run's turn works now, as the board reads it (turnWorking): for one Orbit only observes, while its turn is live. */
+export const runTurnLive = (run: Pick<Run, 'status' | 'outside'>, now: number): boolean =>
+  turnWorking({ status: run.status, liveness: isObserved(run) ? run.outside : undefined }, now)
+
 /** What a run is doing, in a few words, and whether that reads as a failure. A silent running run is never shown as finished. */
 export function runState(run: Run, now: number): { text: string; tone: 'tertiary' | 'system-destructive' } {
   // Chad's Stop is under way (a Claude run cancelling its loops can take a turn).
@@ -78,7 +82,7 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
       return { text: 'Starting', tone: 'tertiary' }
     case 'running':
       // A session Orbit only observes works while its turn is live; once not, it stopped where it runs.
-      if (isObserved(run) && !turnLive(run.outside.processRunning, run.outside.recordActivityAt, now)) {
+      if (isObserved(run) && !runTurnLive(run, now)) {
         return { text: `Stopped in ${OUTSIDE_PLACE[run.outside.startedIn]}`, tone: 'tertiary' }
       }
       return { text: 'Working', tone: 'tertiary' }

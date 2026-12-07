@@ -11,13 +11,14 @@ import { childDefaults, parseNewSession, startSession } from '../../src/main/ses
 import { macOSBlocks } from '../../src/main/folderGrant'
 import type { SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
-import { setTrackedRecord, upsertExternalSession } from '../../src/main/store/external'
+import { setClaudeRunning, setObservedRecord, setTrackedRecord, upsertExternalSession } from '../../src/main/store/external'
 import { createGoal } from '../../src/main/store/goals'
 import { createStepAndRun, fileLooseRun, getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
+import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
-import type { ThreadItem } from '../../src/shared/thread'
+import type { SessionRef, ThreadItem } from '../../src/shared/thread'
 import type { Provider } from '../../src/shared/types'
 import type { UserMessage } from '../../src/shared/attachments'
 import { fakeSource } from './outside/fakeSources'
@@ -68,6 +69,9 @@ afterEach(() => {
 const input = (over: Record<string, unknown> = {}) => ({
   provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false, folder, permissionProfile: 'auto', text: 'Placeholder child ask', ...over,
 })
+
+/** A new Codex session forking from `parent`. */
+const codexFork = (parent: SessionRef) => input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: parent, fork: true } })
 
 /** A goal-less run that finished its turn (idle), as a family's top session. */
 async function parentRun(provider: Provider = 'claude', model = provider === 'claude' ? 'claude-opus-5-5' : DEFAULT_MODEL[provider].model) {
@@ -216,10 +220,43 @@ describe('a forked child session', () => {
     expect(runCount()).toBe(n)
   })
 
+  /** An outside session filed as a run Orbit only observes, its record's last turn in progress (the run 'running'). */
+  async function filedMidTurn(provider: Provider, ref: string, recordAgoMs: number) {
+    const run = await fileOutsideSession(db, outsideSession(provider, ref, 'in_progress'), null, { readHistory: async () => null })
+    setObservedRecord(db, run.id, { lastTurn: 'in_progress', recordActivityAt: NOW - recordAgoMs, importedThrough: null, jobsText: null })
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run.id)
+    return run
+  }
+
+  it('a filed Claude session whose process died mid-turn forks natively: that turn never ends', async () => {
+    const ref = '00000000-0000-4000-8000-0000000000d1'
+    const parent = await filedMidTurn('claude', ref, 60_000)
+    setClaudeRunning(db, [ref], true)
+    expect(await childDefaults(deps, { type: 'run', id: parent.id })).toMatchObject({ forkBlocked: { claude: FORK_MID_TURN }, live: true })
+    await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: true } }))).rejects.toThrow(FORK_MID_TURN)
+    // No process signal: its record, written a minute ago, says the turn may still run.
+    setClaudeRunning(db, [ref], null)
+    expect(await childDefaults(deps, { type: 'run', id: parent.id })).toMatchObject({ forkBlocked: { claude: FORK_MID_TURN }, live: true })
+    setClaudeRunning(db, [ref], false)
+    expect(await childDefaults(deps, { type: 'run', id: parent.id })).toMatchObject({ forkBlocked: { claude: null }, live: false })
+    await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    expect(claude.callsOf('start').at(-1)!.cfg.forkFrom).toBe(ref)
+  })
+
+  it('a filed Codex thread mid-turn forks once its record is silent past the window, as the board reads it stopped', async () => {
+    const fresh = await filedMidTurn('codex', '019a0000-0000-7000-8000-0000000000d2', OUTSIDE_STALE_AFTER_MS - 60_000)
+    await expect(startSession(deps, codexFork({ type: 'run', id: fresh.id }))).rejects.toThrow(FORK_MID_TURN)
+    const ref = '019a0000-0000-7000-8000-0000000000d3'
+    const silent = await filedMidTurn('codex', ref, OUTSIDE_STALE_AFTER_MS + 60_000)
+    expect(await childDefaults(deps, { type: 'run', id: silent.id })).toMatchObject({ forkBlocked: { codex: null }, live: false })
+    await startSession(deps, codexFork({ type: 'run', id: silent.id }))
+    expect(codex.callsOf('start').at(-1)!.cfg.forkFrom).toBe(ref)
+  })
+
   it('a goal-less Codex run forks natively into Codex: forkFrom its thread, only Chad’s prompt sent', async () => {
     const parent = await parentRun('codex')
     const before = codex.calls.length
-    const child = await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    const child = await startSession(deps, codexFork({ type: 'run', id: parent.id }))
     const calls = codex.calls.slice(before)
     expect(calls.map((c) => c.method)).toEqual(['start'])
     expect(calls[0]).toMatchObject({ firstMessage: 'Placeholder child ask', cfg: { forkFrom: parent.nativeRef } })
@@ -229,11 +266,11 @@ describe('a forked child session', () => {
   it('an outside Codex thread forks natively too, and not mid-turn', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000c6'
     const parent = outsideSession('codex', ref)
-    await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'outside', id: parent }, fork: true } }))
+    await startSession(deps, codexFork({ type: 'outside', id: parent }))
     expect(codex.callsOf('start')[0]!.cfg.forkFrom).toBe(ref)
     const busy = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c7', 'in_progress')
     await expect(
-      startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'outside', id: busy }, fork: true } })),
+      startSession(deps, codexFork({ type: 'outside', id: busy })),
     ).rejects.toThrow(FORK_MID_TURN)
   })
 
@@ -254,7 +291,7 @@ describe('a forked child session', () => {
   it('across providers, carries the parent’s title, folder, first message and last answer after Chad’s prompt', async () => {
     const parent = await parentRun('claude')
     setThread(parent.nativeRef!, PARENT_THREAD)
-    await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    await startSession(deps, codexFork({ type: 'run', id: parent.id }))
     const sent = codex.callsOf('start').at(-1)!
     expect(sent.cfg.forkFrom).toBeUndefined()
     expect(sent.firstMessage).toBe(
@@ -349,7 +386,7 @@ describe('childDefaults', () => {
     setThread(parent.nativeRef!, PARENT_THREAD)
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(parent.id)
     expect(await childDefaults(deps, { type: 'run', id: parent.id })).toMatchObject({ forkBlocked: { claude: FORK_MID_TURN, codex: null }, live: true })
-    await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    await startSession(deps, codexFork({ type: 'run', id: parent.id }))
     expect(codex.callsOf('start').at(-1)!.firstMessage).toContain('Last answer: Placeholder last answer')
   })
 

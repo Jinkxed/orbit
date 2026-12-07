@@ -164,9 +164,12 @@ export function formatWhen(iso: string, now: Date | number): string {
 const runBackground = (r: StatusInput['runs'][number], now: Date): BackgroundJob[] =>
   !isActive(r.status) && r.outside ? liveBackgroundJobs(r.outside.jobs, r.outside.recordActivityAt, now.getTime()) : []
 
-/** A run whose turn works now: active, and for one Orbit only observes, its turn live (turnLive). */
-const turnWorking = (r: StatusInput['runs'][number], now: Date): boolean =>
-  isActive(r.status) && (!r.liveness || turnLive(r.liveness.processRunning, r.liveness.recordActivityAt, now.getTime()))
+/**
+ * A run whose turn works now: active, and for one Orbit only observes (`liveness`), its turn live (turnLive). One rule
+ * for the board and the fork gate: an observed session whose process died mid-turn stays 'running', yet never works.
+ */
+export const turnWorking = (r: Pick<StatusInput['runs'][number], 'status' | 'liveness'>, now: number): boolean =>
+  isActive(r.status) && (!r.liveness || turnLive(r.liveness.processRunning, r.liveness.recordActivityAt, now))
 
 /** Per-run phrase and sort rank (active first). Null when the run has nothing to say. `needsYou`: it has a runWaitingReason. */
 function describeRun(
@@ -176,7 +179,7 @@ function describeRun(
 ): { rank: number; text: string } | null {
   if (needsYou) return { rank: 2, text: `${r.title} needs you` }
   if (r.stopping) return { rank: 0, text: `${r.title} stopping` }
-  if (turnWorking(r, now)) return { rank: 0, text: `${r.title} running` }
+  if (turnWorking(r, now.getTime())) return { rank: 0, text: `${r.title} running` }
   // An observed turn that is not live stopped where it ran: said so, never left out as if nothing happened.
   if (isActive(r.status)) return { rank: 1, text: `${r.title} stopped` }
   if (runBackground(r, now).length) return { rank: 0, text: `${r.title} working in background` }
@@ -214,11 +217,11 @@ export function deriveGoalStatus(
   let status: GoalStatus
   if (input.doneAt) status = 'done'
   else if (waitingReason) status = 'needs_you'
-  else if (input.runs.some((r) => turnWorking(r, now) || runBackground(r, now).length)) status = 'working'
+  else if (input.runs.some((r) => turnWorking(r, now.getTime()) || runBackground(r, now).length)) status = 'working'
   else if (input.runs.some((r) => r.hasOutput && !r.outputSeenAt)) status = 'ready_to_review'
   else status = 'ready'
 
-  const working = status === 'working' && !input.runs.some((r) => turnWorking(r, now))
+  const working = status === 'working' && !input.runs.some((r) => turnWorking(r, now.getTime()))
   const jobs = working ? input.runs.flatMap((r) => runBackground(r, now)) : []
   const names = knownNames(jobs)
   return {
