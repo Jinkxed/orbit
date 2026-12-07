@@ -1,5 +1,6 @@
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowUpRight, Check, Link } from 'lucide-react'
+import { shownAddress } from '../../shared/siteCollections'
 import type { Site, SiteSession } from '../../shared/sites'
 import { formatWhen } from '../../shared/status'
 import { agoWords } from '../agents/words'
@@ -7,9 +8,6 @@ import { HOST, HostMark } from '../board/brands'
 import { useAction } from '../state/useAction'
 import { useCopy } from '../state/useCopy'
 import styles from './Sites.module.css'
-
-/** A site's address as the row shows it: without its scheme, which is always https. */
-const shownAddress = (url: string) => url.replace(/^https:\/\//, '')
 
 /**
  * One published site on one line, in the Agents rows' language: the brand mark and title, its address, the Orbit session
@@ -56,34 +54,48 @@ export function SiteRow({
           {site.updatedAt && `Updated ${agoWords(site.updatedAt, now)}`}
         </Text>
         <span className={styles.actions}>
-          <HoverTooltip content={copied === 'yes' ? 'Copied' : 'Copy link'} focusable={false}>
-            <Button
-              hierarchy="ghost"
-              size="xs"
-              iconOnly
-              startIcon={copied === 'yes' ? <Check /> : <Link />}
-              aria-label={`Copy link to ${site.title}`}
-              onClick={copy}
-            />
-          </HoverTooltip>
-          <HoverTooltip content="Open" focusable={false}>
-            <Button
-              hierarchy="ghost"
-              size="xs"
-              iconOnly
-              startIcon={<ArrowUpRight />}
-              aria-label={`Open ${site.title}`}
-              disabled={busy}
-              onClick={() => void run(() => onOpen(site.key))}
-            />
-          </HoverTooltip>
+          <SiteLinks siteKey={site.key} title={site.title} copied={copied} busy={busy} onCopy={copy} onOpen={() => void run(() => onOpen(site.key))} />
         </span>
       </div>
-      {(error || copied === 'failed') && (
-        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.rowError}>
-          {error ?? 'Could not copy the link'}
-        </Text>
-      )}
+      <RowError error={error} copied={copied} />
     </li>
   )
+}
+
+/** A site row's Copy link and Open, shared by every row on the page; Open waits while the row's action runs. */
+export function SiteLinks({
+  siteKey,
+  title,
+  copied,
+  busy,
+  onCopy,
+  onOpen,
+}: {
+  /** The site's key, on Copy link as `data-site-key`, so a row can be told to take the focus. */
+  siteKey: string
+  title: string
+  copied: 'yes' | 'failed' | null
+  busy: boolean
+  onCopy(): void
+  onOpen(): void
+}) {
+  return (
+    <>
+      <HoverTooltip content={copied === 'yes' ? 'Copied' : 'Copy link'} focusable={false}>
+        <Button hierarchy="ghost" size="xs" iconOnly startIcon={copied === 'yes' ? <Check /> : <Link />} aria-label={`Copy link to ${title}`} data-site-key={siteKey} onClick={onCopy} />
+      </HoverTooltip>
+      <HoverTooltip content="Open" focusable={false}>
+        <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${title}`} disabled={busy} onClick={onOpen} />
+      </HoverTooltip>
+    </>
+  )
+}
+
+/** Why a row's last action failed, under it: the action's error, or a copy that failed. */
+export function RowError({ error, copied }: { error: string | null; copied: 'yes' | 'failed' | null }) {
+  return error || copied === 'failed' ? (
+    <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.rowError}>
+      {error ?? 'Could not copy the link'}
+    </Text>
+  ) : null
 }

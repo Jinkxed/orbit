@@ -396,6 +396,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onRefresh={orbit.refreshSites}
                       onOpen={orbit.openSite}
                       onGoTo={goToSession}
+                      onChangeTitle={orbit.changeSiteTitle}
+                      onChangeAddress={orbit.changeSiteAddress}
                     />
                   ) : selected ? (
                     <GoalView

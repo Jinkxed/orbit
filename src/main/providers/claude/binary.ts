@@ -26,6 +26,19 @@ export async function resolveClaudeBin(env: NodeJS.ProcessEnv = process.env): Pr
 }
 
 /**
+ * The claude Orbit runs, or null when Claude Code is not installed (no `claude` on the PATH): for a feature that is only
+ * absent without it. An ORBIT_CLAUDE_BIN that is no claude still rejects, with why.
+ */
+export async function installedClaudeBin(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  try {
+    return await resolveClaudeBin(env)
+  } catch (err) {
+    if (env['ORBIT_CLAUDE_BIN']) throw err
+    return null
+  }
+}
+
+/**
  * Why `path` may not be the claude CLI Orbit runs, or null when it is an absolute path to an executable, whatever its
  * name (a wrapper set as ORBIT_CLAUDE_BIN too). One rule for every claude Orbit starts: the adapter checks it before it
  * spawns (so an ORBIT_CLAUDE_BIN that breaks it fails at once, with this reason) and a run keeper checks it again before

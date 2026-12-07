@@ -9,8 +9,8 @@ import {
   parseSitesPage,
   siteUrl,
   type ChatgptSite,
-  type Rpc,
 } from '../../../src/main/sites/chatgptSites'
+import type { Rpc } from '../../../src/main/providers/codex/appServer'
 
 /** An item as `sites.list_sites` gave it on 2026-12-07, with made-up ids and titles, and fields Orbit must not keep. */
 const item = (over: Record<string, unknown> = {}) => ({

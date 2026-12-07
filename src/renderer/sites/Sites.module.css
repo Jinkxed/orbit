@@ -58,10 +58,10 @@
 }
 
 /* Every row shares these columns, so they line up across sections: the title, the address, the session that published
-   it, when it was last updated, and the row's two actions. */
+   it (or, in a collection, whose it is), when it was last updated, and the row's actions (a collection adds its menu). */
 .line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.6fr) 136px calc(2 * var(--size-height-standard-xs) + var(--gap-xs));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.6fr) 136px calc(3 * var(--size-height-standard-xs) + 2 * var(--gap-xs));
   align-items: center;
   column-gap: var(--gap-lg);
   min-height: 32px;

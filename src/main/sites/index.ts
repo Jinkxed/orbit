@@ -10,7 +10,9 @@ import { SITES_REFRESH_AFTER_MS, type Site, type SiteList, type SiteProblem, typ
 import { getExternalSession } from '../store/external'
 import { getRun, refsOfSession } from '../store/runs'
 import { outsideTitle, runTitle } from '../sessions'
-import type { SessionOf, SiteReader } from './types'
+import type { CollectionSite } from '../../shared/siteCollections'
+import type { SiteCollectionsReader } from './mcp/reader'
+import type { RefreshResult, SessionOf, SiteReader } from './types'
 
 /** The longest key the renderer may name. */
 const KEY_MAX = 512
@@ -34,12 +36,31 @@ export interface SitesHub {
   changed(): void
   /** The address of the site `key` names, as the sources last listed it; rejects when none lists it. */
   link(key: unknown): Promise<string>
+  /** Changes a collection site's title through its collection (site MCPs); resolves with the site as it now is. */
+  changeTitle(collectionKey: string, id: string, title: string): Promise<CollectionSite>
+  /** Changes a collection site's address; `confirmed` is the explicit confirm of a change that breaks the old link. */
+  changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
   /** Stops every reader's fetch; settles once each is gone. */
   dispose(): Promise<void>
 }
 
-export function sitesHub(readers: SiteReader[], { onChange, now = Date.now }: { onChange: () => void; now?: () => number }): SitesHub {
-  const fetchedAt = new Map<SiteSourceId, number>()
+/** The key the site collections' last read is kept under, beside the readers' ids. */
+const COLLECTIONS = 'site-collections' as const
+
+/**
+ * `collections`: the site MCPs' collections (mcp/reader.ts), each a section of its own, read and fetched beside the
+ * readers; their sites open by key as the readers' do.
+ */
+export function sitesHub(
+  readers: SiteReader[],
+  { onChange, now = Date.now, collections }: { onChange: () => void; now?: () => number; collections?: SiteCollectionsReader },
+): SitesHub {
+  const fetchedAt = new Map<SiteSourceId | typeof COLLECTIONS, number>()
+  // Every fetching source: the network readers, then the collections.
+  const fetchers: { id: SiteSourceId | typeof COLLECTIONS; refresh(force?: boolean): Promise<RefreshResult> }[] = [
+    ...readers.flatMap((r) => (r.refresh ? [{ id: r.id, refresh: (force?: boolean) => r.refresh!(force) }] : [])),
+    ...(collections ? [{ id: COLLECTIONS, refresh: (force?: boolean) => collections.refresh(force) }] : []),
+  ]
   // Each listed site's address by key, from the last list: what Open takes, with no read of every source per click.
   let addresses = new Map<string, string>()
   async function list(): Promise<SiteList> {
@@ -50,15 +71,15 @@ export function sitesHub(readers: SiteReader[], { onChange, now = Date.now }: { 
       if (read.status === 'fulfilled') sites.push(...read.value)
       else problems.push({ source: readers[i]!.id, message: errorMessage(read.reason) })
     })
-    addresses = new Map(sites.map((s) => [s.key, s.url]))
-    return { sites: sites.sort(compareSites), problems }
+    const listed = collections?.read() ?? []
+    addresses = new Map([...sites.map((s): [string, string] => [s.key, s.url]), ...listed.flatMap((c) => c.sites.flatMap((s): [string, string][] => (s.url ? [[s.key, s.url]] : [])))])
+    return { sites: sites.sort(compareSites), problems, collections: listed, collectionProblems: collections?.problems() ?? [] }
   }
   return {
     list,
     async refresh(force = false) {
       const changed = await Promise.all(
-        readers.map(async (r) => {
-          if (!r.refresh) return false
+        fetchers.map(async (r) => {
           const at = fetchedAt.get(r.id)
           if (!force && at !== undefined && now() - at < SITES_REFRESH_AFTER_MS) return false
           let result
@@ -87,8 +108,16 @@ export function sitesHub(readers: SiteReader[], { onChange, now = Date.now }: { 
       if (!url) throw new Error('This site is no longer listed.')
       return url
     },
+    async changeTitle(collectionKey, id, title) {
+      if (!collections) throw new Error('No site collection is listed.')
+      return collections.changeTitle(collectionKey, id, title)
+    },
+    async changeAddress(collectionKey, id, name, confirmed) {
+      if (!collections) throw new Error('No site collection is listed.')
+      return collections.changeAddress(collectionKey, id, name, confirmed)
+    },
     async dispose() {
-      await Promise.all(readers.map((r) => r.dispose?.()))
+      await Promise.all([...readers.map((r) => r.dispose?.()), collections?.dispose()])
     },
   }
 }

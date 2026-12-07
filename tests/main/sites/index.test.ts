@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { sitesHub } from '../../../src/main/sites/index'
+import { siteCollectionsReader } from '../../../src/main/sites/mcp/reader'
 import type { SiteReader } from '../../../src/main/sites/types'
+import { standInCli } from './mcp/standIn'
 import { SITES_REFRESH_AFTER_MS, type Site } from '../../../src/shared/sites'
 
 const site = (key: string, updatedAt: string | null, over: Partial<Site> = {}): Site => ({
@@ -27,6 +29,8 @@ describe('sitesHub', () => {
     expect(await sitesHub([claude, broken], { onChange: () => {} }).list()).toEqual({
       sites: [site('old', '2026-11-01T00:00:00Z'), site('unknown', null)],
       problems: [{ source: 'chatgpt-sites', message: 'Codex is not signed in' }],
+      collections: [],
+      collectionProblems: [],
     })
   })
 
@@ -111,5 +115,42 @@ describe('sitesHub', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
     await hub.dispose()
     expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists site collections beside the sources, opens their sites by key, fetches them when stale, and forwards changes', async () => {
+    let now = 1_000_000
+    const claude = standInCli([{ name: 'acme', stores: [{ breaks: true }] }])
+    const collections = siteCollectionsReader({ open: async (cli) => (cli === 'claude' ? claude.open() : null), now: () => new Date(now) })
+    const onChange = vi.fn()
+    const hub = sitesHub([{ id: 'claude-artifacts', read: async () => [site('a', null)] }], { onChange, now: () => now, collections })
+    expect((await hub.list()).collections).toEqual([])
+
+    await hub.refresh()
+    expect(claude.stats.opened).toBe(1)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    const { sites, collections: listed } = await hub.list()
+    expect(sites.map((s) => s.key)).toEqual(['claude-artifacts:a'])
+    expect(listed.map((c) => [c.key, c.sites.length])).toEqual([['mcp:claude:acme:', 3]])
+    expect(await hub.link('mcp:claude:acme::s1')).toBe('https://q3-plan.example.test/')
+    // A site with no address has nothing to open.
+    await expect(hub.link('mcp:claude:acme::s3')).rejects.toThrow('no longer listed')
+
+    // Fresh within SITES_REFRESH_AFTER_MS: no new read unless forced.
+    await hub.refresh()
+    expect(claude.stats.opened).toBe(1)
+    now += SITES_REFRESH_AFTER_MS
+    await hub.refresh()
+    expect(claude.stats.opened).toBe(2)
+
+    expect(await hub.changeTitle('mcp:claude:acme:', 's1', 'Final')).toMatchObject({ title: 'Final' })
+    await expect(hub.changeAddress('mcp:claude:acme:', 's1', 'final', false)).rejects.toThrow('confirm it first')
+    expect(await hub.changeAddress('mcp:claude:acme:', 's1', 'final', true)).toMatchObject({ url: 'https://final.example.test/' })
+    await hub.dispose()
+    expect(claude.stats.closed).toBe(claude.stats.opened)
+  })
+
+  it('refuses a change when no collection is listed', async () => {
+    const hub = sitesHub([], { onChange: () => {} })
+    await expect(hub.changeTitle('mcp:claude:acme:', 's1', 'x')).rejects.toThrow('No site collection is listed.')
   })
 })

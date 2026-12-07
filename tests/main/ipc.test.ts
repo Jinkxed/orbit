@@ -988,7 +988,7 @@ describe('the Sites tab', () => {
 
   it('before the hub exists, list answers nothing, refresh does nothing, and open refuses', async () => {
     const call = setup()
-    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [], problems: [] })
+    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [], problems: [], collections: [], collectionProblems: [] })
     await expect(call('orbit:sites:refresh')).resolves.toBeUndefined()
     await expect(call('orbit:sites:open', 'claude-artifacts:A')).rejects.toThrow('Sites are not read yet.')
   })
@@ -999,7 +999,7 @@ describe('the Sites tab', () => {
     openExternal.mockClear()
     const refresh = vi.fn(async () => ({ changed: false, ok: true }))
     const call = setup([{ id: 'claude-artifacts', read: async () => [site] }, { id: 'chatgpt-sites', read: async () => [], refresh }])
-    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [site], problems: [] })
+    await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [site], problems: [], collections: [], collectionProblems: [] })
     await call('orbit:sites:refresh', true)
     expect(refresh).toHaveBeenCalledWith(true)
     await expect(call('orbit:sites:refresh', 'yes')).rejects.toThrow('Invalid force')
@@ -2042,5 +2042,27 @@ describe('file channel', () => {
       await expect(call('orbit:files:list', bad)).rejects.toThrow('Invalid command target')
     }
     await expect(call('orbit:files:list', { provider: 'claude', folder: join(root, 'gone') })).rejects.toThrow('is not there')
+  })
+})
+
+describe('site collection channel', () => {
+  it('checks every argument of a change before it reaches the sites hub', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const changeTitle = vi.fn(async () => ({}))
+    const changeAddress = vi.fn(async () => ({}))
+    const hub = { changeTitle, changeAddress } as unknown as NonNullable<ReturnType<NonNullable<IpcOptions['sites']>>>
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sites: () => hub })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    await call('orbit:sites:changeTitle', 'mcp:claude:acme:', 's1', 'New title')
+    expect(changeTitle).toHaveBeenCalledWith('mcp:claude:acme:', 's1', 'New title')
+    await call('orbit:sites:changeAddress', 'mcp:claude:acme:', 's1', 'new-name', true)
+    expect(changeAddress).toHaveBeenCalledWith('mcp:claude:acme:', 's1', 'new-name', true)
+    await expect(call('orbit:sites:changeAddress', 'mcp:claude:acme:', 's1', 'new-name', 'yes')).rejects.toThrow('Invalid confirm')
+    await expect(call('orbit:sites:changeTitle', 'mcp:claude:acme:', 's1', '')).rejects.toThrow('Invalid title')
+    await expect(call('orbit:sites:changeTitle', 'x'.repeat(513), 's1', 'ok')).rejects.toThrow('Invalid collection')
+    await expect(call('orbit:sites:changeTitle', 'mcp:claude:acme:', 42, 'ok')).rejects.toThrow('Invalid site id')
+    await expect(call('orbit:sites:changeAddress', 'mcp:claude:acme:', 's1', 'n'.repeat(513), true)).rejects.toThrow('Invalid address name')
+    expect(changeTitle).toHaveBeenCalledTimes(1)
+    expect(changeAddress).toHaveBeenCalledTimes(1)
   })
 })

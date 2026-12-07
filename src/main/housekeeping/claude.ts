@@ -7,6 +7,7 @@ import { claudeSettingsPath } from '../hooks/claudeSettings'
 import { parseJsonObject } from '../jsonl'
 import { claudeChildEnv, resolveClaudeBin } from '../providers/claude/binary'
 import { claudeProjectsDir } from '../providers/claude/history'
+import { claudeServerName } from '../providers/claude/stream'
 import { type ChildLike, collectStderr, retryingLookup, withStderr } from '../providers/common'
 import { baseName, resultTexts } from '../tickets/parse'
 import { connectorPermissions, connectorScope, usesConnectors } from './connectors'
@@ -37,7 +38,7 @@ export function parseMcpList(text: string): string[] {
   const names: string[] = []
   for (const line of text.split('\n')) {
     const m = /^(.+?): .* - (✔|!|✘|⏸)/.exec(line)
-    if (m) names.push(m[1]!.replace(/[^A-Za-z0-9_-]/g, '_'))
+    if (m) names.push(claudeServerName(m[1]!))
   }
   return [...new Set(names)]
 }

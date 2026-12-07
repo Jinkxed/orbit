@@ -162,12 +162,14 @@ export function PinButton({
 /**
  * The head of a board column or a Tasks section: an icon, the name and a count over a hairline, and an optional
  * action at its right (Previous work's collapse). With onToggle it is a disclosure button (Tasks' Done this week)
- * whose name is a span, since a button holds no heading, and any action is left out.
+ * whose name is a span, since a button holds no heading, and any action is left out. A note follows the count, as
+ * quiet (a site collection's freshness).
  */
 export function ColumnHead({
   icon,
   label,
   count,
+  note,
   expanded,
   onToggle,
   action,
@@ -176,6 +178,7 @@ export function ColumnHead({
   icon: ReactNode
   label: string
   count: number
+  note?: string
   expanded?: boolean
   onToggle?(): void
   action?: ReactNode
@@ -190,6 +193,11 @@ export function ColumnHead({
       <Text variant="body-sm" tone="tertiary" as="span">
         {count}
       </Text>
+      {note && (
+        <Text variant="body-sm" tone="tertiary" as="span">
+          {note}
+        </Text>
+      )}
     </>
   )
   const cls = [styles.columnHead, className ?? ''].filter(Boolean).join(' ')

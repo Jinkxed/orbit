@@ -67,6 +67,7 @@ import type { UsageService } from './usage/service'
 import { HIDDEN_KEY } from '../shared/agents'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
+import { TITLE_EDIT_MAX } from '../shared/siteCollections'
 import { openableLink, standingLink, type StandingHub } from './standing'
 
 type Hours = ReturnType<typeof createHours>
@@ -439,8 +440,9 @@ export function registerIpc(
   handle('orbit:decisions:dismiss', (_e, id: string) => {
     broadcast({ kind: 'goals', goalId: dismiss(db, id) })
   })
-  const id = (v: unknown, what: string): string => {
-    if (typeof v !== 'string' || !v) throw new Error(`Invalid ${what}`)
+  /** A non-empty string from the renderer, at most `max` long. */
+  const id = (v: unknown, what: string, max = Infinity): string => {
+    if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
     return v
   }
   const compare = { db, supervisor, jobs }
@@ -844,7 +846,7 @@ export function registerIpc(
   // Running now's jobs of sessions filed under goals: the database as the watcher last stored it, after the launch
   // settled the runs whose record it reads.
   handle('orbit:standing:goalJobs', () => goalRunJobs(db))
-  handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [] })
+  handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
     await sites()?.refresh(force)
@@ -854,6 +856,18 @@ export function registerIpc(
     const hub = sites()
     if (!hub) throw new Error('Sites are not read yet.')
     await openExternalUrl(await hub.link(key), (u) => shell.openExternal(u))
+  })
+  // A collection site's change goes through its collection's CLI; main checks every argument's type and size first.
+  handle('orbit:sites:changeTitle', async (_e, collectionKey: unknown, siteId: unknown, title: unknown) => {
+    const hub = sites()
+    if (!hub) throw new Error('Sites are not read yet.')
+    return hub.changeTitle(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(title, 'title', TITLE_EDIT_MAX))
+  })
+  handle('orbit:sites:changeAddress', async (_e, collectionKey: unknown, siteId: unknown, name: unknown, confirmed: unknown) => {
+    const hub = sites()
+    if (!hub) throw new Error('Sites are not read yet.')
+    if (typeof confirmed !== 'boolean') throw new Error('Invalid confirm')
+    return hub.changeAddress(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(name, 'address name', 512), confirmed)
   })
   handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {

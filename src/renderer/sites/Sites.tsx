@@ -8,6 +8,7 @@ import { HOST, HOST_COLOR, HostMark } from '../board/brands'
 import { ColumnHead } from '../board/status'
 import { OpenExternal } from '../openExternal'
 import { PROVIDER_NAME } from '../providerNames'
+import { CollectionSection, type CollectionSectionProps } from './CollectionSection'
 import { SiteRow } from './SiteRow'
 import styles from './Sites.module.css'
 
@@ -27,17 +28,22 @@ export interface SitesProps {
   onOpen(key: string): Promise<unknown>
   /** Shows the session that published a site, in Orbit. */
   onGoTo(session: SiteSession): void
+  /** Changes a collection site's title through its collection (site MCPs); rejects with the server's sentence. */
+  onChangeTitle: CollectionSectionProps['onChangeTitle']
+  /** Changes a collection site's address; `confirmed` confirms a change that breaks the old link. */
+  onChangeAddress: CollectionSectionProps['onChangeAddress']
 }
 
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
 
 /**
  * The Sites tab: the pages Chad's agents published, one section per source in SITE_SOURCES' order, rows in main's order
- * (newest first). Each section hides when it has nothing to show; a source that could not be read says so in its
- * section's place; with nothing at all, one quiet line. The tab manages nothing: each section links to the provider's
- * own gallery, and a row only opens or copies its address.
+ * (newest first), then one section per site collection (an MCP server the user installed that meets Orbit's site
+ * contract). Each source section hides when it has nothing to show; a source that could not be read says so in its
+ * section's place; with nothing at all, one quiet line. Source sections manage nothing (each links to the provider's
+ * own gallery); a collection changes a site's title or address when its server offers it.
  */
-export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo }: SitesProps) {
+export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo, onChangeTitle, onChangeAddress }: SitesProps) {
   const openExternal = useContext(OpenExternal)
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
@@ -51,6 +57,9 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
     }
   })
   const shown = sections.filter((s) => s.rows.length > 0 || s.problems.length > 0)
+  // The site MCPs' collections, after the sources: each its own section, narrowed by the CLI whose sign-in it uses.
+  const collections = (sites?.collections ?? []).filter((c) => host === null || c.via === host)
+  const collectionProblems = (sites?.collectionProblems ?? []).filter((p) => host === null || p.via === host)
 
   return (
     <div className={styles.page}>
@@ -75,7 +84,7 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
           {error}
         </Text>
       ))}
-      {sites !== null && !fetching && shown.length === 0 && (
+      {sites !== null && !fetching && shown.length === 0 && collections.length === 0 && collectionProblems.length === 0 && (
         <Text variant="body-sm" tone="tertiary">
           {host === null ? 'No published sites yet.' : `No published sites from ${HOST[host]}.`}
         </Text>
@@ -124,6 +133,15 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
             ))}
           </ul>
         </section>
+      ))}
+      {collections.map((c) => (
+        <CollectionSection key={c.key} collection={c} now={now} onOpen={onOpen} onChangeTitle={onChangeTitle} onChangeAddress={onChangeAddress} />
+      ))}
+      {/* An agent CLI that could not be checked may hold collections the page cannot show: it says so. */}
+      {collectionProblems.map((p) => (
+        <Text key={p.via} variant="body-sm" tone="system-destructive">
+          {p.message}
+        </Text>
       ))}
     </div>
   )

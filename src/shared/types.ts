@@ -9,6 +9,7 @@ import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideAppr
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
+import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
 import type { GoalRunJobs, StandingList } from './standing'
 import type { AgentDetection } from './agents'
@@ -772,6 +773,16 @@ export interface OrbitBridge {
     refresh(force?: boolean): Promise<void>
     /** Opens a site's address in the browser; main takes it from what it read, never from the renderer. */
     open(key: string): Promise<void>
+    /**
+     * Changes a collection site's title through its collection's MCP server (site MCPs), on the CLI's own sign-in.
+     * Rejects with the server's sentence when it refuses. A 'sites' change follows.
+     */
+    changeTitle(collectionKey: string, id: string, title: string): Promise<CollectionSite>
+    /**
+     * Changes a collection site's address. `confirmed` is the user's explicit confirm when the change breaks the old
+     * link; without it such a change is refused before it reaches the server. A 'sites' change follows.
+     */
+    changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
   }
   foryou: {
     /**

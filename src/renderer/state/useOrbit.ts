@@ -800,6 +800,8 @@ export function useOrbit(bridge: OrbitBridge) {
     refreshSites: () => refreshSites(true),
     /** Opens a site's address in the browser; rejects to the row, which shows why. */
     openSite: (key: string) => bridge.sites.open(key),
+    changeSiteTitle: (collectionKey: string, id: string, title: string) => bridge.sites.changeTitle(collectionKey, id, title),
+    changeSiteAddress: (collectionKey: string, id: string, name: string, confirmed: boolean) => bridge.sites.changeAddress(collectionKey, id, name, confirmed),
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string) => bridge.foryou.tell(text),
     resumeForYou: () => bridge.foryou.resume(),

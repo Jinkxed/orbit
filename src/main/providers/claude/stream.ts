@@ -97,6 +97,9 @@ export const userMessage = (text: string, attachments: readonly Attachment[] = [
   },
 })
 
+/** An MCP server's name as Claude Code puts it in tool names (`claude.ai Slack` -> `claude_ai_Slack`). */
+export const claudeServerName = (name: string): string => name.replace(/[^A-Za-z0-9_-]/g, '_')
+
 export const controlRequest = (requestId: string, request: { subtype: string }) => ({
   type: 'control_request',
   request_id: requestId,

@@ -8,20 +8,17 @@
  * Each fetch runs its own app-server child, as Codex Cloud's runs its own CLI: its thread, its failure and its stop
  * touch nothing Orbit's runs share, and it ends with the fetch.
  */
-import { spawn as spawnChild } from 'node:child_process'
 import { errorMessage } from '../../shared/errors'
 import { isRecord, trimmedText } from '../../shared/guards'
 import type { Site, SiteSourceId } from '../../shared/sites'
 import { oneLine } from '../../shared/text'
 import { safeLine } from '../../shared/untrusted'
 import { httpUrl } from '../../shared/urls'
-import { scratchFolder, stopper } from '../housekeeping/types'
-import { type ChildLike, collectStderr, withStderr } from '../providers/common'
 import { latestFetch } from '../latestFetch'
 import { allPages } from '../providers/codex/pages'
-import { CODEX_INITIALIZE } from '../providers/codex/server'
-import { JsonRpcClient, JsonRpcError } from '../providers/jsonrpc'
-import type { RefreshResult, SessionOf, SiteReader } from './types'
+import { openAppServer, type Rpc, type SpawnAppServer, startEphemeralThread } from '../providers/codex/appServer'
+import { resultText } from './mcp/types'
+import { type RefreshResult, type SessionOf, type SiteReader, STOPPED } from './types'
 
 const SOURCE: SiteSourceId = 'chatgpt-sites'
 
@@ -79,16 +76,13 @@ function toSite(v: unknown): ChatgptSite | null {
 export function parseSitesPage(result: unknown): { sites: ChatgptSite[]; cursor: string | null } {
   if (!isRecord(result)) throw new Error('The Sites connector answered with something Orbit cannot read.')
   if (result.isError === true) {
-    const text = Array.isArray(result.content) ? result.content.map((c) => (isRecord(c) && typeof c.text === 'string' ? c.text : '')).join(' ') : ''
-    throw new Error(`The Sites connector refused the list${text.trim() ? `: ${safeLine(text, REASON_MAX)}` : '.'}`)
+    const text = resultText(result.content)
+    throw new Error(`The Sites connector refused the list${text ? `: ${safeLine(text, REASON_MAX)}` : '.'}`)
   }
   const page = result.structuredContent
   if (!isRecord(page) || !Array.isArray(page.items)) throw new Error("The Sites connector's list has no items.")
   return { sites: page.items.map(toSite).filter((s): s is ChatgptSite => s !== null), cursor: trimmedText(page.cursor) }
 }
-
-/** Calls into an app-server: a request and its answer. */
-export type Rpc = (method: string, params: unknown) => Promise<unknown>
 
 /** The user's own MCP servers by name, read through an app-server. */
 export type UserServers = (rpc: Rpc) => Promise<string[]>
@@ -112,11 +106,8 @@ export async function listChatgptSites(rpc: Rpc, cwd: string, userServers: UserS
   // Locked down as Orbit's other Codex threads are, but with apps and plugins on: the Sites connector is one. The
   // user's own MCP servers stay off (nothing of theirs starts per fetch), as do the turn-end notify program and hooks.
   const servers = await userServers(rpc)
-  const config = { notify: [], features: { hooks: false }, mcp_servers: Object.fromEntries(servers.map((name) => [name, { enabled: false }])) }
-  const { thread } = (await rpc('thread/start', { cwd, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', config })) as {
-    thread: { id: string }
-  }
-  const status = (await rpc('mcpServerStatus/list', { threadId: thread.id, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' })) as {
+  const threadId = await startEphemeralThread(rpc, cwd, Object.fromEntries(servers.map((name) => [name, false])))
+  const status = (await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' })) as {
     data?: { name: string; tools?: Record<string, unknown>; toolsError?: string | null; authStatus?: string }[]
   }
   const server = status.data?.find((s) => s.name === CODEX_APPS_SERVER)
@@ -126,7 +117,7 @@ export async function listChatgptSites(rpc: Rpc, cwd: string, userServers: UserS
   if (!server?.tools?.[LIST_SITES_TOOL]) return null
   return allPages('ChatGPT Sites', async (cursor) => {
     const result = await rpc('mcpServer/tool/call', {
-      threadId: thread.id,
+      threadId,
       server: CODEX_APPS_SERVER,
       tool: LIST_SITES_TOOL,
       // A cursor holds only for the arguments that made it, so every page sends include_editable.
@@ -137,46 +128,18 @@ export async function listChatgptSites(rpc: Rpc, cwd: string, userServers: UserS
   })
 }
 
-/** Starts an app-server for one fetch, in `cwd`. */
-type SpawnAppServer = (bin: string, cwd: string) => ChildLike
-
-const spawnAppServer: SpawnAppServer = (bin, cwd) => spawnChild(bin, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-
-/**
- * One fetch in its own app-server child, in a fresh scratch folder removed after it. Waits on the process, not a
- * clock: it ends when the list is read, the child exits (its stderr then says why), or `signal` stops it (a forced
- * refresh, or the quit). Settles only once the child has exited.
- */
+/** One fetch of ChatGPT Sites in its own app-server (openAppServer); settles only once that has exited. */
 export async function fetchChatgptSites(
   bin: string,
   signal: AbortSignal,
   userServers: UserServers = configuredMcpServers,
-  spawn: SpawnAppServer = spawnAppServer,
+  spawn?: SpawnAppServer,
 ): Promise<ChatgptSite[] | null> {
-  const folder = scratchFolder()
-  const child = spawn(bin, folder.path)
-  const stop = stopper(child)
-  const exited = new Promise<void>((resolve) => child.on('close', () => resolve()))
-  const stderr = collectStderr(child.stderr)
-  const rpc = new JsonRpcClient(child.stdout, child.stdin, 'codex app-server')
-  rpc.onServerRequest = (id) => rpc.respondError(id, -32000, 'Orbit only lists Sites')
-  const ended = new Promise<never>((_resolve, reject) => {
-    child.on('error', (err) => reject(new Error(`codex could not start: ${err.message}`)))
-    child.on('close', (code, sig) => reject(new Error(withStderr(`codex app-server exited (${sig ? `signal ${sig}` : `code ${code}`})`, stderr))))
-    signal.addEventListener('abort', () => reject(Object.assign(new Error('stopped'), { code: 'ABORTED' })), { once: true })
-  })
-  ended.catch(() => {})
+  const server = await openAppServer(bin, signal, 'Orbit only lists Sites', spawn)
   try {
-    // An answer that is an error stands; a channel that closed waits for the exit, whose stderr says why.
-    const call: Rpc = (method, params) =>
-      Promise.race([rpc.request(method, params).catch((err: unknown) => (err instanceof JsonRpcError ? Promise.reject(err) : ended)), ended])
-    await call('initialize', CODEX_INITIALIZE)
-    rpc.notify('initialized')
-    return await listChatgptSites(call, folder.path, userServers)
+    return await listChatgptSites(server.rpc, server.cwd, userServers)
   } finally {
-    stop()
-    await exited
-    folder.remove()
+    await server.close()
   }
 }
 
@@ -242,5 +205,3 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
   }
 }
 
-/** A fetch a forced refresh or the quit stopped, or one asked for once Orbit quits: it wrote nothing and says nothing of freshness. */
-const STOPPED: RefreshResult = { changed: false, ok: null }

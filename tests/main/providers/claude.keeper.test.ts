@@ -1574,7 +1574,12 @@ describe('claude adapter default spawn', () => {
     await adapter.start(run, msg('hi'))
     expect(JSON.parse(readFileSync(join(dirOf(run.runId), KEEPER_FILES.child), 'utf8'))).toMatchObject({ forkFrom: 'sess-abc', resume: false })
     await waitUntil(() => expect(existsSync(join(dirOf(run.runId), KEEPER_FILES.meta))).toBe(true))
+    const meta = readMeta(run.runId)
+    pids.push(meta.keeperPid, meta.childPid!)
     await adapter.stop(run.runId)
+    // The keeper's last writes go into its folder under the temp home: the test ends only once it has exited, so the
+    // cleanup never removes the home while the keeper still writes there (ENOTEMPTY).
+    await waitUntil(() => expect(alive(meta.keeperPid)).toBe(false))
   })
 
   it('runs a run that ends with Orbit (Tasks) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {

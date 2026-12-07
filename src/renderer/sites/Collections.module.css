@@ -1,0 +1,31 @@
+/* What a site collection's section adds to the Sites page's classes (Sites.module.css), which it uses as they are. */
+
+/* The head's mark: no brand, so the quiet tone. */
+.quiet {
+  color: var(--fg-tertiary);
+}
+
+/* The menu button's slot, which holds a spinner while a change is saved, so the row never shifts. */
+.more {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: var(--size-height-standard-xs);
+  height: var(--size-height-standard-xs);
+  color: var(--fg-tertiary);
+}
+
+.menu {
+  left: auto;
+  right: 0;
+  min-width: 180px;
+}
+
+/* The change-address dialog: a field, the address it makes, and what happens to the old link. */
+.dialog {
+  width: min(440px, calc(100vw - 2 * var(--padding-2xl)));
+}
+
+.preview {
+  overflow-wrap: anywhere;
+}

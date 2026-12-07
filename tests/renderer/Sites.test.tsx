@@ -31,7 +31,7 @@ const chatgpt = (slug: string, title: string, over: Partial<Site> = {}) =>
 
 function renderSites(props: Partial<SitesProps> = {}, openExternal = vi.fn()) {
   const all: SitesProps = {
-    sites: { sites: [], problems: [] },
+    sites: { sites: [], problems: [], collections: [], collectionProblems: [] },
     errors: [],
     host: null,
     now: NOW,
@@ -39,6 +39,8 @@ function renderSites(props: Partial<SitesProps> = {}, openExternal = vi.fn()) {
     onRefresh: vi.fn(async () => {}),
     onOpen: vi.fn(async () => {}),
     onGoTo: vi.fn(),
+    onChangeTitle: vi.fn(async () => {}),
+    onChangeAddress: vi.fn(async () => {}),
     ...props,
   }
   const view = render(
@@ -65,6 +67,8 @@ const TWO_SOURCES: SiteList = {
     chatgpt('faq', 'Launch FAQ', { updatedAt: null }),
   ],
   problems: [],
+  collections: [],
+  collectionProblems: [],
 }
 
 describe('Sites', () => {
@@ -92,12 +96,12 @@ describe('Sites', () => {
   })
 
   it('hides a section with nothing to show, and says so in one line when there is nothing at all', () => {
-    const first = renderSites({ sites: { sites: [artifact('a1', 'Only artifact')], problems: [] } })
+    const first = renderSites({ sites: { sites: [artifact('a1', 'Only artifact')], problems: [], collections: [], collectionProblems: [] } })
     expect(sectionNames()).toEqual(['Claude artifacts'])
     expect(screen.queryByText('No published sites yet.')).not.toBeInTheDocument()
     first.view.unmount()
 
-    const second = renderSites({ sites: { sites: [], problems: [] } })
+    const second = renderSites({ sites: { sites: [], problems: [], collections: [], collectionProblems: [] } })
     expect(sectionNames()).toEqual([])
     expect(screen.getByText('No published sites yet.')).toBeInTheDocument()
     second.view.unmount()
@@ -108,7 +112,7 @@ describe('Sites', () => {
   })
 
   it('says which source could not be read, in its section’s place, even when that source has no rows', () => {
-    renderSites({ sites: { sites: [artifact('a1', 'Liability table')], problems: [{ source: 'chatgpt-sites', message: 'the Sites connector is not signed in' }] } })
+    renderSites({ sites: { sites: [artifact('a1', 'Liability table')], problems: [{ source: 'chatgpt-sites', message: 'the Sites connector is not signed in' }], collections: [], collectionProblems: [] } })
     expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites'])
     expect(region('ChatGPT Sites')).toHaveTextContent("Couldn't read ChatGPT Sites: the Sites connector is not signed in")
     expect(within(region('ChatGPT Sites')).getByText('0')).toBeInTheDocument()
@@ -156,7 +160,7 @@ describe('Sites', () => {
     const fromBoard = { ref: { type: 'outside' as const, id: 'o1' }, goalId: null, title: 'Check the MSA' }
     const fromGoal = { ref: { type: 'run' as const, id: 'r9' }, goalId: 'g1', title: 'Outline the board deck' }
     const props = renderSites({
-      sites: { sites: [artifact('a1', 'Liability table', { session: fromBoard }), artifact('a2', 'Board outline', { session: fromGoal }), artifact('a3', 'Orphan')], problems: [] },
+      sites: { sites: [artifact('a1', 'Liability table', { session: fromBoard }), artifact('a2', 'Board outline', { session: fromGoal }), artifact('a3', 'Orphan')], problems: [], collections: [], collectionProblems: [] },
     })
     const liability = within(region('Claude artifacts')).getByRole('listitem', { name: 'Liability table' })
     expect(liability).toHaveTextContent('from Check the MSA')
@@ -196,7 +200,7 @@ describe('Sites', () => {
     first.view.unmount()
 
     // While the arrival fetch runs, an empty list is not yet "nothing": no empty line until it settles.
-    const fetching = renderSites({ sites: { sites: [], problems: [] }, fetching: true })
+    const fetching = renderSites({ sites: { sites: [], problems: [], collections: [], collectionProblems: [] }, fetching: true })
     expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByText('No published sites yet.')).toBeNull()
     fetching.view.rerender(
@@ -252,7 +256,7 @@ describe('useOrbit’s sites', () => {
   }
 
   it('reads only while Sites shows: once on arriving (a fetch if stale), then on each sites broadcast', async () => {
-    const sites: SiteList = { sites: [artifact('a1', 'Liability table')], problems: [] }
+    const sites: SiteList = { sites: [artifact('a1', 'Liability table')], problems: [], collections: [], collectionProblems: [] }
     const bridge = createFixtureBridge({ sites })
     const broadcast = handBroadcasts(bridge)
     const list = vi.spyOn(bridge.sites, 'list')
@@ -323,10 +327,10 @@ describe('useOrbit’s sites', () => {
   })
 
   it('stays busy until the list a refresh may have changed is read, so an empty list is never claimed early', async () => {
-    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'sites' }, sites: { sites: [], problems: [] } })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'sites' }, sites: { sites: [], problems: [], collections: [], collectionProblems: [] } })
     handBroadcasts(bridge)
     const { result } = renderHook(() => useOrbit(bridge))
-    await waitFor(() => expect(result.current.sites).toEqual({ sites: [], problems: [] }))
+    await waitFor(() => expect(result.current.sites).toEqual({ sites: [], problems: [], collections: [], collectionProblems: [] }))
     await waitFor(() => expect(result.current.sitesFetching).toBe(false))
     // The forced fetch answers at once; the read after it is held.
     let release!: (list: SiteList) => void
@@ -336,7 +340,7 @@ describe('useOrbit’s sites', () => {
     await waitFor(() => expect(result.current.sitesFetching).toBe(true))
     await waitFor(() => expect(release).toBeTypeOf('function'))
     expect(result.current.sitesFetching).toBe(true)
-    const found = { sites: [artifact('a1', 'Liability table')], problems: [] }
+    const found = { sites: [artifact('a1', 'Liability table')], problems: [], collections: [], collectionProblems: [] }
     await act(async () => release(found))
     await waitFor(() => expect(done).toBe(true))
     expect(result.current.sites).toEqual(found)
@@ -362,6 +366,23 @@ describe('useOrbit’s sites', () => {
   })
 })
 
+describe('Sites: an agent CLI that could not be checked for site collections', () => {
+  it('says so under its own host filter, in place of the empty line', () => {
+    const problem = { via: 'codex' as const, message: "Couldn't check Codex for site collections: codex exited (code 1)" }
+    const sites = { sites: [], problems: [], collections: [], collectionProblems: [problem] }
+    for (const [host, shown] of [
+      [null, true],
+      ['codex', true],
+      ['claude', false],
+    ] as const) {
+      const { view } = renderSites({ sites, host })
+      expect(screen.queryByText(problem.message) !== null, String(host)).toBe(shown)
+      if (shown) expect(screen.queryByText(/^No published sites/)).toBeNull()
+      view.unmount()
+    }
+  })
+})
+
 describe('the Sites tab in the app', () => {
   afterEach(() => localStorage.clear())
 
@@ -371,7 +392,7 @@ describe('the Sites tab in the app', () => {
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Sites' }))
     expect(await screen.findByRole('heading', { name: 'Sites' })).toBeInTheDocument()
-    await waitFor(() => expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites']))
+    await waitFor(() => expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites', 'Fieldnotes Sites']))
     expect(rowNames('Claude artifacts')).toEqual([
       'Liability cap comparison',
       'Competitor onboarding teardown',
@@ -391,7 +412,19 @@ describe('the Sites tab in the app', () => {
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
     expect(sectionNames()).toEqual(['ChatGPT Sites'])
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
-    expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites'])
+    expect(sectionNames()).toEqual(['Claude artifacts', 'ChatGPT Sites', 'Fieldnotes Sites'])
+
+    // A site collection (a site MCP) lists the caller's sites first, and changes a title through the bridge.
+    expect(rowNames('Fieldnotes Sites')).toEqual(['Renewal pricing one-pager', 'Q4 launch microsite', 'Customer onboarding guide'])
+    const changeTitle = vi.spyOn(bridge.sites, 'changeTitle')
+    const pricing = within(region('Fieldnotes Sites')).getByRole('listitem', { name: 'Q4 launch microsite' })
+    fireEvent.click(within(pricing).getByRole('button', { name: 'More actions for Q4 launch microsite' }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change title' }))
+    const field = within(pricing).getByRole('textbox', { name: 'Title of Q4 launch microsite' })
+    fireEvent.change(field, { target: { value: 'Q4 launch site' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(changeTitle).toHaveBeenCalledWith('mcp:claude:claude.ai Fieldnotes Sites:staff', 'fs3', 'Q4 launch site'))
+    await waitFor(() => expect(rowNames('Fieldnotes Sites')).toEqual(['Q4 launch site', 'Renewal pricing one-pager', 'Customer onboarding guide']))
 
     // A board session's title links to it; the session opens in Orbit.
     const row = within(region('Claude artifacts')).getByRole('listitem', { name: 'Webhook handler rename checklist' })

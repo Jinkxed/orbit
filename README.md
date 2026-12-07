@@ -150,6 +150,11 @@ Sites, yours and those shared with you to edit (listed through Codex's Sites con
 row opens the page in your browser or copies its link, and goes to the session that published it when Orbit lists that
 session. Managing a site stays in Claude or ChatGPT; each section links there.
 
+Any MCP server you installed in Claude Code (a claude.ai connector too) or Codex that hosts sites gets a section of its
+own, called through the agent that has it, on that agent's sign-in, with change title and change address when the server
+offers them. Orbit has no code for any particular service: a server shows up when its tools meet
+[the site contract](docs/site-mcps.md).
+
 ### Cost and usage
 
 <p align="center">
@@ -316,6 +321,7 @@ their terms. Orbit itself makes these connections, and no others:
 | GitHub (`github.com/Jinkxed/orbit` releases) | when Orbit checks for updates (see [Install](#install)) | checking for and downloading updates |
 | Codex Cloud, through `codex cloud list` | when you open or refresh the Agents tab | listing your cloud tasks |
 | ChatGPT Sites, through `codex app-server` and Codex's Sites connector | when you open or refresh the Sites tab | listing your ChatGPT Sites |
+| Your site-hosting MCP servers, through `claude` (`mcp_call`) or `codex app-server` | when you open or refresh the Sites tab, and when you change a site's title or address there | listing and changing those sites |
 | Your git remote, through `git push --delete` | when you mark a session done whose branch is already merged | deleting the merged branch |
 | Apple, through macOS | the first time you dictate | macOS downloads its on-device speech model |
 | OpenAI's realtime voice service, through `codex app-server` | only during a live voice conversation in a Codex session | live voice |

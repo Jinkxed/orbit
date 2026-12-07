@@ -6,6 +6,7 @@
  * provider. Management stays in each provider's own gallery (SITE_SOURCES).
  */
 
+import type { CollectionProblem, SiteCollection } from './siteCollections'
 import type { SessionRef } from './thread'
 import type { Provider } from './types'
 
@@ -58,6 +59,10 @@ export interface SiteProblem {
 export interface SiteList {
   sites: Site[]
   problems: SiteProblem[]
+  /** The site MCPs' collections (siteCollections.ts), each a section of its own after the sources'. */
+  collections: SiteCollection[]
+  /** Each installed agent CLI that could not be checked for site collections on the last read, and why. */
+  collectionProblems: CollectionProblem[]
 }
 
 /** Arriving on the Sites tab fetches the network sources again only when their last fetch is older than this. */

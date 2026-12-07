@@ -31,5 +31,8 @@ export interface RefreshResult {
   ok: boolean | null
 }
 
+/** A fetch a forced refresh or the quit stopped, or one asked for once Orbit quits: it wrote nothing and says nothing of freshness. */
+export const STOPPED: RefreshResult = { changed: false, ok: null }
+
 /** The Orbit session a provider session is, for a row's session link; null when Orbit does not list it. */
 export type SessionOf = (provider: Provider, nativeRef: string) => SiteSession | null

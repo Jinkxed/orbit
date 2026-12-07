@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { allPages } from './pages'
 import type { ListMcpServerStatusResponse } from './protocol/v2/ListMcpServerStatusResponse'
+import type { McpServerStatus } from './protocol/v2/McpServerStatus'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 
 /**
@@ -37,12 +38,20 @@ export const DISABLED_FEATURES = [
 /** The one request method userMcpServers needs: the caller picks the deadline policy (the adapter's timed path). */
 export type RequestFn = (method: string, params: unknown) => Promise<unknown>
 
-/** MCP servers from the user's config.toml (not plugins, not the connector server), all pages. */
-export async function userMcpServers(request: RequestFn): Promise<string[]> {
+/**
+ * The MCP servers from the user's config.toml (not plugins, not the connector server), all pages, each with its tools
+ * and sign-in state: the lockdown turns them off by name, and the Sites page reads their tools.
+ */
+export async function userMcpServerStatuses(request: RequestFn): Promise<McpServerStatus[]> {
   const servers = await allPages('mcpServerStatus/list', (cursor) =>
     request('mcpServerStatus/list', { cursor, detail: 'toolsAndAuthOnly' }) as Promise<ListMcpServerStatusResponse>,
   )
-  return servers.filter((s) => s.pluginId === null && s.name !== 'codex_apps').map((s) => s.name)
+  return servers.filter((s) => s.pluginId === null && s.name !== 'codex_apps')
+}
+
+/** The names of userMcpServerStatuses. */
+export async function userMcpServers(request: RequestFn): Promise<string[]> {
+  return (await userMcpServerStatuses(request)).map((s) => s.name)
 }
 
 /** Codex's home folder: $CODEX_HOME when set and not empty, else ~/.codex. */

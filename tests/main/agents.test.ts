@@ -8,7 +8,7 @@ import { everyAgent } from '../../src/shared/agents'
 import { createAgentDetector } from '../../src/main/agents'
 import { codexBinPath } from '../../src/main/providers/codex/binary'
 import { isExecutable } from '../../src/main/providers/common'
-import { resolveClaudeBin } from '../../src/main/providers/claude/binary'
+import { installedClaudeBin, resolveClaudeBin } from '../../src/main/providers/claude/binary'
 import { resolveGeminiBin } from '../../src/main/providers/gemini/binary'
 
 type Lookup = (command: string) => Promise<string | null>
@@ -223,6 +223,21 @@ describe('isExecutable', () => {
       await expect(resolveClaudeBin(env)).rejects.toThrow(/claude not found at/)
     } finally {
       rmSync(d, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('installedClaudeBin', () => {
+  it('is null when no claude is on the PATH, and rejects with why for an ORBIT_CLAUDE_BIN that is no claude', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'orbit-no-claude-'))
+    try {
+      expect(await installedClaudeBin({ PATH: empty })).toBeNull()
+      await expect(installedClaudeBin({ PATH: empty, ORBIT_CLAUDE_BIN: join(empty, 'claude') })).rejects.toThrow(/claude not found at/)
+      const bin = join(empty, 'claude')
+      writeFileSync(bin, '#!/bin/sh\n', { mode: 0o755 })
+      expect(await installedClaudeBin({ PATH: empty })).toBe(bin)
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
     }
   })
 })

@@ -34,6 +34,7 @@ import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, GoalRunJobs, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
+import type { CollectionSite, SiteCollection } from '../../shared/siteCollections'
 import type {
   AgentChoice,
   ArtifactVersion,
@@ -221,9 +222,20 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
   let standingFetchedAt = -Infinity
-  const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [] })
+  const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   /** When ChatGPT Sites was last fetched, as main keeps it: never, until the first refresh. */
   let sitesFetchedAt = -Infinity
+  /** Changes a collection site in place, as now, newest first again; tells the windows. */
+  const changeSite = (collectionKey: string, id: string, change: (s: CollectionSite) => void): CollectionSite => {
+    const c = sites.collections.find((x) => x.key === collectionKey)
+    const site = c?.sites.find((s) => s.id === id)
+    if (!c || !site) throw new Error(`Unknown site ${id}`)
+    change(site)
+    site.updatedAt = new Date().toISOString()
+    c.sites.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    emit({ kind: 'sites' })
+    return site
+  }
   /** As main's snapshot holds them: only the installed providers not hidden. */
   const visibleUsage = (): UsageSnapshot => {
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
@@ -1534,7 +1546,20 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         sitesFetchedAt = now
       },
       open: async (key) => {
-        if (!sites.sites.some((s) => s.key === key)) throw new Error(`Unknown site ${key}`)
+        if (!sites.sites.some((s) => s.key === key) && !sites.collections.some((c) => c.sites.some((s) => s.key === key && s.url))) throw new Error(`Unknown site ${key}`)
+      },
+      // Like a conforming server: the change lands at once and the site moves to the top; a taken name is refused.
+      changeTitle: async (collectionKey, id, title) => clone(changeSite(collectionKey, id, (s) => (s.title = title))),
+      changeAddress: async (collectionKey, id, name, confirmed) => {
+        const c = sites.collections.find((x) => x.key === collectionKey)
+        if (c?.addressBreaksLinks && !confirmed) throw new Error('Changing the address breaks the old link: confirm it first.')
+        if (c?.sites.some((s) => s.name === name)) throw new Error(`The address ${name} is taken.`)
+        return clone(
+          changeSite(collectionKey, id, (s) => {
+            if (s.url && s.name) s.url = s.url.replace(s.name, name)
+            s.name = name
+          }),
+        )
       },
     },
     // Like main: list never fetches; refresh fetches Codex Cloud only when forced or stale, which stamps its rows as known
@@ -1917,7 +1942,46 @@ export function sampleSites(now = Date.now()): SiteList {
   ]
   // Main's order: newest updated first, the unknown last.
   const at = (s: Site) => (s.updatedAt ? Date.parse(s.updatedAt) : -Infinity)
-  return { sites: all.sort((a, b) => at(b) - at(a)), problems: [] }
+  return { sites: all.sort((a, b) => at(b) - at(a)), problems: [], collections: sampleCollections(now), collectionProblems: [] }
+}
+
+/**
+ * The sample's site collections (site MCPs): one server's staff sites, some the caller's and some a colleague's, and
+ * one site with no address yet. Names no real service.
+ */
+export function sampleCollections(now = Date.now()): SiteCollection[] {
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const key = 'mcp:claude:claude.ai Fieldnotes Sites:staff'
+  const site = (id: string, title: string, name: string | null, min: number, owner: string | null): CollectionSite => ({
+    key: `${key}:${id}`,
+    id,
+    title,
+    url: name ? `https://${name}.fieldnotes.site/` : null,
+    updatedAt: ago(min),
+    name,
+    mine: owner === null,
+    owner,
+  })
+  return [
+    {
+      key,
+      label: 'Fieldnotes Sites',
+      via: 'claude',
+      sites: [
+        site('fs1', 'Renewal pricing one-pager', 'renewal-pricing', 9, null),
+        site('fs2', 'Security review checklist', 'security-review', 47, 'Priya Raman'),
+        site('fs3', 'Q4 launch microsite', 'q4-launch', 60 * 3, null),
+        site('fs4', 'Customer onboarding guide', null, 60 * 20, null),
+        site('fs5', 'Support macros reference', 'support-macros', 60 * 24 * 2, 'Diego Alvarez'),
+      ],
+      error: null,
+      readAt: ago(2),
+      hasMine: true,
+      canChangeTitle: true,
+      canChangeAddress: true,
+      addressBreaksLinks: true,
+    },
+  ]
 }
 
 /**

@@ -159,6 +159,8 @@ const orbit: OrbitBridge = {
     list: () => ipcRenderer.invoke('orbit:sites:list'),
     refresh: (force) => ipcRenderer.invoke('orbit:sites:refresh', force),
     open: (key) => ipcRenderer.invoke('orbit:sites:open', key),
+    changeTitle: (collectionKey, id, title) => ipcRenderer.invoke('orbit:sites:changeTitle', collectionKey, id, title),
+    changeAddress: (collectionKey, id, name, confirmed) => ipcRenderer.invoke('orbit:sites:changeAddress', collectionKey, id, name, confirmed),
   },
   foryou: {
     tell: (text) => ipcRenderer.invoke('orbit:foryou:tell', text),

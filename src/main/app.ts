@@ -57,6 +57,9 @@ import { codexCloudStanding } from './standing/codexCloud'
 import { chatgptSitesReader } from './sites/chatgptSites'
 import { claudeArtifactsReader } from './sites/claudeArtifacts'
 import { sessionOfIn, sitesHub, type SitesHub } from './sites/index'
+import { claudeSession } from './sites/mcp/claude'
+import { codexSession } from './sites/mcp/codex'
+import { siteCollectionsReader } from './sites/mcp/reader'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, watchStandingFiles, type StandingHub } from './standing/index'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
@@ -78,6 +81,7 @@ import { skillInjector } from './skills/catalog'
 import { adoptTerminalEnv, ShellRuns } from './shell'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
+import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { QUIT_LET_GO_MS, QUIT_MS, type ProviderAdapter } from './providers/types'
 import { GeminiAdapter } from './providers/gemini/adapter'
@@ -594,13 +598,27 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   standing = hub
   // The Sites tab's sites: Claude artifacts from what the session scan stored (told when a scan found new ones,
   // onArtifactsChange), and ChatGPT Sites from the last fetch through Codex's Sites connector, made when the tab asks.
+  // Site collections (site MCPs) are read the same way, through the CLI that has each server, on that CLI's sign-in.
   const sessionOf = sessionOfIn(db)
   const siteHub = sitesHub(
     [
       claudeArtifactsReader(db, sessionOf),
       chatgptSitesReader({ codexBinary, sessionOf }),
     ],
-    { onChange: () => broadcast({ kind: 'sites' }) },
+    {
+      onChange: () => broadcast({ kind: 'sites' }),
+      collections: siteCollectionsReader({
+        open: async (cli, signal) => {
+          if (cli === 'codex') {
+            const bin = await codexBinary()
+            return bin ? codexSession(bin, signal) : null
+          }
+          const bin = await installedClaudeBin(claudeChildEnv())
+          return bin ? claudeSession(bin, signal) : null
+        },
+        onChange: () => broadcast({ kind: 'sites' }),
+      }),
+    },
   )
   sites = siteHub
   stopStandingWatch = watchStandingFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
