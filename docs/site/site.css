@@ -477,17 +477,11 @@ h3 {
   display: grid;
   gap: 6px;
 }
-.worries s {
-  text-decoration: inherit;
-}
 .worries li {
   font-size: clamp(22px, 2.4vw, 27px);
   font-weight: 600;
   letter-spacing: -0.02em;
-  color: var(--fg-3);
-  text-decoration: line-through;
-  text-decoration-thickness: 2px;
-  text-decoration-color: color-mix(in srgb, var(--fg-3) 70%, transparent);
+  color: var(--fg-2);
 }
 .answers {
   border-left: 3px solid var(--accent);
