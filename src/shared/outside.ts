@@ -228,6 +228,12 @@ export interface SessionFamily {
   waitingOn: OutsideRow | null
 }
 
+/** A card's sessions: the top session at its own placement (not the one a side session lifts the card to), then its side sessions. */
+export const familyMembers = (family: Pick<SessionFamily, 'row' | 'ownPlacement' | 'children'>): SessionFamily['children'] => [
+  { row: family.row, placement: family.ownPlacement },
+  ...family.children,
+]
+
 /** The session a family's card opens: the side session waiting on Chad when one is, else its own. */
 export const familyOpens = (family: Pick<SessionFamily, 'row' | 'waitingOn'>): OutsideRow => family.waitingOn ?? family.row
 

@@ -1,6 +1,6 @@
 import { Button, Tag, Text } from '@orbit/design-system'
 import { Settings as SettingsIcon } from 'lucide-react'
-import { isProvider, type OrbitBridge } from '../shared/types'
+import { isProvider, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { HostFilter, useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
@@ -36,6 +36,7 @@ import { newSessionChoice } from './composer/send'
 import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
 import { newDraft, useDrafts } from './composer/drafts'
 import { familyPanelProps } from './thread/FamilyTabs'
+import { SideSessionsLink } from './thread/SideSessionsLink'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
 import { UsageCorner } from './usage/UsageCorner'
@@ -142,6 +143,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   )
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
+  /** Opens a board row's thread (a card, its tab, or a row in its side-session list). */
+  const viewRow = (row: Pick<OutsideRow, 'kind' | 'id'>) => void orbit.viewSession({ type: row.kind, id: row.id })
   // A session just started from a card's thread view, until the board lists it: the card's tabs show it as pending.
   const [joining, setJoining] = useState<{ id: string; top: string; title: string } | null>(null)
   const { family, pending } = useMemo(() => {
@@ -281,6 +284,19 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               // The open session's title; none while Settings covers it.
               title={settingsOpen ? undefined : sessionTitle}
               titleTickets={settingsOpen ? undefined : viewedRow?.tickets}
+              titleAside={
+                family && viewedId ? (
+                  <SideSessionsLink
+                    // Fresh for each session: a list left open never carries over to the next one.
+                    key={viewedId}
+                    family={family}
+                    activeId={viewedId}
+                    now={now}
+                    onView={viewRow}
+                    onOpen={(id) => void orbit.openOutside(id)}
+                  />
+                ) : undefined
+              }
             />
           </div>
           <WorktreeConfirm kept={orbit.keptWorktree} onKeep={orbit.keepWorktree} onRemove={orbit.removeWorktree} />
@@ -315,7 +331,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     ? {
                         family,
                         activeId: view.ref.id,
-                        onSelect: (row) => void orbit.viewSession({ type: row.kind, id: row.id }),
+                        onSelect: viewRow,
                         pending,
                       }
                     : undefined
@@ -496,7 +512,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                           onOpenOutside={orbit.openOutside}
                           onSetRowDone={orbit.setRowDone}
                           onRenameRow={orbit.renameRow}
-                          onViewSession={(row) => void orbit.viewSession({ type: row.kind, id: row.id })}
+                          onViewSession={viewRow}
                           fold={previousFold}
                           order={boardOrder}
                           layout={orbit.boardLayout}

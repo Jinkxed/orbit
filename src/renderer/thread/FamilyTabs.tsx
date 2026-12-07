@@ -1,6 +1,6 @@
 import { Text, TooltipButton, VisuallyHidden } from '@orbit/design-system'
 import { useRef } from 'react'
-import { rowTitle } from '../../shared/outside'
+import { familyMembers, rowTitle } from '../../shared/outside'
 import type { Placement, SessionFamily } from '../../shared/outside'
 import type { OutsideRow } from '../../shared/types'
 import { CardIcon } from '../board/status'
@@ -39,10 +39,7 @@ export const familyPanelProps = (activeId: string) => ({ id: PANEL_ID, role: 'ta
  */
 export function FamilyTabs({ family, activeId, onSelect, pending = null }: FamilyTabsProps) {
   // The top session's tab shows its own status, not the one a side session lifts the card to.
-  const members: { row: Pick<OutsideRow, 'id' | 'title' | 'firstMessage'> & Partial<OutsideRow>; placement: Placement }[] = [
-    { row: family.row, placement: family.ownPlacement },
-    ...family.children,
-  ]
+  const members: { row: Pick<OutsideRow, 'id' | 'title' | 'firstMessage'> & Partial<OutsideRow>; placement: Placement }[] = familyMembers(family)
   if (pending && !members.some((m) => m.row.id === pending.id)) {
     members.push({ row: { id: pending.id, title: pending.title, firstMessage: pending.title }, placement: PENDING })
   }

@@ -35,6 +35,8 @@ export interface GoalTabsProps {
   title?: string
   /** The Linear tickets that session created, shown read only before its title. */
   titleTickets?: LinearTicket[]
+  /** Beside the title, off its right edge so the title stays centered (the open card's "+N side sessions"). */
+  titleAside?: ReactNode
 }
 
 /**
@@ -74,6 +76,7 @@ export function GoalTabs({
   notice,
   title,
   titleTickets,
+  titleAside,
 }: GoalTabsProps) {
   const sorted = useMemo(() => [...goals].sort((a, b) => a.tabPosition - b.tabPosition), [goals])
   const open = sorted.filter((g) => g.tabOpen)
@@ -142,7 +145,10 @@ export function GoalTabs({
             handlers={handlers}
           />
           {title ? (
-            <StripTitle title={title} tickets={titleTickets} />
+            <div className={styles.stripCenter}>
+              <StripTitle title={title} tickets={titleTickets} />
+              {titleAside && <div className={styles.stripAside}>{titleAside}</div>}
+            </div>
           ) : (
             <div className={styles.spacer} />
           )}

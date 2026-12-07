@@ -99,6 +99,36 @@ describe('GoalTabs', () => {
     await waitFor(() => expect(stripTitle()).toBeNull())
   })
 
+  it("a session with side sessions shows +N beside its whole title, whose list opens any of them; without any, nothing", async () => {
+    const seed = sampleSeed()
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': 'session:outside:o9', 'ui.layout': 'top' } })} />)
+    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: child sessions'))
+    const link = await screen.findByRole('button', { name: '3 side sessions: show them' })
+    expect(link.textContent).toBe('+3 side sessions')
+    fireEvent.click(link)
+    const list = screen.getByRole('list', { name: 'Sessions on this card' })
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Orbit: approval signal' }))
+    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: approval signal'))
+    // On a side session the same card's count stays, its list now leading with the top session.
+    fireEvent.click(screen.getByRole('button', { name: '3 side sessions: show them' }))
+    expect(within(screen.getByRole('list', { name: 'Sessions on this card' })).getAllByRole('listitem')[0]).toHaveTextContent('Orbit: child sessions')
+    // A list left open does not follow to the next session (a tab picked from the keyboard presses nothing outside it).
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Sessions on this card' })).getByRole('tab', { name: /Orbit: todo due dates/ }))
+    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: todo due dates'))
+    expect(screen.queryByRole('list', { name: 'Sessions on this card' })).toBeNull()
+    expect(screen.getByRole('button', { name: '3 side sessions: show them' })).toHaveAttribute('aria-expanded', 'false')
+    // Settings covers the session, and the link with its title.
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /side sessions: show them/ })).toBeNull())
+  })
+
+  it('a session with no side sessions shows its title alone', async () => {
+    const seed = sampleSeed()
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': 'session:outside:o1', 'ui.layout': 'top' } })} />)
+    await waitFor(() => expect(stripTitle()).toHaveTextContent('Check the MSA limitation of liability against our template'))
+    expect(screen.queryByRole('button', { name: /side sessions: show them/ })).toBeNull()
+  })
+
   it('a session gone quiet off the board keeps its title in the strip', async () => {
     const seed = sampleSeed()
     // Quiet for 40 days, o1 is off the board: no card names it.

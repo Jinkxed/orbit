@@ -104,6 +104,26 @@
   margin-right: var(--padding-2xl);
 }
 
+/* The title, still centered on its own: what sits beside it hangs off its right edge, over the column beside it, so
+   the title never moves as that comes and goes. */
+.stripCenter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* Centered by stretching, not a transform: a transform would make a stacking context and trap a raised panel opened
+   from it (the side-session list) under the thread. */
+.stripAside {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% + var(--padding-lg));
+  display: flex;
+  align-items: center;
+}
+
 .stripTitle {
   composes: title;
   max-width: min(480px, 40vw);

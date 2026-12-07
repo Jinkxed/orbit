@@ -1,0 +1,23 @@
+/* Beside the strip's title, which drags the window: the link and its list take the pointer. */
+.root {
+  -webkit-app-region: no-drag;
+}
+
+/* The board card's quiet side-session toggle as a text link: underlined on hover and while its list is open. */
+.link {
+  composes: toggle from '../board/sideSessions.module.css';
+  white-space: nowrap;
+}
+
+.link:hover,
+.link[aria-expanded='true'] {
+  color: var(--fg-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* The card's rows on a raised panel, as wide as a board card. */
+.panel {
+  width: 380px;
+  padding: var(--padding-md) var(--padding-lg);
+}
