@@ -12,12 +12,15 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
 import { openDb } from '../../../src/main/store/db'
-import { jobsText, setOwnRecord, upsertExternalSession } from '../../../src/main/store/external'
+import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { appendEvent, fileLooseRun, getRun, openPending } from '../../../src/main/store/runs'
 import { createGoal } from '../../../src/main/store/goals'
 import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { DEFAULT_MODEL, defaultEffort, supportsFast } from '../../../src/shared/models'
+import { isObserved } from '../../../src/shared/outside'
+import { runState } from '../../../src/shared/runs'
+import { OUTSIDE_STALE_AFTER_MS, STALE_AFTER_MS } from '../../../src/shared/status'
 import { PARENT_NOT_STARTED } from '../../../src/shared/thread'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
 
@@ -325,6 +328,33 @@ describe('the live side session cap', () => {
     expect(live(top)).toBe(1)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(new Date(Date.now() - 24 * 3_600_000).toISOString(), child.id)
     expect(live(top)).toBe(0)
+  })
+
+  describe('one continued elsewhere (Orbit only observes it) counts only while the board shows it Working (turnWorking)', () => {
+    /** A side session continued in Terminal, its turn running there: its process as the registry reads it, its record's last write and last event `quietMs` ago. */
+    async function observedChild(processRunning: boolean | null, quietMs: number): Promise<{ top: Run; child: Run }> {
+      const top = await session()
+      await start(top.id, { prompt: 'x' })
+      const child = newestRun()
+      expect(markContinuedElsewhere(db, child.id, Date.now(), 'terminal')).toBe(true)
+      const at = Date.now() - quietMs
+      db.prepare('UPDATE external_sessions SET desktop_running = ?, record_activity_at = ? WHERE run_id = ?').run(processRunning === null ? null : Number(processRunning), at, child.id)
+      db.prepare('UPDATE runs SET status = ?, last_event_at = ? WHERE id = ?').run('running', new Date(at).toISOString(), child.id)
+      expect(isObserved(getRun(db, child.id)!)).toBe(true)
+      return { top, child: getRun(db, child.id)! }
+    }
+    it.each([
+      ['its process gone: stopped on the board, so its place frees at once, not 5 quiet minutes later', false, 0, 'Stopped in a terminal', 0],
+      ['its process running and heard from lately: Working, so it holds its place', true, 60_000, 'Working', 1],
+      ['no process signal (as for Codex), its record written lately: Working, held', null, 60_000, 'Working', 1],
+      ['no process signal, its record older than OUTSIDE_STALE_AFTER_MS: stopped, freed', null, OUTSIDE_STALE_AFTER_MS + 60_000, 'Stopped in a terminal', 0],
+      // Working on the board yet quiet past STALE_AFTER_MS: freed, like a quiet child Orbit drives (the rule above).
+      ['Working on the board but quiet past STALE_AFTER_MS: freed, as a quiet driven one is', true, STALE_AFTER_MS + 60_000, 'Working', 0],
+    ] as const)('%s', async (_, processRunning, quietMs, board, held) => {
+      const { top, child } = await observedChild(processRunning, quietMs)
+      expect(runState(child, Date.now()).text).toBe(board)
+      expect(live(top)).toBe(held)
+    })
   })
 
   it('a start refused after the count (here, a full parent naming a missing folder) lets the card\'s next start through', async () => {

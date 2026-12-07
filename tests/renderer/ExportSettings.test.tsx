@@ -18,7 +18,8 @@ describe('ExportSettings', () => {
       'Show Orbit data in Finder',
     ])
     expect(note('Claude Code sessions')).toHaveTextContent('~/.claude/projects')
-    expect(note('Claude Code sessions')).toHaveTextContent('Help > Troubleshooting > Import Claude Code CLI Sessions')
+    // Claude's desktop import skips print-mode (`sdk-cli`) transcripts, which every Orbit run writes (docs/feasibility.md).
+    expect(note('Claude Code sessions')).toHaveTextContent('The Claude app does not list them, and its Import Claude Code CLI Sessions skips them')
     expect(note('Claude Code sessions')).toHaveTextContent('claude --resume')
     expect(note('Codex sessions')).toHaveTextContent('~/.codex/sessions')
     expect(note('Codex sessions')).toHaveTextContent('ChatGPT app’s Codex sidebar')

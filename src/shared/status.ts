@@ -166,7 +166,8 @@ const runBackground = (r: StatusInput['runs'][number], now: Date): BackgroundJob
 
 /**
  * A run whose turn works now: active, and for one Orbit only observes (`liveness`), its turn live (turnLive). One rule
- * for the board and the fork gate: an observed session whose process died mid-turn stays 'running', yet never works.
+ * for the board, the fork gate and the side session cap: an observed session whose process died mid-turn stays
+ * 'running', yet never works.
  */
 export const turnWorking = (r: Pick<StatusInput['runs'][number], 'status' | 'liveness'>, now: number): boolean =>
   isActive(r.status) && (!r.liveness || turnLive(r.liveness.processRunning, r.liveness.recordActivityAt, now))
@@ -198,6 +199,7 @@ export function deriveGoalStatus(
   input: StatusInput,
   now: Date,
 ): { status: GoalStatus; summary: string; background: number; jobs?: string[]; waitingReason?: NeedsYouReason } {
+  const at = now.getTime()
   const openKinds = new Map<string, PendingKind[]>()
   for (const p of input.pending) {
     if (p.state !== 'open') continue
@@ -217,11 +219,11 @@ export function deriveGoalStatus(
   let status: GoalStatus
   if (input.doneAt) status = 'done'
   else if (waitingReason) status = 'needs_you'
-  else if (input.runs.some((r) => turnWorking(r, now.getTime()) || runBackground(r, now).length)) status = 'working'
+  else if (input.runs.some((r) => turnWorking(r, at) || runBackground(r, now).length)) status = 'working'
   else if (input.runs.some((r) => r.hasOutput && !r.outputSeenAt)) status = 'ready_to_review'
   else status = 'ready'
 
-  const working = status === 'working' && !input.runs.some((r) => turnWorking(r, now.getTime()))
+  const working = status === 'working' && !input.runs.some((r) => turnWorking(r, at))
   const jobs = working ? input.runs.flatMap((r) => runBackground(r, now)) : []
   const names = knownNames(jobs)
   return {

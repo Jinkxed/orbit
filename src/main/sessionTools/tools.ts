@@ -9,9 +9,9 @@ import { relative, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { choiceForModel, DEFAULT_MODEL, findModel } from '../../shared/models'
-import { runDisplayTitle, runState } from '../../shared/runs'
+import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
-import { isStale, runWaitingReason, runWorking } from '../../shared/status'
+import { isActive, isStale, runWaitingReason, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
 import { sessionLink } from '../deepLink'
@@ -74,8 +74,8 @@ export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>
 }
 
 /**
- * How many runs under the session `top`, at any depth, are running now: their turn running, or work they started
- * going on between turns (a loop, background jobs), which wakes them and spends as a turn does (runWorking).
+ * How many runs under the session `top`, at any depth, hold a place under the cap (holdsPlace): their turn working, or
+ * work they started going on between turns (a loop, background jobs), which wakes them and spends as a turn does.
  */
 export function liveUnder(db: DatabaseSync, top: string): number {
   const now = Date.now()
@@ -91,14 +91,24 @@ export function liveUnder(db: DatabaseSync, top: string): number {
   while (stack.length) {
     const key = stack.pop()!
     for (const child of listChildRuns(db, key)) {
-      // One gone quiet (its CLI wedged: quiet past STALE_AFTER_MS) is not held against the card: a Stop or restart settles it.
-      if (runWorking(child, now) && !(child.status === 'running' && isStale(child.lastEventAt, now))) live++
+      if (holdsPlace(child, now)) live++
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
     // Outside side sessions (Orbit did not start them, so they do not count) can have runs of Orbit's under them.
     for (const child of outsideChildren(db, key)) visit(child)
   }
   return live
+}
+
+/**
+ * Whether a side session takes one of its card's places under MAX_LIVE_SIDE_SESSIONS: at work between turns
+ * (runWorking), or its open turn working as the board counts it (runTurnLive: one Orbit only observes stops counting
+ * the moment the board shows it stopped). One gone quiet (its CLI wedged: running, quiet past STALE_AFTER_MS) is not
+ * held against the card either: a Stop or restart settles it.
+ */
+function holdsPlace(child: Run, now: number): boolean {
+  if (!isActive(child.status)) return runWorking(child, now)
+  return runTurnLive(child, now) && !(child.status === 'running' && isStale(child.lastEventAt, now))
 }
 
 /** The outside sessions Orbit lists that were started under the session `key`, as keys. */

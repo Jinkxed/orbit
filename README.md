@@ -32,14 +32,13 @@
 <sub>Screenshots and recordings use Orbit's built-in sample data.</sub>
 
 > [!IMPORTANT]
-> **Claude Code sessions you start in Orbit don't show up in the Claude desktop app's sidebar on their own.**
+> **Claude Code sessions you start in Orbit don't show up in the Claude desktop app.**
 > Orbit runs the `claude` command-line tool, which saves each session's transcript in `~/.claude/projects`. The Claude
-> desktop app lists only the sessions it keeps its own record for, so it treats Orbit's sessions the same way it treats
-> sessions you start by typing `claude` in Terminal: they exist, but its sidebar doesn't list them.
->
-> To add them, open the Claude desktop app and choose **Help > Troubleshooting > Import Claude Code CLI Sessions…**,
-> which imports them with their history and skips any it already lists, so you can run it again later for newer ones.
-> You can also resume any of them from a terminal with `claude --resume`.
+> desktop app lists only the sessions it keeps its own record for, so its sidebar leaves them out, as it does sessions
+> you start by typing `claude` in Terminal. Unlike those, Orbit's can't be brought in with **Help > Troubleshooting >
+> Import Claude Code CLI Sessions…** either: Orbit runs Claude Code in print mode (`claude -p`), and that import skips
+> print-mode sessions. Continue any of them in Orbit, or in a terminal in the session's folder with
+> `claude --resume <session id>` (each thread in Orbit shows the id).
 >
 > Codex is different: sessions you start in Orbit appear in the ChatGPT app's Codex sidebar right away, beside the ones
 > you started there.
@@ -55,12 +54,12 @@ in any of the three agents from the same window. A few choices set it apart:
 
 - **It runs the tools you already have.** Orbit drives the official `claude`, `codex` and `agy` command-line tools,
   signed in to your own accounts and plans. No API keys, no new account, no middleman service, and no Orbit server.
-- **Nothing is locked in.** Each session is saved by the tool that ran it, in the place that tool and its desktop app
-  read. Quit Orbit and every session is still there for `claude --resume`, the ChatGPT app or `agy --resume`.
+- **Nothing is locked in.** Each session is saved by the tool that ran it, in that tool's own folder. Quit Orbit and
+  every session is still there for `claude --resume`, the ChatGPT app or `agy --resume`.
 - **It sees work you started elsewhere.** Sessions from the Claude desktop app, the ChatGPT app's Codex and your
   terminal show up on the board too, and you can answer their approvals from Orbit.
 - **It works across projects and agents.** Drag sessions from different repos and different agents into one group,
-  use any agent's skills in any other agent, and hand work from one agent to another.
+  use any agent's skills in any other agent, and fork a session into a different agent with its context.
 - **It stays local.** No telemetry, no analytics, no crash reporting, and no connectors of its own. The full list of
   what Orbit sends over the network is [below](#what-leaves-your-mac).
 - **It's open source** under the MIT license, and every release is built in public from this repository (see
@@ -79,9 +78,10 @@ arrow to open it in the app it came from. Click a provider's mark above the boar
 
 ### Group sessions across projects by dragging them
 
-<p align="center">
-  <img src="docs/media/drag-to-group.gif" width="900" alt="Dragging a Codex session from the pricing-model project onto a session from the pricing-pages project makes a group, named Pricing launch, and a third session from the docs-site project joins it">
-</p>
+https://github.com/user-attachments/assets/87118b94-a4c8-431e-a230-e11fa60d5685
+
+<sub>Dragging a Codex session from the pricing-model project onto one from pricing-pages makes a group, named Pricing
+launch here, and a session from the docs-site project joins it.</sub>
 
 Work rarely lives in one repo. A launch touches the pricing service, the docs site and the marketing page, each its own
 folder and maybe its own agent. Drag one session card onto another and the two become a group; Orbit names it after
@@ -181,7 +181,6 @@ Settings > Supported features in the app shows this same table.
 | Approvals for sessions started outside Orbit | Yes | After a one-time trust step | No |
 | Sessions from other apps on the board | Yes | Yes | No |
 | Reply into a session another app holds | Yes | Yes | No |
-| Hand off, second opinion, review (in a goal) | Yes | Yes | Not yet tried |
 | Child sessions (fresh or fork) | Yes | Yes | Fresh, or a fork into Claude or ChatGPT |
 | Computer use | Yes | Yes | No |
 | MCP servers and plugins from your own setup | Yes | Yes | No |
@@ -265,7 +264,7 @@ tools expect it. **Settings > Export** shows the folders and opens each one in F
 
 | Sessions | Saved in | Reaching them without Orbit |
 | --- | --- | --- |
-| Claude Code | `~/.claude/projects/<folder>/<session id>.jsonl`, written by `claude` itself | `claude --resume` in a terminal. To see them in the Claude desktop app, use **Help > Troubleshooting > Import Claude Code CLI Sessions…** there (see the note at the top). |
+| Claude Code | `~/.claude/projects/<folder>/<session id>.jsonl`, written by `claude` itself | `claude --resume <session id>` in a terminal, run in the session's folder. The Claude desktop app doesn't list them (see the note at the top). |
 | Codex | `~/.codex/sessions` and Codex's own index, written by `codex app-server` | Nothing to do: they appear in the ChatGPT app's Codex sidebar, and `codex resume` lists them. |
 | Gemini | `~/.gemini/antigravity-cli/brain/<session id>/`, written by `agy` | `agy --resume <session id>` in a terminal. |
 | Orbit's own data | `~/Library/Application Support/Orbit/Data` | See below. This is the only part that is Orbit's alone. |
