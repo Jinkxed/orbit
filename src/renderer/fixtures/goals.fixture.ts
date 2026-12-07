@@ -582,6 +582,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       suggestion: null,
       lastTurn: LAST_TURN[r.status],
       recordActivityAt: at,
+      processRunning: isActive(r.status),
       opensIn: r.provider === 'codex' ? 'codex' : null,
       resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
       needsYou: waitingReason !== undefined,
@@ -869,7 +870,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           waitsOnYou: false,
           handedOffFrom: null,
           stepAction: 'external',
-          outside: { startedIn: startedIn(o.provider), driven: false, lastTurn: 'completed', recordActivityAt: o.lastActivityAt, sessionStartedAt: null, jobs: [] },
+          outside: { startedIn: startedIn(o.provider), driven: false, lastTurn: 'completed', recordActivityAt: o.lastActivityAt, sessionStartedAt: null, processRunning: null, jobs: [] },
         }
         runs.push(r)
         append(r.id, { type: 'message', role: 'user', text: o.firstMessage, final: true })
@@ -2117,6 +2118,8 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     suggestion,
     lastTurn,
     recordActivityAt: ago(min),
+    // A sample turn in progress runs live, as a Claude session's process would.
+    processRunning: lastTurn === 'in_progress' ? true : null,
     // o7 stands for a Claude session run in a terminal: it has no app, only its resume command.
     opensIn: id === 'o7' ? null : provider,
     resumeCommand: resumeCommand({ provider }, id),

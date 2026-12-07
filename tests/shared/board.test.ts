@@ -47,7 +47,7 @@ describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
 
   it('a kept row quiet past 30 days sits in Previous work, not done and not unseen; unkept it leaves the board', () => {
     expect(sessionPlacement(row('a', ancient), NOW)).toBeNull()
-    expect(sessionPlacement(row('a', ancient), NOW, true)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: false, background: 0 })
+    expect(sessionPlacement(row('a', ancient), NOW, true)).toEqual({ column: 'previous', unseen: false, done: false, background: 0 })
     // Marked done, it still reads done.
     expect(sessionPlacement(row('a', { ...ancient, markedDoneAt: at(PREVIOUS_MS) }), NOW, true)).toMatchObject({ column: 'previous', done: true })
     // Keep changes nothing for a row still inside 30 days.
@@ -93,11 +93,12 @@ describe('arrangeBoard', () => {
     expect(column([row('a', old), row('b', old), row('c', old)])).toBe('previous')
   })
 
-  it('a working group is last seen working or in background only when every working member is, jobs summed and named', () => {
-    const stale = { lastTurn: 'in_progress' as const, recordActivityAt: at(45 * 60_000) }
+  it('a group is Working only while a member works live, and in background only when every working member is, jobs summed and named', () => {
+    const stopped = { lastTurn: 'in_progress' as const, recordActivityAt: at(45 * 60_000) }
     const named = (n: number, name: string) => ({ jobs: fakeJobs(n).map((j) => ({ ...j, name })) })
-    expect(groupCard(arrange([row('a', stale), row('b', stale)], grouped(['a', 'b'])))).toMatchObject({ column: 'working', lastSeenWorking: true })
-    expect(groupCard(arrange([row('a', stale), row('b', { lastTurn: 'in_progress' })], grouped(['a', 'b'])))).toMatchObject({ lastSeenWorking: false })
+    // Members whose turns went silent stopped: the group is not Working.
+    expect(groupCard(arrange([row('a', stopped), row('b', stopped)], grouped(['a', 'b'])))).toMatchObject({ column: 'recent' })
+    expect(groupCard(arrange([row('a', stopped), row('b', { lastTurn: 'in_progress' })], grouped(['a', 'b'])))).toMatchObject({ column: 'working', background: 0 })
     const bg = groupCard(arrange([row('a', named(1, 'suite')), row('b', named(2, 'review'))], grouped(['a', 'b'])))
     expect(bg).toMatchObject({ column: 'working', background: 3 })
     expect([...bg.jobs!].sort()).toEqual(['review', 'review', 'suite'])

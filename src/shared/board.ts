@@ -100,8 +100,8 @@ export const byPinThenNewest = (a: Pick<BoardCard, 'pinned' | 'at'>, b: Pick<Boa
 const PRESSING: BoardColumn[] = ['needs_you', 'working', 'recent', 'previous']
 
 /**
- * Where a group sits: lifted to its most pressing member's column. Last seen working only when every working member
- * is; in background, with their jobs summed and named, only when every working member is; unseen when a member in that
+ * Where a group sits: lifted to its most pressing member's column; in background, with their jobs summed and named,
+ * only when every working member is; unseen when a member in that
  * column is; done only when every member is. In Needs you, its reason is its `waiting` member's (the one it opens).
  */
 function groupPlacement(members: SessionFamily[], waiting: SessionFamily | undefined): Placement {

@@ -73,7 +73,7 @@ describe('the board after a reply delivered into a live Claude session', () => {
     const row = outsideRows(db, root, []).find((r) => r.id === id)!
     expect(sessionPlacement(row, Date.now())?.column).toBe('working')
     // A reply after it, from anywhere, waits for this turn: Orbit never continues it mid-turn.
-    const outside = { startedIn: 'claude' as const, driven: false, lastTurn: 'in_progress' as const, recordActivityAt: iso(s.recordActivityAt), sessionStartedAt: null, jobs: [] }
+    const outside = { startedIn: 'claude' as const, driven: false, lastTurn: 'in_progress' as const, recordActivityAt: iso(s.recordActivityAt), sessionStartedAt: null, processRunning: null, jobs: [] }
     expect(continueBlock({ outside }, Date.now())?.reason).toBe('working')
   })
 })

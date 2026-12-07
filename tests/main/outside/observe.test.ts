@@ -299,7 +299,7 @@ describe('observing filed outside sessions', () => {
     expect(JSON.parse(observedRecord(db, run)!.jobsText!)).toEqual([fresh, freshStart])
   })
 
-  it('an in-progress record shows working and goes stale to last seen working', async () => {
+  it('an in-progress record shows working while its turn is live, and stops working once it is not', async () => {
     const run = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000) })
     expect(getRun(db, run.id)!.status).toBe('idle')
 
@@ -317,13 +317,23 @@ describe('observing filed outside sessions', () => {
       vi.setSystemTime(now)
       return listGoals(db).find((g) => g.id === goalId)!.summary
     }
+    const status = () => listGoals(db).find((g) => g.id === goalId)!.status
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       expect(summary(Date.now())).toBe('Placeholder outside session running')
-      // An outside session is not Orbit's to hear from every few seconds: it reads last seen working only after a
-      // long quiet in its record.
+      // An outside session is not Orbit's to hear from every few seconds: with no process signal, its record decides,
+      // working through a short quiet and stopped after a long one, never "working" while silent.
       expect(summary(activity + STALE_AFTER_MS + 1000)).toBe('Placeholder outside session running')
-      expect(summary(activity + OUTSIDE_STALE_AFTER_MS + 1000)).toMatch(/^Placeholder outside session last seen working /)
+      expect(summary(activity + OUTSIDE_STALE_AFTER_MS + 1000)).toBe('Placeholder outside session stopped')
+      expect(status()).not.toBe('working')
+      // Its Claude process runs (the registry): working however long the record is silent.
+      setClaudeRunning(db, [run.nativeRef!], true)
+      expect(summary(activity + 3 * OUTSIDE_STALE_AFTER_MS)).toBe('Placeholder outside session running')
+      expect(status()).toBe('working')
+      // Gone: stopped at once.
+      setClaudeRunning(db, [run.nativeRef!], false)
+      expect(summary(activity + 1000)).toBe('Placeholder outside session stopped')
+      setClaudeRunning(db, [run.nativeRef!], null)
     } finally {
       vi.useRealTimers()
     }
@@ -478,13 +488,14 @@ describe('observing filed outside sessions', () => {
     claude.history.set(run.nativeRef!, { turns: [turn({ endedAt: iso(Date.now() - 30_000) })], lastActivityAt: iso(Date.now() - 30_000) })
     await expect(sup.continueRun(run.id, msg('Placeholder follow-up'))).rejects.toThrow('Active in the last 2 minutes')
 
-    // A turn left in progress stays live as far as Orbit can tell, however long ago it was last written.
+    // A turn left in progress, silent long past the window with no process signal, reads stopped; yet it may still run
+    // where it was started, so Orbit keeps out however long ago it was last written.
     const quiet = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 50 * 60_000) })
     claude.history.set(quiet.nativeRef!, {
       turns: [turn(), turn({ status: 'in_progress', assistantFinal: null, endedAt: null })],
       lastActivityAt: iso(Date.now() - 40 * 60_000),
     })
-    await expect(sup.continueRun(quiet.id, msg('Placeholder follow-up'))).rejects.toThrow('Still working in Claude')
+    await expect(sup.continueRun(quiet.id, msg('Placeholder follow-up'))).rejects.toThrow('Its last turn never finished in Claude')
 
     // A finished turn whose background jobs still run: its process wakes when they end, so it is busy too.
     const background = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000) })

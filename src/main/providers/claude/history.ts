@@ -9,6 +9,7 @@ import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/
 import { isMissing } from '../../fsErrors'
 import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 import { writesOwnRecords } from '../../../shared/jobs'
+import { LEADING_COMMAND_TAG } from '../../../shared/outside'
 import { liveBackgroundJobs } from '../../../shared/status'
 import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
@@ -258,6 +259,10 @@ export const textOf = (content: unknown): string =>
         .map((b) => b.text as string)
         .join('\n')
 
+/** The tags a local command's output comes in: the CLI writes them as a user line when a slash command runs without Claude (/model, /mcp). */
+const LOCAL_OUTPUT_TAGS = ['local-command-stdout', 'local-command-stderr']
+const LOCAL_OUTPUT_RE = new RegExp(`<(?:${LOCAL_OUTPUT_TAGS.join('|')})>`)
+
 /**
  * Blocks the Claude app and its harness write into a prompt's text, never typed by the person: reminders, events from
  * other sessions and CI, task notifications, a local command's output, injected context.
@@ -267,8 +272,7 @@ const INJECTED_TAGS = [
   'side-sessions-event',
   'ci-monitor-event',
   'task-notification',
-  'local-command-stdout',
-  'local-command-stderr',
+  ...LOCAL_OUTPUT_TAGS,
   'local-command-caveat',
   'user-prompt-submit-hook',
   'orbit_context',
@@ -598,6 +602,8 @@ function parseTranscript(
   let turn: ProviderHistoryTurn | null = null
   /** The newest turn's assistant lines, so its latest step (stepOf) is found once, at the end. */
   let said: Entry[] = []
+  /** Turns Claude has written in: a local command's turn never is, so its output ends only a turn Claude never answered. */
+  const answered = new WeakSet<ProviderHistoryTurn>()
   let lastActivityAt: string | null = null
   let firstAt: string | null = null
   let model: string | null = null
@@ -655,7 +661,16 @@ function parseTranscript(
       if (e.type === 'user') {
         for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') asked.delete(b.tool_use_id)
         const text = promptText(e)
-        if (text === null) continue
+        // A local command's output: it ran in the CLI and Claude never answers it, so the turn that command started
+        // ends here. A turn a typed prompt started, or a command Claude is answering (a skill), is Claude's to end.
+        if (text === null) {
+          // Cheap checks first: the line's text is read only while a slash command's turn is open.
+          const last = turns.at(-1)
+          if (last?.status === 'in_progress' && !answered.has(last) && LEADING_COMMAND_TAG.test(last.userText ?? '') && LOCAL_OUTPUT_RE.test(textOf(e.message?.content))) {
+            Object.assign(last, { status: 'completed', endedAt: at })
+          }
+          continue
+        }
         if (text.startsWith(INTERRUPTED_PREFIX)) {
           const t = current(at, uuid)
           if (t.status === 'in_progress') Object.assign(t, { status: 'interrupted', endedAt: at })
@@ -674,6 +689,7 @@ function parseTranscript(
         const previous = turns.at(-1)
         if (previous && previous.status !== 'in_progress' && e.message?.stop_reason !== 'end_turn' && !e.isApiErrorMessage) startTurn(null, at, uuid)
         const t = current(at, uuid)
+        answered.add(t)
         said.push(e)
         const id = e.message?.id
         if (!message || message.id !== id) message = { id, text: [] }

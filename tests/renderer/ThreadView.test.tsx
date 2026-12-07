@@ -811,7 +811,7 @@ describe('ThreadView', () => {
 
   it('a run with a loop scheduled offers Stop between its turns, and Stop goes to the run', async () => {
     const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
-    const outside = { startedIn: 'claude' as const, driven: true, lastTurn: 'completed' as const, recordActivityAt: new Date().toISOString(), sessionStartedAt: null, jobs: [loop] }
+    const outside = { startedIn: 'claude' as const, driven: true, lastTurn: 'completed' as const, recordActivityAt: new Date().toISOString(), sessionStartedAt: null, processRunning: null, jobs: [loop] }
     const { fake } = show(thread({ title: 'Looping one', run: run({ id: 'r1', goalId: null, provider: 'claude', status: 'idle', outside }) }))
     await screen.findByRole('heading', { name: 'Looping one' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))

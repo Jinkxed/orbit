@@ -72,6 +72,7 @@ export function outsideRow(partial: Partial<OutsideRow> & Pick<OutsideRow, 'id'>
     recordActivityAt: active,
     opensIn: 'claude',
     resumeCommand: null,
+    processRunning: null,
     needsYou: false,
     seenAt: null,
     markedDoneAt: null,

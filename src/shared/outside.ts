@@ -1,5 +1,5 @@
 import { knownNames } from './jobs'
-import { liveBackgroundJobs, needsYouReason, OUTSIDE_STALE_AFTER_MS } from './status'
+import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
 import type { Goal, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
 /** Claude's slash-command echo wrappers at the start of a prompt, as the CLI records them. */
@@ -81,13 +81,19 @@ export interface ContinueBlock {
  * Why Orbit may not continue an observed outside session now (a reason code and the copy that says it), or null when
  * it may: only once its record shows the last turn ended (completed, interrupted or failed) and nothing written for
  * OUTSIDE_QUIET_MS, so Orbit never writes beside the official app or terminal mid-turn. A turn left in progress
- * blocks however old it is: the session may still be live where it runs. A turn that ended with background jobs still
+ * blocks however old it is while the session may still be live where it runs; once its process is known gone, the
+ * turn never finishes and the record's other checks decide. A turn that ended with background jobs still
  * running blocks as working too (its process wakes when they end), while they count (liveBackgroundJobs).
  */
 export function continueBlock(run: Pick<Run, 'outside'>, now: number): ContinueBlock | null {
   if (!isObserved(run)) return null
   const outside = run.outside
-  if (outside.lastTurn === 'in_progress') return { reason: 'working', message: `Still working in ${OUTSIDE_PLACE[outside.startedIn]}` }
+  if (outside.lastTurn === 'in_progress' && outside.processRunning !== false) {
+    const place = OUTSIDE_PLACE[outside.startedIn]
+    // Live, it works; silent with no process signal, it reads stopped, yet may run still, so Orbit keeps out.
+    const message = turnLive(outside.processRunning, outside.recordActivityAt, now) ? `Still working in ${place}` : `Its last turn never finished in ${place}`
+    return { reason: 'working', message }
+  }
   if (outside.lastTurn === null || outside.recordActivityAt === null) return { reason: 'unreadable', message: "Orbit cannot read this session's record" }
   if (liveBackgroundJobs(outside.jobs, outside.recordActivityAt, now).length) {
     return { reason: 'working', message: `Working in background in ${OUTSIDE_PLACE[outside.startedIn]}` }
@@ -133,13 +139,12 @@ export const RECENT_MS = 24 * 3_600_000
 export const PREVIOUS_MS = 30 * 24 * 3_600_000
 
 /**
- * Where a card sits: its column; Working that has gone quiet; output Chad has not looked at yet; marked done by Chad
+ * Where a card sits: its column; output Chad has not looked at yet; marked done by Chad
  * (a session he is finished with); how many jobs run while it works in background (its turn ended, jobs it started
  * still run), 0 otherwise. Null: not shown.
  */
 export interface Placement {
   column: BoardColumn
-  lastSeenWorking: boolean
   unseen: boolean
   done: boolean
   background: number
@@ -152,13 +157,14 @@ export interface Placement {
 /** A Needs you placement (`base`, a plain one by default) with why it waits, when that is known. */
 export const needsYouPlacement = (
   reason: NeedsYouReason | undefined,
-  base: Placement = { column: 'needs_you', lastSeenWorking: false, unseen: false, done: false, background: 0 },
+  base: Placement = { column: 'needs_you', unseen: false, done: false, background: 0 },
 ): Placement => (reason ? { ...base, reason } : base)
 
 /**
  * Where a tracked session (one not filed under a goal) sits, from its record. Off the board after PREVIOUS_MS of quiet,
  * unless kept (Chad pinned it, or the group it is in): then Previous work. Previous work once Chad marks it done, until it is active again. Needs you while its record says it waits on him, and Working while its
- * last turn runs (reading "last seen working" after OUTSIDE_STALE_AFTER_MS), each for up to RECENT_MS of quiet; then
+ * last turn is live (turnLive: its process runs, or for Codex its record was written lately), each for up to RECENT_MS
+ * of quiet; then
  * Recent Work within RECENT_MS and Previous Work after. A session whose turn ended with background jobs still running
  * is Working in background while those jobs count (liveBackgroundJobs: its record or an agent written lately). Unseen: it finished
  * after Chad last looked.
@@ -169,23 +175,23 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
   if (quiet >= PREVIOUS_MS && !keep) return null
   // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.
   if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
-    return { column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 }
+    return { column: 'previous', unseen: false, done: true, background: 0 }
   }
   // Kept past PREVIOUS_MS: it stays in Previous work, its output long since stale.
-  if (quiet >= PREVIOUS_MS) return { column: 'previous', lastSeenWorking: false, unseen: false, done: false, background: 0 }
+  if (quiet >= PREVIOUS_MS) return { column: 'previous', unseen: false, done: false, background: 0 }
   const live = quiet < RECENT_MS
   if (row.needsYou && live) return needsYouPlacement(row.waitingReason)
-  if (row.lastTurn === 'in_progress' && live) {
-    return { column: 'working', lastSeenWorking: quiet >= OUTSIDE_STALE_AFTER_MS, unseen: false, done: false, background: 0 }
+  if (row.lastTurn === 'in_progress' && live && turnLive(row.processRunning, activityAt(row), now)) {
+    return { column: 'working', unseen: false, done: false, background: 0 }
   }
   // Its turn ended but jobs it started still run: working in background, until the record goes quiet for too long.
   const jobs = liveBackgroundJobs(row.jobs, row.recordActivityAt, now)
   if (jobs.length) {
     const names = knownNames(jobs)
-    return { column: 'working', lastSeenWorking: false, unseen: false, done: false, background: jobs.length, ...(names.length ? { jobs: names } : {}) }
+    return { column: 'working', unseen: false, done: false, background: jobs.length, ...(names.length ? { jobs: names } : {}) }
   }
   const unseen = row.seenAt === null || Date.parse(row.seenAt) < at
-  return { column: live ? 'recent' : 'previous', lastSeenWorking: false, unseen, done: false, background: 0 }
+  return { column: live ? 'recent' : 'previous', unseen, done: false, background: 0 }
 }
 
 /**
@@ -196,14 +202,14 @@ export function goalPlacement(goal: Goal, now: number): Placement {
   // Marked done and nothing since: previous work. A done goal's derived status hides what it waits on, so one brought
   // back by new activity is placed by time.
   if (goal.doneAt && Date.parse(goal.doneAt) >= Date.parse(goal.lastActivityAt)) {
-    return { column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 }
+    return { column: 'previous', unseen: false, done: true, background: 0 }
   }
   if (goal.status === 'needs_you') return needsYouPlacement(goal.waitingReason)
   if (goal.status === 'working') {
-    return { column: 'working', lastSeenWorking: false, unseen: false, done: false, background: goal.background, ...(goal.jobs?.length ? { jobs: goal.jobs } : {}) }
+    return { column: 'working', unseen: false, done: false, background: goal.background, ...(goal.jobs?.length ? { jobs: goal.jobs } : {}) }
   }
   const recent = now - Date.parse(goal.lastActivityAt) < RECENT_MS
-  return { column: recent ? 'recent' : 'previous', lastSeenWorking: false, unseen: goal.status === 'ready_to_review', done: false, background: 0 }
+  return { column: recent ? 'recent' : 'previous', unseen: goal.status === 'ready_to_review', done: false, background: 0 }
 }
 
 /** A tracked session on the board with its side sessions folded in: where its card sits, and when it was last active. */
@@ -236,26 +242,24 @@ export function waitingMember<T extends { placement: Placement }>(members: reado
   return waiting.find((m) => m.placement.reason === reason)
 }
 
-/** It works live: a turn running and heard from lately, not only background jobs (a card says its step then, not its age). */
-export const isLive = (p: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>): boolean =>
-  p.column === 'working' && !p.lastSeenWorking && !p.background
+/** It works live: a turn running, not only background jobs (a card says its step then, not its age). */
+export const isLive = (p: Pick<Placement, 'column' | 'background'>): boolean => p.column === 'working' && !p.background
 
 /**
- * Several working placements read as one: last seen working only when every one is; in background, with their jobs
- * summed and joined, only when every one is. With none working, neither.
+ * Several working placements read as one: in background, with their jobs summed and joined, only when every one is.
+ * With none working, not in background.
  */
-export function liftWorking(working: Placement[]): Pick<Placement, 'lastSeenWorking' | 'background' | 'jobs'> {
+export function liftWorking(working: Placement[]): Pick<Placement, 'background' | 'jobs'> {
   const background = working.every((p) => p.background) ? working.reduce((n, p) => n + p.background, 0) : 0
   const jobs = background ? working.flatMap((p) => p.jobs ?? []) : []
-  return { lastSeenWorking: working.length > 0 && working.every((p) => p.lastSeenWorking), background, ...(jobs.length ? { jobs } : {}) }
+  return { background, ...(jobs.length ? { jobs } : {}) }
 }
 
 /**
  * Every tracked session on the board (sessionPlacement not null, a row `keep` holds staying past PREVIOUS_MS), with its side sessions folded under it: a session
  * whose parent chain reaches a session on the board is a child of the topmost one, not a card of its own. A child whose
  * parent is not on the board (or not tracked, or in a parent cycle) is its own card. A card sits in Needs you when it or
- * a child waits on Chad (waitingMember picks which one it names, opens and takes its reason from), else Working when it or any child works (last seen working only when every
- * working one is; in background, with their jobs summed, only when every working one is), else Recent · Idle when Chad marked it done but a child has worked since, else where its own placement
+ * a child waits on Chad (waitingMember picks which one it names, opens and takes its reason from), else Working when it or any child works (in background, with their jobs summed, only when every working one is), else Recent · Idle when Chad marked it done but a child has worked since, else where its own placement
  * puts it.
  */
 export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: OutsideRow) => boolean): SessionFamily[] {

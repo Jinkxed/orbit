@@ -6,6 +6,7 @@ import { GROUP_LABEL_MAX } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import { familyOpens, rowTitle } from '../../shared/outside'
 import type { SessionFamily } from '../../shared/outside'
+import { formatAgo } from '../../shared/status'
 import type { OutsideRow } from '../../shared/types'
 import { COLUMN_LOOK, placementLook } from '../goal/look'
 import { useAction } from '../state/useAction'
@@ -14,7 +15,7 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
-import { ageText, FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
+import { FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 
 export interface GroupCardProps {
@@ -72,7 +73,7 @@ export function GroupCard({
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   // While a member's turn runs live, the group times it in place of its age, as a session card does.
   const live = liveTurn(card, members.flatMap((m) => [{ row: m.row, placement: m.ownPlacement }, ...m.children]))
-  const when = live ? null : ageText(new Date(card.at).toISOString(), now, card.lastSeenWorking)
+  const when = live ? null : formatAgo(new Date(card.at).toISOString(), now)
 
   // A group just made opens its label for Chad to type over.
   useEffect(() => {

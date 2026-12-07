@@ -38,7 +38,7 @@ I want to open a tab called **Finish the vendor RFP**, see where I left off, and
 
 Derive status from observable events. A running step makes the goal **Working**. An unresolved question or approval takes priority and moves it to **Needs you**. With two pending decisions, resolving the first leaves the second visible. When the last one clears, recompute from the remaining runs. When all active steps finish and there is an output for me, move to **Ready to review**. I decide when the overall goal is **Done**.
 
-Show failures with the affected step and a recovery action. If the provider stops reporting, show "Last seen working" with a timestamp. A disconnected session is insufficient evidence that a job finished. Keep the summary understandable when several things are true, for example "Workbook check running · Draft ready."
+Show failures with the affected step and a recovery action. Working means live: a session shows as working only while its process runs (or, with no process signal, while its record keeps being written); one that has gone silent has stopped, and says where. A disconnected session is insufficient evidence that a job finished. Keep the summary understandable when several things are true, for example "Workbook check running · Draft ready."
 
 ### What the app needs to remember
 

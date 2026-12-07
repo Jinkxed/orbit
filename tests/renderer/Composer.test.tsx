@@ -594,7 +594,7 @@ describe('Composer on an outside session', () => {
       // As main records one: an outside session's effort is its own app's.
       effort: null,
       stepAction: 'external',
-      outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: new Date(Date.now() - 5 * 60_000).toISOString(), sessionStartedAt: null, jobs: [], ...over },
+      outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: new Date(Date.now() - 5 * 60_000).toISOString(), sessionStartedAt: null, processRunning: null, jobs: [], ...over },
       ...runOver,
     })
 
@@ -693,7 +693,7 @@ describe('GoalView with an outside session', () => {
   it('an observed outside run says where its approvals are and offers no Stop', () => {
     const x = run({
       id: 'x1', goalId: 'g1', provider: 'claude', origin: 'external', model: 'unknown', stepAction: 'external', status: 'running',
-      outside: { startedIn: 'claude', driven: false, lastTurn: 'in_progress', recordActivityAt: new Date().toISOString(), sessionStartedAt: null, jobs: [] },
+      outside: { startedIn: 'claude', driven: false, lastTurn: 'in_progress', recordActivityAt: new Date().toISOString(), sessionStartedAt: null, processRunning: null, jobs: [] },
     })
     const onStop = vi.fn()
     render(

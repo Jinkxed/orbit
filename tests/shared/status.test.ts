@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, liveBackgroundJobs, needsYouReason, runLooping, runWaitingReason, STALE_AFTER_MS, stopOwed, type StatusInput } from '../../src/shared/status'
+import { BACKGROUND_STALE_AFTER_MS, deriveGoalStatus, formatTime, isActive, isStale, isTerminal, liveBackgroundJobs, needsYouReason, runLooping, runWaitingReason, OUTSIDE_STALE_AFTER_MS, STALE_AFTER_MS, stopOwed, turnLive, type StatusInput } from '../../src/shared/status'
 import type { BackgroundJob, RunStatus } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
 
@@ -10,7 +10,6 @@ const run = (id: string, title: string, status: RunStatus, over: Partial<RunIn> 
   id,
   title,
   status,
-  lastEventAt: NOW.toISOString(),
   endedAt: null,
   hasOutput: false,
   outputSeenAt: null,
@@ -64,15 +63,20 @@ describe('deriveGoalStatus', () => {
     expect(r.status).toBe('done')
   })
 
-  it('stale running run says last seen working and stays working', () => {
-    const last = new Date(NOW.getTime() - STALE_AFTER_MS - 1000)
-    const runs = [run('a', 'Workbook check', 'running', { lastEventAt: last.toISOString() })]
-    const r = deriveGoalStatus(input({ runs }), NOW)
-    expect(r.status).toBe('working')
-    expect(r.summary).toContain('last seen working')
-    expect(r.summary).toMatch(/^Workbook check last seen working \d{1,2}:\d{2} (AM|PM)$/)
-    const expected = last.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-    expect(r.summary.replace(/\s/g, ' ')).toBe(`Workbook check last seen working ${expected.replace(/\s/g, ' ')}`)
+  it("a running run Orbit drives is working however quiet: Orbit's supervisor owns its process", () => {
+    const runs = [run('a', 'Workbook check', 'running')]
+    expect(deriveGoalStatus(input({ runs }), NOW)).toMatchObject({ status: 'working', summary: 'Workbook check running' })
+  })
+
+  it('an observed running run is working only while its turn is live; stopped, it neither works nor reads as working', () => {
+    const recent = new Date(NOW.getTime() - 60_000).toISOString()
+    const quiet = new Date(NOW.getTime() - OUTSIDE_STALE_AFTER_MS).toISOString()
+    const observed = (processRunning: boolean | null, at: string) => [run('a', 'Workbook check', 'running', { liveness: { processRunning, recordActivityAt: at } })]
+    expect(deriveGoalStatus(input({ runs: observed(null, recent) }), NOW)).toMatchObject({ status: 'working', summary: 'Workbook check running' })
+    expect(deriveGoalStatus(input({ runs: observed(true, quiet) }), NOW)).toMatchObject({ status: 'working', summary: 'Workbook check running' })
+    // Stopped: not working, and the summary says it stopped rather than leaving it out.
+    expect(deriveGoalStatus(input({ runs: observed(null, quiet) }), NOW)).toEqual({ status: 'ready', summary: 'Workbook check stopped', background: 0 })
+    expect(deriveGoalStatus(input({ runs: observed(false, recent) }), NOW)).toEqual({ status: 'ready', summary: 'Workbook check stopped', background: 0 })
   })
 
   it('failed run with no others is ready with summary Draft failed', () => {
@@ -200,8 +204,19 @@ describe('status helpers', () => {
     expect(isStale(NOW.getTime() - STALE_AFTER_MS, NOW)).toBe(true)
   })
 
+  it('turnLive: a known process decides; with none known, a record written within OUTSIDE_STALE_AFTER_MS', () => {
+    const at = (ms: number) => new Date(NOW.getTime() - ms).toISOString()
+    const now = NOW.getTime()
+    expect(turnLive(true, at(10 * OUTSIDE_STALE_AFTER_MS), now)).toBe(true)
+    expect(turnLive(true, null, now)).toBe(true)
+    expect(turnLive(false, at(0), now)).toBe(false)
+    expect(turnLive(null, at(OUTSIDE_STALE_AFTER_MS - 1), now)).toBe(true)
+    expect(turnLive(null, at(OUTSIDE_STALE_AFTER_MS), now)).toBe(false)
+    expect(turnLive(null, null, now)).toBe(false)
+  })
+
   it("a run whose Stop is under way reads stopping in its goal's summary", () => {
-    const stopping = { id: 'r1', title: 'Deploy check', status: 'idle' as RunStatus, lastEventAt: null, endedAt: null, hasOutput: false, outputSeenAt: null, waitsOnYou: false, stopping: true }
+    const stopping = { id: 'r1', title: 'Deploy check', status: 'idle' as RunStatus, endedAt: null, hasOutput: false, outputSeenAt: null, waitsOnYou: false, stopping: true }
     expect(deriveGoalStatus({ doneAt: null, runs: [stopping], pending: [] }, NOW).summary).toBe('Deploy check stopping')
   })
 

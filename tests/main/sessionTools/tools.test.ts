@@ -318,7 +318,7 @@ describe('the live side session cap', () => {
     expect(listSideSessions(db, top.id)).not.toMatch(/Finished its turn/)
   })
 
-  it('a side session gone quiet (running, but last seen working long ago) is not held against the card', async () => {
+  it('a side session gone quiet (running, but silent past STALE_AFTER_MS) is not held against the card', async () => {
     const top = await session()
     await start(top.id, { prompt: 'x' })
     const child = newestRun()

@@ -19,13 +19,14 @@ const row = (id: string, title: string): OutsideRow => ({
   recordActivityAt: null,
   opensIn: 'claude',
   resumeCommand: null,
+  processRunning: null,
   needsYou: false,
   seenAt: null,
   markedDoneAt: null,
   parentId: null,
   cardKey: `claude:${id}`,
 })
-const at = (column: Placement['column'], unseen = false): Placement => ({ column, lastSeenWorking: false, unseen, done: false, background: 0 })
+const at = (column: Placement['column'], unseen = false): Placement => ({ column, unseen, done: false, background: 0 })
 
 function family(children: [OutsideRow, Placement][]): SessionFamily {
   return {

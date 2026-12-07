@@ -138,6 +138,8 @@ describe('looseRunRows', () => {
       suggestion: null,
       lastTurn: 'in_progress',
       recordActivityAt: null,
+      // Orbit's supervisor runs it: its process runs.
+      processRunning: true,
       opensIn: null,
       resumeCommand: null,
       needsYou: true,

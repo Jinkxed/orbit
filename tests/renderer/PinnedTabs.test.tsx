@@ -476,10 +476,10 @@ describe('The pinned row in the app', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(start)
     try {
-      // Working for a day less 30 seconds: a minute on, it has gone quiet into Previous work.
+      // Working for a day less 30 seconds, its process still running: a minute on, it has gone quiet into Previous work.
       const since = new Date(start - RECENT_MS + 30_000).toISOString()
       const bridge = createFixtureBridge({
-        outside: [outsideRow({ id: 'w', title: 'Long build', lastTurn: 'in_progress', lastActivityAt: since, recordActivityAt: since, seenAt: since, cardKey: 'claude:w' })],
+        outside: [outsideRow({ id: 'w', title: 'Long build', lastTurn: 'in_progress', processRunning: true, lastActivityAt: since, recordActivityAt: since, seenAt: since, cardKey: 'claude:w' })],
         board: { groups: [], groupOf: {}, pinned: ['claude:w'] },
         settings: { 'ui.layout': 'top', 'ui.selected': 'board' },
       })

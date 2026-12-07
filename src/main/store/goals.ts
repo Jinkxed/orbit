@@ -3,12 +3,12 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { slugify, uniqueSlug } from '../../shared/slug'
-import { ACTIVE_STATUSES, deriveGoalStatus, OUTSIDE_STALE_AFTER_MS } from '../../shared/status'
+import { ACTIVE_STATUSES, deriveGoalStatus } from '../../shared/status'
 import type { StatusInput } from '../../shared/status'
 import type { Goal, GoalPatch, NewGoal, Provider, RunStatus } from '../../shared/types'
 import { goalHome } from '../paths'
 import { groupBy, iso, sqlList, stmt, transaction } from './db'
-import { liveJobs, recordReadSql, RUN_SESSION_JOIN } from './external'
+import { liveJobs, processRunningOf, recordReadSql, RUN_SESSION_JOIN } from './external'
 import { observedSessionSql, RUN_WAITS_ON_YOU_SQL } from './runs'
 
 interface GoalRow {
@@ -58,7 +58,7 @@ function toGoal(
  * seen) adds nothing. The summary uses the plain title: a generated title only ever appears beside its Generated tag.
  */
 const STATUS_RUNS_SELECT = `
-  SELECT r.id, r.goal_id, r.title, r.status, r.last_event_at, r.ended_at, r.has_output, r.output_seen_at, r.stopping_at,
+  SELECT r.id, r.goal_id, r.title, r.status, r.ended_at, r.has_output, r.output_seen_at, r.stopping_at,
     ${RUN_WAITS_ON_YOU_SQL} AS waits_on_you,
     ${observedSessionSql('es')} AS observed, CASE WHEN ${recordReadSql('es', 'r')} THEN es.background_job_list END AS background_job_list,
     es.desktop_running, es.record_activity_at, es.driven_at
@@ -103,7 +103,6 @@ export function listGoals(db: DatabaseSync, { waitingSessions = [] }: { waitingS
     goal_id: string
     title: string | null
     status: string
-    last_event_at: number | null
     ended_at: number | null
     has_output: number
     output_seen_at: number | null
@@ -142,13 +141,12 @@ export function listGoals(db: DatabaseSync, { waitingSessions = [] }: { waitingS
         id: r.id,
         title: r.title ?? '',
         status: r.status as RunStatus,
-        lastEventAt: iso(r.last_event_at),
         endedAt: iso(r.ended_at),
         hasOutput: r.has_output === 1,
         outputSeenAt: iso(r.output_seen_at),
         waitsOnYou: r.waits_on_you === 1,
         ...(r.stopping_at !== null ? { stopping: true } : {}),
-        ...(r.observed ? { staleAfterMs: OUTSIDE_STALE_AFTER_MS } : {}),
+        ...(r.observed ? { liveness: { processRunning: processRunningOf(r.desktop_running), recordActivityAt: iso(r.record_activity_at) } } : {}),
         // Its record as last read while it is read (recordReadSql): the jobs it showed still running.
         ...(r.background_job_list !== null
           ? { outside: { jobs: liveJobs(r.background_job_list, r.desktop_running, r.driven_at !== null), recordActivityAt: iso(r.record_activity_at) } }

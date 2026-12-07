@@ -568,10 +568,15 @@ describe('sessionThread', () => {
   it('a Codex or terminal outside session continues, unless its record says it may be in use', async () => {
     const codexId = outsideSession('codex', '019a0000-0000-7000-8000-0000000000a2')
     expect((await sessionThread(deps, { type: 'outside', id: codexId })).reply).toEqual({ mode: 'continue', message: null })
-    const working = outsideSession('claude', '00000000-0000-4000-8000-0000000000a3', { startedIn: 'terminal', lastTurn: 'in_progress' })
+    const working = outsideSession('claude', '00000000-0000-4000-8000-0000000000a3', { startedIn: 'terminal', lastTurn: 'in_progress', quietMs: 60_000 })
     const w = await sessionThread(deps, { type: 'outside', id: working })
     expect(w.reply).toEqual({ mode: 'hold', message: 'Still working in a terminal: your reply sends when it is quiet' })
     expect(w.status.text).toBe('Working')
+    // Silent an hour with no process signal: it stopped where it ran, never Working, yet Orbit still keeps out.
+    const silent = outsideSession('claude', '00000000-0000-4000-8000-0000000000a9', { startedIn: 'terminal', lastTurn: 'in_progress' })
+    const s = await sessionThread(deps, { type: 'outside', id: silent })
+    expect(s.reply).toEqual({ mode: 'hold', message: 'Its last turn never finished in a terminal: your reply sends when it is quiet' })
+    expect(s.status.text).toBe('Stopped in a terminal')
     const recent = outsideSession('claude', '00000000-0000-4000-8000-0000000000a4', { startedIn: 'terminal', quietMs: 30_000 })
     expect((await sessionThread(deps, { type: 'outside', id: recent })).reply).toEqual({ mode: 'hold', message: 'Active in the last 2 minutes: your reply sends when it is quiet' })
     const unread = outsideSession('codex', '019a0000-0000-7000-8000-0000000000a5', { lastTurn: null })
@@ -1290,8 +1295,9 @@ describe('replyToSession', () => {
     expect((await sessionThread(h.deps, { type: 'outside', id })).held).toEqual([{ text: 'First\n\nSecond', images: [], shells: [ls], error: null }])
     await h.held.sendDue()
     expect(claude.callsOf('start')).toEqual([])
-    // Without a place to hold it, a reply mid-turn is refused as before.
-    await expect(replyToSession(deps, { type: 'outside', id }, msg('Now'))).rejects.toThrow('Still working in Claude')
+    // Without a place to hold it, a reply is refused. Sending read that no process holds the session: its turn never
+    // finishes, so it no longer blocks as working, and only the quiet window (written a minute ago) holds it back.
+    await expect(replyToSession(deps, { type: 'outside', id }, msg('Now'))).rejects.toThrow('Active in the last 2 minutes')
 
     // The turn ended, but the record was written a moment ago: still the quiet window.
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 1000, awaitingUser: false, jobsText: null, sig: 's2' })
@@ -1861,7 +1867,7 @@ describe('replyToSession', () => {
 
   it('refuses a blocked outside session before filing or sending anything', async () => {
     const id = outsideSession('codex', '019a0000-0000-7000-8000-0000000000b6', { lastTurn: 'in_progress' })
-    await expect(replyToSession(deps, { type: 'outside', id }, msg('Now'))).rejects.toThrow('Still working in the Codex app')
+    await expect(replyToSession(deps, { type: 'outside', id }, msg('Now'))).rejects.toThrow('Its last turn never finished in the Codex app')
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
     expect(codex.calls).toEqual([])
   })

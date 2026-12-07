@@ -223,6 +223,7 @@ describe('RunLog outside sessions', () => {
     lastTurn: 'completed' as const,
     recordActivityAt: '2026-11-25T10:05:00.000Z',
     sessionStartedAt: null,
+    processRunning: null,
     jobs: [],
     ...over,
   })
@@ -263,15 +264,24 @@ describe('RunLog outside sessions', () => {
     expect(screen.queryByRole('button', { name: /^(Allow|Approve|Decline|Deny)/ })).not.toBeInTheDocument()
   })
 
-  it('an observed working session reads last seen working only after 30 quiet minutes', () => {
-    const r = run({
-      id: 'x1', goalId: 'g1', provider: 'claude', origin: 'external', model: 'unknown', stepAction: 'external', status: 'running',
-      lastEventAt: '2026-11-25T10:00:00.000Z', outside: observed({ lastTurn: 'in_progress' }),
-    })
-    const { rerender } = render(<RunLog imageUrl={imageUrl} runs={[r]} events={[]} now={Date.parse('2026-11-25T10:20:00.000Z')} />)
+  it('an observed working session reads Working only while its turn is live, then stopped where it runs', () => {
+    const observedRun = (processRunning: boolean | null) =>
+      run({
+        id: 'x1', goalId: 'g1', provider: 'claude', origin: 'external', model: 'unknown', stepAction: 'external', status: 'running',
+        lastEventAt: '2026-11-25T10:05:00.000Z', outside: observed({ lastTurn: 'in_progress', processRunning }),
+      })
+    const at = (time: string) => Date.parse(`2026-11-25T${time}:00.000Z`)
+    // No process signal: Working while its record was written in the last 30 minutes, then stopped.
+    const { rerender } = render(<RunLog imageUrl={imageUrl} runs={[observedRun(null)]} events={[]} now={at('10:20')} />)
     expect(screen.getByText('Working')).toBeInTheDocument()
-    rerender(<RunLog imageUrl={imageUrl} runs={[r]} events={[]} now={Date.parse('2026-11-25T10:31:00.000Z')} />)
-    expect(screen.getByText(/^Last seen working /)).toBeInTheDocument()
+    rerender(<RunLog imageUrl={imageUrl} runs={[observedRun(null)]} events={[]} now={at('10:36')} />)
+    expect(screen.getByText('Stopped in Claude')).toBeInTheDocument()
+    expect(screen.queryByText(/last seen working/i)).not.toBeInTheDocument()
+    // Its process runs: Working however long it has been silent; gone: stopped at once.
+    rerender(<RunLog imageUrl={imageUrl} runs={[observedRun(true)]} events={[]} now={at('12:00')} />)
+    expect(screen.getByText('Working')).toBeInTheDocument()
+    rerender(<RunLog imageUrl={imageUrl} runs={[observedRun(false)]} events={[]} now={at('10:06')} />)
+    expect(screen.getByText('Stopped in Claude')).toBeInTheDocument()
   })
 
   it('a continued outside run says which model Orbit continues it on, and its approvals are Orbit\'s now', () => {

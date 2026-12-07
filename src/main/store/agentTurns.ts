@@ -146,8 +146,8 @@ const DRIVEN_SLACK_MS = 1000
 /**
  * Where the ledger turn ends, given its recorded end `ended`, its session's last known activity `activity` (LAST_ACTIVITY),
  * now as `now` and OUTSIDE_STALE_AFTER_MS as `staleMs`: its recorded end; else, open, now while that activity is fresh
- * (the board's live-turn rule), and the activity once it is OUTSIDE_STALE_AFTER_MS old. The one place that rule lives:
- * the ledger stores only what the record says, and a record may never be read again (its listing went with an archive
+ * (turnLive's rule for a turn with no process signal), and the activity once it is OUTSIDE_STALE_AFTER_MS old. The ledger
+ * applies it in SQL, without the process signal: it stores only what the record says, and a record may never be read again (its listing went with an archive
  * or dismissal, or the record is gone), so an open row must not count to now forever.
  */
 const turnEnd = (ended: string, activity: string, now: string, staleMs: string) =>

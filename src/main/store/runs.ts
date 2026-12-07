@@ -13,7 +13,7 @@ import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { dropCard, rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
-import { liveJobs, recordRead, recordReadSql, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { liveJobs, processRunningOf, recordRead, recordReadSql, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -113,6 +113,7 @@ function toRun(r: RunRow): Run {
             lastTurn: r.outside_last_turn as RunOutside['lastTurn'],
             recordActivityAt: iso(r.outside_record_activity_at),
             sessionStartedAt: iso(r.outside_session_started_at),
+            processRunning: processRunningOf(r.outside_desktop_running),
             jobs: read ? liveJobs(r.outside_job_list, r.outside_desktop_running, r.outside_driven_at !== null) : [],
             ...(step ? { step } : {}),
           }

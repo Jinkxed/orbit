@@ -105,6 +105,8 @@ describe('Board tracks outside sessions', () => {
   const outside = [
     session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress' }),
     session({ id: 'q', firstMessage: 'Quiet ask', lastTurn: 'in_progress', recordActivityAt: at(45) }),
+    // Silent as long, but its Claude process runs: a long command, still working.
+    session({ id: 'lc', firstMessage: 'Long command', lastTurn: 'in_progress', recordActivityAt: at(45), processRunning: true }),
     session({ id: 'r', provider: 'codex', firstMessage: 'Finished ask', folder: '~/Documents/research/legal' }),
     session({ id: 'o', firstMessage: 'Old ask', lastActivityAt: at(60 * 30), recordActivityAt: at(60 * 30) }),
     session({ id: 'x', firstMessage: 'Ancient ask', lastActivityAt: at(60 * 24 * 31), recordActivityAt: at(60 * 24 * 31) }),
@@ -128,7 +130,10 @@ describe('Board tracks outside sessions', () => {
     // The provider is a glyph, named for screen readers; the line reads folder and age.
     expect(within(vale).getByText('Claude')).toBeInTheDocument()
     expect(vale).toHaveTextContent('vale · 2m ago')
-    expect(col('Working').getByRole('listitem', { name: 'Quiet ask' })).toHaveTextContent('last seen working 45m ago')
+    // Working is never quiet: a turn gone silent with no process known to run it stopped, and shows its age in Recent.
+    expect(col('Recent · Idle').getByRole('listitem', { name: 'Quiet ask' })).toHaveTextContent('45m ago')
+    expect(screen.queryByText(/last seen working/i)).not.toBeInTheDocument()
+    expect(col('Working').getByRole('listitem', { name: 'Long command' })).toBeInTheDocument()
     const finished = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
     expect(within(finished).getByText('Codex')).toBeInTheDocument()
     expect(finished).toHaveTextContent('legal · 2m ago')
@@ -417,9 +422,9 @@ describe('Board tracks outside sessions', () => {
     act(() => vi.advanceTimersByTime(1000))
     expect(card('Vale development')).toHaveTextContent('vale · Working 1m 13s')
     expect(card('Just sent')).toHaveTextContent(/vale · Working 4s$/)
-    // Stale: it says when it was last seen working. Finished: its age, whatever step a late read left.
-    expect(card('Quiet ask')).toHaveTextContent('last seen working 45m ago')
-    expect(card('Quiet ask')).not.toHaveTextContent('Working 50m')
+    // Stopped (silent, no process known to run it) and finished: their age, whatever step a late read left.
+    expect(card('Quiet ask')).toHaveTextContent('45m ago')
+    expect(card('Quiet ask')).not.toHaveTextContent('Working')
     expect(card('Finished ask')).toHaveTextContent('vale · 2m ago')
     expect(card('Finished ask')).not.toHaveTextContent('Working')
     // A card working through a side session times that session's turn, and so does the side session's own row.

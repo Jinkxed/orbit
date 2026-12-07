@@ -91,7 +91,7 @@ export function liveUnder(db: DatabaseSync, top: string): number {
   while (stack.length) {
     const key = stack.pop()!
     for (const child of listChildRuns(db, key)) {
-      // One gone quiet (its CLI wedged, last seen working) is not held against the card: a Stop or restart settles it.
+      // One gone quiet (its CLI wedged: quiet past STALE_AFTER_MS) is not held against the card: a Stop or restart settles it.
       if (runWorking(child, now) && !(child.status === 'running' && isStale(child.lastEventAt, now))) live++
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }

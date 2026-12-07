@@ -1,15 +1,6 @@
-/* The Tasks page's column: the same measure, padding and gap between sections. */
+/* The Tasks page's own page: the window's full width at the board's padding, the same gap between sections. */
 .page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--padding-2xl);
-  max-width: 880px;
-  padding: var(--padding-3xl) var(--padding-2xl);
-  min-width: 0;
-}
-
-.page h1 {
-  margin: 0;
+  composes: page from '../foryou/ForYou.module.css';
 }
 
 /* The title, with Refresh beside it. */

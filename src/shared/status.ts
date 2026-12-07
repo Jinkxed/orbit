@@ -1,10 +1,11 @@
 import type { BackgroundJob, GoalStatus, NeedsYouReason, RunOutside, RunStatus } from './types'
 import { knownNames } from './jobs'
 
+/** A run Orbit drives not heard from this long has gone quiet (its CLI wedged): a side session's card no longer counts it. */
 export const STALE_AFTER_MS = 5 * 60_000
 /**
- * An outside session Orbit only observes is heard from only when its record is written, so it reads "last seen
- * working" only after this long a quiet.
+ * An open turn in a session Orbit only observes, where no process signal says whether it still runs (Codex), counts as
+ * working only within this long of its record's last write; after that it reads as stopped.
  */
 export const OUTSIDE_STALE_AFTER_MS = 30 * 60_000
 /**
@@ -58,12 +59,11 @@ export interface StatusInput {
     id: string
     title: string
     status: RunStatus
-    lastEventAt: string | null
     endedAt: string | null
     hasOutput: boolean
     outputSeenAt: string | null
-    /** How long without a sign of life before a running run reads last seen working; STALE_AFTER_MS when absent. */
-    staleAfterMs?: number
+    /** For a run Orbit only observes: whether its process runs (null when unknown) and its record's last write. */
+    liveness?: Pick<RunOutside, 'processRunning' | 'recordActivityAt'>
     /** Its session's record as last read (observed, or driven between Orbit's turns): background jobs it showed, and its newest write. */
     outside?: Pick<RunOutside, 'jobs' | 'recordActivityAt'> | null
     /** Its latest turn ended on a question written as text (Run.waitsOnYou). */
@@ -115,13 +115,19 @@ export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, 
 export const runNeedsYou = (r: { status: RunStatus; waitsOnYou: boolean }, hasOpenPending: boolean): boolean =>
   hasOpenPending || runWaitingReason(r, []) !== undefined
 
-/**
- * A running run not heard from in `after` (STALE_AFTER_MS by default) reads "last seen working". `lastEventAt` is ISO
- * text or epoch ms.
- */
+/** Not heard from in `after` (STALE_AFTER_MS by default); never without a time. `lastEventAt` is ISO text or epoch ms. */
 export function isStale(lastEventAt: string | number | null, now: Date | number, after = STALE_AFTER_MS): boolean {
   if (!lastEventAt) return false
   return new Date(now).getTime() - new Date(lastEventAt).getTime() >= after
+}
+
+/**
+ * Whether an open turn is still working: its process runs, by the process registry (Claude); where that is unknown
+ * (Codex), its record was written within OUTSIDE_STALE_AFTER_MS. A turn that is not live has stopped: Working is never
+ * shown for a silent session.
+ */
+export function turnLive(processRunning: boolean | null, at: string | null, now: number): boolean {
+  return processRunning ?? (at !== null && !isStale(at, now, OUTSIDE_STALE_AFTER_MS))
 }
 
 /** "3:05 PM", with a plain space whatever the locale data uses. */
@@ -158,6 +164,10 @@ export function formatWhen(iso: string, now: Date | number): string {
 const runBackground = (r: StatusInput['runs'][number], now: Date): BackgroundJob[] =>
   !isActive(r.status) && r.outside ? liveBackgroundJobs(r.outside.jobs, r.outside.recordActivityAt, now.getTime()) : []
 
+/** A run whose turn works now: active, and for one Orbit only observes, its turn live (turnLive). */
+const turnWorking = (r: StatusInput['runs'][number], now: Date): boolean =>
+  isActive(r.status) && (!r.liveness || turnLive(r.liveness.processRunning, r.liveness.recordActivityAt, now.getTime()))
+
 /** Per-run phrase and sort rank (active first). Null when the run has nothing to say. `needsYou`: it has a runWaitingReason. */
 function describeRun(
   r: StatusInput['runs'][number],
@@ -166,11 +176,9 @@ function describeRun(
 ): { rank: number; text: string } | null {
   if (needsYou) return { rank: 2, text: `${r.title} needs you` }
   if (r.stopping) return { rank: 0, text: `${r.title} stopping` }
-  if (r.status === 'running') {
-    if (isStale(r.lastEventAt, now, r.staleAfterMs)) return { rank: 1, text: `${r.title} last seen working ${formatTime(new Date(r.lastEventAt!))}` }
-    return { rank: 0, text: `${r.title} running` }
-  }
-  if (r.status === 'starting') return { rank: 0, text: `${r.title} running` }
+  if (turnWorking(r, now)) return { rank: 0, text: `${r.title} running` }
+  // An observed turn that is not live stopped where it ran: said so, never left out as if nothing happened.
+  if (isActive(r.status)) return { rank: 1, text: `${r.title} stopped` }
   if (runBackground(r, now).length) return { rank: 0, text: `${r.title} working in background` }
   // Failure never reads as ready, even when the run left unseen output.
   if (r.status === 'failed') return { rank: 3, text: `${r.title} failed` }
@@ -206,11 +214,11 @@ export function deriveGoalStatus(
   let status: GoalStatus
   if (input.doneAt) status = 'done'
   else if (waitingReason) status = 'needs_you'
-  else if (input.runs.some((r) => isActive(r.status) || runBackground(r, now).length)) status = 'working'
+  else if (input.runs.some((r) => turnWorking(r, now) || runBackground(r, now).length)) status = 'working'
   else if (input.runs.some((r) => r.hasOutput && !r.outputSeenAt)) status = 'ready_to_review'
   else status = 'ready'
 
-  const working = status === 'working' && !input.runs.some((r) => isActive(r.status))
+  const working = status === 'working' && !input.runs.some((r) => turnWorking(r, now))
   const jobs = working ? input.runs.flatMap((r) => runBackground(r, now)) : []
   const names = knownNames(jobs)
   return {

@@ -12,7 +12,7 @@ import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as def
 import { runDisplayTitle, runState, STOPPING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
-import { isActive, isStale, isTerminal, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../shared/status'
+import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
 import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { FORK_MID_TURN, FORK_NO_NATIVE, FORK_UNREADABLE, holdReply, NATIVE_FORK, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
@@ -428,9 +428,9 @@ const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(run, ou
 /** An outside session's title as the board shows it: its own name, else the listed title, else its first message. */
 const outsideTitle = (s: ExternalSession): string => s.sessionTitle ?? (s.title?.trim() || outsideLine(s.firstMessage))
 
-/** An outside session's record shows a turn running: in progress and written within the stale mark. */
+/** An outside session's turn works now: its record shows one in progress, and it is live (turnLive). */
 function outsideTurnLive(s: ExternalSession, now: number): boolean {
-  return s.lastTurn === 'in_progress' && s.recordActivityAt !== null && !isStale(iso(s.recordActivityAt), now, OUTSIDE_STALE_AFTER_MS)
+  return s.lastTurn === 'in_progress' && turnLive(s.processRunning, iso(s.recordActivityAt), now)
 }
 
 const sourceOf = (sources: SessionSource[], provider: Provider): SessionSource | undefined => sources.find((s) => s.provider === provider)
@@ -521,6 +521,7 @@ function outsideReply(s: ExternalSession, now: number): ReplyMode {
     lastTurn: s.lastTurn as NonNullable<Run['outside']>['lastTurn'],
     recordActivityAt: iso(s.recordActivityAt),
     sessionStartedAt: iso(s.startedAt ?? null),
+    processRunning: s.processRunning,
     jobs: s.jobs,
   }
   const block = continueBlock({ outside }, now)
@@ -638,15 +639,16 @@ async function deliveredLive(
 const WAITING_FOR_YOU: SessionThread['status'] = { text: 'Waiting for you', tone: 'tertiary' }
 
 /**
- * An outside session's status line: waiting on Chad (by its record, or with a hook-held approval, `held`), working, or
- * how its last turn ended where it runs.
+ * An outside session's status line: waiting on Chad (by its record, or with a hook-held approval, `held`), working while
+ * its turn is live, or how its last turn ended where it runs.
  */
-function outsideStatus(s: ExternalSession, held: boolean): SessionThread['status'] {
+function outsideStatus(s: ExternalSession, held: boolean, now: number): SessionThread['status'] {
   const place = OUTSIDE_PLACE[whereStarted(s)]
   if (held || outsideWaitsOnChad(s)) return WAITING_FOR_YOU
   switch (s.lastTurn) {
     case 'in_progress':
-      return { text: 'Working', tone: 'tertiary' }
+      // A turn whose process is gone (or, for Codex, silent too long) never finishes: it stopped where it ran.
+      return outsideTurnLive(s, now) ? { text: 'Working', tone: 'tertiary' } : { text: `Stopped in ${place}`, tone: 'tertiary' }
     case 'failed':
       return { text: `Failed in ${place}`, tone: 'system-destructive' }
     case 'interrupted':
@@ -672,13 +674,13 @@ function runReply(run: Run, now: number, filed: ExternalSession | null): ReplyMo
 
 /**
  * The last turn the thread view reads from a run's session record. One Orbit drives and runs no turn on reads its
- * stored in-progress turn as open only while the record was written lately (OUTSIDE_STALE_AFTER_MS): a turn its
- * process left open at a crash or a stop is not running.
+ * stored in-progress turn as open only while the record was written lately (turnLive with no process signal: Orbit's
+ * own process, which would be that signal, runs no turn): a turn its process left open at a crash or a stop is not running.
  */
 function openTurn(run: Run, now: number): string | null {
   const o = run.outside
   if (!o) return null
-  if (o.driven && !isActive(run.status) && o.lastTurn === 'in_progress' && (o.recordActivityAt === null || isStale(o.recordActivityAt, now, OUTSIDE_STALE_AFTER_MS))) {
+  if (o.driven && !isActive(run.status) && o.lastTurn === 'in_progress' && !turnLive(null, o.recordActivityAt, now)) {
     return null
   }
   return o.lastTurn
@@ -833,7 +835,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     sync: s.sessionSync,
     renamable: true,
     ...folderFields(s.folder, deps.home, threadAccess(deps, at, opened), at),
-    status: outsideStatus(s, approvals.length > 0),
+    status: outsideStatus(s, approvals.length > 0, now),
     working: false,
     thread,
     queued,

@@ -278,7 +278,6 @@ export function Board({
                         done={ownDone}
                         activeAt={new Date(c.at).toISOString()}
                         goals={goals}
-                        lastSeenWorking={c.lastSeenWorking}
                         ownPlacement={c.family.ownPlacement}
                         background={c.background}
                         jobs={c.jobs}

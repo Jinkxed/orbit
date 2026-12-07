@@ -476,6 +476,55 @@ describe('Claude history', () => {
     })
   })
 
+  it("claude history closes a local slash command's turn at its output: /model or /mcp never reads as running", async () => {
+    const user = (content: string, timestamp: string, extra: Json = {}) => JSON.stringify({ type: 'user', timestamp, ...extra, message: { role: 'user', content } })
+    const extra = [
+      user('<local-command-caveat>Run directly in Claude Code.</local-command-caveat>', '2026-11-25T21:59:10.000Z', { isMeta: true }),
+      user('<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>', '2026-11-25T21:59:10.100Z'),
+      user('<local-command-stdout>Authentication successful.</local-command-stdout>', '2026-11-25T21:59:11.000Z'),
+    ]
+    const content = claudeFixture('history-tools') + extra.join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.at(-1)).toMatchObject({ status: 'completed', assistantFinal: null, endedAt: '2026-11-25T21:59:11.000Z' })
+    expect(history?.turns.at(-1)?.userText).toContain('/mcp')
+  })
+
+  it("claude history leaves a typed prompt's turn running when a local command's output lands mid-turn", async () => {
+    const user = (content: string, timestamp: string) => JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } })
+    const content =
+      claudeFixture('history-tools') +
+      [prompt('Keep working', '2026-11-25T21:59:10.000Z'), orphanToolUse('2026-11-25T21:59:11.000Z'), user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2026-11-25T21:59:12.000Z')].join('\n') +
+      '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.at(-1)).toMatchObject({ userText: 'Keep working', status: 'in_progress' })
+  })
+
+  it("claude history leaves a skill's turn running when a local command's output lands while Claude answers it", async () => {
+    const user = (content: string, timestamp: string) => JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } })
+    const content =
+      claudeFixture('history-tools') +
+      [
+        user('<command-name>/review</command-name>', '2026-11-25T21:59:10.000Z'),
+        orphanToolUse('2026-11-25T21:59:11.000Z'),
+        user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2026-11-25T21:59:12.000Z'),
+      ].join('\n') +
+      '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.at(-1)).toMatchObject({ status: 'in_progress' })
+    expect(history?.turns.at(-1)?.userText).toContain('/review')
+  })
+
+  it('claude history keeps a slash command Claude answers (a skill) running until Claude ends the turn', async () => {
+    const user = (content: string, timestamp: string) => JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } })
+    const content = claudeFixture('history-tools') + [user('<command-name>/simplify</command-name>', '2026-11-25T21:59:10.100Z'), orphanToolUse('2026-11-25T21:59:12.000Z')].join('\n') + '\n'
+    const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
+    const history = await adapter.readHistory(SESSIONS.tools)
+    expect(history?.turns.at(-1)?.status).toBe('in_progress')
+  })
+
   it('claude history ignores meta, compaction and task-notification prompts', async () => {
     const extra = [
       { type: 'user', isMeta: true, timestamp: '2026-11-25T21:59:10.000Z', message: { role: 'user', content: 'meta reminder' } },

@@ -2,9 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey, sessionRefKey } from '../../shared/board'
 import type { SessionCost } from '../../shared/cost'
 import { errorMessage } from '../../shared/errors'
-import { LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
+import { isObserved, LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
 import { runDisplayTitle } from '../../shared/runs'
-import { needsYouReason } from '../../shared/status'
+import { isActive, needsYouReason } from '../../shared/status'
 import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep, timedStep } from '../../shared/thread'
@@ -118,6 +118,7 @@ export function outsideRows(
       suggestion: s.suggestedGoalId && s.suggestionSource ? { goalId: s.suggestedGoalId, source: s.suggestionSource } : null,
       lastTurn: (s.lastTurn as OutsideRow['lastTurn']) ?? null,
       recordActivityAt: iso(s.recordActivityAt),
+      processRunning: s.processRunning,
       opensIn: url ? s.provider : null,
       resumeCommand: resume,
       ...waitingFields(waiting?.(s.provider, s.nativeRef) ?? false, outsideWaitingReason(s), outsideWaitsOnChad(s)),
@@ -170,6 +171,8 @@ export function looseRunRows(
       suggestion: null,
       lastTurn: LAST_TURN[run.status],
       recordActivityAt,
+      // Observed, by the process registry; driven, Orbit's supervisor knows its own process.
+      processRunning: isObserved(run) ? run.outside.processRunning : isActive(run.status),
       opensIn: url ? run.provider : null,
       resumeCommand: resume,
       ...waitingFields(run.nativeRef !== null && (waiting?.(run.provider, run.nativeRef) ?? false), waitingReason),

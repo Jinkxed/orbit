@@ -118,6 +118,9 @@ export const jobsText = (jobs: readonly BackgroundJob[] | undefined): string | n
 /** A record's latest step as stored (session_step, JSON), compared as is like jobsText: null when it has none. */
 export const stepText = (step: SessionStep | undefined): string | null => (step ? JSON.stringify(step) : null)
 
+/** Whether a Claude process holds the session, from its stored registry reading; null when unknown. */
+export const processRunningOf = (desktopRunning: number | null): boolean | null => (desktopRunning === null ? null : desktopRunning === 1)
+
 const fromRow = (r: Row): ExternalSession => ({
   id: r.id,
   provider: r.provider,
@@ -141,7 +144,7 @@ const fromRow = (r: Row): ExternalSession => ({
   waitsOnYou: r.waits_on_you === 1 && r.waiting_judged_at === r.record_activity_at && r.last_turn === 'completed',
   jobs: liveJobs(r.background_job_list, r.desktop_running),
   step: parseJsonObject<SessionStep>(r.session_step),
-  processRunning: r.desktop_running === null ? null : r.desktop_running === 1,
+  processRunning: processRunningOf(r.desktop_running),
   seenAt: r.seen_at,
   markedDoneAt: r.marked_done_at,
   parentRef: r.parent_ref,

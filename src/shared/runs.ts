@@ -1,5 +1,5 @@
 import { isObserved, OUTSIDE_PLACE } from './outside'
-import { formatTime, isActive, isStale, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS, waitsOnYou } from './status'
+import { isActive, liveBackgroundJobs, turnLive, waitsOnYou } from './status'
 import { COMPARISON_ACTIONS } from './types'
 import type { CompareKind, NormalizedEvent, Provider, Run } from './types'
 
@@ -77,8 +77,9 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
     case 'starting':
       return { text: 'Starting', tone: 'tertiary' }
     case 'running':
-      if (isStale(run.lastEventAt, now, isObserved(run) ? OUTSIDE_STALE_AFTER_MS : undefined)) {
-        return { text: `Last seen working ${formatTime(new Date(run.lastEventAt!))}`, tone: 'tertiary' }
+      // A session Orbit only observes works while its turn is live; once not, it stopped where it runs.
+      if (isObserved(run) && !turnLive(run.outside.processRunning, run.outside.recordActivityAt, now)) {
+        return { text: `Stopped in ${OUTSIDE_PLACE[run.outside.startedIn]}`, tone: 'tertiary' }
       }
       return { text: 'Working', tone: 'tertiary' }
     case 'idle':

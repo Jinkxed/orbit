@@ -353,6 +353,11 @@ export interface OutsideRow {
   lastTurn: 'completed' | 'in_progress' | 'interrupted' | 'failed' | null
   /** ISO time of its record's newest write; null until read. */
   recordActivityAt: string | null
+  /**
+   * Whether its turn's process runs now: by the process registry for Claude, by Orbit's supervisor for a run Orbit
+   * drives; null when unknown (Codex sessions Orbit only observes).
+   */
+  processRunning: boolean | null
   /** The app a click opens it in (outside.open), or null when it has none: a Claude session run in a terminal. */
   opensIn: Provider | null
   /** The command that resumes it in a terminal; null when its id is not a plain one. */
@@ -907,6 +912,8 @@ export interface RunOutside {
   recordActivityAt: string | null
   /** ISO time the session itself started, before it was filed; null when unknown. The run's startedAt is its filing time. */
   sessionStartedAt: string | null
+  /** A Claude process holds the session now, by the process registry; null when unknown (Codex, or not yet read). */
+  processRunning: boolean | null
   /**
    * Background jobs its record showed still running, as last read; empty when none, its process is known gone, or a
    * turn runs in Orbit.

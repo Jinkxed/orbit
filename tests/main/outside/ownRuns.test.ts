@@ -167,6 +167,13 @@ describe('sessions Orbit started, read between its turns', () => {
     await watcher().scan()
     expect(getRun(db, id)!.status).toBe('running')
     expect(sessionPlacement(loose(id), Date.now())?.column).toBe('working')
+    // The registry shows the process that ran it there gone: its open turn never finishes, so it leaves Working.
+    setClaudeRunning(db, [run.nativeRef!], false)
+    expect(loose(id).processRunning).toBe(false)
+    expect(sessionPlacement(loose(id), Date.now())?.column).toBe('recent')
+    // Running there: Working, whatever Orbit's own supervisor says of a run it no longer drives.
+    setClaudeRunning(db, [run.nativeRef!], true)
+    expect(sessionPlacement(loose(id), Date.now())?.column).toBe('working')
   })
 
   it('reads In background with the names of the agents its record shows still running, while Orbit runs no turn', async () => {
@@ -221,7 +228,7 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(Date.now() - Date.parse(loose(id).recordActivityAt!)).toBeGreaterThanOrEqual(RECENT_MS)
     claude.emit(id, { type: 'turn.started' })
     claude.emit(id, { type: 'message', role: 'assistant', text: 'Working on it', final: false })
-    expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'working', lastSeenWorking: false })
+    expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'working', background: 0 })
   })
 
   it("a turn in progress while Orbit's own process holds the session stays Orbit's", async () => {

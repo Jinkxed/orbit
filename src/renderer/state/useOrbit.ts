@@ -23,7 +23,7 @@ export const NAV_LABELS_KEY = 'ui.navLabels'
 /** The stored tab labels; anything but 'icons' is text. */
 const readNavLabels = async (settings: OrbitBridge['settings']): Promise<NavLabels> => ((await settings.get(NAV_LABELS_KEY)) === 'icons' ? 'icons' : 'text')
 export const SELECTED_KEY = 'ui.selected'
-/** Status summaries carry "last seen working" times, so the view refreshes even when nothing broadcasts. */
+/** Ages and placements move with time (a silent Codex turn leaves Working), so the view refreshes even when nothing broadcasts. */
 const REFRESH_EVERY_MS = 60_000
 
 export interface GoalDetail {

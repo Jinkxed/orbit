@@ -493,7 +493,7 @@ describe('the Agents tab in the app', () => {
         provider: 'claude',
         nativeRef: 'n-seats',
         sessionTitle: 'Reconcile seats',
-        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, jobs: [shell] },
+        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, processRunning: null, jobs: [shell] },
       }),
     ]
     const bridge = createFixtureBridge(seed)
@@ -520,7 +520,7 @@ describe('the Agents tab in the app', () => {
         provider: 'claude',
         nativeRef: 'n-watch',
         sessionTitle: 'Deploy watch',
-        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, jobs: [watcher] },
+        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, processRunning: null, jobs: [watcher] },
       }),
     ]
     render(<App bridge={createFixtureBridge(seed)} />)

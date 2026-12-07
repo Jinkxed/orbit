@@ -22,7 +22,7 @@ export interface FamilyTabsProps {
 }
 
 /** A pending tab reads as working: the session has just started. */
-const PENDING: Placement = { column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 0 }
+const PENDING: Placement = { column: 'working', unseen: false, done: false, background: 0 }
 
 /** The element id of the thread under the tabs: the panel they control. */
 const PANEL_ID = 'session-thread'

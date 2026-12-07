@@ -43,7 +43,7 @@ describe('continueBlock', () => {
   const NOW = Date.parse('2026-11-26T12:00:00Z')
   const outside = (over: Partial<RunOutside> = {}): Pick<Run, 'origin' | 'outside'> => ({
     origin: 'external',
-    outside: { startedIn: 'codex_app', driven: false, lastTurn: 'completed', recordActivityAt: new Date(NOW - 10 * 60_000).toISOString(), sessionStartedAt: null, jobs: [], ...over },
+    outside: { startedIn: 'codex_app', driven: false, lastTurn: 'completed', recordActivityAt: new Date(NOW - 10 * 60_000).toISOString(), sessionStartedAt: null, processRunning: null, jobs: [], ...over },
   })
 
   it('names why a continue must wait with a reason code and its copy', () => {
@@ -54,6 +54,18 @@ describe('continueBlock', () => {
     })
     expect(continueBlock(outside({ lastTurn: null }), NOW)).toEqual({ reason: 'unreadable', message: "Orbit cannot read this session's record" })
     expect(continueBlock(outside({ recordActivityAt: null }), NOW)).toMatchObject({ reason: 'unreadable' })
+  })
+
+  it('a turn in progress blocks while it may run; once its process is known gone, the quiet check decides', () => {
+    expect(continueBlock(outside({ lastTurn: 'in_progress', processRunning: true }), NOW)).toMatchObject({ reason: 'working' })
+    // Silent with no process signal: it reads stopped, yet still blocks in case it runs.
+    expect(continueBlock(outside({ lastTurn: 'in_progress', recordActivityAt: new Date(NOW - OUTSIDE_STALE_AFTER_MS).toISOString() }), NOW)).toEqual({
+      reason: 'working',
+      message: 'Its last turn never finished in the Codex app',
+    })
+    // Its process is gone: the turn never finishes, so it does not block as working; the quiet check still applies.
+    expect(continueBlock(outside({ lastTurn: 'in_progress', processRunning: false }), NOW)).toBeNull()
+    expect(continueBlock(outside({ lastTurn: 'in_progress', processRunning: false, recordActivityAt: new Date(NOW - 1000).toISOString() }), NOW)).toMatchObject({ reason: 'recent' })
   })
 
   it('a finished turn with background jobs still running blocks as working, until 6 h without a write', () => {
@@ -87,6 +99,7 @@ describe('sessionPlacement', () => {
     recordActivityAt: at(60_000),
     opensIn: 'claude',
     resumeCommand: null,
+    processRunning: null,
     needsYou: false,
     seenAt: null,
     markedDoneAt: null,
@@ -97,10 +110,15 @@ describe('sessionPlacement', () => {
 
   const col = (r: OutsideRow) => sessionPlacement(r, NOW)?.column ?? null
 
-  it('a turn in progress is working, last seen working after the quiet window, then recent or previous work', () => {
-    expect(sessionPlacement(row({ lastTurn: 'in_progress' }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 0 })
-    expect(sessionPlacement(row({ lastTurn: 'in_progress', recordActivityAt: at(OUTSIDE_STALE_AFTER_MS) }), NOW)).toMatchObject({ column: 'working', lastSeenWorking: true })
-    expect(col(row({ lastTurn: 'in_progress', recordActivityAt: at(RECENT_MS) }))).toBe('previous')
+  it('a turn in progress is Working only while live, never quiet: its process decides, else its record written lately', () => {
+    expect(sessionPlacement(row({ lastTurn: 'in_progress' }), NOW)).toEqual({ column: 'working', unseen: false, done: false, background: 0 })
+    // No process signal (Codex): silent past the window, it stopped.
+    expect(col(row({ lastTurn: 'in_progress', recordActivityAt: at(OUTSIDE_STALE_AFTER_MS) }))).toBe('recent')
+    // Its process runs: Working through a long silent command.
+    expect(col(row({ lastTurn: 'in_progress', processRunning: true, recordActivityAt: at(3 * OUTSIDE_STALE_AFTER_MS) }))).toBe('working')
+    // Its process is gone: stopped, however recent its last write.
+    expect(col(row({ lastTurn: 'in_progress', processRunning: false, recordActivityAt: at(0) }))).toBe('recent')
+    expect(col(row({ lastTurn: 'in_progress', processRunning: true, recordActivityAt: at(RECENT_MS) }))).toBe('previous')
   })
 
   it('finished work is Recent for a day, Previous for 30 days, then off the board', () => {
@@ -117,7 +135,7 @@ describe('sessionPlacement', () => {
   })
 
   it('a session marked done is previous work until it is active again', () => {
-    expect(sessionPlacement(row({ markedDoneAt: at(0) }), NOW)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 })
+    expect(sessionPlacement(row({ markedDoneAt: at(0) }), NOW)).toEqual({ column: 'previous', unseen: false, done: true, background: 0 })
     // Marked done while still running: Chad is finished with it, so it moves too.
     expect(col(row({ lastTurn: 'in_progress', markedDoneAt: at(0) }))).toBe('previous')
     // Active after it was marked done (resumed in its app): back where its activity puts it.
@@ -135,7 +153,7 @@ describe('sessionPlacement', () => {
 
   it('carries why it waits only while in Needs you, and only when a reason is known', () => {
     expect(sessionPlacement(row({ needsYou: true, waitingReason: 'question' }), NOW)).toEqual({
-      column: 'needs_you', lastSeenWorking: false, unseen: false, done: false, background: 0, reason: 'question',
+      column: 'needs_you', unseen: false, done: false, background: 0, reason: 'question',
     })
     // Claude desktop's own waiting flag names no reason: Needs you without one.
     expect(sessionPlacement(row({ needsYou: true }), NOW)).not.toHaveProperty('reason')
@@ -146,9 +164,9 @@ describe('sessionPlacement', () => {
   })
 
   it('a finished turn with background jobs still running is Working in background, until 6 h without a write', () => {
-    expect(sessionPlacement(row({ jobs: fakeJobs(2) }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 2 })
+    expect(sessionPlacement(row({ jobs: fakeJobs(2) }), NOW)).toEqual({ column: 'working', unseen: false, done: false, background: 2 })
     // A turn in progress is plain Working, whatever runs beside it.
-    expect(sessionPlacement(row({ lastTurn: 'in_progress', jobs: fakeJobs(1) }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 0 })
+    expect(sessionPlacement(row({ lastTurn: 'in_progress', jobs: fakeJobs(1) }), NOW)).toEqual({ column: 'working', unseen: false, done: false, background: 0 })
     // Quiet past OUTSIDE_STALE_AFTER_MS but under 6 h: still in background (a long job writes nothing until it ends).
     expect(sessionPlacement(row({ jobs: fakeJobs(1), recordActivityAt: at(OUTSIDE_STALE_AFTER_MS * 4) }), NOW)).toMatchObject({ column: 'working', background: 1 })
     // 6 h without a write: the process is presumably gone, so the jobs no longer count.
@@ -158,7 +176,7 @@ describe('sessionPlacement', () => {
 
   it('a session with a loop scheduled is Working in background and says it is looping, with the loop\'s prompt', () => {
     const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
-    expect(sessionPlacement(row({ jobs: [loop] }), NOW)).toEqual({ column: 'working', lastSeenWorking: false, unseen: false, done: false, background: 1, jobs: ['Looping: say LOOP-TICK'] })
+    expect(sessionPlacement(row({ jobs: [loop] }), NOW)).toEqual({ column: 'working', unseen: false, done: false, background: 1, jobs: ['Looping: say LOOP-TICK'] })
   })
 
   it('needs you wins over background jobs, and marked done wins over both', () => {
@@ -181,7 +199,7 @@ describe('goalPlacement', () => {
     expect(goalPlacement(g({ status: 'working' }), NOW)?.column).toBe('working')
     expect(goalPlacement(g({}), NOW)?.column).toBe('recent')
     expect(goalPlacement(g({ lastActivityAt: at(RECENT_MS + 1) }), NOW)?.column).toBe('previous')
-    expect(goalPlacement(g({ status: 'done', doneAt: at(0) }), NOW)).toEqual({ column: 'previous', lastSeenWorking: false, unseen: false, done: true, background: 0 })
+    expect(goalPlacement(g({ status: 'done', doneAt: at(0) }), NOW)).toEqual({ column: 'previous', unseen: false, done: true, background: 0 })
     // Hidden earlier, active since: back on the board by its activity.
     expect(goalPlacement(g({ status: 'done', doneAt: at(120_000), lastActivityAt: at(60_000) }), NOW)?.column).toBe('recent')
   })
@@ -193,7 +211,7 @@ describe('goalPlacement', () => {
   })
 
   it('a goal with output to review is marked unseen where it sits, and stays even when old', () => {
-    expect(goalPlacement(g({ status: 'ready_to_review' }), NOW)).toEqual({ column: 'recent', lastSeenWorking: false, unseen: true, done: false, background: 0 })
+    expect(goalPlacement(g({ status: 'ready_to_review' }), NOW)).toEqual({ column: 'recent', unseen: true, done: false, background: 0 })
     expect(goalPlacement(g({ lastActivityAt: at(PREVIOUS_MS * 2) }), NOW)?.column).toBe('previous')
   })
 })
@@ -215,6 +233,7 @@ describe('sessionFamilies', () => {
     recordActivityAt: at(60_000),
     opensIn: 'claude',
     resumeCommand: null,
+    processRunning: null,
     needsYou: false,
     seenAt: at(0),
     markedDoneAt: null,
@@ -298,20 +317,16 @@ describe('sessionFamilies', () => {
     expect(sessionFamilies([row('p'), row('c', { parentId: 'p', needsYou: true })], NOW)[0]!.placement).not.toHaveProperty('reason')
   })
 
-  it('a working child lifts its family to Working; last seen working only when every working member is quiet', () => {
-    const quiet = { lastTurn: 'in_progress' as const, recordActivityAt: at(OUTSIDE_STALE_AFTER_MS), lastActivityAt: at(OUTSIDE_STALE_AFTER_MS) }
-    expect(sessionFamilies([row('p'), row('c', { parentId: 'p', ...quiet })], NOW)[0]!.placement).toMatchObject({ column: 'working', lastSeenWorking: true })
-    expect(sessionFamilies([row('p', { lastTurn: 'in_progress', recordActivityAt: at(0) }), row('c', { parentId: 'p', ...quiet })], NOW)[0]!.placement).toMatchObject({
-      column: 'working',
-      lastSeenWorking: false,
-    })
+  it('a working child lifts its family to Working; a stopped one does not', () => {
+    const stopped = { lastTurn: 'in_progress' as const, processRunning: false }
+    expect(sessionFamilies([row('p'), row('c', { parentId: 'p', ...stopped })], NOW)[0]!.placement.column).toBe('recent')
+    expect(sessionFamilies([row('p'), row('c', { parentId: 'p', lastTurn: 'in_progress', processRunning: true })], NOW)[0]!.placement.column).toBe('working')
   })
 
   it('a family whose working members all run only in background is in background, with their jobs summed', () => {
     const bg = (n: number) => ({ jobs: fakeJobs(n) })
     expect(sessionFamilies([row('p', bg(1)), row('c', { parentId: 'p', ...bg(2) })], NOW)[0]!.placement).toEqual({
       column: 'working',
-      lastSeenWorking: false,
       unseen: false,
       done: false,
       background: 3,
@@ -380,6 +395,7 @@ describe('liveBackgroundJobs', () => {
     recordActivityAt: null,
     opensIn: 'claude',
     resumeCommand: null,
+    processRunning: null,
     needsYou: false,
     seenAt: null,
     markedDoneAt: null,

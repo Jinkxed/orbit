@@ -59,10 +59,6 @@ export function costLines(own: SessionCost | undefined, sides: readonly (Session
 /** A card active this recently shows its title on a band of its column's color. */
 export const FRESH_MS = 60 * 60_000
 
-/** How long ago a session was active, or "last seen working …" while its last turn has gone quiet. */
-export const ageText = (at: string, now: number, lastSeenWorking: boolean): string =>
-  lastSeenWorking ? `last seen working ${formatAgo(at, now).toLowerCase()}` : formatAgo(at, now)
-
 /** A live turn on a card: whose it is (for its step's words) and its step, with when the turn began when known. */
 export interface LiveTurn {
   provider: OutsideRow['provider']
@@ -75,8 +71,8 @@ export interface LiveTurn {
  * none of them is: the card shows its age then.
  */
 export function liveTurn(
-  card: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>,
-  rows: readonly { row: OutsideRow; placement: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'> }[],
+  card: Pick<Placement, 'column' | 'background'>,
+  rows: readonly { row: OutsideRow; placement: Pick<Placement, 'column' | 'background'> }[],
 ): LiveTurn | null {
   if (!isLive(card)) return null
   const live = rows.find(({ row, placement }) => isLive(placement) && (row.step?.startedAt || stepLine(row.provider, row.step)))
@@ -123,9 +119,8 @@ export interface SessionCardProps {
   column: BoardColumn
   /** In Needs you: why it waits (its own reason, or the waiting side session's), shown as a chip on its foot. */
   reason?: NeedsYouReason
-  lastSeenWorking: boolean
   /** Where the session itself sits, its side sessions aside; the card's own placement when absent. */
-  ownPlacement?: Pick<Placement, 'column' | 'lastSeenWorking' | 'background'>
+  ownPlacement?: Pick<Placement, 'column' | 'background'>
   /** Its turn ended while this many background jobs (its own and its side sessions') still run; 0 when not. */
   background: number
   /** Those jobs' names, as far as known: the card's line and its icon's hover name them. */
@@ -176,9 +171,8 @@ export function SessionCard({
   goals,
   column,
   reason,
-  lastSeenWorking,
   background,
-  ownPlacement = { column, lastSeenWorking, background },
+  ownPlacement = { column, background },
   jobs,
   unseen,
   done,
@@ -202,8 +196,8 @@ export function SessionCard({
   // A session Chad is done with is never highlighted as fresh, however recent.
   const fresh = !done && now - Date.parse(at) < FRESH_MS
   // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
-  const live = liveTurn({ column, lastSeenWorking, background }, [{ row, placement: ownPlacement }, ...sideSessions])
-  const when = live ? null : ageText(at, now, lastSeenWorking)
+  const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
+  const when = live ? null : formatAgo(at, now)
   const status = [placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
@@ -474,7 +468,7 @@ export function SessionRow({
         </button>
         {badge}
         <Text variant="body-xs" tone="tertiary" as="span" className={sideStyles.age}>
-          {step ? <TurnTimer {...step} /> : ageText(at, now, placement.lastSeenWorking)}
+          {step ? <TurnTimer {...step} /> : formatAgo(at, now)}
         </Text>
         {actions ? (
           <span className={sideStyles.actions}>

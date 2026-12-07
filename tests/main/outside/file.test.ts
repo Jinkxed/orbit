@@ -334,6 +334,7 @@ describe('outsideRows', () => {
       suggestion: null,
       lastTurn: null,
       recordActivityAt: null,
+      processRunning: null,
       opensIn: 'codex',
       resumeCommand: expect.stringMatching(/^codex resume /),
       needsYou: false,

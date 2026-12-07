@@ -68,6 +68,7 @@ const sampleRow = (column: BoardColumn, now: number): OutsideRow => {
     suggestion: null,
     lastTurn: column === 'working' ? 'in_progress' : 'completed',
     recordActivityAt: at,
+    processRunning: column === 'working' ? true : null,
     opensIn: provider,
     resumeCommand: null,
     needsYou: reason !== undefined,
@@ -97,7 +98,6 @@ function BoardPreview() {
                 goals={[]}
                 column={column}
                 reason={row.waitingReason}
-                lastSeenWorking={false}
                 background={0}
                 unseen={column === 'recent'}
                 done={row.markedDoneAt !== null}
