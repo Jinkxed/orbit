@@ -6,6 +6,32 @@ body,
   background: var(--bg-base);
 }
 
+/* Scrollbars (scrollbars.ts), only where the system draws classic bars (macOS overlay bars already show only while
+   scrolling): a styled bar paints only what is styled, so the track stays clear and the thumb shows only on a
+   scroller the user is scrolling (data-scrolling), or while the thumb itself is hovered or held. The probe that
+   measures the system's bar stays unstyled. Chromium skips these pseudo-elements on any element that sets
+   scrollbar-width or scrollbar-color, so those stay out of the app's styles except to hide a bar outright. */
+[data-scrollbars='classic'] :not([data-scrollbar-probe])::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+[data-scrollbars='classic'] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+[data-scrollbars='classic'] ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+
+[data-scrollbars='classic'] [data-scrolling]::-webkit-scrollbar-thumb,
+[data-scrollbars='classic'] ::-webkit-scrollbar-thumb:hover,
+[data-scrollbars='classic'] ::-webkit-scrollbar-thumb:active {
+  background-color: var(--fg-placeholder);
+}
+
 /* A search hit, or a card its pinned tab brought into view (useFocusFlash): a soft accent wash, widened past the
    element's edge so the text keeps its place, fading out. */
 [data-flash] {

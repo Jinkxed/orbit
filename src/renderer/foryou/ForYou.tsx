@@ -23,6 +23,7 @@ import type {
 } from '../../shared/types'
 import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
+import { isTextField } from '../textField'
 import styles from './ForYou.module.css'
 import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
@@ -174,9 +175,7 @@ export function ForYou({
   // Arriving here (the tab click left focus on the tab) the page takes focus, so typing starts a todo at once. Never
   // away from a field someone is typing in or an open dialog or menu.
   useEffect(() => {
-    const active = document.activeElement as HTMLElement | null
-    const editing = active?.matches('input, textarea, select') || active?.isContentEditable
-    if (editing || document.querySelector('[role="dialog"], [role="menu"]')) return
+    if (isTextField(document.activeElement) ||document.querySelector('[role="dialog"], [role="menu"]')) return
     pageRef.current?.focus({ preventScroll: true })
   }, [])
 
