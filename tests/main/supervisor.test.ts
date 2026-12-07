@@ -9,6 +9,7 @@ import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from '../../src/main/folderGrant'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
+import type { NormalizedEvent } from '../../src/main/providers/types'
 import { KEEPER_ANSWER_MS } from '../../src/main/keeper/trust'
 import {
   CLAUDE_DISPOSE_MARGIN_MS,
@@ -24,7 +25,7 @@ import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { createGoal, listGoals } from '../../src/main/store/goals'
 import {
-  appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS,
+  appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS, WRITE_EVENTS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
@@ -1608,6 +1609,23 @@ describe('an older keeper generation output', () => {
     own.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: false })
     expect(ended).toEqual(['ended'])
+  })
+})
+
+describe("a subagent's files.written", () => {
+  it('is stored for its paths only: a background agent writing after the turn ended leaves the run idle', async () => {
+    const own = new FakeAdapter('claude')
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    own.emit(run.id, { type: 'turn.completed' })
+    const write: NormalizedEvent = { type: 'files.written', paths: ['/repo/notes.md'] }
+    own.emit(run.id, write)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle' })
+    // The session's own call, by contrast, sets it running; the artifact scan reads both.
+    const call: NormalizedEvent = { type: 'tool.started', name: 'Bash', summary: 'ls' }
+    own.emit(run.id, call)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running' })
+    expect(listEventsForRun(db, run.id, { type: WRITE_EVENTS })).toEqual([write, call])
   })
 })
 

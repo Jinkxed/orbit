@@ -605,6 +605,9 @@ describe('waiting and seen on the board row', () => {
     // A child the run moved on from: not this turn's step.
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'old', historical: true })
     expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
+    // A subagent's file write, kept for its path: not the run's own step either.
+    appendEvent(db, run.id, { type: 'files.written', paths: ['/repo/notes.md'] })
+    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'Tests pass.\nWriting it up.', final: false })
     expect(loose(run.id).step).toEqual({ tool: null, text: 'Tests pass. Writing it up.', startedAt: begun })
     // A long answer is one short line, cut with an ellipsis, however much of it there is.

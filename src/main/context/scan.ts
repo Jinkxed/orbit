@@ -4,6 +4,7 @@ import { MAX_SCANNED_FILES } from '../../shared/types'
 import type { NormalizedEvent, Run } from '../../shared/types'
 import { type Access, mayTouch } from '../backgroundAccess'
 import { isInside } from '../paths'
+import { isWriteEvent } from '../store/runs'
 
 /** Folders the home walk never enters: VCS data, dependencies and build output. */
 const SKIP_DIRS = new Set([
@@ -95,7 +96,7 @@ export async function filesChangedInRun(
   }
   const folder = mayTouch(access, run.folder) ? await real(run.folder) : run.folder
   for (const e of events) {
-    if (e.type !== 'tool.started' || !e.paths) continue
+    if (!isWriteEvent(e) || !e.paths) continue
     for (const p of e.paths) {
       const path = await normalize(p, folder, access)
       if (path === null) continue

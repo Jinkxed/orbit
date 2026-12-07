@@ -1072,6 +1072,11 @@ export type NormalizedEvent = (
    * reported them. itemId: the Codex item it came from, as on a message. historical: as on a message.
    */
   | { type: 'tool.started'; name: string; summary: string; paths?: string[]; itemId?: string; historical?: true }
+  /**
+   * Files a Claude subagent (an Agent call) wrote, as its Write or Edit call named them. They count among the files the
+   * run changed (the artifact scan, a second opinion's check), but are never the run's own step or log line.
+   */
+  | { type: 'files.written'; paths: string[] }
   | { type: 'request.opened'; providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }
   | { type: 'request.closed'; providerRequestId: string }
   /**

@@ -399,7 +399,14 @@ export function lastEventSeq(db: DatabaseSync, runId: string): number {
 }
 
 /** The event types housekeeping reads; the others never reach it. */
-export type HousekeepingEventType = 'message' | 'tool.started'
+export type HousekeepingEventType = 'message' | 'tool.started' | 'files.written'
+
+/** The events that can name files a run wrote: its own tool calls, and its subagents' writes. */
+export const WRITE_EVENTS = ['tool.started', 'files.written'] as const satisfies readonly HousekeepingEventType[]
+
+/** Whether an event is one of WRITE_EVENTS, the ones whose `paths` the artifact scan reads. */
+export const isWriteEvent = (e: NormalizedEvent): e is Extract<NormalizedEvent, { type: (typeof WRITE_EVENTS)[number] }> =>
+  (WRITE_EVENTS as readonly string[]).includes(e.type)
 
 /**
  * The sequence of the turn.completed event before the one that ended the turn at `uptoSeq` (0 when none): where that
@@ -430,17 +437,18 @@ export function runNotices(
 
 /**
  * A run's stored events in order, after sequence `afterSeq` and up to and including `uptoSeq`, optionally only
- * those of one type.
+ * those of the types given.
  */
 export function listEventsForRun(
   db: DatabaseSync,
   runId: string,
-  opts: { afterSeq?: number; uptoSeq?: number; type?: HousekeepingEventType } = {},
+  opts: { afterSeq?: number; uptoSeq?: number; type?: HousekeepingEventType | readonly HousekeepingEventType[] } = {},
 ): NormalizedEvent[] {
   const bounds = [runId, opts.afterSeq ?? 0, opts.uptoSeq ?? Number.MAX_SAFE_INTEGER] as const
+  const types = opts.type === undefined ? null : typeof opts.type === 'string' ? [opts.type] : opts.type
   const rows = (
-    opts.type
-      ? stmt(db, 'SELECT payload FROM events WHERE run_id = ? AND seq > ? AND seq <= ? AND type = ? ORDER BY seq').all(...bounds, opts.type)
+    types
+      ? stmt(db, `SELECT payload FROM events WHERE run_id = ? AND seq > ? AND seq <= ? AND type IN (${sqlList(types)}) ORDER BY seq`).all(...bounds)
       : stmt(db, 'SELECT payload FROM events WHERE run_id = ? AND seq > ? AND seq <= ? ORDER BY seq').all(...bounds)
   ) as { payload: string }[]
   return rows.map((r) => JSON.parse(r.payload) as NormalizedEvent)

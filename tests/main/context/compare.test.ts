@@ -160,6 +160,13 @@ describe('opinion folder', () => {
     expect(await folderAfter((id) => tool(id, 'Read', [join(root, 'node_modules', 'x.js')]))).toBe('fresh')
   })
 
+  it("is fresh when one of the run's subagents wrote a file, though the run itself only read", async () => {
+    expect(await folderAfter((id) => {
+      tool(id, 'Read')
+      appendEvent(db, id, { type: 'files.written', paths: [join(root, 'node_modules', 'x.js')] })
+    })).toBe('fresh')
+  })
+
   it('is fresh when the run\'s file walk was truncated', async () => {
     expect(await folderAfter((id) => setFilesTruncated(db, id))).toBe('fresh')
   })

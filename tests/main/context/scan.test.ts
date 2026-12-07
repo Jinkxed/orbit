@@ -43,9 +43,11 @@ describe('filesChangedInRun', () => {
       { type: 'tool.started', name: 'file change', summary: 'x', paths: [join(project, 'node_modules', 'x', 'i.js'), join(project, '.git', 'config'), 'rel.txt'] },
       { type: 'tool.started', name: 'Read', summary: join(project, 'read-only.ts') },
       { type: 'message', role: 'assistant', text: 'hi', final: true },
+      // A subagent's write.
+      { type: 'files.written', paths: [join(project, 'src', 'b.ts')] },
     ]
     const { paths: files } = await filesChangedInRun({ sinceMs: Date.parse('2026-11-25T12:00:00Z'), folder: project }, events, home, 'background')
-    expect(files).toEqual([join(project, 'rel.txt'), join(project, 'src', 'a.ts')])
+    expect(files).toEqual([join(project, 'rel.txt'), join(project, 'src', 'a.ts'), join(project, 'src', 'b.ts')])
   })
 
   it('keeps a tool-reported path in dist or build: only .git and node_modules are skipped for tool paths', async () => {

@@ -1972,6 +1972,18 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (session.dropping) return
         const msg = m as Extract<StreamMessage, { type: 'assistant' }>
         if (msg.error === 'authentication_failed') session.authFailed = true
+        // A subagent's message is not the session's own step or answer: it only keeps the turn live, and the files it
+        // writes are kept as files.written. A forked skill run as the prompt is the session's own work (Claude Code's
+        // headless docs, "Follow subagent messages": its id starts with forked-command-).
+        if (typeof msg.parent_tool_use_id === 'string' && !msg.parent_tool_use_id.startsWith(FORKED_PROMPT)) {
+          for (const block of msg.message.content) {
+            if (block.type !== 'tool_use' || !('name' in block)) continue
+            const { paths } = writtenPaths(block.name, block.input)
+            if (paths) this.emit(runId, { type: 'files.written', paths })
+          }
+          this.heartbeat(session)
+          return
+        }
         for (const block of msg.message.content) {
           if (block.type === 'text' && 'text' in block) {
             this.flushHeld(session)
@@ -2108,8 +2120,9 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private emit(runId: string, e: NormalizedEvent): void {
     if (this.replayingOlder === runId) {
-      if (e.type !== 'message' && e.type !== 'tool.started') return
-      e = { ...e, historical: true, replayed: true }
+      if (e.type !== 'message' && e.type !== 'tool.started' && e.type !== 'files.written') return
+      // files.written is never a turn's step, so it needs no historical mark.
+      e = { ...e, replayed: true, ...(e.type === 'files.written' ? {} : { historical: true }) }
     }
     if (this.replayingKept) e = { ...withKeptTime(e, this.replayingKept.at), replayed: true }
     this.emitted++
@@ -2208,6 +2221,9 @@ function writtenPaths(name: string, input: Record<string, unknown> | undefined):
   const path = firstTargetString(input, ['file_path', 'notebook_path'])
   return path ? { paths: [path] } : {}
 }
+
+/** The parent_tool_use_id prefix of a forked skill's messages when the skill was the prompt (no tool call started it). */
+const FORKED_PROMPT = 'forked-command-'
 
 const isCanUseTool = (m: StreamMessage): boolean =>
   m.type === 'control_request' && isRecord(m['request']) && m['request']['subtype'] === 'can_use_tool'

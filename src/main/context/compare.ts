@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArtifactVersion, CompareTarget, OpinionPacket, ReviewPacket } from '../../shared/types'
 import { currentVersions, runRecordedVersions, versionsById } from '../store/artifacts'
-import { finalAnswer, getRun, lastUserMessage, listEventsForRun, runInstruction } from '../store/runs'
+import { finalAnswer, getRun, lastUserMessage, listEventsForRun, runInstruction, WRITE_EVENTS } from '../store/runs'
 import { FILE_GONE, packetFile, packetRecord, sourceRun } from './packet'
 
 /**
@@ -26,7 +26,8 @@ const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', '
  */
 function wroteNothing(db: DatabaseSync, runId: string): boolean {
   if (runRecordedVersions(db, runId) || getRun(db, runId)?.filesTruncated !== false) return false
-  return listEventsForRun(db, runId, { type: 'tool.started' }).every(
+  // A subagent's files.written is a write, whatever the run's own calls did.
+  return listEventsForRun(db, runId, { type: WRITE_EVENTS }).every(
     (e) => e.type === 'tool.started' && !e.paths?.length && READ_ONLY_TOOLS.has(e.name),
   )
 }

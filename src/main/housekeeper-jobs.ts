@@ -19,7 +19,7 @@ import { addCandidate } from './store/decisions'
 import { getGoalMeta } from './store/goals'
 import {
   artifactsScanMark, fitsRunTitle, lastEventSeq, listEventsForRun, runInstruction, runsNeedingScan, setArtifactsScanned, setFilesTruncated,
-  previousTurnEndSeq, setGeneratedTitle, setUpdateLine, setWaitsOnYou,
+  previousTurnEndSeq, setGeneratedTitle, setUpdateLine, setWaitsOnYou, WRITE_EVENTS,
 } from './store/runs'
 import { getSetting } from './store/settings'
 import type { RunHooks } from './supervisor'
@@ -287,7 +287,7 @@ export class HousekeeperJobs implements RunHooks {
     const home = getGoalMeta(this.db, goalId)?.homeFolder ?? ''
     // Only what changed since the previous scan: home files modified since it, and tool paths reported after it.
     const sinceMs = mark.at ?? Date.parse(run.startedAt ?? '')
-    const tools = listEventsForRun(this.db, run.id, { afterSeq: mark.seq, uptoSeq, type: 'tool.started' })
+    const tools = listEventsForRun(this.db, run.id, { afterSeq: mark.seq, uptoSeq, type: WRITE_EVENTS })
     // After a turn, or the launch's rescan: Orbit's own work, so a guarded folder it holds no grant for is left alone.
     const { paths, truncated } = await this.filesChanged({ ...run, sinceMs }, tools, home, 'background')
     if (truncated) {

@@ -30,7 +30,12 @@ export interface CanUseToolRequest {
 
 export type StreamMessage =
   | { type: 'system'; subtype: string; session_id?: string; [key: string]: unknown }
-  | { type: 'assistant'; message: { content: ContentBlock[] }; error?: string }
+  /**
+   * parent_tool_use_id: null on the session's own messages; on a subagent's (an Agent call, a forked skill), the id of the
+   * call that started it (`forked-command-…` for a forked skill run as the prompt). The adapter's `assistant` case keeps a subagent's
+   * apart from the session's own.
+   */
+  | { type: 'assistant'; message: { content: ContentBlock[] }; error?: string; parent_tool_use_id?: string | null }
   | { type: 'user'; message: unknown }
   | { type: 'control_request'; request_id: string; request: { subtype: string; [key: string]: unknown } }
   | {

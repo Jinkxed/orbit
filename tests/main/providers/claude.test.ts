@@ -14,6 +14,7 @@ import { RequestGoneError, StoppedBeforeSendError } from '../../../src/main/prov
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeClaude, loadClaudeFixture } from './fakeClaude'
 import { noSkills } from './fakeAppServer'
+import { EventHub } from '../../../src/main/providers/common'
 import { msg } from '../helpers'
 import { deferred } from '../../deferred'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
@@ -260,6 +261,52 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await adapter.start(cfg(), msg('hi'))
     expect(events[0]!.e.type).toBe('run.started')
     expect(usersAtRunStarted).toBe(0)
+  })
+
+  it("a subagent's messages are not the session's steps or answer; only the files it writes are kept, as files.written", async () => {
+    const AGENT_CALL = 'toolu_agent_1'
+    // The hub throttles heartbeats it sends; each call is what shows a message kept the turn live.
+    const beats = vi.spyOn(EventHub.prototype, 'heartbeat')
+    const sub = (content: Json[]) => ({ type: 'assistant', parent_tool_use_id: AGENT_CALL, session_id: SESSION, message: { role: 'assistant', content } })
+    const { adapter, events, types, waitFor } = setup([
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } },
+      { type: 'system', subtype: 'init', session_id: SESSION },
+      { type: 'assistant', parent_tool_use_id: null, session_id: SESSION, message: { role: 'assistant', content: [{ type: 'tool_use', id: AGENT_CALL, name: 'Agent', input: { description: 'Survey the board code', prompt: 'look' } }] } },
+      { type: 'user', parent_tool_use_id: AGENT_CALL, session_id: SESSION, message: { role: 'user', content: 'look' } },
+      sub([{ type: 'tool_use', id: 'toolu_sub_read', name: 'Read', input: { file_path: '/repo/Board.tsx' } }]),
+      sub([{ type: 'tool_use', id: 'toolu_sub_write', name: 'Write', input: { file_path: '/repo/notes.md', content: 'x' } }]),
+      sub([{ type: 'text', text: 'SUB-REPORT' }]),
+      { type: 'assistant', parent_tool_use_id: null, session_id: SESSION, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_main_bash', name: 'Bash', input: { command: 'pnpm test' } }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: '', session_id: SESSION },
+    ])
+    await adapter.start(cfg({ runId: 'run-subagent' }), msg('go'))
+    await waitFor(() => types().includes('turn.completed'))
+
+    // The session's own calls only, and the subagent's write kept for its path; its read is gone.
+    expect(events.flatMap((x): unknown[] => (x.e.type === 'tool.started' ? [x.e.name] : x.e.type === 'files.written' ? [x.e] : []))).toEqual([
+      'Agent',
+      { type: 'files.written', paths: ['/repo/notes.md'] },
+      'Bash',
+    ])
+    // Its text is no message, and never stands in for the turn's empty result.
+    expect(events.filter((x) => x.e.type === 'message')).toEqual([])
+    // Its prompt line and its three messages each keep the turn live (only the prompt line did before).
+    expect(beats.mock.calls.filter(([runId]) => runId === 'run-subagent')).toHaveLength(4)
+  })
+
+  it("a forked skill run as the prompt is the session's own work: its calls and its answer are the run's", async () => {
+    const forked = 'forked-command-review'
+    const { adapter, events, types, waitFor } = setup([
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } },
+      { type: 'system', subtype: 'init', session_id: SESSION },
+      { type: 'assistant', parent_tool_use_id: forked, session_id: SESSION, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_f', name: 'Write', input: { file_path: '/repo/review.md', content: 'x' } }] } },
+      { type: 'assistant', parent_tool_use_id: forked, session_id: SESSION, message: { role: 'assistant', content: [{ type: 'text', text: 'REVIEWED' }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: '', session_id: SESSION },
+    ])
+    await adapter.start(cfg(), msg('/review'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(events.find((x) => x.e.type === 'tool.started')?.e).toMatchObject({ name: 'Write', paths: ['/repo/review.md'] })
+    expect(events.find((x) => x.e.type === 'message')?.e).toEqual({ type: 'message', role: 'assistant', text: 'REVIEWED', final: true })
   })
 
   it('every turn emits turn.started, and the process holds the session between turns', async () => {
