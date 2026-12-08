@@ -522,7 +522,8 @@ describe('SessionComposer for a new session under a card', () => {
       expect(mode.onStart).toHaveBeenCalledWith({
         provider: 'codex',
         model: 'gpt-6.2-astra',
-        effort: null,
+        // A parent that named none (an older Codex run): the child names Codex's default.
+        effort: 'high',
         fast: false,
         folder: '/Users/me/work/parent-app',
         permissionProfile: 'auto',

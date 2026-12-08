@@ -1,17 +1,19 @@
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
+  AGENT_DEFAULT_KEY,
   AGENT_PREFERRED_KEY,
   effectiveHidden,
   everyAgent,
   HIDDEN_KEY,
   ONBOARDED_KEY,
   ONBOARDING_PENDING_KEY,
+  parseAgentDefault,
   parseHidden,
   preferredAgent,
   withHidden,
 } from '../../shared/agents'
-import type { AgentActionResult, AgentAuth, AgentDetection, DetectedAgents } from '../../shared/agents'
+import type { AgentActionResult, AgentAuth, AgentDefault, AgentDetection, DetectedAgents } from '../../shared/agents'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
 
 export interface Agents {
@@ -42,6 +44,16 @@ export interface Agents {
   refresh(): Promise<DetectedAgents>
   /** Stores the preferred agent. Rejects when the write fails, and then nothing changes. */
   setPreferred(p: CliProvider): Promise<void>
+  /**
+   * The default model, effort and speed stored in Settings (AGENT_DEFAULT_KEY), or null. New sessions start on it while
+   * its model is the preferred agent's (startingChoice).
+   */
+  saved: AgentDefault | null
+  /**
+   * Stores the default model, effort and speed, then its provider as the preferred agent. Rejects when a write fails, and
+   * then the stored default is put back as it was.
+   */
+  setDefault(next: AgentDefault, provider: CliProvider): Promise<void>
   /**
    * Setup's Continue: stores the preferred agent, then that setup is finished (ONBOARDED_KEY) and no longer pending
    * (ONBOARDING_PENDING_KEY). Rejects when a write fails.
@@ -76,6 +88,8 @@ const NO_DETECTION: Agents = {
   onboarded: true,
   refresh: async () => everyAgent('unknown'),
   setPreferred: async () => Promise.reject(new Error('Agents are not available here')),
+  saved: null,
+  setDefault: async () => Promise.reject(new Error('Agents are not available here')),
   finishSetup: async () => Promise.reject(new Error('Agents are not available here')),
   setHidden: async () => Promise.reject(new Error('Agents are not available here')),
   install: async () => Promise.reject(new Error('Agents are not available here')),
@@ -103,6 +117,9 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
   const [state, setState] = useState<{ raw: DetectedAgents | null; stored: string | null; onboarded: boolean }>({ raw: null, stored: null, onboarded: false })
   // Null until the first read answers.
   const [hidden, setHiddenState] = useState<CliProvider[] | null>(null)
+  const [saved, setSaved] = useState<AgentDefault | null>(null)
+  // Counts setDefault's writes, so a read of the default asked before one never lands over it.
+  const defaultWrites = useRef(0)
 
   useEffect(() => {
     let live = true
@@ -116,8 +133,18 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     )
     const reread = () => void readHidden(bridge).then((h) => live && setHiddenState(h))
     reread()
+    const rereadDefault = () => {
+      const at = defaultWrites.current
+      void bridge.settings.get(AGENT_DEFAULT_KEY).then(
+        (raw) =>
+          live && at === defaultWrites.current && setSaved((prev) => (prev !== null && JSON.stringify(prev) === raw ? prev : parseAgentDefault(raw))),
+        () => {},
+      )
+    }
+    rereadDefault()
     const off = bridge.onChange((e) => {
       if (e.kind === 'settings' && e.key === HIDDEN_KEY) reread()
+      if (e.kind === 'settings' && e.key === AGENT_DEFAULT_KEY) rereadDefault()
     })
     return () => {
       live = false
@@ -146,6 +173,22 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       setState((s) => ({ ...s, stored: p }))
     },
     [bridge],
+  )
+  const setDefault = useCallback(
+    async (next: AgentDefault, provider: CliProvider) => {
+      defaultWrites.current++
+      const before = await bridge.settings.get(AGENT_DEFAULT_KEY)
+      await bridge.settings.set(AGENT_DEFAULT_KEY, JSON.stringify(next))
+      try {
+        await setPreferred(provider)
+      } catch (err) {
+        // Both or neither: a pick that says it was not saved leaves the stored default as it was.
+        await bridge.settings.set(AGENT_DEFAULT_KEY, before ?? '').catch(() => {})
+        throw err
+      }
+      setSaved(next)
+    },
+    [bridge, setPreferred],
   )
   const finishSetup = useCallback(
     async (p: CliProvider) => {
@@ -183,6 +226,8 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       preferred: preferredAgent(detected, stored),
       refresh,
       setPreferred,
+      saved,
+      setDefault,
       finishSetup,
       setHidden,
       install,
@@ -190,7 +235,7 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       claudeSignIn: bridge.agents.claudeSignIn,
       stop: bridge.agents.stop,
     }
-  }, [bridge, raw, hidden, stored, onboarded, refresh, setPreferred, finishSetup, setHidden, install])
+  }, [bridge, raw, hidden, stored, onboarded, refresh, setPreferred, saved, setDefault, finishSetup, setHidden, install])
   return createElement(AgentsContext.Provider, { value }, children)
 }
 

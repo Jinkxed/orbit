@@ -576,36 +576,63 @@ describe('First-run setup', () => {
   })
 })
 
-describe('Settings > General: Default agent', () => {
-  const trigger = async () => within(await openSettingsSection('General')).findByRole('button', { name: /^Default agent:/ })
+describe('Settings > General: Default model', () => {
+  const general = () => openSettingsSection('General')
+  const modelTrigger = async () => within(await general()).findByRole('button', { name: /^Model: / })
+  const effortTrigger = async () => within(await general()).findByRole('button', { name: /^Effort: / })
 
-  it('shows the preferred agent and lists installed agents only', async () => {
+  it('shows the model and effort new sessions start on; an agent that is not installed shows its models dimmed', async () => {
     render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { 'agent.preferred': 'gemini' })} />)
     await board()
-    expect(await trigger()).toHaveAccessibleName('Default agent: Gemini')
-    fireEvent.click(await trigger())
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude', 'Gemini'])
+    expect(await modelTrigger()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
+    expect(await effortTrigger()).toHaveAccessibleName('Effort: High')
+    fireEvent.click(await modelTrigger())
+    expect(screen.getByRole('option', { name: /^GPT-6.2 Sol/ })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('option', { name: 'Opus 5.5' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('a pick writes the preferred agent', async () => {
+  it('a model pick stores it with its effort and speed, and its provider as the preferred agent; an effort pick stores the effort', async () => {
     const bridge = bridgeWith(everyAgent('installed'), { 'agent.preferred': 'claude' })
     render(<App bridge={bridge} />)
     await board()
-    fireEvent.click(await trigger())
-    fireEvent.click(screen.getByRole('option', { name: 'ChatGPT' }))
+    fireEvent.click(await modelTrigger())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
     await waitFor(async () => expect(await bridge.settings.get('agent.preferred')).toBe('codex'))
-    expect(await trigger()).toHaveAccessibleName('Default agent: ChatGPT')
+    expect(JSON.parse((await bridge.settings.get('agent.default'))!)).toEqual({ model: 'gpt-6.2-astra', effort: 'high', fast: false })
+    expect(await modelTrigger()).toHaveAccessibleName('Model: GPT-6.2 Astra')
+    fireEvent.click(await effortTrigger())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ultra' }))
+    await waitFor(async () => expect(JSON.parse((await bridge.settings.get('agent.default'))!)).toEqual({ model: 'gpt-6.2-astra', effort: 'ultra', fast: false }))
+    expect(await effortTrigger()).toHaveAccessibleName('Effort: Ultra')
   })
 
-  it('a failed write shows the agent as it still is, and why', async () => {
+  it('a failed write shows the default as it still is, and why', async () => {
     const bridge = bridgeWith(everyAgent('installed'), { 'agent.preferred': 'claude' })
     const set = bridge.settings.set
     bridge.settings.set = async (key, value) => (key === 'agent.preferred' ? Promise.reject(new Error('disk full')) : set(key, value))
     render(<App bridge={bridge} />)
     await board()
-    fireEvent.click(await trigger())
-    fireEvent.click(screen.getByRole('option', { name: 'Gemini' }))
+    fireEvent.click(await modelTrigger())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
-    expect(await trigger()).toHaveAccessibleName('Default agent: Claude')
+    expect(await modelTrigger()).toHaveAccessibleName('Model: Opus 5.5')
+    // Both or neither: the default written before the failed write is put back.
+    await waitFor(async () => expect(await bridge.settings.get('agent.default')).toBeFalsy())
+    expect(await bridge.settings.get('agent.preferred')).toBe('claude')
+  })
+
+  it('a failed write puts back the default stored before it', async () => {
+    const before = JSON.stringify({ model: 'claude-sonnet-5-5', effort: 'low', fast: false })
+    const bridge = bridgeWith(everyAgent('installed'), { 'agent.preferred': 'claude', 'agent.default': before })
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => (key === 'agent.preferred' ? Promise.reject(new Error('disk full')) : set(key, value))
+    render(<App bridge={bridge} />)
+    await board()
+    expect(await modelTrigger()).toHaveAccessibleName('Model: Sonnet 5.5')
+    fireEvent.click(await modelTrigger())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    await waitFor(async () => expect(await bridge.settings.get('agent.default')).toBe(before))
+    expect(await modelTrigger()).toHaveAccessibleName('Model: Sonnet 5.5')
   })
 })

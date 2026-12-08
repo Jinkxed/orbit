@@ -11,6 +11,7 @@ import { useAgents } from '../state/useAgents'
 import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { useClaudeVersion } from './claudeVersion'
+import { PROMPT_BOX_LOOK, type DropdownLook } from './RunSettings'
 import styles from './Composer.module.css'
 
 /**
@@ -55,6 +56,7 @@ export function ModelPicker({
   note,
   openRequest,
   offerOneConversation = false,
+  look = PROMPT_BOX_LOOK,
 }: {
   choice: AgentChoice
   onChange(next: AgentChoice): void
@@ -69,6 +71,8 @@ export function ModelPicker({
    * found or failed (dotRow).
    */
   offerOneConversation?: boolean
+  /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
+  look?: DropdownLook
 }) {
   const { model: value, fast } = choice
   const dot = useDot().status
@@ -179,8 +183,8 @@ export function ModelPicker({
     <div ref={rootRef} className={styles.pickerRoot}>
       <Dropdown
         ref={triggerRef}
-        hierarchy="ghost"
-        size="sm"
+        hierarchy={look.hierarchy}
+        size={look.size}
         label={shown}
         aria-label={`Model: ${shown}`}
         aria-haspopup="listbox"

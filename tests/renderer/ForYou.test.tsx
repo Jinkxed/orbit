@@ -4,7 +4,7 @@ import { ForYou } from '../../src/renderer/foryou/ForYou'
 import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
 import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
-import { newSessionChoice } from '../../src/renderer/composer/send'
+import { startingChoice } from '../../src/shared/models'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
 import { dt, todo } from './helpers'
@@ -70,7 +70,7 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     onScreen: vi.fn(async () => ({})),
     onPreviewSend: vi.fn(async () => ({ rows: [], groupFolderGone: false })),
     onSend: vi.fn(async () => ({ started: [], failed: [], boardGroupId: null })),
-    sendChoice: newSessionChoice('claude'),
+    sendChoice: startingChoice('claude'),
     readPermission: vi.fn(async () => 'auto' as const),
     readFolder: vi.fn(async () => null),
     folders: vi.fn(async () => ['/Users/chad/github/orbit']),

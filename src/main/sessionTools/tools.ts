@@ -9,7 +9,8 @@ import { realpath } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { choiceForModel, DEFAULT_MODEL, findModel } from '../../shared/models'
+import { AGENT_DEFAULT_KEY, parseAgentDefault } from '../../shared/agents'
+import { choiceForModel, findModel, startingChoice } from '../../shared/models'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
 import { DOT_PARENT_REF } from '../../shared/dot'
@@ -25,6 +26,7 @@ import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
 import { type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
+import { getSetting } from '../store/settings'
 import { finalAnswers, getRun, listChildRuns, openDelivery, openPendingKinds } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
@@ -240,15 +242,17 @@ const protectedWhy = (folder: string) =>
 
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
- * Orbit no longer lists gives way to its provider's default), else the named model (its provider, when none is named),
- * or the named provider's default, picked from the parent's as the + button does (choiceForModel: effort carries when the
- * model takes it, to another provider's too, fast when the model offers it).
+ * Orbit no longer lists gives way to its provider's starting model), else the named model (its provider, when none is
+ * named), or the named provider's starting model (startingChoice: the Settings default when it is that provider's),
+ * picked from the parent's as the + button does (choiceForModel: effort carries when the model takes it, to another
+ * provider's too, fast when the model offers it).
  */
-function childChoice(parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
+function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
   const provider = args.provider ?? (args.model ? findModel(args.model)?.provider : undefined) ?? parent.provider
   if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('A side session runs on claude, codex or gemini, never the dot')
-  const own = findModel(parent.model)?.provider === parent.provider ? parent.model : DEFAULT_MODEL[parent.provider].model
-  const model = args.model ?? (provider === parent.provider ? own : DEFAULT_MODEL[provider].model)
+  const starting = (p: Provider) => startingChoice(p, parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))).model
+  const own = findModel(parent.model)?.provider === parent.provider ? parent.model : starting(parent.provider)
+  const model = args.model ?? (provider === parent.provider ? own : starting(provider))
   const found = findModel(model)
   if (!found || found.provider !== provider) throw new Error(`${model} is not a ${provider} model Orbit knows`)
   return choiceForModel(found.id, parent.fast, parent)
@@ -265,7 +269,7 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
   const parent = callingRun(deps.db, runId)
   // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
   // profile and in a folder it reaches.
-  const choice = childChoice(parent, args)
+  const choice = childChoice(deps.db, parent, args)
   const input = {
     ...choice,
     folder: await childFolder(parent, choice.provider, args.folder, deps.home),

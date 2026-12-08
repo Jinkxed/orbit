@@ -700,9 +700,9 @@ describe('CodexAdapter', () => {
     await kept.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f7' })
     expect(kept.server().sent('thread/settings/update')).toEqual([])
 
-    // A saved Luna with no default of its own (and Codex's provider naming none) is brought to a level it takes all the
-    // same (replacementEffort), never left at one it refuses.
-    setDiscovered({ codex: [luna] })
+    // A saved Luna with no default of its own, nor Codex's (high), is brought to a level it takes all the same
+    // (replacementEffort), never left at one it refuses.
+    setDiscovered({ codex: [{ ...luna, efforts: ['low', 'medium', 'xhigh', 'max'] }] })
     const saved = setup('simple', {}, atUltra)
     await saved.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f8' })
     expect(saved.server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f8', effort: 'medium' }])

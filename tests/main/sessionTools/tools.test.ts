@@ -28,6 +28,8 @@ import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
 import { PARENT_NOT_STARTED } from '../../../src/shared/thread'
 import type { BackgroundJob, CliProvider, Provider, Run } from '../../../src/shared/types'
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
+import { AGENT_DEFAULT_KEY } from '../../../src/shared/agents'
+import { setSetting } from '../../../src/main/store/settings'
 
 let root: string
 let folder: string
@@ -391,6 +393,21 @@ describe('the provider a side session runs on', () => {
     db.prepare('UPDATE runs SET model = ? WHERE id = ?').run('claude-retired-1', parent.id)
     await start(parent.id, { prompt: 'x' })
     expect(newestRun()).toMatchObject({ provider: 'claude', model: DEFAULT_MODEL.claude.model })
+  })
+
+  it("a side session on another provider starts on the Settings default when it is that provider's, at the parent's effort", async () => {
+    const parent = await session({ effort: 'low' })
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'gpt-6.2-astra', effort: 'ultra', fast: false }))
+    await start(parent.id, { prompt: 'x', provider: 'codex' })
+    expect(newestRun()).toMatchObject({ provider: 'codex', model: 'gpt-6.2-astra', effort: 'low' })
+    // A default on another provider leaves this one on its own default model.
+    await start(parent.id, { prompt: 'x', provider: 'gemini' })
+    expect(newestRun()).toMatchObject({ provider: 'gemini', model: DEFAULT_MODEL.gemini.model })
+    // A parent on a model Orbit no longer lists falls to its provider's starting model, the default when it is its own.
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'claude-sonnet-5-5', effort: null, fast: false }))
+    db.prepare('UPDATE runs SET model = ? WHERE id = ?').run('claude-retired-1', parent.id)
+    await start(parent.id, { prompt: 'x' })
+    expect(newestRun()).toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-5' })
   })
 
   it('a full parent may start a side session on any provider', async () => {

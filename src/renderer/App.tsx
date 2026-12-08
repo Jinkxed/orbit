@@ -36,10 +36,10 @@ import { useToday } from './state/useToday'
 import { NavTabs } from './tabs/NavTabs'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
-import { newSessionChoice } from './composer/send'
 import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
 import type { ComposerMode } from './composer/SessionComposer'
 import { newDraft, updateDraft, useDrafts } from './composer/drafts'
+import { useStartingChoice } from './composer/send'
 import type { Draft } from './composer/drafts'
 import { familyPanelProps } from './thread/FamilyTabs'
 import { SideSessionsLink } from './thread/SideSessionsLink'
@@ -132,6 +132,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Setup covers the content area until a preferred agent is chosen or one is installed, and on a first run until its
   // Continue; the tab strip waits under it.
   const agents = useAgents()
+  const startChoice = useStartingChoice()
   const setup = setupState(agents.detected, agents.stored)
   const setupShown = setupPage(setup, agents.detected, agents.onboarded)
   const asking = setupShown !== null
@@ -477,7 +478,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onScreen={orbit.screenTaskGroup}
                         onPreviewSend={orbit.previewTaskSend}
                         onSend={orbit.sendTaskGroup}
-                        sendChoice={newSessionChoice(agents.preferred)}
+                        sendChoice={startChoice}
                         readPermission={readSendPermission}
                         readFolder={readSendFolder}
                         folders={bridge.sessions.folders}

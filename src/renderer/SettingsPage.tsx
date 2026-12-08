@@ -5,7 +5,7 @@ import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
-import { DefaultAgentPicker } from './DefaultAgentPicker'
+import { DefaultModelPicker } from './DefaultModelPicker'
 import { ExperimentalSettings } from './ExperimentalSettings'
 import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
@@ -127,7 +127,7 @@ export function SettingsPage({
       case 'general':
         return (
           <div className={styles.group}>
-            <DefaultAgentPicker />
+            <DefaultModelPicker />
             <div className={styles.row}>
               <Text variant="body-sm" tone="secondary">
                 Layout

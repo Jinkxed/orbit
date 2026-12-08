@@ -7,6 +7,7 @@ import {
   foundMissing,
   installedAgents,
   isHiddenProvider,
+  parseAgentDefault,
   parseHidden,
   preferredAgent,
   runnable,
@@ -22,6 +23,20 @@ const d = (claude: DetectedAgents['claude'], codex: DetectedAgents['codex'], gem
   claude,
   codex,
   gemini,
+})
+
+describe('parseAgentDefault', () => {
+  it('reads a stored default, and nothing from a missing or malformed one', () => {
+    expect(parseAgentDefault('{"model":"gpt-6.2-astra","effort":"max","fast":true}')).toEqual({ model: 'gpt-6.2-astra', effort: 'max', fast: true })
+    // Effort and speed are optional: none named, standard speed.
+    expect(parseAgentDefault('{"model":"claude-opus-5-5"}')).toEqual({ model: 'claude-opus-5-5', effort: null, fast: false })
+    expect(parseAgentDefault(null)).toBeNull()
+    expect(parseAgentDefault('')).toBeNull()
+    expect(parseAgentDefault('not json')).toBeNull()
+    expect(parseAgentDefault('["claude-opus-5-5"]')).toBeNull()
+    expect(parseAgentDefault('{"model":""}')).toBeNull()
+    expect(parseAgentDefault('{"effort":"high"}')).toBeNull()
+  })
 })
 
 describe('installedAgents', () => {

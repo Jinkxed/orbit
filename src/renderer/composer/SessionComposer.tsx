@@ -2,7 +2,7 @@ import { Button, HStack, HoverTooltip, Text, ToggleGroup } from '@orbit/design-s
 import { ArrowUp, Mic, MicOff, PhoneOff, Square, VolumeX } from 'lucide-react'
 import { useContext, useEffect, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { choiceForModel, findModel, modelLabel } from '../../shared/models'
+import { choiceForModel, findModel, modelLabel, startingChoice } from '../../shared/models'
 import { STOPPING } from '../../shared/runs'
 import { withImages } from '../../shared/attachments'
 import { ORBIT_COMMANDS } from '../../shared/commands'
@@ -37,7 +37,7 @@ import { updateDraft, useDraft, useDraftHolder, useDraftValue, type Draft } from
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { EffortPicker, RunSettings, type RunAgent } from './RunSettings'
-import { newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
+import { PROVIDER_LABEL, useShownChoice } from './send'
 import shared from '../shared.module.css'
 import styles from './SessionComposer.module.css'
 import { SlashMenu } from './SlashMenu'
@@ -679,12 +679,13 @@ export const readPermission = async (settings: Settings): Promise<PermissionProf
  */
 function useStartPicks(mode: StartComposerMode) {
   const child = mode.child?.defaults ?? null
-  const { preferred } = useAgents()
-  // Follows the preferred agent (detection can settle it after mount, and Settings can change it under a covered
-  // board) until a model is picked here; a pick then stays, unless its provider is hidden (then the preferred agent's).
+  const { preferred, saved } = useAgents()
+  // Follows the preferred agent and the default stored in Settings (detection can settle it after mount, and Settings can
+  // change it under a covered board) until a model is picked here; a pick then stays, unless its provider is hidden (then
+  // the preferred agent's).
   const [picked, setPicked] = useState<AgentChoice | null>(null)
   const choice = useShownChoice(
-    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : newSessionChoice(preferred, child?.fast)),
+    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : startingChoice(preferred, saved, child?.fast)),
   )
   // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
   // board's remembered folder.

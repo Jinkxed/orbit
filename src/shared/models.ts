@@ -1,4 +1,4 @@
-import type { AgentPresence, DetectedAgents } from './agents'
+import type { AgentDefault, AgentPresence, DetectedAgents } from './agents'
 import { isRecord } from './guards'
 import { compareVersions, parseModelId } from './modelFamilies'
 import { isObserved } from './outside'
@@ -212,14 +212,16 @@ export const effortsFor = (id: string): readonly string[] => {
 }
 
 /**
- * The effort a new run on the model starts at: its provider's (DEFAULT_MODEL), when the model takes it. Null for Codex,
- * which then runs at its own default (config.toml's model_reasoning_effort, else the model's), for a model whose own
- * levels lack its provider's default, and outside the catalog.
+ * The effort a new run on the model starts at: its provider's (DEFAULT_MODEL) when the model takes it, else the model's
+ * own as its CLI reports it (ModelInfo.defaultEffort), else one it takes (medium when it does, else its lowest), so Orbit
+ * names one for every model that takes an effort (Codex's config.toml model_reasoning_effort never decides a new
+ * session's). Null on a model that takes none, and outside the catalog.
  */
 export function defaultEffort(id: string): string | null {
   const model = findModel(id)
-  const effort = model && DEFAULT_MODEL[model.provider].effort
-  return effort && effortsFor(id).includes(effort) ? effort : null
+  const efforts = effortsFor(id)
+  const named = [model && DEFAULT_MODEL[model.provider].effort, model?.defaultEffort, 'medium'].find((e) => e !== undefined && efforts.includes(e))
+  return named ?? efforts[0] ?? null
 }
 
 /**
@@ -232,15 +234,13 @@ export const effortAllowed = (model: string, effort: string | null | undefined):
 
 /**
  * The effort a run moved onto the model takes in place of one the model does not: the model's own default as its CLI
- * reports it (ModelInfo.defaultEffort) when the model takes it, else its provider's (defaultEffort), else one it takes
- * (medium when it does, else its lowest). None only on a model that takes no effort. Named outright, so the run stores
- * and shows the level it runs at, and the CLI is never left on a level the model refuses.
+ * reports it (ModelInfo.defaultEffort) when the model takes it, else the one a new run starts at (defaultEffort). None
+ * only on a model that takes no effort. Named outright, so the run stores and shows the level it runs at, and the CLI is
+ * never left on a level the model refuses.
  */
 export function replacementEffort(id: string): string | null {
-  const efforts = effortsFor(id)
   const own = findModel(id)?.defaultEffort
-  if (own !== undefined && efforts.includes(own)) return own
-  return defaultEffort(id) ?? (efforts.includes('medium') ? 'medium' : (efforts[0] ?? null))
+  return own !== undefined && effortsFor(id).includes(own) ? own : defaultEffort(id)
 }
 
 /** The effort a run on the model names: `effort` when the model takes it (effortAllowed), else replacementEffort. */
@@ -327,7 +327,7 @@ export function fastUnavailable(id: string, claudeVersion: string | null): strin
 
 export const DEFAULT_MODEL: Record<Provider, { model: string; effort?: string }> = {
   claude: { model: 'claude-opus-5-5', effort: 'high' },
-  codex: { model: 'gpt-6.2-sol' },
+  codex: { model: 'gpt-6.2-sol', effort: 'high' },
   gemini: { model: 'gemini-4-hydrogen', effort: 'high' },
   dot: { model: DOT_MODEL },
 }
@@ -340,6 +340,18 @@ export function availableDefault(provider: Provider): string {
   const { model } = DEFAULT_MODEL[provider]
   if (!findModel(model)?.retired) return model
   return providerCatalog(provider).find((m) => m.current !== false && !m.retired)?.id ?? model
+}
+
+/**
+ * What new work on the provider starts on: the default saved in Settings (`saved`) while its model is the provider's and
+ * listed, at its effort and speed, else the provider's available default (availableDefault) at its default effort; Fast
+ * when `fast` too.
+ */
+export function startingChoice(provider: Provider, saved: AgentDefault | null = null, fast = false): AgentChoice {
+  const model = saved && findModel(saved.model)
+  return model && model.provider === provider && !model.retired
+    ? choiceForModel(model.id, fast || saved.fast, saved)
+    : choiceForModel(availableDefault(provider), fast)
 }
 
 /** The fastest Gemini setup `agy models` lists (2026-12-02), Hydrogen at agy's lowest thought_level: housekeeping's and Tasks'. */

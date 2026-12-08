@@ -42,11 +42,11 @@ describe('efforts', () => {
     expect(effortsFor('some-other-model')).toEqual([])
   })
 
-  it('defaults to its provider\'s effort; none for Codex, whose own default (config.toml, else the model\'s) then applies', () => {
+  it("defaults to its provider's effort, Codex's included, so Orbit names one for every new session", () => {
     expect(defaultEffort('claude-opus-5-5')).toBe('high')
-    expect(defaultEffort('gpt-6.2-sol')).toBeNull()
-    expect(defaultEffort('gpt-6.2-astra')).toBeNull()
-    expect(defaultEffort('gpt-6.1-terra')).toBeNull()
+    expect(defaultEffort('gpt-6.2-sol')).toBe('high')
+    expect(defaultEffort('gpt-6.2-astra')).toBe('high')
+    expect(defaultEffort('gpt-6.1-terra')).toBe('high')
     expect(defaultEffort('gemini-4-hydrogen')).toBe('high')
     expect(defaultEffort('some-other-model')).toBeNull()
   })
@@ -262,10 +262,18 @@ describe('live catalog', () => {
     expect(effortsFor('claude-opus-5-5')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
   })
 
-  it("a model whose own efforts lack its provider's default starts at the CLI's default", () => {
-    setDiscovered({ claude: discovered('claude', [{ id: 'claude-haiku-5-5', efforts: ['low', 'medium'] }, { id: 'claude-opus-5-5' }]) })
-    expect(defaultEffort('claude-haiku-5-5')).toBeNull()
-    expect(choiceForModel('claude-haiku-5-5').effort).toBeNull()
+  it("a model whose own efforts lack its provider's default starts at one it takes, named: the CLI's default, else medium, else its lowest", () => {
+    setDiscovered({
+      claude: discovered('claude', [{ id: 'claude-haiku-5-5', efforts: ['low', 'medium'] }, { id: 'claude-opus-5-5' }]),
+      codex: discovered('codex', [
+        { id: 'gpt-6.2-luna', efforts: ['low', 'medium', 'xhigh'], defaultEffort: 'xhigh' },
+        { id: 'gpt-6.2-astra', efforts: ['minimal', 'low'] },
+      ]),
+    })
+    expect(defaultEffort('claude-haiku-5-5')).toBe('medium')
+    expect(choiceForModel('claude-haiku-5-5').effort).toBe('medium')
+    expect(defaultEffort('gpt-6.2-luna')).toBe('xhigh')
+    expect(defaultEffort('gpt-6.2-astra')).toBe('minimal')
     expect(defaultEffort('claude-opus-5-5')).toBe('high')
   })
 
@@ -341,12 +349,12 @@ describe("a model's own default effort", () => {
     expect(choiceForModel('gpt-6.2-astra', false, luna).effort).toBe('high')
   })
 
-  it("without a default of its own, the provider's (defaultEffort), else one it takes; a fresh Codex pick names none, a carried one the model takes stays", () => {
+  it("without a default of its own, the provider's (defaultEffort), else one it takes; a carried one the model takes stays", () => {
     codexWith({ efforts: ['low', 'medium'] })
     expect(choiceForModel('gpt-6.2-astra', false, { effort: 'ultra' }).effort).toBe('medium')
-    // A run naming none carries none: the CLI's own default stands.
-    expect(choiceForModel('gpt-6-luna', false, { effort: null }).effort).toBeNull()
-    expect(choiceForModel('gpt-6-luna').effort).toBeNull()
+    // A choice naming none, or a fresh pick, starts at Codex's default.
+    expect(choiceForModel('gpt-6-luna', false, { effort: null }).effort).toBe('high')
+    expect(choiceForModel('gpt-6-luna').effort).toBe('high')
     // Another provider's effort carries too, when the model takes it.
     expect(choiceForModel('gpt-6-luna', false, { effort: 'max' }).effort).toBe('max')
   })
@@ -367,9 +375,9 @@ describe("a model's own default effort", () => {
     setDiscovered({
       codex: discovered('codex', [
         { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
-        // A saved Luna: efforts but no default of its own, and Codex's provider names none.
-        { id: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-        { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'high'] },
+        // A saved Luna: efforts but no default of its own, nor Codex's (high).
+        { id: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'xhigh', 'max'] },
+        { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'xhigh'] },
         { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: [] },
       ]),
       claude: discovered('claude', [{ id: 'claude-opus-5-5' }, { id: 'claude-haiku-5-5', efforts: ['low', 'medium', 'high'] }]),
