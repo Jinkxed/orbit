@@ -8,7 +8,9 @@ import { CLAUDE_TAIL_BYTES, pendingClaudeJobs, readClaudeHistory } from '../../.
 import { stopLoopText } from '../../../src/main/providers/claude/stopLoop'
 import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
 
-const T = '2026-12-01T10:00:00.000Z'
+// An hour before this run, on a whole minute: jobs read against the real clock (pendingClaudeJobs' now, file times)
+// must not expire because the calendar moved past a fixed date (a loop expires 7 or 30 days after it was created).
+const T = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 3_600_000).toISOString()
 const line = (o: object) => `${JSON.stringify(o)}\n`
 
 /** A Bash call run with run_in_background, as the CLI records its result. */
@@ -452,7 +454,7 @@ describe('background jobs in a Claude history read', () => {
   })
 
   it("the turn Stop starts to end the loops is no turn of the record's: its message, calls, results and answer are skipped", async () => {
-    const later = '2026-12-01T10:30:00.000Z'
+    const later = new Date(Date.parse(T) + 30 * 60_000).toISOString()
     const text = stopLoopText([{ id: '2ba80af3' }])
     const at = (o: object) => line({ timestamp: later, ...o })
     const stopTurn =

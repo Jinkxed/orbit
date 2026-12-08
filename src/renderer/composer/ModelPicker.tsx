@@ -6,7 +6,7 @@ import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot
 import { agentLabel, choiceForModel, DOT_MODEL, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
-import { HOST_COLOR, HostMark } from '../board/brands'
+import { HostMark } from '../board/brands'
 import { useAgents } from '../state/useAgents'
 import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
@@ -48,7 +48,7 @@ const LEVEL = `${EFFORT}:`
  * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
  * an update shows without a restart). Each provider's availability decides its rows: a model whose agent is not
  * installed shows dimmed, says so, and cannot be picked; a hidden provider's models are not listed at all. The board's
- * new-session picker (`offerOneConversation`) ends the top group with the ChatGPT dot under its own name (dotRow),
+ * new-session picker (`offerOneConversation`) starts the top group with the ChatGPT dot under its own name (dotRow),
  * dimmed as Unavailable while it has failed, or while it is the pick and cannot start (dotUnavailable): a dot pick is
  * never swapped for another agent. A session already running (its provider fixed) shows RunSettings instead.
  */
@@ -101,11 +101,11 @@ export function ModelPicker({
   }
   const listed = (row: string) => rowAvailability(row).listed
   // The models Chad's checklist shows, and the chosen one whether shown or not, read again when discovery changes the
-  // catalog (useModels' version). The dot's model ends the top group: pickerRows lists only the agent CLIs' models.
+  // catalog (useModels' version). The dot's model starts the top group: pickerRows lists only the agent CLIs' models.
   const { shown: checked, version } = useModels()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog pickerRows reads
   const picker = useMemo(() => pickerRows(checked, value), [checked, value, version])
-  const top = [...picker.top, DOT_MODEL].filter(listed)
+  const top = [DOT_MODEL, ...picker.top].filter(listed)
   const rest = picker.more.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   const [effortOpen, setEffortOpen] = useState(false)
@@ -268,8 +268,8 @@ export function ModelPicker({
                   id={`${listId}-${i}`}
                   label={
                     row === DOT_MODEL && dotShown ? (
-                      <span className={styles.dotLabel}>
-                        <span className={styles.dotMark} style={dotShown.unavailable ? undefined : { color: HOST_COLOR.dot }}>
+                      <span className={dotShown.unavailable ? styles.dotLabel : `${styles.dotLabel} ${styles.dotReady}`}>
+                        <span className={styles.dotMark}>
                           <HostMark provider="dot" size={10} />
                         </span>
                         {dotShown.label}

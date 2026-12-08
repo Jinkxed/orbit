@@ -57,11 +57,16 @@
   cursor: default;
 }
 
-/* The ChatGPT dot's row: its round mark, then its name. */
+/* The ChatGPT dot's row: its round mark, then its name; first in the list. While it can be picked, mark and name take
+   the theme's link color, as the model and effort controls in the prompt box do at rest (SessionComposer.module.css). */
 .dotLabel {
   display: inline-flex;
   align-items: center;
   gap: var(--gap-lg);
+}
+
+.dotReady {
+  color: var(--text-link);
 }
 
 .dotMark {

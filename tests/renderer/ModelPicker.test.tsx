@@ -419,13 +419,14 @@ describe('the ChatGPT dot in new-session pickers', () => {
     )
   }
 
-  it('found: the top group ends with the dot under its name and mark; picking it starts on the dot, named on the trigger', async () => {
+  it('found: the dot heads the list under its name and mark, in the link color the composer controls use; picking it starts on the dot, named on the trigger', async () => {
     const onChange = vi.fn()
     renderWithDot(DOT_PREVIEWS.ready!, () => <Held onChange={onChange} />)
     fireEvent.click(picker())
     const pip = await screen.findByRole('option', { name: 'Pip' })
-    expect(options().slice(0, 5)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'Pip', 'More'])
+    expect(options().slice(0, 5)).toEqual(['Pip', 'Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More'])
     expect(pip.querySelector('svg')).not.toBeNull()
+    expect(pip.querySelector('[class*="dotReady"]')).not.toBeNull()
     expect(pip).not.toHaveAttribute('aria-disabled')
     fireEvent.click(pip)
     expect(onChange).toHaveBeenLastCalledWith(choiceForModel(DOT_MODEL))
@@ -444,6 +445,8 @@ describe('the ChatGPT dot in new-session pickers', () => {
     const row = await screen.findByRole('option', { name: /^Pip/ })
     expect(row).toHaveTextContent('Unavailable')
     expect(row).toHaveAttribute('aria-disabled', 'true')
+    // Dimmed like a missing agent, not in the link color.
+    expect(row.querySelector('[class*="dotReady"]')).toBeNull()
     expect(row).toHaveAttribute('aria-description', (DOT_PREVIEWS.error as Extract<DotStatus, { state: 'error' }>).error)
     fireEvent.click(row)
     expect(onChange).not.toHaveBeenCalled()
