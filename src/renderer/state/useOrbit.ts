@@ -445,7 +445,8 @@ export function useOrbit(bridge: OrbitBridge) {
      * removed when nothing would be lost, else kept for the confirm. By the time cleanup settles the done card has
      * moved to Previous work as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
      * mark itself is saved, before any cleanup (the thread view leaves for the board then, not seconds later). A row whose
-     * folder the lists could not read (worktreeUnchecked) has its worktree read by main first (board.worktreeOf).
+     * folder the lists could not read (worktreeUnchecked), or a Claude session (its transcript names where it works now,
+     * which the lists may not know yet), has its worktree read by main first (board.worktreeOf).
      */
     setRowDone: async (row: OutsideRow, done: boolean, recorded?: () => void) => {
       await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
@@ -457,9 +458,10 @@ export function useOrbit(bridge: OrbitBridge) {
         return
       }
       doneAt.current.set(row.cardKey, new Date().toISOString())
-      // A folder the lists could not read (worktreeUnchecked) is read now, with Chad's own access, before anything else.
+      // A folder the lists could not read (worktreeUnchecked) is read now, with Chad's own access, before anything else;
+      // so is where a Claude session works now, from its transcript, whatever worktree the lists last knew for it.
       let tree = row.worktree
-      if (!tree && row.worktreeUnchecked) {
+      if (row.provider === 'claude' || (!tree && row.worktreeUnchecked)) {
         try {
           tree = (await bridge.board.worktreeOf(rowRef(row))) ?? undefined
         } catch (err) {
@@ -487,7 +489,7 @@ export function useOrbit(bridge: OrbitBridge) {
     /**
      * Removes the asked-about worktree and moves the confirm on; rejects to the confirm, which stays open. It checks
      * again first: a card opened in the worktree since refuses it, and a worktree that now holds more than the confirm
-     * showed asks again with the new counts.
+     * showed, or another worktree than the one it asked about, asks again about what it holds now.
      */
     removeWorktree: async () => {
       const head = keptWorktrees[0]
@@ -495,7 +497,8 @@ export function useOrbit(bridge: OrbitBridge) {
       if (shared(head.row)) throw new Error('A card open on the board works in this worktree now, so it stays.')
       const now = await bridge.board.cleanUpWorktree(rowRef(head.row), false)
       if (now.status === 'kept') {
-        if (grew(head.cleanup, now)) {
+        // Another worktree than the one asked about (its session moved since) or one holding more than it showed.
+        if (now.name !== head.cleanup.name || grew(head.cleanup, now)) {
           setKeptWorktrees((q) => [{ row: head.row, cleanup: now }, ...q.slice(1)])
           throw new Error('The worktree changed since this asked. Check what it holds now before removing it.')
         }

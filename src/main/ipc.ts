@@ -36,6 +36,7 @@ import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, 
 import { searchSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
+import { readWorkFolder } from './git/workFolders'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
@@ -55,14 +56,14 @@ import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
 import { externalSessionOfRun, getExternalSession, markSeen, setMarkedDone } from './store/external'
-import { dropWorkFoldersIn, workFolderOf } from './store/workFolders'
+import { dropWorkFoldersIn, setWorkFolder, startedInCowork, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupFolder, undoBatch } from './store/taskGroups'
-import { isRecorded, type RunSupervisor } from './supervisor'
+import { isFolder, isRecorded, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
@@ -595,13 +596,38 @@ export function registerIpc(
   // Marking a card done cleans up the git worktree its session ran in. The folder is looked up here from the row's kind
   // and id, never taken from the renderer. The row's list is told however it ends: a failed remote delete comes after
   // the local removal, and a reload after a kept or refused one costs nothing.
-  /** The folder a board row's session works in now (as its badge reads it), looked up from its kind and id; rejects an unknown row. */
-  const rowFolder = (kind: unknown, rowId: unknown): string | null => {
+  /**
+   * The folder a board row's session works in now, looked up from its kind and id; rejects an unknown row. A Claude
+   * session's is read from its transcript now (readWorkFolder), for Chad's own click: the stored working folder can be
+   * gone (no longer followed), missing (never read while background work could not) or stale (it moved meanwhile).
+   * What the read finds is stored for the badge, both lists told when that changed; a folder it names that is gone (a
+   * worktree since removed) means it works where it started again. A read that finds nothing, or fails (logged),
+   * leaves the stored folder, else the one it started in. A Cowork session's is the folder Chad selected for it: its
+   * transcript names one in Cowork's VM.
+   */
+  const rowFolder = async (kind: unknown, rowId: unknown): Promise<string | null> => {
     if (kind !== 'outside' && kind !== 'run') throw new Error('Invalid row kind')
     const rid = id(rowId, 'session')
     const row = kind === 'run' ? getRun(db, rid) : getExternalSession(db, rid)
     if (!row) throw new Error('Unknown session')
-    return workFolderOf(db, row.provider, row.nativeRef, row.folder || null)
+    const { provider, nativeRef } = row
+    const folder = row.folder || null
+    if (!folder || !nativeRef || provider !== 'claude' || startedInCowork(db, nativeRef)) return folder
+    const stored = workFolderOf(db, provider, nativeRef, folder)
+    try {
+      const read = await readWorkFolder(nativeRef, folder, stored)
+      if (read) {
+        const now = isFolder(read) ? read : folder
+        if (setWorkFolder(db, nativeRef, folder, now)) {
+          broadcast({ kind: 'sessions' })
+          broadcast({ kind: 'outside' })
+        }
+        return now
+      }
+    } catch (err) {
+      console.warn(`[orbit] reading where session ${nativeRef} works failed: ${errorMessage(err)}`)
+    }
+    return stored
   }
   /**
    * The worktree a row's folder is in, read for Chad's own click: even where background work waits for a grant, and a
@@ -612,14 +638,14 @@ export function registerIpc(
     if (found.reached) grantFolder(folder)
     return found
   }
-  handle('orbit:board:worktreeOf', (_e, kind: unknown, rowId: unknown): Worktree | null => {
-    const folder = rowFolder(kind, rowId)
+  handle('orbit:board:worktreeOf', async (_e, kind: unknown, rowId: unknown): Promise<Worktree | null> => {
+    const folder = await rowFolder(kind, rowId)
     const tree = folder ? rowWorktree(folder).tree : null
     return tree && { ...tree, path: homeRelative(tree.path, homedir()) }
   })
   handle('orbit:board:cleanUpWorktree', async (_e, kind: unknown, rowId: unknown, force: unknown): Promise<WorktreeCleanup> => {
-    const folder = rowFolder(kind, rowId)
     if (typeof force !== 'boolean') throw new Error('Invalid force')
+    const folder = await rowFolder(kind, rowId)
     // The cleanup's own read records the grant when worktreeOf's did not (a worktree named by its path's layout).
     if (!folder) return { status: 'none' }
     const { tree, reached } = rowWorktree(folder)

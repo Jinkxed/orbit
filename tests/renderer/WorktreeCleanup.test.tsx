@@ -119,6 +119,17 @@ describe('Done cleans up the worktree a session ran in', () => {
     await doneCard()
   })
 
+  it('Remove anyway asks again, without removing, when the session now works in another worktree than the one asked about', async () => {
+    const { real, cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: kept({ uncommitted: 1 }) } } })
+    fireEvent.click(check())
+    const dialog = await screen.findByRole('dialog', { name: 'Remove worktree fix-login?' })
+    cleanUp.mockImplementation(async (row, force) => (force ? real(row, force) : kept({ name: 'fix-signup' })))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The worktree changed since this asked')
+    expect(cleanUp).not.toHaveBeenCalledWith({ kind: 'outside', id: 't' }, true)
+    expect(await screen.findByRole('dialog', { name: 'Remove worktree fix-signup?' })).toBeInTheDocument()
+  })
+
   it('Remove anyway asks again, without removing, when the worktree took on more work since it asked', async () => {
     const { real, cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: kept({ uncommitted: 1 }) } } })
     fireEvent.click(check())
@@ -178,6 +189,36 @@ describe('Done cleans up the worktree a session ran in', () => {
     await doneCard()
     await waitFor(() => expect(cleanUp).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' }, false))
     expect(read).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' })
+  })
+
+  it('a Claude card with no worktree known asks main where its session works now, then cleans up there', async () => {
+    const { bridge, cleanUp, check } = await setup({
+      row: { worktree: undefined, folder: '~/work/vale' },
+      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } },
+    })
+    const read = vi.spyOn(bridge.board, 'worktreeOf')
+    fireEvent.click(check())
+    await doneCard()
+    await waitFor(() => expect(cleanUp).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' }, false))
+    expect(read).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' })
+  })
+
+  it("a Claude card's shown worktree gives way to main's read: one its session has left is not cleaned up", async () => {
+    const { bridge, cleanUp, check } = await setup({ seed: { worktreeOf: {} } })
+    const read = vi.spyOn(bridge.board, 'worktreeOf').mockResolvedValue(null)
+    fireEvent.click(check())
+    await doneCard()
+    await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', id: 't' }))
+    expect(cleanUp).not.toHaveBeenCalled()
+  })
+
+  it('a Codex card with no worktree known asks main nothing: only a Claude session is followed into one', async () => {
+    const { bridge, cleanUp, check } = await setup({ row: { worktree: undefined, provider: 'codex', cardKey: 'codex:t' } })
+    const read = vi.spyOn(bridge.board, 'worktreeOf')
+    fireEvent.click(check())
+    await doneCard()
+    expect(read).not.toHaveBeenCalled()
+    expect(cleanUp).not.toHaveBeenCalled()
   })
 
   it('one read in no worktree cleans up nothing', async () => {

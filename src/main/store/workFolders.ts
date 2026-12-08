@@ -15,6 +15,10 @@ export interface FollowedSession {
   activity: number
 }
 
+/** True when the Claude session whose ref is the SQL expression `ref` started in Cowork (see followedSessions). */
+const startedInCoworkSql = (ref: string) =>
+  `EXISTS (SELECT 1 FROM external_sessions c WHERE c.provider = 'claude' AND c.native_ref = ${ref} AND c.started_in = 'cowork')`
+
 /**
  * The Claude sessions active since `since` (epoch ms, ACTIVE_SESSIONS_SQL) with a ref, once per ref. Never a Cowork
  * session: it runs in Cowork's VM, so its transcript's cwd (`/sessions/<vm>`) is no folder on this Mac, and it works in
@@ -27,10 +31,14 @@ export function followedSessions(db: DatabaseSync, since: number): FollowedSessi
      FROM (${ACTIVE_SESSIONS_SQL}) a
      LEFT JOIN session_work_folders w ON w.provider = 'claude' AND w.native_ref = a.native_ref
      WHERE a.provider = 'claude' AND a.native_ref IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM external_sessions c WHERE c.provider = 'claude' AND c.native_ref = a.native_ref AND c.started_in = 'cowork')
+       AND NOT ${startedInCoworkSql('a.native_ref')}
      GROUP BY a.native_ref`,
   ).all(since) as unknown as FollowedSession[]
 }
+
+/** Whether a Claude session started in Cowork: its transcript's cwd is in Cowork's VM, never a folder here (followedSessions). */
+export const startedInCowork = (db: DatabaseSync, nativeRef: string): boolean =>
+  (stmt(db, `SELECT ${startedInCoworkSql('?')} AS cowork`).get(nativeRef) as { cowork: number }).cowork === 1
 
 /**
  * Records where a Claude session works now: `folder`, or no row when that is the folder it started in (`started`).

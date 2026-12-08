@@ -49,6 +49,19 @@ export async function transcriptOf(session: FollowedSession, projectsDir: string
 }
 
 /**
+ * Where a Claude session that started in `folder` works now, read from its transcript for Chad's own click (a done
+ * cleanup): the follower's stored folder (`workFolder`, looked in first as transcriptOf does) is gone once the session
+ * is no longer followed (GIT_ACTIVE_MS), missing while background work may not read Claude's projects folder, and stale
+ * for one that moved meanwhile. Null when its transcript is not found or names no folder.
+ */
+export async function readWorkFolder(nativeRef: string, folder: string, workFolder: string | null): Promise<string | null> {
+  const path = await transcriptOf({ nativeRef, folder, workFolder, activity: 0 }, claudeProjectsDir())
+  if (!path) return null
+  const size = await sizeOf(path)
+  return size === null ? null : readClaudeCwd(path, size)
+}
+
+/**
  * Follows the folder each recent Claude session works in now, from its transcript (readClaudeCwd): a session started in
  * a main checkout that entered a worktree works there, and its git chip and worktree badge follow it. A transcript is
  * read again only once its size changed (the CLI only appends to one). A session idle over GIT_RECENT_MS is visited

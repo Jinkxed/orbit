@@ -56,11 +56,14 @@ beforeEach(() => {
   handlers.clear()
   root = mkdtempSync(join(tmpdir(), 'orbit-ipc-'))
   process.env['ORBIT_HOME'] = root
+  // A done cleanup reads a Claude session's transcript for where it works now: never the user's own.
+  process.env['CLAUDE_PROJECTS_DIR'] = join(root, 'claude-projects')
   db = openDb(dbPath())
 })
 afterEach(() => {
   db.close()
   delete process.env['ORBIT_HOME']
+  delete process.env['CLAUDE_PROJECTS_DIR']
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -1640,6 +1643,73 @@ describe('board channels', () => {
         { grantFolder: (path) => granted.push(path) },
       )
     } finally {
+      rmSync(repoRoot, { recursive: true, force: true })
+    }
+  })
+
+  // The stored working folder is missing for a session the follower never read (idle since before it could, or while
+  // background work could not read Claude's projects folder) and stale for one that moved meanwhile: the done click
+  // reads the session's transcript, or a session that moved into a worktree is marked done with its worktree left behind.
+  it("reads where a Claude row's session works from its transcript on the click and cleans up there", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { setWorkFolder, workFolderOf } = await import('../../src/main/store/workFolders')
+    const { claudeTranscriptFile } = await import('../../src/main/providers/claude/history')
+    const { git, tempRepo } = await import('./git/repo')
+    const { root: repoRoot, repo } = await tempRepo('orbit-ipc-transcript-folder-')
+    const wt = join(repoRoot, 'wt')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    const projects = process.env['CLAUDE_PROJECTS_DIR']!
+    const entry = (cwd: string) => JSON.stringify({ type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [] }, cwd })
+    const transcript = (ref: string, cwd: string) => {
+      const path = claudeTranscriptFile(projects, repo, ref)
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, `${entry(repo)}\n${entry(cwd)}\n`)
+    }
+    const moved = '00000000-0000-4000-8000-0000000000f3'
+    const cowork = '00000000-0000-4000-8000-0000000000f4'
+    const unreadable = '00000000-0000-4000-8000-0000000000f5'
+    transcript(moved, wt)
+    // A Cowork session's transcript names a folder in its VM; here one naming the worktree must still not be followed.
+    transcript(cowork, wt)
+    // A transcript that cannot be read (a folder where the file should be) leaves the folder the session started in.
+    mkdirSync(claudeTranscriptFile(projects, repo, unreadable), { recursive: true })
+    const row = (nativeRef: string, startedIn?: 'cowork') =>
+      upsertExternalSession(db, { provider: 'claude', nativeRef, folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000, ...(startedIn ? { startedIn } : {}) }).id
+    const id = row(moved)
+    const coworkId = row(cowork, 'cowork')
+    const unreadableId = row(unreadable)
+    const old = join(repoRoot, 'old')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'old', old)
+    // A Cowork session's stored folder (read before it was known as one) is never its working folder.
+    setWorkFolder(db, cowork, repo, wt)
+    // An unreadable transcript leaves the folder last stored.
+    setWorkFolder(db, unreadable, repo, old)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const heard: string[] = []
+    const off = onBroadcast((e) => heard.push(e.kind))
+    try {
+      await withBoard(async (call) => {
+        expect(await call('orbit:board:worktreeOf', 'outside', coworkId)).toBeNull()
+        expect(await call('orbit:board:worktreeOf', 'outside', unreadableId)).toEqual({ name: 'old', path: old })
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`reading where session ${unreadable} works failed`))
+        expect(heard).toEqual([])
+        // A stale stored folder (the worktree it left while background reads were held back) loses to the transcript.
+        setWorkFolder(db, moved, repo, old)
+        expect(await call('orbit:board:worktreeOf', 'outside', id)).toEqual({ name: 'wt', path: wt })
+        // What it read is stored, and both lists told (its run's card too), so the card's badge shows the worktree.
+        expect(workFolderOf(db, 'claude', moved, repo)).toBe(wt)
+        expect(heard).toEqual(['sessions', 'outside'])
+        expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+        expect(existsSync(wt)).toBe(false)
+        expect(existsSync(old)).toBe(true)
+        expect(existsSync(join(repo, '.git'))).toBe(true)
+        // Its transcript still names the removed worktree: it works where it started again, and nothing stores it back.
+        expect(await call('orbit:board:worktreeOf', 'outside', id)).toBeNull()
+        expect(workFolderOf(db, 'claude', moved, repo)).toBe(repo)
+      })
+    } finally {
+      off()
+      warn.mockRestore()
       rmSync(repoRoot, { recursive: true, force: true })
     }
   })
