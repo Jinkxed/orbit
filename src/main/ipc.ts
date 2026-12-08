@@ -60,6 +60,7 @@ import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
 import { externalSessionOfRun, getExternalSession, markSeen, setMarkedDone } from './store/external'
+import { workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
@@ -637,13 +638,13 @@ export function registerIpc(
   // Marking a card done cleans up the git worktree its session ran in. The folder is looked up here from the row's kind
   // and id, never taken from the renderer. The row's list is told however it ends: a failed remote delete comes after
   // the local removal, and a reload after a kept or refused one costs nothing.
-  /** The folder a board row's session works in, looked up from its kind and id; rejects an unknown row. */
+  /** The folder a board row's session works in now (as its badge reads it), looked up from its kind and id; rejects an unknown row. */
   const rowFolder = (kind: unknown, rowId: unknown): string | null => {
     if (kind !== 'outside' && kind !== 'run') throw new Error('Invalid row kind')
     const rid = id(rowId, 'session')
-    const folder = kind === 'run' ? getRun(db, rid)?.folder : getExternalSession(db, rid)?.folder
-    if (folder === undefined) throw new Error('Unknown session')
-    return folder || null
+    const row = kind === 'run' ? getRun(db, rid) : getExternalSession(db, rid)
+    if (!row) throw new Error('Unknown session')
+    return workFolderOf(db, row.provider, row.nativeRef, row.folder || null)
   }
   /**
    * The worktree a row's folder is in, read for Chad's own click: even where background work waits for a grant, and a

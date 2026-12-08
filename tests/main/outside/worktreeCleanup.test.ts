@@ -126,6 +126,39 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     expect(await branches()).toEqual(['main'])
   })
 
+  // Claude Code locks the worktrees it makes for agents and background sessions, and a `claude -p` run leaves its lock
+  // in place; git's plain `worktree remove` refuses a locked worktree.
+  it('removes a locked worktree once nothing in it would be lost, and keeps it locked when something would', async () => {
+    await git(repo, 'worktree', 'lock', '--reason', 'claude agent', wt)
+    await expect(git(repo, 'worktree', 'remove', wt)).rejects.toThrow(/locked/)
+    // Kept (the last of the checks, so every one ran before any unlock): still there and still locked.
+    expect(await cleanUpWorktree({ name: 'wt', path: wt }, false, async () => 1)).toMatchObject({ status: 'kept', running: 1 })
+    const listed = (await git(repo, 'worktree', 'list', '--porcelain')).split('\n\n')
+    expect(listed.find((entry) => entry.startsWith(`worktree ${wt}\n`))).toContain('\nlocked claude agent')
+
+    expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+    expect(existsSync(wt)).toBe(false)
+    expect(await branches()).toEqual(['main'])
+  })
+
+  it('locks a worktree again, with its reason, when git refuses the remove after the unlock', async () => {
+    // A worktree holding a submodule passes every check, then a plain remove refuses it.
+    const sub = join(root, 'sub')
+    mkdirSync(sub)
+    await git(sub, 'init', '-q', '-b', 'main')
+    await commitIn(sub, 'S')
+    await git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sub')
+    await git(repo, 'commit', '-q', '-m', 'sub')
+    await git(wt, 'reset', '-q', '--hard', 'main')
+    await git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init')
+    await git(repo, 'worktree', 'lock', '--reason', 'claude agent', wt)
+
+    await expect(clean(wt, false)).rejects.toThrow(/submodules/)
+    expect(existsSync(join(wt, 'sub', 'S'))).toBe(true)
+    const listed = (await git(repo, 'worktree', 'list', '--porcelain')).split('\n\n')
+    expect(listed.find((entry) => entry.startsWith(`worktree ${wt}\n`))).toContain('\nlocked claude agent')
+  })
+
   it('counts a detached worktree commit as unsaved, and names no branch', async () => {
     await git(wt, 'checkout', '-q', '--detach')
     await commitIn(wt, 'loose.txt')

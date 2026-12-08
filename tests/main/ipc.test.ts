@@ -1648,6 +1648,46 @@ describe('board channels', () => {
       rmSync(repoRoot, { recursive: true, force: true })
     }
   })
+
+  // The badge and the git chip follow the folder a session works in now (session_work_folders); the done cleanup must
+  // read the same one, or a session that started in a main checkout and moved into a worktree is marked done with its
+  // worktree left behind.
+  it("reads and cleans up the worktree a row's session moved into, not the main checkout it started in", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { setWorkFolder } = await import('../../src/main/store/workFolders')
+    const { git, tempRepo } = await import('./git/repo')
+    const { root: repoRoot, repo } = await tempRepo('orbit-ipc-work-folder-')
+    const wt = join(repoRoot, 'wt')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    const ref = '00000000-0000-4000-8000-0000000000f1'
+    const runRef = '00000000-0000-4000-8000-0000000000f2'
+    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const run = createStepAndRun(db, {
+      goalId: null, instruction: 'Placeholder ask', action: null, provider: 'claude', model: 'placeholder-model', effort: null,
+      permissionProfile: 'auto', folder: repo, nativeRef: runRef,
+    })
+    // Both kinds of row started in the main checkout and moved into the worktree.
+    setWorkFolder(db, ref, repo, wt)
+    setWorkFolder(db, runRef, repo, wt)
+    const granted: string[] = []
+    try {
+      await withBoard(
+        async (call) => {
+          expect(await call('orbit:board:worktreeOf', 'run', run.id)).toEqual({ name: 'wt', path: wt })
+          expect(await call('orbit:board:worktreeOf', 'outside', id)).toEqual({ name: 'wt', path: wt })
+          expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+          expect(existsSync(wt)).toBe(false)
+          // The main checkout it started in is untouched, and the grants are for the folder read.
+          expect(existsSync(join(repo, '.git'))).toBe(true)
+          expect(granted).toEqual([wt, wt, wt])
+        },
+        { grantFolder: (path) => granted.push(path) },
+      )
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the approval hook channels', () => {

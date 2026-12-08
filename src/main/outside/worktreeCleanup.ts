@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
 import { git, squashMerged } from '../git/cli'
@@ -144,16 +145,36 @@ export async function cleanUpWorktree(
 
   const branch = (await git(real, ['branch', '--show-current'])) || null
   const upstream = branch ? await upstreamOf(real, branch) : null
+  /** The reason of a lock this cleanup took off (git keeps it as the file `locked`), to put back if the remove fails. */
+  let lockReason: string | null = null
   if (!force) {
     const [status, unsaved] = await Promise.all([git(real, ['status', '--porcelain']), unsavedCommits(real, common, branch, upstream)])
     // After the git checks, not beside them: their own git processes run inside the worktree and would count.
     const inside = await running(real)
     const uncommitted = status ? status.split('\n').length : 0
     if (uncommitted || unsaved || inside) return { status: 'kept', name, branch, uncommitted, unsaved, running: inside }
+    // Claude Code locks the worktrees it makes for agents and background sessions (a `claude -p` run leaves the lock),
+    // and a plain remove refuses a locked one. Unlocked only now that nothing would be lost and nothing runs inside; a
+    // forced remove's double --force passes a lock itself.
+    const lockFile = join(gitDir, 'locked')
+    if (existsSync(lockFile)) {
+      lockReason = readFileSync(lockFile, 'utf8')
+      await git(common, ['worktree', 'unlock', real])
+    }
   }
 
   // Run from the repo's own git dir: never from inside the folder being removed.
-  await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real])
+  try {
+    await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real])
+  } catch (err) {
+    // A refused remove (one holding submodules, say) leaves the worktree as it was, lock and all.
+    if (lockReason !== null) {
+      await git(common, ['worktree', 'lock', ...(lockReason ? ['--reason', lockReason] : []), real]).catch((lockErr: Error) => {
+        throw new Error(`${(err as Error).message}; locking the worktree again failed too: ${lockErr.message}`)
+      })
+    }
+    throw err
+  }
   if (branch) {
     // -D: the check above is the safety, and -d wrongly refuses a squash-merged branch.
     await git(common, ['branch', '-D', branch])
