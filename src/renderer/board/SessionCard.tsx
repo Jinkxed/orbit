@@ -1,10 +1,11 @@
-import { Button, HoverTooltip, Input, Text, VisuallyHidden } from '@orbit/design-system'
+import { Button, HoverTooltip, Input, Tag, Text, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, ChevronRight, Pencil } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { formatElapsed } from '../../shared/jobs'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
@@ -171,6 +172,9 @@ export function SessionCard({
   polling = false,
 }: SessionCardProps) {
   const { run, busy, error } = useAction()
+  // The dot's card is Chad's own assistant: its title in the theme's lilac, "New" while its answers wait unread, and
+  // always first in its column (arrangeBoard), so it carries no Pin and no Mark done.
+  const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   const line = rowTitle(row)
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
@@ -181,7 +185,9 @@ export function SessionCard({
   const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : formatAgo(at, now)
   const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, when].filter(Boolean).join(' · ')
-  const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
+  const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : '', assistant ? styles.assistant : '']
+    .filter(Boolean)
+    .join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   // The card's cost is its own and its side sessions' together.
   const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
@@ -209,6 +215,12 @@ export function SessionCard({
             <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={line}>
               {line}
             </Text>
+            {/* Seen, not heard: the status icon already says "New output" to screen readers. */}
+            {assistant && unseen && (
+              <Tag color="lilac" aria-hidden className={styles.reason}>
+                New
+              </Tag>
+            )}
           </button>
         ) : (
           <Input
@@ -261,9 +273,12 @@ export function SessionCard({
           ])}
         </Text>
         <div className={styles.iconActions}>
-          <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
+          {/* The dot's card is never done and always leads: it keeps only Rename. */}
+          {!assistant && (
+            <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
+          )}
           {onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />}
-          <DoneCheck title={line} done={done} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
+          {!assistant && <DoneCheck title={line} done={done} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
         </div>
       </div>
       {sideSessions.length > 0 && (

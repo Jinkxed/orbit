@@ -1,4 +1,5 @@
 import { knownNames } from './jobs'
+import { PROVIDER_TRAITS } from './providerTraits'
 import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
 import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
@@ -167,20 +168,26 @@ const needsYouPlacement = (
  * of quiet; then
  * Recent Work within RECENT_MS and Previous Work after. A session whose turn ended with background jobs still running
  * is Working in background while those jobs count (liveBackgroundJobs: its record or an agent written lately). Unseen: it finished
- * after Chad last looked.
+ * after Chad last looked. The dot's one conversation (oneConversation) is never finished with: however long it has been
+ * quiet it waits in Needs you while its record says so, and idle sits in Recent Work, never Previous Work or off the
+ * board; a done mark does not move it.
  */
 export function sessionPlacement(row: OutsideRow, now: number, keep = false): Placement | null {
   const at = Date.parse(activityAt(row))
   const quiet = now - at
-  if (quiet >= PREVIOUS_MS && !keep) return null
-  // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.
-  if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
-    return { column: 'previous', unseen: false, done: true, background: 0 }
+  const assistant = PROVIDER_TRAITS[row.provider].oneConversation
+  if (!assistant) {
+    if (quiet >= PREVIOUS_MS && !keep) return null
+    // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.
+    if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
+      return { column: 'previous', unseen: false, done: true, background: 0 }
+    }
+    // Kept past PREVIOUS_MS: it stays in Previous work, its output long since stale.
+    if (quiet >= PREVIOUS_MS) return { column: 'previous', unseen: false, done: false, background: 0 }
   }
-  // Kept past PREVIOUS_MS: it stays in Previous work, its output long since stale.
-  if (quiet >= PREVIOUS_MS) return { column: 'previous', unseen: false, done: false, background: 0 }
   const live = quiet < RECENT_MS
-  if (row.needsYou && live) return needsYouPlacement(row.waitingReason)
+  // What the dot waits on Chad for does not age away; a turn of its gone quiet still leaves Working.
+  if (row.needsYou && (live || assistant)) return needsYouPlacement(row.waitingReason)
   if (row.lastTurn === 'in_progress' && live && turnLive(row.processRunning, activityAt(row), now)) {
     return { column: 'working', unseen: false, done: false, background: 0 }
   }
@@ -191,7 +198,7 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
     return { column: 'working', unseen: false, done: false, background: jobs.length, ...(names.length ? { jobs: names } : {}) }
   }
   const unseen = row.seenAt === null || Date.parse(row.seenAt) < at
-  return { column: live ? 'recent' : 'previous', unseen, done: false, background: 0 }
+  return { column: live || assistant ? 'recent' : 'previous', unseen, done: false, background: 0 }
 }
 
 /** A tracked session on the board with its side sessions folded in: where its card sits, and when it was last active. */

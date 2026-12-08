@@ -550,7 +550,14 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               family && pinKey
                                 ? {
                                     done: family.ownDone,
-                                    onSetDone: (done) => orbit.setRowDone(family.row, done, done ? () => void orbit.select(BOARD) : undefined),
+                                    // The dot's card is never done (sessionPlacement): its thread shows no check. Its
+                                    // pin stays, as the pin is also its tab in the top strip.
+                                    ...(PROVIDER_TRAITS[family.row.provider].oneConversation
+                                      ? {}
+                                      : {
+                                          onSetDone: (done: boolean) =>
+                                            orbit.setRowDone(family.row, done, done ? () => void orbit.select(BOARD) : undefined),
+                                        }),
                                     pinTitle: pinGroup?.label,
                                     // Pinned as the board keeps it: by its card's key, or by its own from before it was
                                     // grouped. Unpinning clears both, so the thread can always undo what it shows.

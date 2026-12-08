@@ -225,6 +225,11 @@
   flex-shrink: 0;
 }
 
+/* The dot's card: Chad's own assistant, its title in the theme's lilac so it reads as first party in every theme. */
+.assistant .bandOpen .titleLine {
+  color: var(--fg-accent-lilac);
+}
+
 /* "Waiting on you in X": X is a link to the session the card waits on. */
 .waitingLink {
   color: var(--text-link);
@@ -308,7 +313,7 @@
   color: var(--fg-primary);
 }
 
-/* A Needs you card's reason chip keeps its words whole beside the line it leads. */
+/* A Needs you card's reason chip, or the dot's "New", keeps its words whole beside the line it leads. */
 .reason {
   flex-shrink: 0;
 }

@@ -2035,6 +2035,14 @@ describe('ThreadView: pinning its card', () => {
     expect(screen.queryByRole('button', { name: 'Pin Tidy the release script' })).not.toBeInTheDocument()
   })
 
+  it("shows no done check for a card that is never done (the dot's), and keeps its pin", async () => {
+    const f = fakeBridge(thread())
+    const card = { done: false, pinned: true, onPin: vi.fn(async () => {}) }
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    expect(await screen.findByRole('button', { name: 'Unpin Tidy the release script' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mark done' })).not.toBeInTheDocument()
+  })
+
   it('shows no pin when the session is on no card', async () => {
     const f = fakeBridge(thread())
     render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)

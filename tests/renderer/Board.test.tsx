@@ -67,6 +67,36 @@ describe('Board tracks outside sessions', () => {
     return { ...props, col }
   }
 
+  it("the dot's card reads as Chad's own: first in Recent however old, OpenAI's mark, New while its answers wait, no Pin, Done or drag", () => {
+    const codex = render(<BoardOf outside={[session({ id: 'cx', provider: 'codex', title: 'Codex work' })]} now={NOW} />)
+    const openAiMark = codex.container.querySelector('[data-host="codex"] path')!.getAttribute('d')
+    cleanup()
+    const kora = (over: Partial<OutsideRow> = {}) =>
+      session({ id: 'room', provider: 'dot', title: 'Kora', folder: null, opensIn: null, lastActivityAt: at(60 * 24 * 40), recordActivityAt: at(60 * 24 * 40), ...over })
+    const onRenameRow = vi.fn(async () => {})
+    const layout = { ...EMPTY_LAYOUT, pinned: [outside[5]!.cardKey, outside[3]!.cardKey] }
+    const { col } = setup({ outside: [...outside, kora()], layout, onRenameRow })
+    const cards = col('Recent · Idle').getAllByRole('listitem').filter((li) => li.parentElement?.getAttribute('aria-label') !== 'Side sessions')
+    // Forty days quiet and Pinned cards beside it, it is still on the board, first in Recent.
+    expect(cards[0]).toHaveAccessibleName('Kora')
+    const card = cards[0]!
+    expect(card.className).toMatch(/assistant/)
+    expect(card).not.toHaveAttribute('draggable', 'true')
+    expect(card.querySelector('[data-host="dot"] path')!.getAttribute('d')).toBe(openAiMark)
+    expect(within(card).getByText('New')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: /^(Pin|Unpin) Kora/ })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Mark Kora done' })).not.toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Rename Kora' })).toBeInTheDocument()
+    cleanup()
+    // Its answers seen, no New; working, it leaves Recent for Working.
+    const seen = setup({ outside: [...outside, kora({ seenAt: at(0) })] })
+    expect(within(seen.col('Recent · Idle').getByRole('listitem', { name: 'Kora' })).queryByText('New')).not.toBeInTheDocument()
+    cleanup()
+    const working = setup({ outside: [...outside, kora({ lastTurn: 'in_progress', processRunning: true, lastActivityAt: at(1), recordActivityAt: at(1) })] })
+    expect(working.col('Working').getAllByRole('listitem')[0]).toHaveAccessibleName('Kora')
+    expect(working.col('Recent · Idle').queryByRole('listitem', { name: 'Kora' })).not.toBeInTheDocument()
+  })
+
   it('places each session in its live column with where and when, no filing needed', () => {
     const { col } = setup()
     const vale = col('Working').getByRole('listitem', { name: 'Vale development' })

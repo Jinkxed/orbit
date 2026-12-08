@@ -1,5 +1,6 @@
 import { familyOpens, liftWorking, waitingMember } from './outside'
 import type { BoardColumn, Placement, SessionFamily } from './outside'
+import { PROVIDER_TRAITS } from './providerTraits'
 import { isProvider } from './types'
 import type { BoardGroup, BoardLayout, OutsideRow, Provider } from './types'
 
@@ -60,10 +61,16 @@ export function checkGroupLabel(v: unknown): string {
 /** A board with no groups and nothing pinned. */
 export const EMPTY_LAYOUT: BoardLayout = { groups: [], groupOf: {}, pinned: [] }
 
-/** The group a session card is in, when that group exists; null when it is in none. */
+/** Whether a card key is a session of one conversation (the dot's): its card leads on its own, never in a group. */
+const leadsAlone = (cardKey: string): boolean => {
+  const key = parseCardKey(cardKey)
+  return key?.kind === 'session' && PROVIDER_TRAITS[key.provider].oneConversation
+}
+
+/** The group a session card is in, when that group exists; null when it is in none (the dot's card is in none). */
 export function groupIdOf(layout: BoardLayout, cardKey: string): string | null {
   const id = layout.groupOf[cardKey]
-  return id !== undefined && layout.groups.some((g) => g.id === id) ? id : null
+  return id !== undefined && !leadsAlone(cardKey) && layout.groups.some((g) => g.id === id) ? id : null
 }
 
 /** The key of the board card a session sits on: its group's card when it is in a group, else its own. */
@@ -81,16 +88,22 @@ export function keptOnBoard(layout: BoardLayout): (row: OutsideRow) => boolean {
   return (row) => pinned.has(row.cardKey) || pinned.has(boardCardKey(layout, row.cardKey))
 }
 
-/** One card on the board: where it sits, its key, its newest activity (epoch ms) and whether Chad pinned it. */
-export type BoardCard = Placement & { key: string; at: number; pinned: boolean } & (
+/**
+ * One card on the board: where it sits, its key, its newest activity (epoch ms), whether Chad pinned it, and whether it
+ * leads its column (the dot's card: Chad's own assistant comes before everything, pinned cards too).
+ */
+export type BoardCard = Placement & { key: string; at: number; pinned: boolean; lead?: true } & (
     | { kind: 'session'; family: SessionFamily }
     /** Its members on the board, newest first; waitingOn is the session (a member or a member's side session) that needs Chad. */
     | { kind: 'group'; group: BoardGroup; members: SessionFamily[]; waitingOn: OutsideRow | null }
   )
 
-/** A column's order: pinned cards first, then newest activity first, pinned among themselves too. */
-export const byPinThenNewest = (a: Pick<BoardCard, 'pinned' | 'at'>, b: Pick<BoardCard, 'pinned' | 'at'>): number =>
-  Number(b.pinned) - Number(a.pinned) || b.at - a.at
+/** A card's band in its column: the leading card (the dot's), then pinned cards, then the rest. */
+const band = (c: Pick<BoardCard, 'pinned' | 'lead'>): number => (c.lead ? 2 : 0) + Number(c.pinned)
+
+/** A column's order: the leading card first, then pinned cards, then newest activity first within each band. */
+export const byBandThenNewest = (a: Pick<BoardCard, 'pinned' | 'at' | 'lead'>, b: Pick<BoardCard, 'pinned' | 'at' | 'lead'>): number =>
+  band(b) - band(a) || b.at - a.at
 
 /** The columns from most to least pressing: a group sits in the first one any member sits in. */
 const PRESSING: BoardColumn[] = ['needs_you', 'working', 'recent', 'previous']
@@ -132,7 +145,7 @@ export function oneRowPerCard(rows: OutsideRow[]): OutsideRow[] {
 }
 
 /**
- * The board's cards, sorted for their columns (byPinThenNewest): every session family (sessionFamilies'
+ * The board's cards, sorted for their columns (byBandThenNewest): every session family (sessionFamilies'
  * output over oneRowPerCard's rows, already filtered as the board shows it) on a card of its own unless its top session
  * is in one of Chad's groups; and a card for each group with a member here, lifted to its most pressing member
  * (groupPlacement). A side session is never a group member: only a family's top session is looked up. A group with no
@@ -144,8 +157,10 @@ export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): Bo
   const membersOf = new Map<string, SessionFamily[]>()
   for (const family of families) {
     const key = family.row.cardKey
+    // The dot's card leads its column, on its own (groupIdOf: out of any group it was put in before).
+    const lead = PROVIDER_TRAITS[family.row.provider].oneConversation
     const group = groupIdOf(layout, key)
-    if (group === null) cards.push({ ...family.placement, kind: 'session', family, key, at: family.at, pinned: pinned.has(key) })
+    if (group === null) cards.push({ ...family.placement, kind: 'session', family, key, at: family.at, pinned: pinned.has(key), ...(lead && { lead }) })
     else membersOf.set(group, [...(membersOf.get(group) ?? []), family])
   }
   for (const group of layout.groups) {
@@ -165,7 +180,7 @@ export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): Bo
       pinned: pinned.has(key),
     })
   }
-  return cards.sort(byPinThenNewest)
+  return cards.sort(byBandThenNewest)
 }
 
 /**
@@ -188,7 +203,8 @@ function holdFamily(was: SessionFamily | undefined, family: SessionFamily): Sess
  * arrangeBoard's cards (`cards`, in its order) held to the order last shown, so nothing on the board reshuffles as
  * sessions work (every tool call is new activity). A card in the same column and pin state as in `shown` keeps its place
  * among the others that stayed; a card that arrived (new to the board, moved column, or pinned or unpinned) goes before
- * them within its pin band, in arrangeBoard's newest-first order. The rows on a card are held the same way: a group's
+ * them within its band (the dot's leading card, then pinned cards, then the rest; byBandThenNewest), in arrangeBoard's
+ * newest-first order. The rows on a card are held the same way: a group's
  * members and a session's side sessions keep their rows while they stay in their column. With nothing shown yet this is
  * arrangeBoard's order.
  */
@@ -202,8 +218,8 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
     const members = keepPlaces(prevMembers, c.members, (m) => `${m.placement.column}|${m.row.cardKey}`)
     return { ...c, members: members.map((m) => holdFamily(prevMember.get(m.row.cardKey), m)) }
   })
-  // Stable: within each pin band the cards keep keepPlaces' order.
-  return keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`).sort((a, b) => Number(b.pinned) - Number(a.pinned))
+  // Stable: within each band the cards keep keepPlaces' order.
+  return keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`).sort((a, b) => band(b) - band(a))
 }
 
 /**

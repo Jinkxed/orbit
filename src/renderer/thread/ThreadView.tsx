@@ -95,7 +95,8 @@ export interface ThreadViewProps {
 
 interface ThreadCard {
   done: boolean
-  onSetDone(done: boolean): Promise<unknown>
+  /** Marks the card done or not; absent for a card that is never done (the dot's), which then shows no check. */
+  onSetDone?(done: boolean): Promise<unknown>
   /** What the pin names when it is not this session: the group whose card the session sits on. */
   pinTitle?: string
   pinned: boolean
@@ -445,12 +446,14 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                   onToggle={() => void cardAction.run(() => card.onPin(!card.pinned))}
                   accent
                 />
-                <DoneCheck
-                  done={card.done}
-                  disabled={cardAction.busy}
-                  onToggle={() => void cardAction.run(() => card.onSetDone(!card.done))}
-                  accent
-                />
+                {card.onSetDone && (
+                  <DoneCheck
+                    done={card.done}
+                    disabled={cardAction.busy}
+                    onToggle={() => void cardAction.run(() => card.onSetDone!(!card.done))}
+                    accent
+                  />
+                )}
               </>
             )}
           </div>

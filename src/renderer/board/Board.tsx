@@ -6,7 +6,6 @@ import type { SessionFamily } from '../../shared/outside'
 import type { BoardGroup, BoardLayout, OrbitBridge, OutsideRow, Provider } from '../../shared/types'
 import { BOARD_COLUMNS, placementLook } from './look'
 import { SettingsError } from '../HousekeepingPicker'
-import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { useAction } from '../state/useAction'
 import { useDot } from '../state/useDot'
 import { useFocusFlash } from '../state/useFocusFlash'
@@ -108,7 +107,8 @@ export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Ma
 
 /**
  * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed
- * by time and by what it waits on (arrangeBoard), pinned cards first and then newest first in each column, each card
+ * by time and by what it waits on (arrangeBoard), the dot's card first, then pinned cards, then newest first in each
+ * column, each card
  * keeping its place while it stays in its column (steadyOrder). A side session sits on the card of the session that
  * started it, not on a card of its own; sessions Chad grouped sit on their group's card, in its most pressing member's
  * column. Nothing moves because Chad clicked it; a session card dragged onto another groups the two.
@@ -237,7 +237,9 @@ export function Board({
                     )
                   }
                   const { row, children, waitingOn, ownDone } = c.family
-                  const target = drag.target({ kind: 'session', row })
+                  // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
+                  // groups onto it.
+                  const target = c.lead ? null : drag.target({ kind: 'session', row })
                   return (
                     <SessionCard
                       key={c.key}
@@ -260,9 +262,9 @@ export function Board({
                       pinned={c.pinned}
                       onPin={board.pin}
                       // A session card on the board is in no group: grouped sessions sit on their group's card.
-                      dragProps={{ ...drag.source(row, null), ...target.props }}
-                      dropActive={target.active}
-                      polling={dotPolling && PROVIDER_TRAITS[row.provider].oneConversation}
+                      dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
+                      dropActive={target?.active}
+                      polling={dotPolling && c.lead}
                     />
                   )
                 })}

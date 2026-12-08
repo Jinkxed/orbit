@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, boardCardKey, byPinThenNewest, EMPTY_LAYOUT, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byBandThenNewest, EMPTY_LAYOUT, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
@@ -21,6 +21,45 @@ const groupCard = (cards: BoardCard[]) => {
   if (card?.kind !== 'group') throw new Error('no group card')
   return card
 }
+
+describe("the dot's card", () => {
+  const dot = (over: Partial<OutsideRow> = {}) => row('kora', { provider: 'dot', cardKey: 'dot:room', ...over })
+  const stale = { lastActivityAt: at(5 * RECENT_MS), recordActivityAt: at(5 * RECENT_MS) }
+  const keys = (cards: BoardCard[], column: string) => cards.filter((c) => c.column === column).map((c) => c.key)
+
+  it('leads its column, before pinned cards and newer ones; leads Working instead while it works', () => {
+    const others = [row('newer', { lastActivityAt: at(1_000), recordActivityAt: at(1_000) }), row('pinned')]
+    const l = layout({ pinned: ['claude:pinned'] })
+    const idle = arrange([...others, dot(stale)], l)
+    expect(keys(idle, 'recent')).toEqual(['dot:room', 'claude:pinned', 'claude:newer'])
+    expect(idle.filter((c) => c.lead).map((c) => c.key)).toEqual(['dot:room'])
+    const working = arrange([...others, row('busy', { lastTurn: 'in_progress', processRunning: true }), dot({ lastTurn: 'in_progress', processRunning: true })], l)
+    expect(keys(working, 'working')).toEqual(['dot:room', 'claude:busy'])
+    expect(keys(working, 'recent')).toEqual(['claude:pinned', 'claude:newer'])
+  })
+
+  it('leads on its own card even when a group named it before: the group keeps its other members', () => {
+    const l = layout({ groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'dot:room': 'g', 'claude:a': 'g', 'claude:b': 'g' } })
+    const cards = arrange([row('a'), row('b'), dot()], l)
+    expect(keys(cards, 'recent')).toEqual(['dot:room', 'group:g'])
+    expect(groupCard(cards).members.map((m) => m.row.cardKey)).toEqual(['claude:a', 'claude:b'])
+    // Its pin is its own card's, not the group's: the thread, the board and the top strip agree.
+    expect(boardCardKey(l, 'dot:room')).toBe('dot:room')
+    expect(keptOnBoard(layout({ ...l, pinned: ['group:g'] }))(dot())).toBe(false)
+  })
+
+  it('stays first when steadyOrder holds a column shown before it arrived', () => {
+    const l = layout({ pinned: ['claude:pinned'] })
+    const before = arrange([row('pinned'), row('other')], l)
+    const after = steadyOrder(before, arrange([row('pinned'), row('other'), dot(stale)], l))
+    expect(keys(after, 'recent')).toEqual(['dot:room', 'claude:pinned', 'claude:other'])
+  })
+
+  it('byBandThenNewest ranks by band: the leading card, then pinned, then newest', () => {
+    const cards = [{ pinned: false, at: 3 }, { pinned: true, at: 1 }, { pinned: false, at: 0, lead: true as const }, { pinned: false, at: 2 }]
+    expect([...cards].sort(byBandThenNewest).map((c) => c.at)).toEqual([0, 1, 3, 2])
+  })
+})
 
 describe('parseCardKey', () => {
   it('reads each kind of card key', () => {
@@ -226,7 +265,7 @@ describe('arrangeBoard', () => {
       layout({ pinned: ['claude:pinOld', 'claude:pinNew'] }),
     )
     expect(cards.map((c) => c.key)).toEqual(['claude:pinNew', 'claude:pinOld', 'claude:new', 'claude:old'])
-    expect(byPinThenNewest({ pinned: false, at: 2 }, { pinned: true, at: 1 })).toBeGreaterThan(0)
+    expect(byBandThenNewest({ pinned: false, at: 2 }, { pinned: true, at: 1 })).toBeGreaterThan(0)
   })
 })
 

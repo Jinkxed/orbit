@@ -126,6 +126,27 @@ describe('sessionPlacement', () => {
     expect(col(row({ recordActivityAt: at(PREVIOUS_MS), lastActivityAt: at(PREVIOUS_MS) }))).toBeNull()
   })
 
+  it("the dot's one conversation is never finished with: idle, it stays in Recent however old, and a done mark does not move it", () => {
+    const dot = (over: Partial<OutsideRow>) => row({ provider: 'dot', cardKey: 'dot:room', opensIn: null, ...over })
+    const old = PREVIOUS_MS + 86_400_000
+    expect(col(dot({ recordActivityAt: at(RECENT_MS + 1), lastActivityAt: at(RECENT_MS + 1) }))).toBe('recent')
+    // Past the board's 30 days, unkept, it is still on the board, in Recent.
+    expect(col(dot({ recordActivityAt: at(old), lastActivityAt: at(old) }))).toBe('recent')
+    expect(sessionPlacement(dot({ markedDoneAt: at(0) }), NOW)).toEqual({ column: 'recent', unseen: true, done: false, background: 0 })
+    // Its unread answers (no seenAt) mark it at any age; once seen they do not.
+    expect(sessionPlacement(dot({ recordActivityAt: at(old), lastActivityAt: at(old) }), NOW)?.unseen).toBe(true)
+    expect(sessionPlacement(dot({ seenAt: at(0) }), NOW)?.unseen).toBe(false)
+    // Its other statuses still place it.
+    expect(col(dot({ lastTurn: 'in_progress', processRunning: true }))).toBe('working')
+    expect(col(dot({ needsYou: true }))).toBe('needs_you')
+    // What it waits on Chad for does not age away, unlike another session's; a quiet turn of its still leaves Working.
+    expect(col(dot({ needsYou: true, recordActivityAt: at(old), lastActivityAt: at(old) }))).toBe('needs_you')
+    expect(col(row({ needsYou: true, recordActivityAt: at(RECENT_MS + 1), lastActivityAt: at(RECENT_MS + 1) }))).toBe('previous')
+    expect(col(dot({ lastTurn: 'in_progress', processRunning: true, recordActivityAt: at(RECENT_MS + 1), lastActivityAt: at(RECENT_MS + 1) }))).toBe('recent')
+    // Another provider's session the same age is gone.
+    expect(col(row({ recordActivityAt: at(old), lastActivityAt: at(old) }))).toBeNull()
+  })
+
   it('looking at a session never moves it: unseen output is a marker, not a column', () => {
     expect(sessionPlacement(row({}), NOW)).toMatchObject({ column: 'recent', unseen: true })
     expect(sessionPlacement(row({ seenAt: at(30_000) }), NOW)).toMatchObject({ column: 'recent', unseen: false })
