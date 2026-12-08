@@ -83,7 +83,10 @@ describe('Board tracks outside sessions', () => {
     expect(card.className).toMatch(/assistant/)
     expect(card).not.toHaveAttribute('draggable', 'true')
     expect(card.querySelector('[data-host="dot"] path')!.getAttribute('d')).toBe(openAiMark)
-    expect(within(card).getByText('New')).toBeInTheDocument()
+    // "New" sits at the right, just before the host mark, outside the title's button.
+    const tag = within(card).getByText('New').closest<HTMLElement>('[data-color]')!
+    expect(tag.nextElementSibling).toBe(card.querySelector('[data-host="dot"]'))
+    expect(within(card).getByRole('button', { name: 'Open Kora' })).not.toContainElement(tag)
     expect(within(card).queryByRole('button', { name: /^(Pin|Unpin) Kora/ })).not.toBeInTheDocument()
     expect(within(card).queryByRole('button', { name: 'Mark Kora done' })).not.toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'Rename Kora' })).toBeInTheDocument()

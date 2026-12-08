@@ -187,8 +187,9 @@
 }
 
 /* A card active in the last hour shows its title on a band of its status color (stepped, not faded: a faded hue
-   would read as another status); older cards are plain. */
-.fresh .band {
+   would read as another status); older cards are plain. The dot's card always has its band (.assistant, below). */
+.fresh .band,
+.assistant .band {
   /* Past the card's padding on both sides, so the band fills the card's width. */
   max-width: none;
   margin: calc(-1 * var(--padding-md)) calc(-1 * var(--padding-md)) 0;
@@ -225,9 +226,18 @@
   flex-shrink: 0;
 }
 
-/* The dot's card: Chad's own assistant, its title in the theme's lilac so it reads as first party in every theme. */
-.assistant .bandOpen .titleLine {
-  color: var(--fg-accent-lilac);
+/* The dot's card: Chad's own assistant, its title always on a band of the theme's lilac, whatever its status or age, so
+   it reads as first party in every theme. Its title stays the theme's text color; its status shows in its icon. */
+.assistant .band {
+  background: color-mix(in srgb, var(--fg-accent-lilac) 18%, transparent);
+}
+
+/* Its "New", beside the host mark: the theme's text on a stronger step of the band's lilac, so it stands out on it.
+   Tripled to outrank the Tag's own `[data-color]` colors, whichever stylesheet loads last. */
+.newTag.newTag.newTag {
+  flex-shrink: 0;
+  --tag-fill: color-mix(in srgb, var(--fg-accent-lilac) 40%, transparent);
+  --tag-ink: var(--fg-primary);
 }
 
 /* "Waiting on you in X": X is a link to the session the card waits on. */

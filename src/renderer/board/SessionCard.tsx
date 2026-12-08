@@ -172,7 +172,8 @@ export function SessionCard({
   polling = false,
 }: SessionCardProps) {
   const { run, busy, error } = useAction()
-  // The dot's card is Chad's own assistant: its title in the theme's lilac, "New" while its answers wait unread, and
+  // The dot's card is Chad's own assistant: its title always on a band of the theme's lilac, "New" beside its host
+  // mark while its answers wait unread, and
   // always first in its column (arrangeBoard), so it carries no Pin and no Mark done.
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   const line = rowTitle(row)
@@ -215,12 +216,6 @@ export function SessionCard({
             <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={line}>
               {line}
             </Text>
-            {/* Seen, not heard: the status icon already says "New output" to screen readers. */}
-            {assistant && unseen && (
-              <Tag color="lilac" aria-hidden className={styles.reason}>
-                New
-              </Tag>
-            )}
           </button>
         ) : (
           <Input
@@ -233,6 +228,12 @@ export function SessionCard({
           />
         )}
         <span className={styles.host}>
+          {/* Right-aligned beside the host mark. Seen, not heard: the status icon already says "New output". */}
+          {assistant && unseen && (
+            <Tag color="lilac" aria-hidden className={styles.newTag}>
+              New
+            </Tag>
+          )}
           {row.worktree && <WorktreeBadge worktree={row.worktree} />}
           <HoverTooltip
             content={[`Hosted by ${HOST[row.provider]}`, ...costs].map((text) => (
