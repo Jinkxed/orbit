@@ -157,7 +157,7 @@ const boardRow = (id: string, needsYou: boolean): OutsideRow => ({
 })
 
 const dotRun = () => {
-  const run = createStepAndRun(db, { goalId: null, instruction: 'hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: root })
+  const run = createStepAndRun(db, { instruction: 'hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: root })
   setNativeRef(db, run.id, ROOM)
   return run
 }

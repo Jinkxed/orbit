@@ -1,14 +1,15 @@
 import type { Housekeeper, HousekeepingBackend, HousekeepingTask } from '../../src/main/housekeeping/index.ts'
+import { agentMessageBlock } from '../../src/shared/untrusted.ts'
 import type { SessionSample } from './sessions.ts'
 
 /** The bake-off compares Claude and Codex housekeeping. */
 export type BakeoffBackend = Extract<HousekeepingBackend, 'claude' | 'codex'>
 
 export type Side = 'A' | 'B'
-export const BAKEOFF_TASKS: { task: HousekeepingTask; source: 'firstUser' | 'lastAssistant' }[] = [
-  { task: 'title', source: 'firstUser' },
-  { task: 'update', source: 'lastAssistant' },
-  { task: 'decision', source: 'lastAssistant' },
+/** Each task, the session text it reads, and that text as Orbit sends it (judgeWaiting fences the agent's message). */
+export const BAKEOFF_TASKS: { task: HousekeepingTask; source: 'firstUser' | 'lastAssistant'; prepare: (text: string) => string }[] = [
+  { task: 'title', source: 'firstUser', prepare: (text) => text },
+  { task: 'waiting', source: 'lastAssistant', prepare: agentMessageBlock },
 ]
 /** How much of the input the report shows so Chad can judge the outputs. */
 export const PREVIEW_CHARS = 200
@@ -36,9 +37,7 @@ export function assignSides(rng: () => number = Math.random): Record<Side, Bakeo
 }
 
 function formatValue(task: HousekeepingTask, value: any): string {
-  if (task === 'title') return String(value.title)
-  if (task === 'update') return String(value.line)
-  return value.status === 'none' ? 'none' : `${value.status}: ${value.text}`
+  return task === 'title' ? String(value.title) : `waiting: ${String(value.waiting)}`
 }
 
 async function call(hk: Housekeeper, task: HousekeepingTask, input: string): Promise<CallOutcome> {
@@ -62,11 +61,11 @@ export async function runBakeoff(sessions: SessionSample[], deps: RunDeps): Prom
   const rows: BakeoffRow[] = []
   const total = sessions.length * BAKEOFF_TASKS.length
   for (const [si, s] of sessions.entries()) {
-    for (const { task, source } of BAKEOFF_TASKS) {
+    for (const { task, source, prepare } of BAKEOFF_TASKS) {
       const input = s[source]
       const [claude, codex] = await Promise.all([
-        call(deps.housekeepers.claude, task, input),
-        call(deps.housekeepers.codex, task, input),
+        call(deps.housekeepers.claude, task, prepare(input)),
+        call(deps.housekeepers.codex, task, prepare(input)),
       ])
       const mapping = assignSides(deps.rng)
       const by = { claude, codex }

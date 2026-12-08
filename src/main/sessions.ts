@@ -7,7 +7,7 @@ import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
-import { sessionContextOf } from '../shared/handoffText'
+import { sessionContextOf } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runState, runTurnLive, STOPPING } from '../shared/runs'
@@ -274,7 +274,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
 }
 
 /**
- * Starts a goal-less run from the board's composer, or from a thread view under that card's top session (`parent`):
+ * Starts a run from the board's composer, or from a thread view under that card's top session (`parent`):
  * the run is written with the parent's provider session (parent_ref), so the board folds it under that card while the
  * card is there. A parent still starting has no provider session to link to, so nothing starts under it yet. Fresh,
  * the run gets only the prompt; forked, see forkStart. Everything that can refuse does so before anything is written;
@@ -303,7 +303,7 @@ export async function startSession(
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
     let created = false
     try {
-      return await deps.supervisor.startRun(null, s.provider, first, {
+      return await deps.supervisor.startRun(s.provider, first, {
         model: s.model,
         effort: s.effort,
         fast: s.fast,
@@ -348,7 +348,7 @@ async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNew
       await deps.supervisor.continueRun(existing.id, message)
       return getRun(deps.db, existing.id) ?? existing
     }
-    const run = await deps.supervisor.startRun(null, s.provider, message, { model: s.model, permissionProfile: s.permissionProfile })
+    const run = await deps.supervisor.startRun(s.provider, message, { model: s.model, permissionProfile: s.permissionProfile })
     // Only a run that reached the room is the dot's: one whose start failed shows its failure, and the next message
     // starts the dot's run again. Named here as it is made; the dot's wiring names a run it finds at connect (adopt).
     if (run.nativeRef) {
@@ -475,7 +475,7 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
   return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini, dot }, live: p.live }
 }
 
-/** A goal-less run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
+/** A run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
 export const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(run, outsideLine(runInstruction(db, run.id) || run.title))
 
 /** An outside session's title as the board shows it: its own name, else the listed title, else its first message. */
@@ -489,7 +489,7 @@ function outsideTurnLive(s: ExternalSession, now: number): boolean {
 const sourceOf = (sources: SessionSource[], provider: Provider): SessionSource | undefined => sources.find((s) => s.provider === provider)
 
 /**
- * A board session as what backs it: a run (a goal-less run, or an outside session already filed, which shows as its
+ * A board session as what backs it: a run (one Orbit started, or an outside session already filed, which shows as its
  * run) or an outside session Orbit only observes. Rejects an unknown session.
  */
 export type ResolvedSession = { run: Run } | { outside: ExternalSession }
@@ -1083,7 +1083,7 @@ export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
 
 /**
  * Sends a reply from the thread view, its message already accepted (acceptMessage), and resolves to the ref the view
- * shows next. A run continues. An outside session is filed with no goal and continued in place, in its own record,
+ * shows next. A run continues. An outside session is filed and continued in place, in its own record,
  * behind the takeover guard; replying never copies a session (New session's Fork does). A Claude session (desktop or
  * terminal), or the run it was filed as, is read for a live holder first: one a live process holds is never resumed
  * beside it, and the reply goes into that process. Rejects with the reason when it may not reply now: with

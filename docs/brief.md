@@ -1,4 +1,4 @@
-> Goals note (Chad, 2026-12-08, TOOL-328): goals, their tabs, view and composer were removed from Orbit. Each agent's own /goal command replaces them. The goal sections below are kept as the original brief.
+> Goals note (Chad, 2026-12-08, TOOL-328): goals, their tabs, view and composer were removed from Orbit. Each agent's own /goal command replaces them. The engines behind them (handoff, second opinions and reviews, decisions, the files record and update lines) were removed the same day (TOOL-335). The goal sections below are kept as the original brief.
 
 > Scope note (Chad, 2026-11-25): MVP covers Claude Code and Codex only. ChatGPT chat and Claude chat are out (merged into Codex / Claude Code for his use). Claude Cowork is not a target surface. Brief below is as received (drafted with ChatGPT), with dashes converted to house style.
 

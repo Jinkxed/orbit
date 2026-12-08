@@ -12,7 +12,6 @@ import type { SessionRef } from '../store/scans'
 import {
   getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
 } from '../store/external'
-import { goalMovedOnSince } from '../store/runs'
 import { observeAppTitles, type TitleChange } from '../store/sessionTitles'
 import { getSetting, setSetting } from '../store/settings'
 import type { BackgroundJob, Provider } from '../../shared/types'
@@ -104,8 +103,8 @@ export interface WatcherDeps {
    * the rename Orbit pushed ('landed'). Called at most once per scan, with every such session, before onChange.
    */
   onTitleChange?: (changes: TitleChange[]) => void
-  /** An observed outside run of this goal changed (new turns, status, or what its record shows); null: a goal-less run. */
-  onRunChange?: (goalId: string | null) => void
+  /** An observed run changed (new turns, status, or what its record shows). */
+  onRunChange?: () => void
   /**
    * Orbit's own hold on a run's session (the supervisor's): a session Orbit drives is read for what happens there while
    * no process of Orbit's holds it. Absent: such sessions read as held, so none reads as continued elsewhere.
@@ -457,8 +456,8 @@ export class SessionWatcher {
 
   /**
    * Refreshes filed outside runs Orbit only observes from their records (observeFiledRuns); read only. Records of the
-   * providers `listed` this scan are read only when their listed activity moved. Tells each goal whose runs changed, and
-   * onChange when a tracked session did.
+   * providers `listed` this scan are read only when their listed activity moved. Tells onRunChange when a run changed,
+   * and onChange when a tracked session did.
    */
   private async observe(listed: ReadonlySet<Provider>, sources: SessionSource[], appStates: ReadonlyMap<Provider, Map<string, AppState>>): Promise<void> {
     if (this.disposed) return
@@ -484,9 +483,10 @@ export class SessionWatcher {
     // Sessions Orbit drives come first: one continued elsewhere is observed from then, and read again below as such.
     this.ownUnread ??= new Set(ownRunIds(this.db, OBSERVE_PER_SCAN))
     const own = await observeOwnRuns(this.db, { ...deps, readOnce: this.ownUnread }, () => this.disposed)
+    const filed = await observeFiledRuns(this.db, deps, () => this.disposed)
     const changes = {
-      goals: new Set([...own, ...(await observeFiledRuns(this.db, deps, () => this.disposed))]),
-      // Sessions not filed under a goal are tracked on the board by their own record.
+      runs: own || filed,
+      // Sessions not filed are tracked on the board by their own record.
       tracked: await observeTrackedSessions(this.db, deps, () => this.disposed),
     }
     // Background jobs move on in their own records (a subagent's transcript), which the session's record never shows:
@@ -509,9 +509,9 @@ export class SessionWatcher {
     }
   }
 
-  /** One broadcast per goal whose runs changed, and one for tracked sessions. */
+  /** One broadcast for runs, and one for tracked sessions. */
   private announce(changes: ScanChanges): void {
-    for (const goalId of changes.goals) this.deps.onRunChange?.(goalId)
+    if (changes.runs) this.deps.onRunChange?.()
     if (changes.tracked) this.deps.onChange()
   }
 
@@ -635,19 +635,18 @@ export class SessionWatcher {
    * message text is kept, and a record read before a quit is still judged after it. A judgment is stored only while
    * the session still shows that record; a record that moved on is left to the next pass. A failed read or call is
    * logged and stored as not waiting, so only a later record is tried again; one cut short by quitting stores nothing.
-   * A filed turn Chad moved on from in its goal is settled as not waiting without a call: no judgment of it would count
-   * (RUN_WAITS_ON_YOU_SQL). Housekeeping is read again for each call, so switching it off or changing provider mid-pass
+   * Housekeeping is read again for each call, so switching it off or changing provider mid-pass
    * takes effect at once: a session whose call finds it off is left unjudged (still due).
    */
   private async judgeWaitingPass(): Promise<void> {
     const hk = this.limitedHousekeeper()
     if (!hk) return
     const due = waitingDue(this.db, this.now() - RECENT_MS, WAITING_PER_SCAN)
-    const changes: ScanChanges = { goals: new Set(), tracked: false }
+    const changes: ScanChanges = { runs: false, tracked: false }
     await inBatches(due, () => this.disposed, async (s) => {
       let waits = false
       // When the judged turn ended: the record's time unless it says. Exit lines a session appends later move its
-      // record, not its turn, and a step Chad starts in the goal after the turn moves on from it.
+      // record, not its turn.
       let turnEndedAt = s.recordActivityAt
       try {
         const history = (await this.deps.sources.find((source) => source.provider === s.provider)?.readHistory(s.nativeRef)) ?? null
@@ -662,8 +661,7 @@ export class SessionWatcher {
         const last = activity === s.recordActivityAt && watchedLastTurn(history) === 'completed' ? history!.turns.at(-1) : undefined
         const final = last?.assistantFinal
         if (last?.endedAt) turnEndedAt = Date.parse(last.endedAt)
-        const movedOn = s.runId !== null && goalMovedOnSince(this.db, s.runId, turnEndedAt)
-        if (final?.trim() && !movedOn) waits = await judgeWaiting(hk, final)
+        if (final?.trim()) waits = await judgeWaiting(hk, final)
       } catch (err) {
         // Housekeeping went off before the call was sent: the session stays due, unjudged.
         if (err instanceof HousekeepingOffError) return
@@ -672,7 +670,7 @@ export class SessionWatcher {
       if (this.disposed) return
       // Broadcast under the run it is filed under now: Chad may have filed it while it was judged.
       if (setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits, turnEndedAt) && waits) {
-        noteSessionChange(this.db, changes, getExternalSession(this.db, s.id)?.runId ?? null)
+        noteSessionChange(changes, getExternalSession(this.db, s.id)?.runId ?? null)
       }
     })
     // One broadcast for the pass, however many sessions turned out to wait.

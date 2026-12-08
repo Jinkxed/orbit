@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeHousekeeper, ISOLATED_SETTINGS, claudeArgs, parseMcpList, removeFolderTree } from '../../../src/main/housekeeping/claude'
-import { CONNECTOR_FAMILIES, WRITE_VERBS, connectorPermissions } from '../../../src/main/housekeeping/connectors'
+import { LINEAR, TICKET_READS, WRITE_VERBS, connectorPermissions } from '../../../src/main/housekeeping/connectors'
+import { TASKS } from '../../../src/main/housekeeping/prompts'
 import { HOUSEKEEPING_TIMEOUT_MS, KILL_GRACE_MS } from '../../../src/main/housekeeping/types'
+import type { HousekeepingTask } from '../../../src/main/housekeeping/types'
 import { FakeClaudeOneShot, claudeResult } from './fakes'
 
 interface Spawned {
@@ -16,6 +18,8 @@ interface Spawned {
 }
 
 const SERVERS = ['claude_ai_Slack', 'claude_ai_Linear', 'claude_ai_Notion', 'granola', 'claude_ai_Section_Google_Workspace']
+/** Every task but the ticket refresh, the only one that loads connectors. */
+const OTHER_TASKS = (Object.keys(TASKS) as HousekeepingTask[]).filter((t) => t !== 'tickets')
 
 function setup(child: () => FakeClaudeOneShot, servers: string[] = SERVERS) {
   const spawned: Spawned[] = []
@@ -140,7 +144,7 @@ describe('ClaudeHousekeeper', () => {
   })
 
   it('every call disables hooks and the shell and file tools', () => {
-    for (const task of ['title', 'update', 'decision', 'lookup', 'tickets'] as const) {
+    for (const task of Object.keys(TASKS) as HousekeepingTask[]) {
       const args = claudeArgs(task, SERVERS)
       expect(JSON.parse(flagValues(args, '--settings')[0]!), task).toEqual({ disableAllHooks: true })
       expect(flagValues(args, '--settings')[0]).toBe(ISOLATED_SETTINGS)
@@ -151,70 +155,22 @@ describe('ClaudeHousekeeper', () => {
     }
   })
 
-  it('title, update and decision load no settings, no MCP servers and no tools', async () => {
-    const { hk, spawned, listServers } = setup(() => new FakeClaudeOneShot({ stdout: claudeResult({ status: 'none', text: null }) }))
-    await hk.run('decision', 'a turn with no decision')
+  it('every task but tickets loads no settings, no MCP servers and no tools', async () => {
+    for (const task of OTHER_TASKS) {
+      const args = claudeArgs(task, SERVERS)
+      expect(args[args.indexOf('--setting-sources') + 1], task).toBe('')
+      expect(args, task).toContain('--strict-mcp-config')
+      expect(args[args.indexOf('--tools') + 1], task).toBe('')
+      expect(args, task).not.toContain('--allowedTools')
+    }
+    const { hk, spawned, listServers } = setup(() => new FakeClaudeOneShot({ stdout: claudeResult({ waiting: false }) }))
+    await hk.run('waiting', 'a finished turn')
     const { args } = spawned[0]!
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('')
     expect(args).toContain('--strict-mcp-config')
     expect(args[args.indexOf('--tools') + 1]).toBe('')
     expect(args).not.toContain('--allowedTools')
     expect(listServers).not.toHaveBeenCalled()
-  })
-
-  it('lookup on the claude backend passes only read-only allowedTools and disallows write tools', async () => {
-    const { hk, spawned } = setup(
-      () => new FakeClaudeOneShot({ stdout: claudeResult({ text: 'Due Friday', evidence: [{ label: 'Slack', url: 'https://sectionai.slack.com/archives/C1/p1' }] }) }),
-    )
-    const res = await hk.run<{ text: string | null }>('lookup', 'When is the vendor workbook due?')
-    expect(res.value).toEqual({ text: 'Due Friday', evidence: [{ label: 'Slack', url: 'https://sectionai.slack.com/archives/C1/p1' }] })
-
-    const { args } = spawned[0]!
-    // User settings only: claude.ai connectors need them; project and local allow rules never load.
-    expect(flagValues(args, '--setting-sources')).toEqual(['user'])
-    // ToolSearch only: no Read, Glob, Grep, WebFetch, WebSearch or Bash.
-    expect(flagValues(args, '--tools')).toEqual(['ToolSearch'])
-    expect(args).not.toContain('--strict-mcp-config')
-
-    const allowed = flagValues(args, '--allowedTools')
-    expect(allowed.length).toBeGreaterThan(0)
-    // Exact tool names, never a pattern.
-    for (const rule of allowed) expect(rule).toMatch(/^mcp__(claude_ai_Slack|claude_ai_Linear|granola|claude_ai_Section_Google_Workspace)__[a-z_]+$/)
-
-    for (const read of [
-      'mcp__claude_ai_Slack__slack_search_public',
-      'mcp__claude_ai_Slack__slack_read_channel',
-      'mcp__claude_ai_Linear__list_issues',
-      'mcp__claude_ai_Linear__get_issue',
-      'mcp__granola__search_meetings',
-      'mcp__claude_ai_Section_Google_Workspace__search_gmail_messages',
-    ]) {
-      expect(reachable(args, read), read).toBe(true)
-    }
-    for (const write of [
-      'mcp__claude_ai_Slack__slack_send_message',
-      'mcp__claude_ai_Slack__slack_schedule_message',
-      'mcp__claude_ai_Slack__slack_create_canvas',
-      'mcp__claude_ai_Linear__save_issue',
-      'mcp__claude_ai_Linear__delete_comment',
-      'mcp__claude_ai_Linear__create_attachment',
-      'mcp__claude_ai_Section_Google_Workspace__create_doc',
-      'mcp__claude_ai_Section_Google_Workspace__send_gmail_message',
-      'mcp__claude_ai_Section_Google_Workspace__draft_gmail_message',
-      'mcp__granola__update_summary',
-      'mcp__claude_ai_Notion__notion-search',
-      'Bash',
-      'Write',
-      'Read',
-      'WebFetch',
-    ]) {
-      expect(reachable(args, write), write).toBe(false)
-    }
-    // Writes stay denied even if a user-level allow rule names them; other servers are denied whole.
-    const denied = flagValues(args, '--disallowedTools')
-    expect(denied).toContain('mcp__claude_ai_Notion')
-    expect(denied.some((r) => ruleMatches(r, 'mcp__claude_ai_Slack__slack_send_message'))).toBe(true)
-    expect(denied.some((r) => ruleMatches(r, 'mcp__claude_ai_Linear__save_issue'))).toBe(true)
   })
 
   it('claude args for tickets allow only Linear get_issue and list_issues', async () => {
@@ -237,12 +193,17 @@ describe('ClaudeHousekeeper', () => {
       'mcp__claude_ai_Linear__list_teams',
       'mcp__claude_ai_Linear__list_comments',
       'mcp__claude_ai_Linear__save_issue',
+      'mcp__claude_ai_Linear__delete_comment',
+      'mcp__claude_ai_Linear__create_attachment',
+      'mcp__claude_ai_Slack__slack_send_message',
       'mcp__claude_ai_Slack__slack_search_public',
       'mcp__granola__search_meetings',
       'mcp__claude_ai_Section_Google_Workspace__search_gmail_messages',
       'mcp__claude_ai_Notion__notion-search',
       'Bash',
+      'Write',
       'Read',
+      'WebFetch',
     ]) {
       expect(reachable(args, other), other).toBe(false)
     }
@@ -330,7 +291,7 @@ describe('ClaudeHousekeeper', () => {
   })
 
   it('tasks other than tickets keep the json output and need no tool evidence', async () => {
-    for (const task of ['title', 'update', 'decision', 'lookup'] as const) {
+    for (const task of OTHER_TASKS) {
       const args = claudeArgs(task, SERVERS)
       expect(flagValues(args, '--output-format'), task).toEqual(['json'])
       expect(args, task).not.toContain('--verbose')
@@ -340,10 +301,10 @@ describe('ClaudeHousekeeper', () => {
   })
 
   it('lists connector servers once per housekeeper', async () => {
-    const out = claudeResult({ text: null, evidence: [] })
+    const out = ticketStream({ tickets: [] }, [{ name: 'mcp__claude_ai_Linear__get_issue' }])
     const { hk, listServers } = setup(() => new FakeClaudeOneShot({ stdout: out }))
-    await hk.run('lookup', 'q1')
-    await hk.run('lookup', 'q2')
+    await hk.run('tickets', 'INT-1')
+    await hk.run('tickets', 'INT-2')
     expect(listServers).toHaveBeenCalledTimes(1)
   })
 
@@ -444,10 +405,10 @@ describe('ClaudeHousekeeper', () => {
       listServers: () => new Promise((r) => (finishListing = r)),
       spawn,
     })
-    const settled = expect(hk.run('lookup', 'q')).rejects.toThrow(/housekeeping lookup: timed out after 60s/)
+    const settled = expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/housekeeping tickets: timed out after 60s/)
     await vi.advanceTimersByTimeAsync(HOUSEKEEPING_TIMEOUT_MS)
     await settled
-    finishListing(['claude_ai_Slack'])
+    finishListing(['claude_ai_Linear'])
     await vi.advanceTimersByTimeAsync(0)
     expect(spawn).not.toHaveBeenCalled()
   })
@@ -481,27 +442,29 @@ describe('connector allowlist', () => {
     const listed = parseMcpList(
       ['claude.ai Zendesk: https://z.test/mcp - ! Needs authentication', 'claude.ai Asana (2): https://a.test/sse - ✘ Failed to connect'].join('\n'),
     )
-    const args = claudeArgs('lookup', listed)
+    const args = claudeArgs('tickets', listed)
     expect(flagValues(args, '--disallowedTools')).toEqual(expect.arrayContaining(['mcp__claude_ai_Zendesk', 'mcp__claude_ai_Asana__2_']))
     expect(args).not.toContain('--allowedTools')
   })
 
-  it('maps each ruled family to its servers and denies every other server', () => {
-    const perms = connectorPermissions(['claude_ai_Google_Drive', 'google-workspace', 'claude_ai_Gmail', 'slack', 'section-forge-dev', 'claude_ai_Datadog'])
-    expect(perms.denied).toEqual(expect.arrayContaining(['mcp__section-forge-dev', 'mcp__claude_ai_Datadog']))
-    expect(perms.allowed).toContain('mcp__claude_ai_Google_Drive__search_files')
-    expect(perms.allowed).toContain('mcp__google-workspace__search_gmail_messages')
-    expect(perms.allowed).toContain('mcp__slack__slack_get_channel_history')
-    expect(perms.allowed.some((t) => t.startsWith('mcp__section-forge-dev') || t.startsWith('mcp__claude_ai_Datadog'))).toBe(false)
-    expect(perms.denied).toContain('mcp__claude_ai_Gmail__*send*')
+  it('Linear is the only connector: its servers get the ticket reads, every other server is denied whole', () => {
+    const others = ['claude_ai_Slack', 'slack', 'claude_ai_Gmail', 'granola', 'claude_ai_Google_Drive', 'google-workspace', 'section-forge-dev', 'claude_ai_Datadog']
+    const perms = connectorPermissions(['claude_ai_Linear', 'linear', ...others])
+    for (const server of ['claude_ai_Linear', 'linear']) {
+      expect(perms.allowed.filter((t) => t.startsWith(`mcp__${server}__`))).toEqual(TICKET_READS.map((t) => `mcp__${server}__${t}`))
+      // Linear's other read tools are denied by name, so an allow rule in user settings cannot widen the refresh.
+      expect(perms.denied).toEqual(expect.arrayContaining(LINEAR.readTools.filter((t) => !TICKET_READS.includes(t)).map((t) => `mcp__${server}__${t}`)))
+      expect(perms.denied).toEqual(expect.arrayContaining(WRITE_VERBS.map((v) => `mcp__${server}__*${v}*`)))
+    }
+    expect(perms.denied).toEqual(expect.arrayContaining(others.map((s) => `mcp__${s}`)))
+    expect(perms.allowed.some((t) => others.some((s) => t.startsWith(`mcp__${s}__`)))).toBe(false)
+    expect(perms.denied.some((r) => others.some((s) => r.startsWith(`mcp__${s}__`)))).toBe(false)
     expect(connectorPermissions([])).toEqual({ allowed: [], denied: [] })
   })
 
   it('no curated read tool contains a write verb', () => {
-    for (const family of CONNECTOR_FAMILIES) {
-      for (const tool of family.readTools) {
-        for (const verb of WRITE_VERBS) expect(tool.includes(verb), `${family.name} ${tool} contains ${verb}`).toBe(false)
-      }
+    for (const tool of LINEAR.readTools) {
+      for (const verb of WRITE_VERBS) expect(tool.includes(verb), `Linear ${tool} contains ${verb}`).toBe(false)
     }
     const required = ['send', 'create', 'update', 'delete', 'post', 'mark', 'archive', 'save', 'schedule', 'reply', 'share', 'trash', 'modify', 'draft', 'manage']
     required.push('merge', 'resolve', 'submit', 'set', 'copy', 'insert', 'import', 'run', 'add', 'remove', 'restore', 'retire', 'move', 'upload', 'sign_out', 'request', 'generate', 'give', 'apply', 'format', 'replace')

@@ -1,5 +1,5 @@
 import { textWithoutFileLines, withImages } from '../../../shared/attachments'
-import { withoutOrbitContext } from '../../../shared/handoffText'
+import { withoutOrbitContext } from '../../../shared/orbitContext'
 import { readSteps, type TaskCall } from '../../../shared/taskList'
 import { addShellItems, addToolCall, imageFromDataUrl, withFiles, type ParsedThread, type ThreadItem, type ThreadToolCall } from '../../../shared/thread'
 import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'

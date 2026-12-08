@@ -23,17 +23,14 @@ import {
 } from '../../src/main/providers/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { getGoalMeta } from '../../src/main/store/goals'
 import { runState } from '../../src/shared/runs'
-import { insertGoal } from './goalRow'
 import {
-  appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS, WRITE_EVENTS,
+  appendEvent, createStepAndRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
-import { buildPacket } from '../../src/main/context/packet'
 import { markContinuedElsewhere, setOwnRecord, trackOrbitSession } from '../../src/main/store/external'
 import type { SlashCommand } from '../../src/shared/commands'
 
@@ -41,9 +38,9 @@ let root: string
 let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
-let broadcasts: (string | null)[]
+/** How many times the supervisor told the board its sessions changed. */
+let broadcasts: number
 let sup: RunSupervisor
-let goalId: string
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-test-'))
@@ -51,10 +48,22 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  broadcasts = []
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
-  goalId = insertGoal(db, { title: 'Test goal' }).id
+  broadcasts = 0
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
 })
+
+/** How many runs are stored. */
+const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n
+/** Every stored approval and question, oldest first, whatever its state. */
+const allPending = () =>
+  (db.prepare('SELECT id FROM pending_requests ORDER BY created_at, rowid').all() as { id: string }[]).map((r) => getPending(db, r.id)!)
+/** Every stored event of every run, in run then sequence order. */
+const allEvents = () =>
+  (db.prepare('SELECT e.run_id, e.seq, e.payload FROM events e JOIN runs r ON r.id = e.run_id ORDER BY r.started_at, r.rowid, e.seq').all() as {
+    run_id: string
+    seq: number
+    payload: string
+  }[]).map((r) => ({ runId: r.run_id, seq: r.seq, event: JSON.parse(r.payload) as NormalizedEvent }))
 afterEach(() => {
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
@@ -66,7 +75,7 @@ describe('RunSupervisor', () => {
     claude.beforeStartResolves = (cfg) => {
       seen = getRun(db, cfg.runId)?.nativeRef
     }
-    const run = await sup.startRun(goalId, 'claude', msg('Check the workbook for broken formulas and summarize'))
+    const run = await sup.startRun('claude', msg('Check the workbook for broken formulas and summarize'), { folder: root })
     expect(seen).toBe(`fake-${run.id}`)
     expect(getRun(db, run.id)?.nativeRef).toBe(`fake-${run.id}`)
     expect(run.title).toBe('Check the workbook for broken formulas…')
@@ -74,26 +83,26 @@ describe('RunSupervisor', () => {
   })
 
   it('a fast run is stored fast and starts and resumes fast; a model without fast mode refuses it before any row', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5', fast: true })
+    const run = await sup.startRun('claude', msg('Quick one'), { folder: root, model: 'claude-opus-5-5', fast: true })
     expect(run.fast).toBe(true)
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: 'claude-opus-5-5', fast: true })
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
     await sup.continueRun(run.id, msg('again'))
     expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: true })
 
-    const standard = await sup.startRun(goalId, 'codex', msg('Slow is fine'))
+    const standard = await sup.startRun('codex', msg('Slow is fine'), { folder: root })
     expect(standard.fast).toBe(false)
     expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ fast: false })
 
-    const before = listForGoal(db, goalId).length
-    await expect(sup.startRun(goalId, 'claude', msg('Fast haiku'), { model: 'claude-haiku-5-5', fast: true })).rejects.toThrow(
+    const before = runCount()
+    await expect(sup.startRun('claude', msg('Fast haiku'), { folder: root, model: 'claude-haiku-5-5', fast: true })).rejects.toThrow(
       'Fast mode is not available on claude-haiku-5-5',
     )
-    expect(listForGoal(db, goalId)).toHaveLength(before)
+    expect(runCount()).toBe(before)
   })
 
   it('a fast run the CLI runs at standard speed is recorded standard, and resumes without asking for fast mode', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5', fast: true })
+    const run = await sup.startRun('claude', msg('Quick one'), { folder: root, model: 'claude-opus-5-5', fast: true })
     // A temporary fallback (a cooldown, credits run out) is recorded and said, and the run stays fast.
     claude.emit(run.id, { type: 'speed.standard', message: 'standard speed for now', temporary: true })
     expect(getRun(db, run.id)?.fast).toBe(true)
@@ -105,10 +114,10 @@ describe('RunSupervisor', () => {
     expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
   })
 
-  it('a notice, a speed change or an effort change tells the run\'s thread view (onThreadChanged), whatever goal the run is in', async () => {
+  it('a notice, a speed change or an effort change tells the run\'s thread view (onThreadChanged)', async () => {
     const changed: string[] = []
     const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onThreadChanged: (run) => void changed.push(run.id) })
-    const run = await s.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await s.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     claude.emit(run.id, { type: 'speed.standard', message: 'standard for now', temporary: true })
     s.setFast(run.id, true)
     s.setFast(run.id, true) // no change: nothing to tell
@@ -123,7 +132,7 @@ describe('RunSupervisor', () => {
   it('setFast stores the speed, tells the adapter, and later resumes name it either way; refused where it cannot apply', async () => {
     const calls: [string, boolean][] = []
     claude.setFast = (runId, fast) => void calls.push([runId, fast])
-    const run = await sup.startRun(goalId, 'claude', msg('Quick one'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Quick one'), { folder: root, model: 'claude-opus-5-5' })
     sup.setFast(run.id, true)
     expect(getRun(db, run.id)?.fast).toBe(true)
     sup.setFast(run.id, true) // no change: nothing to tell
@@ -134,10 +143,10 @@ describe('RunSupervisor', () => {
     // An Orbit run names its speed on resume even when standard, so a speed turned off sticks.
     expect(claude.callsOf('resume')[0]?.cfg).toMatchObject({ fast: false })
 
-    const haiku = await sup.startRun(goalId, 'claude', msg('Small'), { model: 'claude-haiku-5-5' })
+    const haiku = await sup.startRun('claude', msg('Small'), { folder: root, model: 'claude-haiku-5-5' })
     expect(() => sup.setFast(haiku.id, true)).toThrow('Fast mode is not available on claude-haiku-5-5')
     const outside = createStepAndRun(db, {
-      goalId, instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     expect(() => sup.setFast(outside.id, true)).toThrow('Fast mode is not available')
@@ -147,7 +156,7 @@ describe('RunSupervisor', () => {
   it('a fast run on a model the catalog no longer lists with fast mode can still turn it off, never on', async () => {
     const calls: boolean[] = []
     codex.setFast = (_runId, fast) => void calls.push(fast)
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', fast: true })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', fast: true })
     setDiscovered({ codex: [{ id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', current: true }] })
     sup.setFast(run.id, false)
     expect(getRun(db, run.id)?.fast).toBe(false)
@@ -161,7 +170,7 @@ describe('RunSupervisor', () => {
     claude.setFast = (runId, fast) => void calls.push([runId, fast])
     // Chad picks Fast while the adapter is still starting the session (an adapter with no session yet drops it).
     claude.beforeStartResolves = (cfg) => sup.setFast(cfg.runId, true)
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     expect(getRun(db, run.id)?.fast).toBe(true)
     // Once from setFast (dropped by a real adapter with no session), once more after the start made the session.
     expect(calls).toEqual([[run.id, true], [run.id, true]])
@@ -170,12 +179,12 @@ describe('RunSupervisor', () => {
   it('setEffort tells the adapter, stores the effort, and later resumes name it; refused where it cannot apply', async () => {
     const calls: [string, string | null][] = []
     claude.setEffort = (runId, effort) => void calls.push([runId, effort])
-    const run = await sup.startRun(goalId, 'claude', msg('Think'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Think'), { folder: root, model: 'claude-opus-5-5' })
     expect(run.effort).toBe('high')
-    broadcasts.length = 0
+    broadcasts = 0
     await sup.setEffort(run.id, 'max')
     expect(getRun(db, run.id)?.effort).toBe('max')
-    expect(broadcasts).toEqual([goalId])
+    expect(broadcasts).toBe(1)
     await sup.setEffort(run.id, 'max') // no change: nothing to tell
     await sup.setEffort(run.id, 'low')
     expect(calls).toEqual([[run.id, 'max'], [run.id, 'low']])
@@ -187,12 +196,12 @@ describe('RunSupervisor', () => {
     await expect(sup.setEffort(run.id, 'ultra')).rejects.toThrow('Unknown effort ultra for claude-opus-5-5')
     expect(getRun(db, run.id)?.effort).toBe('low')
     const outside = createStepAndRun(db, {
-      goalId, instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     await expect(sup.setEffort(outside.id, 'high')).rejects.toThrow('Effort is not available on claude-opus-5-5')
     const unlisted = createStepAndRun(db, {
-      goalId, instruction: 'Old model', action: null, provider: 'claude', model: 'claude-opus-4-1', effort: 'high',
+      instruction: 'Old model', action: null, provider: 'claude', model: 'claude-opus-4-1', effort: 'high',
       permissionProfile: 'auto', folder: '/tmp',
     })
     await expect(sup.setEffort(unlisted.id, 'low')).rejects.toThrow('Effort is not available on claude-opus-4-1')
@@ -208,7 +217,7 @@ describe('RunSupervisor', () => {
       seen.push(getRun(db, run.id)?.effort)
       throw new Error('refused')
     }
-    const run = await sup.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'medium' })
+    const run = await sup.startRun('codex', msg('Think'), { folder: root, model: 'gpt-6.2-sol', effort: 'medium' })
     await expect(sup.setEffort(run.id, 'xhigh')).rejects.toThrow('refused')
     expect(seen).toEqual(['xhigh'])
     expect(getRun(db, run.id)?.effort).toBe('medium')
@@ -216,15 +225,15 @@ describe('RunSupervisor', () => {
 
   it('effort changes run one at a time: each refusal goes back to the effort in force when it began, and the views hear it', async () => {
     const changed: string[] = []
-    const views: string[] = []
-    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => void views.push(String(g)), {
+    let views = 0
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => void views++, {
       onThreadChanged: (run) => void changed.push(run.id),
     })
     const refusals: ((err: Error) => void)[] = []
     codex.setEffort = () => new Promise<void>((_, reject) => void refusals.push(reject))
-    const run = await s.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'high' })
+    const run = await s.startRun('codex', msg('Think'), { folder: root, model: 'gpt-6.2-sol', effort: 'high' })
     changed.length = 0
-    views.length = 0
+    views = 0
     // Two picks, both refused: the second starts only once the first is settled.
     const low = s.setEffort(run.id, 'low')
     const xhigh = s.setEffort(run.id, 'xhigh')
@@ -238,9 +247,9 @@ describe('RunSupervisor', () => {
     await expect(xhigh).rejects.toThrow('refused xhigh')
     // Back to what the CLI runs, never to low, which it refused.
     expect(getRun(db, run.id)?.effort).toBe('high')
-    // Stored, then put back, for each: the thread view and the goal hear all four.
+    // Stored, then put back, for each: the thread view and the board hear all four.
     expect(changed).toEqual([run.id, run.id, run.id, run.id])
-    expect(views).toHaveLength(4)
+    expect(views).toBe(4)
 
     codex.setEffort = async () => {}
     await s.setEffort(run.id, 'medium')
@@ -255,7 +264,7 @@ describe('RunSupervisor', () => {
         told.push(effort)
         pending.push(effort === 'low' ? () => reject(new Error('refused')) : resolve)
       })
-    const run = await sup.startRun(goalId, 'codex', msg('Think'), { model: 'gpt-6.2-sol', effort: 'high' })
+    const run = await sup.startRun('codex', msg('Think'), { folder: root, model: 'gpt-6.2-sol', effort: 'high' })
     const low = sup.setEffort(run.id, 'low').catch(() => {})
     const max = sup.setEffort(run.id, 'max')
     const sent = sup.continueRun(run.id, msg('Next'))
@@ -275,13 +284,13 @@ describe('RunSupervisor', () => {
     claude.setModel = (_runId, model) => void told.push(`model ${model}`)
     claude.setFast = (_runId, fast) => void told.push(`fast ${fast}`)
     claude.setEffort = (_runId, effort) => void told.push(`effort ${effort}`)
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'max', fast: true })
-    broadcasts.length = 0
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'max', fast: true })
+    broadcasts = 0
     // Sonnet takes max but has no fast mode: the effort carries, Fast drops.
     await sup.setModel(run.id, 'claude-sonnet-5-5')
     expect(getRun(db, run.id)).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'max', fast: false })
     expect(told).toEqual(['model claude-sonnet-5-5', 'fast false'])
-    expect(broadcasts).toEqual([goalId])
+    expect(broadcasts).toBe(1)
     await sup.setModel(run.id, 'claude-sonnet-5-5') // no change: nothing to tell
     expect(told).toHaveLength(2)
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
@@ -295,13 +304,13 @@ describe('RunSupervisor', () => {
     claude.setEffort = (_runId, effort) => void told.push(effort)
     // Stored outside the checks (an effort Claude does not take, as a run from before a catalog change could hold).
     const odd = createStepAndRun(db, {
-      goalId, instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
+      instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
       permissionProfile: 'auto', folder: '/tmp',
     })
     await sup.setModel(odd.id, 'claude-haiku-5-5')
     expect(getRun(db, odd.id)).toMatchObject({ model: 'claude-haiku-5-5', effort: 'high' })
     const plain = createStepAndRun(db, {
-      goalId, instruction: 'Plain', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      instruction: 'Plain', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp',
     })
     await sup.setModel(plain.id, 'claude-fable-5-2')
@@ -311,11 +320,11 @@ describe('RunSupervisor', () => {
   })
 
   it("setModel refuses another provider's model, a model outside the catalog, and an outside session's run", async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol' })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol' })
     await expect(sup.setModel(run.id, 'claude-opus-5-5')).rejects.toThrow('claude-opus-5-5 is not a codex model')
     await expect(sup.setModel(run.id, 'gpt-9')).rejects.toThrow('gpt-9 is not a codex model')
     const outside = createStepAndRun(db, {
-      goalId, instruction: 'Outside', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+      instruction: 'Outside', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     await expect(sup.setModel(outside.id, 'gpt-6.2-astra')).rejects.toThrow('Switching model is not available on gpt-6.2-sol')
@@ -330,7 +339,7 @@ describe('RunSupervisor', () => {
         { id: 'gpt-6-sol', provider: 'codex', label: 'GPT-6 Sol', fast: true, current: false },
       ],
     })
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol' })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol' })
     await sup.setModel(run.id, 'gpt-6-sol')
     expect(getRun(db, run.id)?.model).toBe('gpt-6-sol')
   })
@@ -342,7 +351,7 @@ describe('RunSupervisor', () => {
         { id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [], fast: true, current: true },
       ],
     })
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     await sup.setModel(run.id, 'claude-haiku-4-5-20251001')
     expect(getRun(db, run.id)).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: null })
     sup.setFast(run.id, true)
@@ -366,12 +375,12 @@ describe('RunSupervisor', () => {
     const told: [string, string | null][] = []
     claude.setEffort = (_runId, effort) => void told.push(['claude', effort])
     codex.setEffort = (_runId, effort) => void told.push(['codex', effort])
-    const opus = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    const opus = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'high' })
     await sup.setModel(opus.id, 'claude-haiku-4-5-20251001')
     expect(getRun(db, opus.id)?.effort).toBeNull()
     // A saved Luna lists efforts but no default of its own, and Codex names none: switched from Sol at ultra, which Luna
     // does not take, it is stored and told a level it takes (replacementEffort), never none.
-    const sol = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra' })
+    const sol = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra' })
     await sup.setModel(sol.id, 'gpt-6-luna')
     expect(getRun(db, sol.id)?.effort).toBe('medium')
     expect(told).toEqual([['claude', null], ['codex', 'medium']])
@@ -391,7 +400,7 @@ describe('RunSupervisor', () => {
     const told: (string | null)[] = []
     claude.setEffort = (_runId, effort) => void told.push(effort)
     claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-haiku-4-5-20251001')
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'high' })
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ effort: 'high' })
     expect(getRun(db, run.id)?.effort).toBeNull()
     // Once from setModel (dropped by a real adapter with no session), once more after the start made the session.
@@ -407,7 +416,7 @@ describe('RunSupervisor', () => {
     }
     const fastCalls: boolean[] = []
     claude.setFast = (_runId, fast) => void fastCalls.push(fast)
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'xhigh', fast: true })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'xhigh', fast: true })
     await expect(sup.setModel(run.id, 'claude-haiku-5-5')).rejects.toThrow('refused')
     expect(seen).toEqual(['claude-haiku-5-5'])
     expect(getRun(db, run.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh', fast: true })
@@ -420,7 +429,7 @@ describe('RunSupervisor', () => {
   it('a refused model switch keeps a Fast toggle made while it was out', async () => {
     let refuse!: (err: Error) => void
     codex.setModel = () => new Promise<void>((_, reject) => (refuse = reject))
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'medium' })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'medium' })
     const switched = sup.setModel(run.id, 'gpt-6.2-astra')
     await vi.waitFor(() => expect(refuse).toBeDefined())
     sup.setFast(run.id, true)
@@ -442,7 +451,7 @@ describe('RunSupervisor', () => {
     const told: string[] = []
     codex.setModel = (_runId, model) => void told.push(`model ${model}`)
     codex.setEffort = (_runId, effort) => void told.push(`effort ${effort}`)
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra' })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra' })
     await sup.setModel(run.id, 'gpt-6-luna')
     expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6-luna', effort: 'medium' })
     // Astra takes medium: it carries, and the adapter hears only the model.
@@ -475,7 +484,7 @@ describe('RunSupervisor', () => {
       told.push(`effort ${effort}`)
       throw new Error('effort refused')
     }
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
     await expect(sup.setModel(run.id, 'gpt-6-luna')).rejects.toThrow('effort refused')
     expect(getRun(db, run.id)).toMatchObject({ model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
     // The session went to Luna without Fast, then hears Sol and Fast again; its effort never left ultra.
@@ -496,7 +505,7 @@ describe('RunSupervisor', () => {
     codex.setEffort = async () => {
       throw new Error('effort refused')
     }
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra', fast: true })
     const switched = sup.setModel(run.id, 'gpt-6-luna')
     // The rollback is under way: the store is back on Sol, Fast, and the session is hearing Sol again.
     await vi.waitFor(() => expect(back).toBeDefined())
@@ -515,7 +524,7 @@ describe('RunSupervisor', () => {
     const hold = (what: string) => new Promise<void>((resolve) => void (told.push(what), pending.push(resolve)))
     codex.setModel = (_runId, model) => hold(`model ${model}`)
     codex.setEffort = (_runId, effort) => hold(`effort ${effort}`)
-    const run = await sup.startRun(goalId, 'codex', msg('Go'), { model: 'gpt-6.2-sol', effort: 'high' })
+    const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'high' })
     const model = sup.setModel(run.id, 'gpt-6.2-astra')
     const effort = sup.setEffort(run.id, 'low')
     const sent = sup.continueRun(run.id, msg('Next'))
@@ -535,7 +544,7 @@ describe('RunSupervisor', () => {
     const calls: [string, string][] = []
     claude.setModel = (runId, model) => void calls.push([runId, model])
     claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-sonnet-5-5')
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: 'claude-opus-5-5' })
     expect(getRun(db, run.id)?.model).toBe('claude-sonnet-5-5')
     // Once from setModel (dropped by a real adapter with no session), once more after the start made the session.
@@ -552,7 +561,7 @@ describe('RunSupervisor', () => {
     }
     const fastCalls: boolean[] = []
     claude.setFast = (_runId, fast) => void fastCalls.push(fast)
-    const refused = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', fast: true })
+    const refused = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', fast: true })
     // Back to what the session launched on, Fast included (Haiku has none), and the session hears nothing more.
     expect(getRun(db, refused.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', fast: true })
     expect(fastCalls).toEqual([false])
@@ -561,23 +570,23 @@ describe('RunSupervisor', () => {
   })
 
   it("a new run starts at its provider's default effort (none for Codex, whose own applies), and refuses one its model does not take before any row", async () => {
-    expect((await sup.startRun(goalId, 'codex', msg('Sol'), { model: 'gpt-6.2-sol' })).effort).toBeNull()
-    expect((await sup.startRun(goalId, 'claude', msg('Opus'), { model: 'claude-opus-5-5' })).effort).toBe('high')
+    expect((await sup.startRun('codex', msg('Sol'), { folder: root, model: 'gpt-6.2-sol' })).effort).toBeNull()
+    expect((await sup.startRun('claude', msg('Opus'), { folder: root, model: 'claude-opus-5-5' })).effort).toBe('high')
     expect(codex.callsOf('start').map((c) => c.cfg.effort)).toEqual([undefined])
-    expect((await sup.startRun(goalId, 'codex', msg('Chosen'), { model: 'gpt-6.2-sol', effort: 'ultra' })).effort).toBe('ultra')
-    expect((await sup.startRun(goalId, 'claude', msg('Own default'), { model: 'claude-opus-5-5', effort: null })).effort).toBeNull()
-    const before = listForGoal(db, goalId).length
-    await expect(sup.startRun(goalId, 'claude', msg('Too much'), { model: 'claude-opus-5-5', effort: 'ultra' })).rejects.toThrow(
+    expect((await sup.startRun('codex', msg('Chosen'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra' })).effort).toBe('ultra')
+    expect((await sup.startRun('claude', msg('Own default'), { folder: root, model: 'claude-opus-5-5', effort: null })).effort).toBeNull()
+    const before = runCount()
+    await expect(sup.startRun('claude', msg('Too much'), { folder: root, model: 'claude-opus-5-5', effort: 'ultra' })).rejects.toThrow(
       'Unknown effort ultra for claude-opus-5-5',
     )
-    expect(listForGoal(db, goalId)).toHaveLength(before)
+    expect(runCount()).toBe(before)
   })
 
   it('an effort changed while the session is being started reaches it once the start returns', async () => {
     const calls: [string, string | null][] = []
     claude.setEffort = (runId, effort) => void calls.push([runId, effort])
     claude.beforeStartResolves = (cfg) => void sup.setEffort(cfg.runId, 'xhigh')
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ effort: 'high' })
     expect(getRun(db, run.id)?.effort).toBe('xhigh')
     // Once from setEffort (dropped by a real adapter with no session), once more after the start made the session.
@@ -601,7 +610,7 @@ describe('RunSupervisor', () => {
       if (++efforts > 1) throw new Error('refused')
     }
     claude.beforeStartResolves = (cfg) => void sup.setModel(cfg.runId, 'claude-sonnet-5-5')
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5', effort: 'high' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'high' })
     // Sonnet does not take high: the run is never left on Sonnet at high, so it goes back to Opus at high.
     expect(getRun(db, run.id)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' })
     expect(told).toEqual([
@@ -623,7 +632,7 @@ describe('RunSupervisor', () => {
       void sup.setEffort(cfg.runId, 'xhigh')
       started = true
     }
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
+    const run = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5' })
     expect(getRun(db, run.id)?.effort).toBe('high')
     expect(getRun(db, run.id)?.status).not.toBe('failed')
     expect(warn.mock.calls.some(([m]) => String(m).includes('stays at effort high: refused'))).toBe(true)
@@ -631,7 +640,7 @@ describe('RunSupervisor', () => {
 
   it('a new run is heard from when it is created, so it can go stale before any event', () => {
     const run = createStepAndRun(db, {
-      goalId, instruction: 'Bare', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      instruction: 'Bare', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp',
     })
     expect(run.lastEventAt).not.toBeNull()
@@ -639,7 +648,7 @@ describe('RunSupervisor', () => {
   })
 
   it('turn.completed with final message marks run idle with output', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await sup.startRun('claude', msg('Draft it'), { folder: root })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Here it is', final: true })
     claude.emit(run.id, { type: 'turn.completed' })
     const after = getRun(db, run.id)!
@@ -663,7 +672,7 @@ describe('RunSupervisor', () => {
         throw new Error('boom')
       },
     })
-    const run = await hooked.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await hooked.startRun('claude', msg('Draft it'), { folder: root })
     own.emit(run.id, { type: 'turn.completed' })
     // A repeated turn.completed, and a late one on an ended run, are only recorded: no hook.
     own.emit(run.id, { type: 'turn.completed' })
@@ -684,7 +693,7 @@ describe('RunSupervisor', () => {
     // The card is pinned under run:<id> before the ref arrives (an adapter that says no run.started).
     own.emitRunStarted = false
     own.beforeStartResolves = (cfg) => setPinned(db, `run:${cfg.runId}`, true)
-    const run = await hooked.startRun(goalId, 'claude', { text: 'Draft it', images: [] })
+    const run = await hooked.startRun('claude', { text: 'Draft it', images: [] }, { folder: root })
     expect(boardLayout(db).pinned).toEqual([`claude:fake-${run.id}`])
     expect(moved).toEqual([run.id])
 
@@ -697,7 +706,7 @@ describe('RunSupervisor', () => {
     own.emit(run.id, { type: 'run.started', nativeRef: 'fresh-ref' })
     own.emitRunStarted = true
     own.beforeStartResolves = undefined
-    await hooked.startRun(goalId, 'claude', { text: 'Another', images: [] })
+    await hooked.startRun('claude', { text: 'Another', images: [] }, { folder: root })
     expect(moved).toEqual([run.id, run.id])
   })
 
@@ -708,7 +717,7 @@ describe('RunSupervisor', () => {
       onTurnEnded: (r, seq) => heard.push(`ended:${r.status}:${seq}`),
       onTurnCompleted: (r, seq) => heard.push(`completed:${r.status}:${seq}`),
     })
-    const run = await hooked.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await hooked.startRun('claude', msg('Draft it'), { folder: root })
     own.emit(run.id, { type: 'message', role: 'assistant', text: 'Here', final: true })
     own.emit(run.id, { type: 'turn.completed' })
     own.emit(run.id, { type: 'run.failed', message: 'child exited' })
@@ -719,15 +728,15 @@ describe('RunSupervisor', () => {
   })
 
   it('turn.completed without a final message leaves hasOutput false', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await sup.startRun('claude', msg('Draft it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)?.hasOutput).toBe(false)
   })
 
   it('answer twice sends one adapter.answer call', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const run = await sup.startRun('codex', msg('Do it'), { folder: root })
     codex.emit(run.id, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'ls' } })
-    const pending = listPendingForGoal(db, goalId)
+    const pending = allPending()
     expect(pending).toHaveLength(1)
     const answer = { kind: 'approval', decision: 'accept' } as const
     await Promise.all([sup.answer(pending[0]!.id, answer), sup.answer(pending[0]!.id, answer)])
@@ -737,7 +746,7 @@ describe('RunSupervisor', () => {
   })
 
   it('continueRun on a running run calls send, not start', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.emit(run.id, { type: 'tool.started', name: 'Bash', summary: 'ls' })
     expect(getRun(db, run.id)?.status).toBe('running')
     await sup.continueRun(run.id, msg('also do this'))
@@ -748,7 +757,7 @@ describe('RunSupervisor', () => {
   })
 
   it('continueRun tags a message sent into a running turn as a steer, and one that starts a turn not', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     const userMessages = () => listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user')
     expect(getRun(db, run.id)?.status).toBe('running')
     await sup.continueRun(run.id, msg('also do this'))
@@ -763,7 +772,7 @@ describe('RunSupervisor', () => {
   })
 
   it('continueRun on a failed run resumes then sends', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
     await sup.continueRun(run.id, msg('try again'))
     expect(claude.callsOf('resume')[0]?.cfg.nativeRef).toBe(`fake-${run.id}`)
@@ -775,7 +784,7 @@ describe('RunSupervisor', () => {
     const created = new Set<string>()
     claude.hasRecord = async (ref) => created.has(ref)
     const a: StoredAttachment = { path: '/orbit/attachments/a.png', mediaType: 'image/png' }
-    const run = await sup.startRun(goalId, 'claude', { text: 'Simplify the cards', images: [a] })
+    const run = await sup.startRun('claude', { text: 'Simplify the cards', images: [a] }, { folder: root })
     // As on 2026-12-04: run.started, then the keeper never answered, so Claude never had the message.
     claude.emit(run.id, { type: 'run.failed', message: 'the keeper of run did not answer within 15000 ms' })
     await sup.continueRun(run.id, msg('continue'))
@@ -806,7 +815,7 @@ describe('RunSupervisor', () => {
 
   it('a failed run that once completed a turn resumes even with its record gone (cleaned up), and a check that fails is logged', async () => {
     claude.hasRecord = async () => false
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
     await sup.continueRun(run.id, msg('again'))
@@ -816,7 +825,7 @@ describe('RunSupervisor', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       claude.hasRecord = () => Promise.reject(new Error('EACCES'))
-      const other = await sup.startRun(goalId, 'claude', msg('Other'))
+      const other = await sup.startRun('claude', msg('Other'), { folder: root })
       claude.emit(other.id, { type: 'run.failed', message: 'boom' })
       await sup.continueRun(other.id, msg('again'))
       expect(claude.callsOf('resume')).toHaveLength(2)
@@ -827,7 +836,7 @@ describe('RunSupervisor', () => {
   })
 
   it('a Stop begun while the session check runs keeps the message from a fresh start', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'the keeper did not answer' })
     let stopping: Promise<unknown> | null = null
     claude.hasRecord = async () => {
@@ -841,7 +850,7 @@ describe('RunSupervisor', () => {
 
   it('a command to a never-started run is refused before anything is recorded, so the request that never arrived is not lost', async () => {
     claude.hasRecord = async () => false
-    const run = await sup.startRun(goalId, 'claude', msg('Refactor X'))
+    const run = await sup.startRun('claude', msg('Refactor X'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'the keeper did not answer' })
     const before = listEventsForRun(db, run.id).length
     await expect(sup.continueRun(run.id, { text: '/compact', images: [], command: { name: 'compact', args: '' } })).rejects.toThrow(NEVER_STARTED_COMMAND)
@@ -852,7 +861,7 @@ describe('RunSupervisor', () => {
 
   it('an active, completed or interrupted run resumes without the session check', async () => {
     claude.hasRecord = async () => true
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
     await sup.continueRun(run.id, msg('try again'))
     expect(claude.callsOf('resume')).toHaveLength(1)
@@ -878,49 +887,49 @@ describe('RunSupervisor', () => {
   })
 
   it('run.failed stores message and broadcasts', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
-    broadcasts.length = 0
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
+    broadcasts = 0
     claude.emit(run.id, { type: 'run.failed', message: 'claude is not logged in' })
     const after = getRun(db, run.id)!
     expect(after.status).toBe('failed')
     expect(after.error).toBe('claude is not logged in')
     expect(after.endedAt).not.toBeNull()
-    expect(broadcasts).toContain(goalId)
+    expect(broadcasts).toBeGreaterThan(0)
   })
 
   it('a native fork only into its own provider; refused before anything is written', async () => {
-    await expect(sup.startRun(goalId, 'codex', msg('Do it'), { forkFrom: { provider: 'claude', nativeRef: 'n1' } })).rejects.toThrow(
+    await expect(sup.startRun('codex', msg('Do it'), { folder: root, forkFrom: { provider: 'claude', nativeRef: 'n1' } })).rejects.toThrow(
       'A session forks only into its own provider',
     )
-    expect(listForGoal(db, goalId)).toEqual([])
+    expect(runCount()).toBe(0)
     expect(codex.calls).toEqual([])
-    await sup.startRun(goalId, 'codex', msg('Do it'), { forkFrom: { provider: 'codex', nativeRef: 'n1' } })
+    await sup.startRun('codex', msg('Do it'), { folder: root, forkFrom: { provider: 'codex', nativeRef: 'n1' } })
     expect(codex.callsOf('start')[0]!.cfg.forkFrom).toBe('n1')
   })
 
   it('a start failure lands on the run instead of throwing', async () => {
     claude.startError = new Error('claude not found at /x')
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     expect(run.status).toBe('failed')
     expect(run.error).toBe('claude not found at /x')
   })
 
   it('interrupt calls the adapter and marks the run interrupted', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     await sup.interrupt(run.id)
     expect(claude.callsOf('interrupt')).toHaveLength(1)
     expect(getRun(db, run.id)?.status).toBe('interrupted')
   })
 
   it('a Stop that falls short (a loop it could not confirm cancelled) is the interrupted run\'s error', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.interruptOutcome = 'Stopped, but cancelling its loop failed.'
     await sup.interrupt(run.id)
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: 'Stopped, but cancelling its loop failed.' })
   })
 
   it('a Stop that leaves something running (a goal it could not pause) keeps Stop offered on the run until a Stop confirms it (R4)', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     claude.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal.', unfinished: true }
     await sup.interrupt(run.id)
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', stopUnfinished: true })
@@ -936,7 +945,7 @@ describe('RunSupervisor', () => {
   })
 
   it("a retried Stop replaces its earlier shortfall on another refusal and clears it on confirmation, never an unrelated error (F5)", async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const run = await sup.startRun('codex', msg('Do it'), { folder: root })
     const refused = (why: string) => ({ shortfall: `Stop could not pause this thread's goal (${why}).`, unfinished: true })
     codex.interruptOutcome = refused('refused once')
     await sup.interrupt(run.id)
@@ -962,7 +971,7 @@ describe('RunSupervisor', () => {
   })
 
   it.each(['failed', 'completed'] as const)('Stop on a %s run whose last Stop was unfinished retries it with the run\'s config, keeping its status (F6)', async (status) => {
-    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const run = await sup.startRun('codex', msg('Do it'), { folder: root })
     codex.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal (refused).', unfinished: true }
     await sup.interrupt(run.id)
     db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id)
@@ -979,7 +988,7 @@ describe('RunSupervisor', () => {
   })
 
   it('what a Stop could not stop, ended by other means (the goal cleared, paused or completed), stops offering Stop (F6)', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const run = await sup.startRun('codex', msg('Do it'), { folder: root })
     codex.interruptOutcome = { shortfall: 'Stop could not pause this thread\'s goal (refused).', unfinished: true }
     await sup.interrupt(run.id)
     expect(getRun(db, run.id)!.stopUnfinished).toBe(true)
@@ -991,7 +1000,7 @@ describe('RunSupervisor', () => {
   })
 
   it('a run reads Stopping while its Stop is under way; the mark goes when it ends, and at launch', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     const seen: { stopping: boolean; state: string }[] = []
     claude.onInterrupt = () =>
       void seen.push({ stopping: getRun(db, run.id)?.stopping === true, state: runState(getRun(db, run.id)!, Date.now()).text })
@@ -1006,7 +1015,7 @@ describe('RunSupervisor', () => {
   })
 
   it('one Stop at a time: a second waits for the first, and no message goes to the run meanwhile', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     let release!: () => void
     const stop = vi.spyOn(claude, 'interrupt').mockImplementation(() => new Promise<void>((r) => (release = r)))
     const first = sup.interrupt(run.id)
@@ -1023,7 +1032,7 @@ describe('RunSupervisor', () => {
   })
 
   it('a Stop begun while a message was on its way (the session resuming) keeps that message from the session', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     let resumed!: () => void
     vi.spyOn(claude, 'resume').mockImplementation(() => new Promise<void>((r) => (resumed = r)))
     let stopped!: () => void
@@ -1047,7 +1056,7 @@ describe('RunSupervisor', () => {
 
   it("a Stop that keeps a run's first message from its session leaves it to Send again, as a fresh start (R5)", async () => {
     codex.startError = new StoppedBeforeSendError()
-    const run = await sup.startRun(goalId, 'codex', msg('Do it'))
+    const run = await sup.startRun('codex', msg('Do it'), { folder: root })
     // Not a failure: the log shows the message, then its uncertain delivery, which starts the run again.
     expect(getRun(db, run.id)!.status).not.toBe('failed')
     expect(listEventsForRun(db, run.id).slice(-2)).toMatchObject([
@@ -1067,7 +1076,7 @@ describe('RunSupervisor', () => {
   it("Send again after a Stop kept a fork's first message from its thread forks from the same session again (F7)", async () => {
     const source = '019a0000-0000-7000-8000-0000000000f7'
     codex.startError = new StoppedBeforeSendError()
-    const run = await sup.startRun(goalId, 'codex', msg('Carry on from here'), { forkFrom: { provider: 'codex', nativeRef: source } })
+    const run = await sup.startRun('codex', msg('Carry on from here'), { folder: root, forkFrom: { provider: 'codex', nativeRef: source } })
     expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', resend: 'fresh' })
     // Stopped again on the way: still a fork of the same session.
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
@@ -1081,7 +1090,7 @@ describe('RunSupervisor', () => {
   it('a Stop whose adapter call throws clears Stopping and tells the thread', async () => {
     const changed: string[] = []
     const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onThreadChanged: (r) => void changed.push(r.id) })
-    const run = await s.startRun(goalId, 'claude', msg('Do it'))
+    const run = await s.startRun('claude', msg('Do it'), { folder: root })
     vi.spyOn(claude, 'interrupt').mockRejectedValue(new Error('Placeholder failure'))
     changed.length = 0
     await expect(s.interrupt(run.id)).rejects.toThrow('Placeholder failure')
@@ -1089,47 +1098,41 @@ describe('RunSupervisor', () => {
     // Once when Stopping began, once when it ended in the error.
     expect(changed).toEqual([run.id, run.id])
   })
-
-  it('listForGoal returns the goal runs', async () => {
-    await sup.startRun(goalId, 'claude', msg('One'))
-    await sup.startRun(goalId, 'codex', msg('Two'))
-    expect(listForGoal(db, goalId).map((r) => r.title).sort()).toEqual(['One', 'Two'])
-  })
 })
 
 describe('RunSupervisor fix round 1', () => {
   const open = (adapter: FakeAdapter, runId: string) =>
     adapter.emit(runId, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
   /** The run's open requests: what puts it in Needs you. */
-  const openRequests = () => listPendingForGoal(db, goalId).filter((p) => p.state === 'open').length
+  const openRequests = () => allPending().filter((p) => p.state === 'open').length
 
   it('run.failed expires open requests so the run reads failed, not needs you', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     open(claude, run.id)
     expect(openRequests()).toBe(1)
     claude.emit(run.id, { type: 'run.failed', message: 'died' })
-    expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
+    expect(allPending()[0]?.state).toBe('expired')
     expect(openRequests()).toBe(0)
     expect(runState(getRun(db, run.id)!, Date.now()).text).toBe('Failed')
   })
 
   it('interrupt expires open requests', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     open(claude, run.id)
     await sup.interrupt(run.id)
-    expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
+    expect(allPending()[0]?.state).toBe('expired')
     expect(openRequests()).toBe(0)
   })
 
   it('a start failure expires requests and marks the run failed', async () => {
     claude.startError = new Error('nope')
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     expect(run.status).toBe('failed')
-    expect(listPendingForGoal(db, goalId)).toHaveLength(0)
+    expect(allPending()).toHaveLength(0)
   })
 
   it('turn.started sets an idle run back to running', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)?.status).toBe('idle')
     claude.emit(run.id, { type: 'turn.started' })
@@ -1137,14 +1140,14 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('an assistant message on an idle run sets running', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'hi', final: false })
     expect(getRun(db, run.id)?.status).toBe('running')
   })
 
   it('Claude queued-message sequence ends running until its own turn.completed', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     await sup.continueRun(run.id, msg('and this'))
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)?.status).toBe('idle')
@@ -1156,7 +1159,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('continueRun after interrupt does not create a second live session', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     await sup.interrupt(run.id)
     await sup.continueRun(run.id, msg('carry on'))
     expect(claude.callsOf('resume')).toHaveLength(1)
@@ -1166,7 +1169,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('late turn.completed and message do not override failed', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'died' })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'x', final: true })
     claude.emit(run.id, { type: 'turn.completed' })
@@ -1177,14 +1180,14 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('a trailing turn.completed after interrupt keeps interrupted', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     await sup.interrupt(run.id)
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)?.status).toBe('interrupted')
   })
 
   it('interrupt clears a stale final message so the next turn has no output', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'partial', final: true })
     await sup.interrupt(run.id)
     await sup.continueRun(run.id, msg('again'))
@@ -1195,7 +1198,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('continueRun marks the run failed when send rejects', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.sendError = new Error('stdin closed')
     await sup.continueRun(run.id, msg('hello'))
     const after = getRun(db, run.id)!
@@ -1205,13 +1208,13 @@ describe('RunSupervisor fix round 1', () => {
 
   it('start resolving sets running even without run.started', async () => {
     claude.emitRunStarted = false
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     expect(run.status).toBe('running')
     expect(run.nativeRef).toBe(`fake-${run.id}`)
   })
 
   it('run.failed after interrupt keeps interrupted', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     await sup.interrupt(run.id)
     claude.emit(run.id, { type: 'run.failed', message: 'aborted' })
     const after = getRun(db, run.id)!
@@ -1220,7 +1223,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('interrupt on a failed run keeps failed', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'died' })
     await sup.interrupt(run.id)
     expect(getRun(db, run.id)?.status).toBe('failed')
@@ -1228,7 +1231,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('a user message the agent reports reopens an ended run, as a continue does; the turn.started before it is only recorded', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Draft'))
+    const run = await sup.startRun('codex', msg('Draft'), { folder: root })
     codex.emit(run.id, { type: 'run.failed', message: 'died' })
     codex.emit(run.id, { type: 'turn.started' })
     expect(getRun(db, run.id)?.status).toBe('failed')
@@ -1243,7 +1246,7 @@ describe('RunSupervisor fix round 1', () => {
   })
 
   it('a stray turn on an interrupted run, with no user message, leaves it interrupted', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Draft'))
+    const run = await sup.startRun('codex', msg('Draft'), { folder: root })
     await sup.interrupt(run.id)
     codex.emit(run.id, { type: 'turn.started' })
     codex.emit(run.id, { type: 'message', role: 'assistant', text: 'late', final: true })
@@ -1254,7 +1257,7 @@ describe('RunSupervisor fix round 1', () => {
 
 describe('a refused resume', () => {
   it('puts an ended run back exactly: same end time, its open requests still open', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Fix the login bug'))
+    const run = await sup.startRun('codex', msg('Fix the login bug'), { folder: root })
     db.prepare("UPDATE runs SET status = 'completed', error = 'earlier', ended_at = 1700000000000, native_ref = 'thread-1' WHERE id = ?").run(run.id)
     db.prepare("INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES('p-1', ?, 'r-1', 'approval', 'null', 'open', 1)").run(run.id)
     codex.sendError = new WriterHeldError('thread thread-1 already has an active writer')
@@ -1278,25 +1281,13 @@ describe('models', () => {
 })
 
 describe('Task 9 run surface', () => {
-  it('a new run starts in the goal most recent run folder, else its home folder', async () => {
-    const home = getGoalMeta(db, goalId)!.homeFolder
-    const first = await sup.startRun(goalId, 'codex', msg('First'))
-    expect(first.folder).toBe(home)
-    mkdirSync(join(root, 'repo'))
-    const elsewhere = await sup.startRun(goalId, 'codex', msg('Second'), { folder: join(root, 'repo') })
-    expect(elsewhere.folder).toBe(join(root, 'repo'))
-    const switched = await sup.startRun(goalId, 'claude', msg('Third'))
-    expect(switched.folder).toBe(join(root, 'repo'))
-    expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ folder: join(root, 'repo') })
-  })
-
-  it('listEventsForGoal returns every run event in run then sequence order', async () => {
-    const a = await sup.startRun(goalId, 'claude', msg('A'))
-    const b = await sup.startRun(goalId, 'codex', msg('B'))
+  it('each run stores its events in sequence, its instruction first as the user message', async () => {
+    const a = await sup.startRun('claude', msg('A'), { folder: root })
+    const b = await sup.startRun('codex', msg('B'), { folder: root })
     claude.emit(a.id, { type: 'message', role: 'assistant', text: 'from a', final: true })
     codex.emit(b.id, { type: 'tool.started', name: 'shell', summary: 'ls' })
     claude.emit(a.id, { type: 'turn.completed' })
-    const events = listEventsForGoal(db, goalId)
+    const events = allEvents()
     // The instruction is stored as the run's first user message, so the log shows what was asked.
     expect(events.map((e) => [e.runId, e.event.type])).toEqual([
       [a.id, 'message'],
@@ -1309,17 +1300,16 @@ describe('Task 9 run surface', () => {
     ])
     expect(events[0]!.event).toEqual({ type: 'message', role: 'user', text: 'A', final: true })
     expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 1, 2, 3])
-    expect(typeof events[0]!.at).toBe('string')
   })
 
   it('a heartbeat only touches the run: it never reads the run row, and an unknown run is harmless', async () => {
     vi.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
     try {
-      const run = await sup.startRun(goalId, 'claude', msg('Go'))
+      const run = await sup.startRun('claude', msg('Go'), { folder: root })
       const runReads = vi.spyOn(StatementSync.prototype, 'get')
       const readsOfRuns = () =>
         runReads.mock.contexts.filter((s) => (s as StatementSync).sourceSQL === 'SELECT * FROM runs WHERE id = ?').length
-      broadcasts.length = 0
+      broadcasts = 0
       vi.setSystemTime(1_000_000 + TOUCH_EVERY_MS)
       claude.emit(run.id, { type: 'heartbeat' })
       expect(() => claude.emit('no-such-run', { type: 'heartbeat' })).not.toThrow()
@@ -1327,39 +1317,39 @@ describe('Task 9 run surface', () => {
       runReads.mockRestore()
       expect(getRun(db, run.id)!.lastEventAt).toBe(new Date(1_000_000 + TOUCH_EVERY_MS).toISOString())
       expect(getRun(db, 'no-such-run')).toBeNull()
-      expect(listEventsForGoal(db, goalId).some((e) => e.event.type === 'heartbeat')).toBe(false)
-      expect(broadcasts).toEqual([])
+      expect(allEvents().some((e) => e.event.type === 'heartbeat')).toBe(false)
+      expect(broadcasts).toBe(0)
     } finally {
       vi.useRealTimers()
     }
   })
 
   it('an event whose later write fails rolls back whole, and the next event keeps the sequence contiguous', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
-    const before = listEventsForGoal(db, goalId).map((e) => e.seq)
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
+    const before = allEvents().map((e) => e.seq)
     // The request row insert fails after the event row was written in the same transaction.
     db.exec(`CREATE TRIGGER fail_pending BEFORE INSERT ON pending_requests WHEN NEW.provider_request_id = 'boom'
              BEGIN SELECT RAISE(ABORT, 'pending write failed'); END`)
     expect(() =>
       claude.emit(run.id, { type: 'request.opened', providerRequestId: 'boom', kind: 'approval', prompt: {} }),
     ).toThrow('pending write failed')
-    expect(listEventsForGoal(db, goalId).map((e) => e.seq)).toEqual(before)
+    expect(allEvents().map((e) => e.seq)).toEqual(before)
     claude.emit(run.id, { type: 'tool.started', name: 'Read', summary: 'a.md' })
-    const seqs = listEventsForGoal(db, goalId).map((e) => e.seq)
+    const seqs = allEvents().map((e) => e.seq)
     expect(seqs).toEqual([...before, before.length + 1])
   })
 })
 
 describe('Fix round 1: broadcasts and seen output', () => {
-  it('run events broadcast the goal id they belong to', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
-    broadcasts.length = 0
+  it('a run event broadcasts once', async () => {
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
+    broadcasts = 0
     claude.emit(run.id, { type: 'tool.started', name: 'Read', summary: 'a.md' })
-    expect(broadcasts).toEqual([goalId])
+    expect(broadcasts).toBe(1)
   })
 
   it("markOutputSeen marks a run's output seen, once", async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await sup.startRun('claude', msg('Draft it'), { folder: root })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Here it is', final: true })
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)).toMatchObject({ hasOutput: true, outputSeenAt: null })
@@ -1371,29 +1361,20 @@ describe('Fix round 1: broadcasts and seen output', () => {
   })
 
   it('markOutputSeen is a no-op on a run without output', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
     expect(markOutputSeen(db, run.id)).toBe(false)
     expect(getRun(db, run.id)!.outputSeenAt).toBeNull()
   })
 
-  it('listEventsForGoal after a cursor returns only newer events', async () => {
-    const a = await sup.startRun(goalId, 'claude', msg('A'))
-    const all = listEventsForGoal(db, goalId)
-    const last = all.at(-1)!.cursor
-    claude.emit(a.id, { type: 'tool.started', name: 'Read', summary: 'x' })
-    const newer = listEventsForGoal(db, goalId, last)
-    expect(newer.map((e) => e.event.type)).toEqual(['tool.started'])
-    expect(newer[0]!.cursor).toBeGreaterThan(last)
-  })
 })
 
 describe('Final review: restart reconciliation', () => {
   it('startup reconciliation marks starting and running runs interrupted and expires their requests', async () => {
-    const running = await sup.startRun(goalId, 'claude', msg('Running'))
+    const running = await sup.startRun('claude', msg('Running'), { folder: root })
     claude.emit(running.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
-    const idle = await sup.startRun(goalId, 'codex', msg('Idle'))
+    const idle = await sup.startRun('codex', msg('Idle'), { folder: root })
     codex.emit(idle.id, { type: 'turn.completed' })
-    const starting = await sup.startRun(goalId, 'claude', msg('Starting'))
+    const starting = await sup.startRun('claude', msg('Starting'), { folder: root })
     db.prepare("UPDATE runs SET status = 'starting' WHERE id = ?").run(starting.id)
 
     // Simulated relaunch: a fresh supervisor and fresh adapters on the same database.
@@ -1406,11 +1387,11 @@ describe('Final review: restart reconciliation', () => {
       expect(r.error).toBe('Orbit was closed while this run was active')
     }
     expect(getRun(db, idle.id)!.status).toBe('idle')
-    expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['expired'])
+    expect(allPending().map((p) => p.state)).toEqual(['expired'])
   })
 
   it('continuing an idle run after a restart resumes the session, then delivers the message', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft'))
+    const run = await sup.startRun('claude', msg('Draft'), { folder: root })
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'done', final: true })
     claude.emit(run.id, { type: 'turn.completed' })
     expect(getRun(db, run.id)!.status).toBe('idle')
@@ -1435,18 +1416,10 @@ describe('Final review: restart reconciliation', () => {
 })
 
 describe('Final review: missing folder', () => {
-  it('startRun fails the run with Folder not found instead of spawning', async () => {
-    const gone = join(root, 'deleted-folder')
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { folder: gone })
-    expect(run.status).toBe('failed')
-    expect(run.error).toBe(`Folder not found: ${gone}`)
-    expect(claude.callsOf('start')).toHaveLength(0)
-  })
-
   it('continueRun fails the run with Folder not found when the folder was removed', async () => {
     const folder = join(root, 'work')
     mkdirSync(folder)
-    const run = await sup.startRun(goalId, 'claude', msg('Go'), { folder })
+    const run = await sup.startRun('claude', msg('Go'), { folder })
     claude.emit(run.id, { type: 'turn.completed' })
     rmSync(folder, { recursive: true })
     await sup.continueRun(run.id, msg('again'))
@@ -1466,7 +1439,7 @@ describe('the folders runs get into (onFolderReached)', () => {
     const s = supervisorReaching((f) => reached.push(f))
     const folder = join(root, 'work')
     mkdirSync(folder)
-    const run = await s.startRun(goalId, 'claude', msg('Go'), { folder })
+    const run = await s.startRun('claude', msg('Go'), { folder })
     expect(reached).toEqual([folder])
     claude.emit(run.id, { type: 'turn.completed' })
     await s.continueRun(run.id, msg('again'))
@@ -1474,7 +1447,7 @@ describe('the folders runs get into (onFolderReached)', () => {
     rmSync(folder, { recursive: true })
     claude.emit(run.id, { type: 'turn.completed' })
     await s.continueRun(run.id, msg('once more'))
-    await s.startRun(goalId, 'claude', msg('Go'), { folder: join(root, 'missing') })
+    await expect(s.startRun('claude', msg('Go'), { folder: join(root, 'missing') })).rejects.toThrow('Folder not found')
     expect(reached).toEqual([folder, folder])
   })
 
@@ -1495,7 +1468,7 @@ describe('the folders runs get into (onFolderReached)', () => {
     })
     const s = supervisorReaching((f) => void checkGuardedRoot(checks, f, home, (r) => grants.grant(r)))
     expect(grants.mayTouch(join(home, 'Documents/other'))).toBe(false)
-    await s.startRun(null, 'claude', msg('Go'), { folder })
+    await s.startRun('claude', msg('Go'), { folder })
     await vi.waitFor(() => expect(opened).toEqual([join(home, 'Documents')]))
     await checks.blocks(join(home, 'Documents'))
     return { grants, home }
@@ -1518,81 +1491,68 @@ describe('the folders runs get into (onFolderReached)', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const run = await supervisorReaching(() => {
       throw new Error('disk full')
-    }).startRun(goalId, 'claude', msg('Go'), { folder })
+    }).startRun('claude', msg('Go'), { folder })
     expect(getRun(db, run.id)?.status).toBe('running')
     expect(errors).toHaveBeenCalledWith(expect.stringContaining('disk full'))
     errors.mockRestore()
   })
 })
 
-describe('goal-less runs', () => {
-  const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n
-
-  it('startRun with no goal runs in the given folder with the given permissions and broadcasts no goal', async () => {
+describe('a run in a folder', () => {
+  it('startRun runs in the given folder with the given permissions and broadcasts', async () => {
     const folder = join(root, 'loose')
     mkdirSync(folder)
-    const run = await sup.startRun(null, 'codex', msg('Placeholder loose ask'), { folder, permissionProfile: 'full', model: 'gpt-5.5' })
+    const run = await sup.startRun('codex', msg('Placeholder loose ask'), { folder, permissionProfile: 'full', model: 'gpt-5.5' })
     expect(run).toMatchObject({ goalId: null, folder, permissionProfile: 'full', status: 'running', nativeRef: `fake-${run.id}` })
     expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ folder, permissionProfile: 'full', model: 'gpt-5.5' })
     expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
-    expect(broadcasts.length).toBeGreaterThan(0)
-    expect(broadcasts.every((b) => b === null)).toBe(true)
+    expect(broadcasts).toBeGreaterThan(0)
   })
 
-  it('its events, continues and interrupts broadcast no goal', async () => {
+  it('its events, continues and interrupts broadcast', async () => {
     const folder = join(root, 'loose')
     mkdirSync(folder)
-    const run = await sup.startRun(null, 'claude', msg('Go'), { folder })
-    broadcasts.length = 0
+    const run = await sup.startRun('claude', msg('Go'), { folder })
+    broadcasts = 0
     claude.emit(run.id, { type: 'turn.completed' })
     await sup.continueRun(run.id, msg('again'))
     await sup.interrupt(run.id)
-    expect(broadcasts.length).toBeGreaterThan(0)
-    expect(broadcasts.every((b) => b === null)).toBe(true)
+    expect(broadcasts).toBeGreaterThan(0)
     expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message').map((e) => e.type === 'message' && e.text)).toEqual(['Go', 'again'])
   })
 
-  it('a goal-less start needs a folder that exists, refused before anything is written', async () => {
-    await expect(sup.startRun(null, 'claude', msg('Go'))).rejects.toThrow(/needs a folder/)
-    await expect(sup.startRun(null, 'claude', msg('Go'), { folder: join(root, 'missing') })).rejects.toThrow(/Folder not found/)
-    await expect(sup.startRun(null, 'claude', msg('Go'), { folder: 'relative/path' })).rejects.toThrow(/absolute/)
+  it('a start needs a folder that exists, refused before anything is written', async () => {
+    await expect(sup.startRun('claude', msg('Go'))).rejects.toThrow(/needs a folder/)
+    await expect(sup.startRun('claude', msg('Go'), { folder: join(root, 'missing') })).rejects.toThrow(/Folder not found/)
+    await expect(sup.startRun('claude', msg('Go'), { folder: 'relative/path' })).rejects.toThrow(/absolute/)
     expect(runCount()).toBe(0)
     expect(claude.callsOf('start')).toHaveLength(0)
-    expect(broadcasts).toEqual([])
-  })
-
-  it('a handoff needs a goal', async () => {
-    const folder = join(root, 'loose')
-    mkdirSync(folder)
-    await expect(
-      sup.startRun(null, 'claude', msg('Go'), { folder, handoff: { fromRunId: 'x', items: [], removed: [] } as never }),
-    ).rejects.toThrow(/handoff needs a goal/)
-    expect(runCount()).toBe(0)
+    expect(broadcasts).toBe(0)
   })
 })
 
 describe('Final review: answer and interrupt races', () => {
   it('an answer to a request the provider already closed expires the row instead of reopening it', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
     claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
-    const pending = listPendingForGoal(db, goalId)[0]!
+    const pending = allPending()[0]!
     claude.answerError = new RequestGoneError('No open Claude request r1')
     const result = await sup.answer(pending.id, { kind: 'approval', decision: 'accept' })
     expect(result).toEqual({ ok: false, reason: 'expired' })
-    expect(listPendingForGoal(db, goalId)[0]!.state).toBe('expired')
+    expect(allPending()[0]!.state).toBe('expired')
   })
 
   it('any other answer failure reopens the row for a retry', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
     claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
-    const pending = listPendingForGoal(db, goalId)[0]!
+    const pending = allPending()[0]!
     claude.answerError = new Error('stdin closed')
     await expect(sup.answer(pending.id, { kind: 'approval', decision: 'accept' })).rejects.toThrow('stdin closed')
-    expect(listPendingForGoal(db, goalId)[0]!.state).toBe('open')
+    expect(allPending()[0]!.state).toBe('open')
   })
 
   it('interrupt does not overwrite a run that failed while the adapter call was pending', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Go'))
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
     claude.onInterrupt = (runId) => claude.emit(runId, { type: 'run.failed', message: 'died mid interrupt' })
     await sup.interrupt(run.id)
     const after = getRun(db, run.id)!
@@ -1615,7 +1575,7 @@ describe('Final review: run titles', () => {
   })
 
   it('startRun stores the cut title', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Check the workbook for broken formulas and summarize'))
+    const run = await sup.startRun('claude', msg('Check the workbook for broken formulas and summarize'), { folder: root })
     expect(run.title).toBe('Check the workbook for broken formulas…')
   })
 })
@@ -1623,7 +1583,7 @@ describe('Final review: run titles', () => {
 describe('resolveDelivery', () => {
   /** A run interrupted by a restart, with its last send marked delivery uncertain. */
   async function uncertainRun(text = 'Draft the memo') {
-    const run = await sup.startRun(goalId, 'claude', msg(text))
+    const run = await sup.startRun('claude', msg(text), { folder: root })
     await sup.interrupt(run.id)
     appendEvent(db, run.id, { type: 'delivery.uncertain', text })
     claude.calls.length = 0
@@ -1633,23 +1593,23 @@ describe('resolveDelivery', () => {
 
   it('send again continues once and resolves', async () => {
     const run = await uncertainRun()
-    broadcasts = []
+    broadcasts = 0
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['Draft the memo'])
     expect(types(run.id).slice(-2)).toEqual(['delivery.resolved', 'message'])
     expect(getRun(db, run.id)?.status).toBe('running')
-    expect(broadcasts).toContain(goalId)
+    expect(broadcasts).toBeGreaterThan(0)
   })
 
   it('dismiss resolves without sending', async () => {
     const run = await uncertainRun()
-    broadcasts = []
+    broadcasts = 0
     expect(await sup.resolveDelivery(run.id, 'dismiss')).toEqual({ ok: true })
     expect(claude.callsOf('send')).toHaveLength(0)
     expect(claude.callsOf('resume')).toHaveLength(0)
     expect(types(run.id).at(-1)).toBe('delivery.resolved')
     expect(getRun(db, run.id)?.status).toBe('interrupted')
-    expect(broadcasts).toEqual([goalId])
+    expect(broadcasts).toBe(1)
   })
 
   it('resolveDelivery twice sends once', async () => {
@@ -1685,7 +1645,7 @@ describe('resolveDelivery', () => {
   })
 
   it('a run with nothing uncertain is a no-op', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await sup.startRun('claude', msg('Draft it'), { folder: root })
     claude.calls.length = 0
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: false })
     expect(claude.calls).toHaveLength(0)
@@ -1693,7 +1653,7 @@ describe('resolveDelivery', () => {
   })
 
   it('send again on a run with no session to resume rejects and leaves the delivery open', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
+    const run = await sup.startRun('claude', msg('Draft it'), { folder: root })
     await sup.interrupt(run.id)
     db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(run.id)
     appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Draft it' })
@@ -1709,13 +1669,13 @@ describe('images', () => {
   const userMessages = (runId: string) => listEventsForRun(db, runId).filter((e) => e.type === 'message' && e.role === 'user')
 
   it('records the saved images on the first message and starts the adapter with them', async () => {
-    const run = await sup.startRun(goalId, 'claude', { text: 'What is in these?', images: [a, b] })
+    const run = await sup.startRun('claude', { text: 'What is in these?', images: [a, b] }, { folder: root })
     expect(userMessages(run.id)).toEqual([{ type: 'message', role: 'user', text: 'What is in these?', final: true, images: [a, b] }])
     expect(claude.callsOf('start').map((c) => [c.firstMessage, c.images])).toEqual([['What is in these?', [a, b]]])
   })
 
   it('records the images on a continued message and sends them with it; none leaves the field out', async () => {
-    const run = await sup.startRun(goalId, 'codex', msg('Start'))
+    const run = await sup.startRun('codex', msg('Start'), { folder: root })
     await sup.continueRun(run.id, { text: '', images: [b] })
     await sup.continueRun(run.id, msg('Text only'))
     // Both go into the running first turn, so both are steers.
@@ -1727,7 +1687,7 @@ describe('images', () => {
   })
 
   it('Send again sends the uncertain message with the images it was sent with, resumed or fresh', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('First'))
+    const run = await sup.startRun('claude', msg('First'), { folder: root })
     await sup.continueRun(run.id, { text: 'Look', images: [a] })
     await sup.interrupt(run.id)
     appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Look' })
@@ -1736,7 +1696,7 @@ describe('images', () => {
     expect(claude.callsOf('send').map((c) => [c.text, c.images])).toEqual([['Look', [a]]])
     expect(userMessages(run.id).at(-1)).toEqual({ type: 'message', role: 'user', text: 'Look', final: true, images: [a] })
 
-    const fresh = await sup.startRun(goalId, 'claude', { text: 'Only these', images: [a, b] })
+    const fresh = await sup.startRun('claude', { text: 'Only these', images: [a, b] }, { folder: root })
     await sup.interrupt(fresh.id)
     appendEvent(db, fresh.id, { type: 'delivery.uncertain', text: 'Only these', resend: 'fresh' })
     claude.calls.length = 0
@@ -1750,9 +1710,9 @@ describe('a replayed turn end', () => {
   const outputSeenAt = (runId: string) => (db.prepare('SELECT output_seen_at AS at FROM runs WHERE id = ?').get(runId) as { at: number | null }).at
 
   it('with hadFinal has output, and clears output_seen_at, like a live final answer', async () => {
-    const live = await sup.startRun(goalId, 'codex', msg('Live'))
-    const replayed = await sup.startRun(goalId, 'codex', msg('Replayed'))
-    const bare = await sup.startRun(goalId, 'codex', msg('No answer'))
+    const live = await sup.startRun('codex', msg('Live'), { folder: root })
+    const replayed = await sup.startRun('codex', msg('Replayed'), { folder: root })
+    const bare = await sup.startRun('codex', msg('No answer'), { folder: root })
     // Each had output from an earlier turn, which Chad has seen.
     for (const run of [live, replayed, bare]) db.prepare('UPDATE runs SET has_output = 1, output_seen_at = 1 WHERE id = ?').run(run.id)
     db.prepare('UPDATE runs SET has_output = 0 WHERE id = ?').run(bare.id)
@@ -1775,7 +1735,7 @@ describe('an older keeper generation output', () => {
     const ended: string[] = []
     const own = new FakeAdapter('claude')
     const watched = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onTurnEnded: () => ended.push('ended') })
-    const run = await watched.startRun(goalId, 'claude', msg('Draft'))
+    const run = await watched.startRun('claude', msg('Draft'), { folder: root })
     own.emit(run.id, { type: 'turn.completed' })
     ended.length = 0
     own.emit(run.id, { type: 'message', role: 'assistant', text: 'Old answer.', final: true, historical: true })
@@ -1797,16 +1757,16 @@ describe("a subagent's files.written", () => {
   it('is stored for its paths only: a background agent writing after the turn ended leaves the run idle', async () => {
     const own = new FakeAdapter('claude')
     const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    const run = await s.startRun('claude', msg('Draft'), { folder: root })
     own.emit(run.id, { type: 'turn.completed' })
     const write: NormalizedEvent = { type: 'files.written', paths: ['/repo/notes.md'] }
     own.emit(run.id, write)
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle' })
-    // The session's own call, by contrast, sets it running; the artifact scan reads both.
+    // The session's own call, by contrast, sets it running; both are stored.
     const call: NormalizedEvent = { type: 'tool.started', name: 'Bash', summary: 'ls' }
     own.emit(run.id, call)
     expect(getRun(db, run.id)).toMatchObject({ status: 'running' })
-    expect(listEventsForRun(db, run.id, { type: WRITE_EVENTS })).toEqual([write, call])
+    expect(listEventsForRun(db, run.id).slice(-2)).toEqual([write, call])
   })
 })
 
@@ -1829,7 +1789,7 @@ describe('events of a kept line, stored inside its commit', () => {
 
   it('tell the broadcast and the hooks only once that commit is in', async () => {
     const { own, told, s } = watched()
-    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    const run = await s.startRun('claude', msg('Draft'), { folder: root })
     told.length = 0
     keeperStateStore(db).commit(run.id, () => {
       finish(own, run.id)
@@ -1848,7 +1808,7 @@ describe('events of a kept line, stored inside its commit', () => {
       broadcasts.push(broadcasts.length + 1)
       throw new Error('renderer gone')
     })
-    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    const run = await s.startRun('claude', msg('Draft'), { folder: root })
     broken = true
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     // The adapter acks the line once this returns: a commit that is in must not throw.
@@ -1861,7 +1821,7 @@ describe('events of a kept line, stored inside its commit', () => {
 
   it('tell nothing when that commit rolls back, and leave the run as it was', async () => {
     const { own, told, s } = watched()
-    const run = await s.startRun(goalId, 'claude', msg('Draft'))
+    const run = await s.startRun('claude', msg('Draft'), { folder: root })
     told.length = 0
     const before = listEventsForRun(db, run.id)
     expect(() =>
@@ -1878,10 +1838,10 @@ describe('events of a kept line, stored inside its commit', () => {
 
 describe('a quit under way', () => {
   it('refuses new starts, sends, continues, resends and voice holds with a clear error, and still lets an answer through', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Fix it'))
+    const run = await sup.startRun('claude', msg('Fix it'), { folder: root })
     claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
     sup.closeForQuit()
-    await expect(sup.startRun(goalId, 'claude', msg('Another'))).rejects.toThrow(QUITTING)
+    await expect(sup.startRun('claude', msg('Another'), { folder: root })).rejects.toThrow(QUITTING)
     await expect(sup.continueRun(run.id, msg('More'))).rejects.toThrow(QUITTING)
     await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow(QUITTING)
     await expect(sup.holdForVoice(run.id, `fake-${run.id}`)).rejects.toThrow(QUITTING)
@@ -1889,8 +1849,8 @@ describe('a quit under way', () => {
     expect(claude.callsOf('send')).toHaveLength(0)
     expect(claude.callsOf('resume')).toHaveLength(0)
     // Nothing was recorded for the refused calls.
-    expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'message' && e.event.role === 'user')).toHaveLength(1)
-    const [p] = listPendingForGoal(db, goalId)
+    expect(allEvents().filter((e) => e.event.type === 'message' && e.event.role === 'user')).toHaveLength(1)
+    const [p] = allPending()
     expect(await sup.answer(p!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
   })
 })
@@ -2033,21 +1993,21 @@ describe('slash commands', () => {
     // Adapters of its own: the file's supervisor would otherwise hear the turn events first.
     claude = new FakeAdapter('claude')
     codex = new FakeAdapter('codex')
-    cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
+    cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => void broadcasts++)
   })
 
   it('startRun sends a typed command as one, and records it on the first message', async () => {
-    const run = await cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    const run = await cmd.startRun('codex', t('/compact'), { folder: root })
     expect(codex.callsOf('start')[0]).toMatchObject({ firstMessage: '/compact', command: { name: 'compact', args: '' } })
     expect(listEventsForRun(db, run.id)[0]).toMatchObject({ type: 'message', role: 'user', text: '/compact', command: { name: 'compact', args: '' } })
     // A path, or a word no list has, goes as text.
-    await cmd.startRun(null, 'codex', t('/Users/chad/notes.md has the list'), { folder: root })
-    await cmd.startRun(null, 'codex', t('/nope'), { folder: root })
+    await cmd.startRun('codex', t('/Users/chad/notes.md has the list'), { folder: root })
+    await cmd.startRun('codex', t('/nope'), { folder: root })
     expect(codex.callsOf('start').slice(1).map((c) => 'command' in c)).toEqual([false, false])
   })
 
   it('Send again replays a command exactly as typed: the stored message carries it, with no list to look it up in', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     await cmd.continueRun(run.id, t('/review the auth change'))
     expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').at(-1)).toMatchObject({
@@ -2062,7 +2022,7 @@ describe('slash commands', () => {
     expect(claude.callsOf('send')).toEqual([expect.objectContaining({ text: '/review the auth change', command: { name: 'review', args: 'the auth change' } })])
 
     // A first message sent again as a fresh start keeps its command too.
-    const fresh = await cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    const fresh = await cmd.startRun('codex', t('/compact'), { folder: root })
     await cmd.interrupt(fresh.id)
     appendEvent(db, fresh.id, { type: 'delivery.uncertain', text: '/compact', resend: 'fresh' })
     codex.calls.length = 0
@@ -2070,28 +2030,15 @@ describe('slash commands', () => {
     expect(codex.callsOf('start')).toEqual([expect.objectContaining({ firstMessage: '/compact', command: { name: 'compact', args: '' } })])
   })
 
-  it("a handoff's first message, built by Orbit, carries no command", async () => {
-    const source = await cmd.startRun(goalId, 'claude', msg('Draft the tiers'), { folder: root })
-    claude.emit(source.id, { type: 'turn.completed' })
-    const preview = await buildPacket(db, goalId, source.id)
-    const handoff = {
-      fromRunId: source.id,
-      removed: { decisionIds: [], versionIds: [] },
-      decisions: preview.decisions.map((d) => ({ id: d.id, text: d.text, madeBy: d.madeBy })),
-      questionIds: preview.openQuestions.map((q) => q.id),
-      files: preview.files.map((f) => ({ versionId: f.versionId, sha256: f.sha256, changedSince: f.changedSince })),
-    }
-    await cmd.startRun(goalId, 'codex', msg('/compact'), { handoff })
+  it('a first message prepared by Orbit carries no command', async () => {
+    await cmd.startRun('codex', msg('/compact'), { folder: root, firstMessage: '/compact' })
     const first = codex.callsOf('start')[0]!
-    expect(first.firstMessage.startsWith('/compact\n\n<orbit_context>')).toBe(true)
+    expect(first.firstMessage).toBe('/compact')
     expect('command' in first).toBe(false)
-    // Nor does a prepared first message.
-    await cmd.startRun(null, 'codex', msg('/compact'), { folder: root, firstMessage: '/compact' })
-    expect('command' in codex.callsOf('start')[1]!).toBe(false)
   })
 
   it('continueRun holds a command sent mid-turn until the turn ends, and what is sent after it waits behind it', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     expect(getRun(db, run.id)!.status).toBe('running')
     // With nothing waiting, text mid-turn steers at once.
     await cmd.continueRun(run.id, t('also check the tests'))
@@ -2121,7 +2068,7 @@ describe('slash commands', () => {
   })
 
   it('a command sent to an idle run is on its way until the session has it: what follows waits behind it', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     // The second arrives before the run reads running.
     const first = cmd.continueRun(run.id, t('/compact'))
@@ -2138,7 +2085,7 @@ describe('slash commands', () => {
   })
 
   it('a Stop drops what waits only once its interrupt resolves; a Stop that fails lets it go on', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     let duringInterrupt: string[] = []
     claude.onInterrupt = () => {
@@ -2164,7 +2111,7 @@ describe('slash commands', () => {
   })
 
   it('a turn that completes while a Stop is under way releases nothing: what waited is dropped once the Stop resolves', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     claude.onInterrupt = () => claude.emit(run.id, { type: 'turn.completed' })
     await cmd.interrupt(run.id)
@@ -2178,7 +2125,7 @@ describe('slash commands', () => {
   })
 
   it('a command the Codex app refuses is marked not sent before what waited behind it', async () => {
-    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('codex', msg('Work on it'), { folder: root })
     codex.emit(run.id, { type: 'turn.completed' })
     codex.sendError = new WriterHeldError('thread already has an active writer')
     // The second arrives while the first is on its way: it waits behind it, and drops with it.
@@ -2209,7 +2156,7 @@ describe('slash commands', () => {
       goalCheck(m)
     }
     // The adapter itself would throw on send, as the real one does, after the run recorded it.
-    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('codex', msg('Work on it'), { folder: root })
     codex.emit(run.id, { type: 'turn.completed' })
     const before = listEventsForRun(db, run.id).length
     codex.sendError = new Error('Type an objective after /goal')
@@ -2222,13 +2169,13 @@ describe('slash commands', () => {
     expect(listEventsForRun(db, run.id)).toHaveLength(before)
     // On start too: nothing is created.
     const runs = listEventsForRun(db, run.id).length
-    await expect(cmd.startRun(null, 'codex', goal, { folder: root })).rejects.toThrow('Type an objective after /goal')
+    await expect(cmd.startRun('codex', goal, { folder: root })).rejects.toThrow('Type an objective after /goal')
     expect(codex.callsOf('start')).toHaveLength(1)
     expect(listEventsForRun(db, run.id)).toHaveLength(runs)
   })
 
   it('a Stop that starts and finishes while a command waits on the resume keeps the command from being sent (A1)', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     await claude.stop(run.id)
     let resumed!: () => void
@@ -2254,7 +2201,7 @@ describe('slash commands', () => {
   it("a command as a new run's first message is on its way while the run starts: a reply then waits behind it (A2)", async () => {
     let started!: () => void
     codex.beforeStartResolves = () => new Promise<void>((r) => (started = r))
-    const starting = cmd.startRun(null, 'codex', t('/review'), { folder: root })
+    const starting = cmd.startRun('codex', t('/review'), { folder: root })
     await vi.waitFor(() => expect(codex.callsOf('start')).toHaveLength(1))
     const runId = codex.callsOf('start')[0]!.cfg.runId
     await cmd.continueRun(runId, t('and look at the tests'))
@@ -2275,7 +2222,7 @@ describe('slash commands', () => {
   }
 
   it('Stop on a failed run whose record shows a loop reaches the adapter to cancel it (B4)', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
+    const run = await cmd.startRun('claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
     claude.emit(run.id, { type: 'run.failed', message: 'boom' })
     recordLoop(run.id)
     await cmd.interrupt(run.id)
@@ -2287,7 +2234,7 @@ describe('slash commands', () => {
     await cmd.interrupt(run.id)
     expect(getRun(db, run.id)!.error).toBe('The loop may still be scheduled: Claude did not cancel it.')
     // A failed run with no loop is left as it is.
-    const plain = await cmd.startRun(null, 'claude', msg('Work'), { folder: root })
+    const plain = await cmd.startRun('claude', msg('Work'), { folder: root })
     claude.emit(plain.id, { type: 'run.failed', message: 'boom' })
     const before = claude.callsOf('interrupt').length
     await cmd.interrupt(plain.id)
@@ -2296,7 +2243,7 @@ describe('slash commands', () => {
   })
 
   it('Stop on a looping run hands the adapter its config, live process or not, and resumes nothing itself (B4, R1)', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
+    const run = await cmd.startRun('claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     await claude.stop(run.id)
     recordLoop(run.id)
@@ -2306,13 +2253,13 @@ describe('slash commands', () => {
     expect(stop!.loopCfg).toMatchObject({ runId: run.id, folder: root, nativeRef: getRun(db, run.id)!.nativeRef })
     expect(getRun(db, run.id)!.error).toBeNull()
     // A Stop with no loop on record gives none.
-    const plain = await cmd.startRun(null, 'claude', msg('Work'), { folder: root })
+    const plain = await cmd.startRun('claude', msg('Work'), { folder: root })
     await cmd.interrupt(plain.id)
     expect(claude.callsOf('interrupt').at(-1)).toEqual({ method: 'interrupt', runId: plain.id })
   })
 
   it("the Codex app's hold expires after a minute, and a send it refuses again holds it again (A5)", async () => {
-    const run = await cmd.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('codex', msg('Work on it'), { folder: root })
     codex.emit(run.id, { type: 'turn.completed' })
     const ref = getRun(db, run.id)!.nativeRef!
     const now = vi.spyOn(Date, 'now')
@@ -2333,7 +2280,7 @@ describe('slash commands', () => {
   it('the quit guard hears what waits: counted while it waits, told when it is dropped, forgotten for a run continued elsewhere', async () => {
     const heldChanged = vi.fn()
     const counted = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, { heldChanged })
-    const run = await counted.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await counted.startRun('claude', msg('Work on it'), { folder: root })
     await counted.continueRun(run.id, t('/compact'))
     await counted.continueRun(run.id, t('and then this'))
     expect(counted.heldCount()).toBe(2)
@@ -2341,7 +2288,7 @@ describe('slash commands', () => {
     expect(counted.heldCount()).toBe(0)
     expect(heldChanged).toHaveBeenCalled()
 
-    const other = await counted.startRun(null, 'claude', msg('Work on more'), { folder: root })
+    const other = await counted.startRun('claude', msg('Work on more'), { folder: root })
     await counted.continueRun(other.id, t('/compact'))
     expect(counted.heldCount()).toBe(1)
     heldChanged.mockClear()
@@ -2369,7 +2316,7 @@ describe('slash commands', () => {
         counted.heldCount()
       },
     })
-    const run = await counted.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await counted.startRun('claude', msg('Work on it'), { folder: root })
     await counted.continueRun(run.id, t('/compact'))
     expect(markContinuedElsewhere(db, run.id, Date.now(), 'terminal')).toBe(true)
     counting++
@@ -2381,7 +2328,7 @@ describe('slash commands', () => {
   it("a new run's first-message command counts once, as its turn, not again as waiting (R14)", async () => {
     let started!: () => void
     claude.beforeStartResolves = () => new Promise<void>((r) => (started = r))
-    const starting = cmd.startRun(null, 'claude', t('/compact'), { folder: root })
+    const starting = cmd.startRun('claude', t('/compact'), { folder: root })
     await vi.waitFor(() => expect(started).toBeTypeOf('function'))
     // Recorded on the run, which the quit guard counts as a turn: nothing is waiting.
     expect(cmd.heldCount()).toBe(0)
@@ -2398,7 +2345,7 @@ describe('slash commands', () => {
     codex.reattach = async () => 'none'
     let landed!: () => void
     codex.beforeStartResolves = () => new Promise<void>((r) => (landed = r))
-    const starting = cmd.startRun(null, 'codex', t('/compact'), { folder: root })
+    const starting = cmd.startRun('codex', t('/compact'), { folder: root })
     await vi.waitFor(() => expect(landed).toBeTypeOf('function'))
     expect(cmd.heldCount()).toBe(1)
     landed()
@@ -2406,7 +2353,7 @@ describe('slash commands', () => {
     expect(cmd.heldCount()).toBe(0)
     // A provider whose runs end with Orbit counts it once, as its turn (R14).
     claude.beforeStartResolves = () => new Promise<void>((r) => (landed = r))
-    const claudeStart = cmd.startRun(null, 'claude', t('/compact'), { folder: root })
+    const claudeStart = cmd.startRun('claude', t('/compact'), { folder: root })
     await vi.waitFor(() => expect(claude.callsOf('start')).toHaveLength(1))
     expect(cmd.heldCount()).toBe(0)
     landed()
@@ -2414,7 +2361,7 @@ describe('slash commands', () => {
   })
 
   it('held commands go one per turn, in order', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     await cmd.continueRun(run.id, t('/review the auth change'))
     claude.emit(run.id, { type: 'turn.completed' })
@@ -2438,7 +2385,7 @@ describe('slash commands', () => {
   })
 
   it('a held command left by Stop becomes an uncertain delivery', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     await cmd.interrupt(run.id)
     const events = listEventsForRun(db, run.id)
@@ -2457,7 +2404,7 @@ describe('slash commands', () => {
   })
 
   it('Stop while a held command is on its way sends neither it nor those behind it', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     await cmd.continueRun(run.id, t('/review'))
     claude.emit(run.id, { type: 'turn.completed' })
@@ -2475,7 +2422,7 @@ describe('slash commands', () => {
   })
 
   it('a released command a Stop catches after it was recorded reads as not sent once, and what waited behind it drops after it', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     await cmd.continueRun(run.id, t('/review'))
     let resumed!: () => void
@@ -2506,7 +2453,7 @@ describe('slash commands', () => {
   })
 
   it('held commands are dropped as uncertain deliveries when the run fails', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     await cmd.continueRun(run.id, t('/compact'))
     await cmd.continueRun(run.id, t('/review'))
     claude.emit(run.id, { type: 'run.failed', message: 'CLI crashed' })
@@ -2518,7 +2465,7 @@ describe('slash commands', () => {
     expect(claude.callsOf('send')).toEqual([])
   })
   it('a Stop that fails leaves what waits behind a command that went: it goes after that turn as ever', async () => {
-    const run = await cmd.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await cmd.startRun('claude', msg('Work on it'), { folder: root })
     claude.emit(run.id, { type: 'turn.completed' })
     let delivered!: () => void
     const send = vi.spyOn(claude, 'send').mockImplementationOnce(() => new Promise<void>((r) => (delivered = r)))
@@ -2573,7 +2520,7 @@ describe('held messages across a restart', () => {
   const outboxRows = () => (db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n
 
   it('what waited behind a command when Orbit went goes once it is back, in order and by the same rules', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     await first.continueRun(run.id, t('then summarize'))
     expect(outboxRows()).toBe(2)
@@ -2593,7 +2540,7 @@ describe('held messages across a restart', () => {
   })
 
   it('a run whose turn still runs once Orbit is back (taken back from its process) sends what waited only when that turn completes', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/review'))
     const { claude: claude2 } = await relaunch({
       setup: (a) => {
@@ -2611,7 +2558,7 @@ describe('held messages across a restart', () => {
   })
 
   it('an entry that cannot go once Orbit is back is recorded not sent, for Send again: a file it carries is gone, its provider hidden, its run gone', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     await first.continueRun(run.id, { text: 'look at this', images: [{ path: join(root, 'gone.png'), mediaType: 'image/png' }] })
     await first.continueRun(run.id, t('and this'))
@@ -2624,7 +2571,7 @@ describe('held messages across a restart', () => {
     expect(userAndUncertain(run.id).slice(-4)).toEqual(['user /compact', 'user look at this', 'not sent look at this', 'user and this'])
 
     // A provider hidden (or missing) by then takes nothing: every entry is recorded not sent, in order.
-    const other = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const other = await first.startRun('codex', msg('Work on it'), { folder: root })
     await first.continueRun(other.id, t('/review'))
     await first.continueRun(other.id, t('then this'))
     const { codex: codex3 } = await relaunch({ providerShown: (p) => p !== 'codex', setup: (a) => finishedInRecord(a.codex, other.id) })
@@ -2645,9 +2592,9 @@ describe('held messages across a restart', () => {
   })
 
   it('what waited for a turn that ended any other way than completing (cut short with Orbit, or failed) is recorded not sent', async () => {
-    const cut = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const cut = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(cut.id, t('/compact'))
-    const failed = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const failed = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(failed.id, t('/review'))
     // Orbit went after the failure committed but before what waited was dropped.
     db.prepare("UPDATE runs SET status = 'failed', error = 'boom' WHERE id = ?").run(failed.id)
@@ -2669,7 +2616,7 @@ describe('held messages across a restart', () => {
   })
 
   it('a quit keeps what waits: a turn that completes while Orbit quits sends nothing and drops nothing', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     await first.continueRun(run.id, t('and then this'))
     first.closeForQuit()
@@ -2681,7 +2628,7 @@ describe('held messages across a restart', () => {
   })
 
   it('a send refused once Orbit is back is recorded not sent, with what waited behind it, for Send again', async () => {
-    const run = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const run = await first.startRun('codex', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     await first.continueRun(run.id, t('and then this'))
     const { codex: codex2 } = await relaunch({
@@ -2749,7 +2696,7 @@ describe('held messages wait for what a launch must know first', () => {
   }
 
   it('a provider found missing once detection finishes takes nothing: what waited is recorded not sent, and the run does not fail', async () => {
-    const run = await first.startRun(null, 'codex', msg('Work on it'), { folder: root })
+    const run = await first.startRun('codex', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/review'))
     await first.continueRun(run.id, t('then this'))
     const d = detection()
@@ -2771,7 +2718,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a provider detection finds installed gets what waited, only once detection finished', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const d = detection()
     const { claude: claude2 } = await relaunch({ providerShown: () => true, providersKnown: d.known, setup: (a) => finishedInRecord(a.claude, run.id) })
@@ -2782,7 +2729,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a record that cannot be read at launch keeps what waited queued and shown waiting; a later read this launch applies the restart rule', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     await first.continueRun(run.id, t('then summarize'))
     const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 20, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
@@ -2801,7 +2748,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a record still unreadable when Orbit quits waits for the next launch, which recovers the answer and sends each message once', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const { sup2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
     expect(sup2.heldFor(run.id).map((h) => h.text)).toEqual(['/compact'])
@@ -2818,7 +2765,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a run another Orbit held at launch, settled later from a record that cannot be read, keeps what waited queued too', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const held = { now: true }
     const { sup2, claude: claude2 } = await relaunch({
@@ -2844,7 +2791,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a quit begun while a send waits on an unread record refuses the send', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     let release!: () => void
     const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
@@ -2866,7 +2813,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a Stop begun while a send waits on an unread record refuses the send', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     let release!: () => void
     const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
@@ -2890,7 +2837,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a message Chad sends once the record reads goes behind what waited, which goes first', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
     await bothReadsFailed(claude2)
@@ -2905,7 +2852,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a record that never reads is read again a bounded number of times, and what waits on it holds no quit', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const { sup2, claude: claude2 } = await relaunch({ recordRetryMs: 5, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
     expect(sup2.heldCount()).toBe(0)
@@ -2916,7 +2863,7 @@ describe('held messages wait for what a launch must know first', () => {
   })
 
   it('a message Chad sends while the record is still unreadable reads it again first, then applies the restart rule', async () => {
-    const run = await first.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/compact'))
     const { claude: claude2, sup2 } = await relaunch({ recordRetryMs: 60_000, setup: (a) => (a.claude.historyError = new Error('History read timed out after 10000 ms')) })
     await bothReadsFailed(claude2)
@@ -2932,7 +2879,7 @@ describe('held messages wait for what a launch must know first', () => {
 
 describe('the send signal', () => {
   it('a Stop aborts the signal of the send on its way, and the voice hold is refused while a Stop is under way', async () => {
-    const run = await sup.startRun(goalId, 'claude', msg('Do it'))
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
     expect(claude.signals.get(run.id)?.aborted).toBe(false)
     let resumed!: () => void
     claude.beforeResume = () => new Promise<void>((r) => (resumed = r))

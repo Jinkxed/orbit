@@ -9,7 +9,6 @@ import { readInputs, type TodoInputRow } from '../../../src/main/store/followups
 import { FOR_YOU_SYSTEM_PROMPT, batchMessage, tellMessage } from '../../../src/main/foryou/prompt'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { insertGoal } from '../goalRow'
 import { createTaskGroup, dissolveTaskGroup, moveTodo, recordSend } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, listTodos } from '../../../src/main/store/todos'
 import type { ForYouOp } from '../../../src/shared/types'
@@ -42,7 +41,6 @@ function queueInput(over: Partial<TodoInputRow> = {}): TodoInputRow {
     turn_key: `00000000000000${String(inputs).padStart(2, '0')}`,
     session_title: 'Placeholder session',
     folder: '/placeholder/folder',
-    goal_id: null,
     final_text: 'Placeholder answer',
     app_summary: null,
     wrap_up: null,
@@ -51,13 +49,13 @@ function queueInput(over: Partial<TodoInputRow> = {}): TodoInputRow {
     ...over,
   }
   db.prepare(
-    `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(row.id, row.provider, row.native_ref, row.turn_key, row.session_title, row.folder, row.goal_id, row.final_text, row.app_summary, row.wrap_up, row.queued_at, row.consumed_at)
+    `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.provider, row.native_ref, row.turn_key, row.session_title, row.folder, row.final_text, row.app_summary, row.wrap_up, row.queued_at, row.consumed_at)
   return row
 }
 
-const add = (text: string, over: Partial<Extract<ForYouOp, { op: 'add' }>> = {}): ForYouOp => ({ op: 'add', text, due: null, from: null, goal: null, ...over })
+const add = (text: string, over: Partial<Extract<ForYouOp, { op: 'add' }>> = {}): ForYouOp => ({ op: 'add', text, due: null, from: null, ...over })
 const ctx = (fromChad = false, rows: TodoInputRow[] = []) => ({
   fromChad,
   batchId: 'batch-1',
@@ -74,7 +72,7 @@ const NO_EXTRA = { screenedOut: [], forTasks: {} }
 const groupOf = (id: string) => (db.prepare('SELECT group_id FROM todos WHERE id = ?').get(id) as { group_id: string | null }).group_id
 
 let runs = 0
-/** Files an Orbit run of `provider` on session `nativeRef` (a loose run, no goal) and returns its id. */
+/** Files an Orbit run of `provider` on session `nativeRef` (a loose run) and returns its id. */
 function run(provider: string, nativeRef: string): string {
   const id = `run-${++runs}`
   db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES (?, NULL, 'Placeholder', 1)").run(`step-${id}`)
@@ -136,8 +134,7 @@ describe('validateOps', () => {
       { op: 'edit', id: closed, text: 'Reworded' },
       { op: 'merge', keep: open, drop: [closed] },
       { op: 'merge', keep: 'nope', drop: [open] },
-      { op: 'add', text: 'From nowhere', due: null, from: 'missing-input', goal: null },
-      { op: 'add', text: 'For no goal', due: null, from: null, goal: 'missing-goal' },
+      { op: 'add', text: 'From nowhere', due: null, from: 'missing-input' },
       { op: 'close', id: open, why: 'done in the session' },
       // The close above leaves it closed for the rest of the batch.
       { op: 'edit', id: open, due: '2026-12-01' },
@@ -145,7 +142,7 @@ describe('validateOps', () => {
     ]
     const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
     expect(opsOf(valid)).toEqual([{ op: 'close', id: open, why: 'done in the session' }])
-    expect(dropped.map((d) => d.op)).toEqual([ops[0], ops[1], ops[2], ops[3], ops[4], ops[5], ops[6], ops[8], ops[9]])
+    expect(dropped.map((d) => d.op)).toEqual([ops[0], ops[1], ops[2], ops[3], ops[4], ops[5], ops[7], ops[8]])
     for (const d of dropped) expect(d.why).toMatch(/\S/)
   })
 
@@ -162,8 +159,8 @@ describe('validateOps', () => {
       { op: 'merge', keep: open, drop: [open] },
       { op: 'edit', id: open },
       { op: 'edit', id: open, due: 'Friday' },
-      { op: 'add', text: 'Bad due', due: '12/01/2026', from: null, goal: null },
-      { op: 'add', text: 42, due: null, from: null, goal: null },
+      { op: 'add', text: 'Bad due', due: '12/01/2026', from: null },
+      { op: 'add', text: 42, due: null, from: null },
     ]
     const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
     expect(opsOf(valid)).toEqual([])
@@ -285,7 +282,6 @@ describe('applyBatch', () => {
   })
 
   it('an applied batch writes one event per change with the batch id', () => {
-    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
     const a = fromSession('First follow-up')
     const b = fromSession('Second follow-up')
     const c = fromSession('Third follow-up')
@@ -293,7 +289,7 @@ describe('applyBatch', () => {
     const input = queueInput({ provider: 'claude', native_ref: '00000000-0000-4000-8000-00000000cc09', turn_key: 'abcdef0123456789' })
     const before = events().length
     const ops: ForYouOp[] = [
-      add('Check the Vale dashboard on iOS', { from: input.id, due: '2026-12-03', goal }),
+      add('Check the Vale dashboard on iOS', { from: input.id, due: '2026-12-03' }),
       add('Ping the vendor'),
       { op: 'close', id: a, why: 'shipped' },
       { op: 'edit', id: b, text: 'Second follow-up, reworded', due: '2026-12-04' },
@@ -312,7 +308,7 @@ describe('applyBatch', () => {
     const added = db.prepare(`SELECT * FROM todos WHERE text = 'Check the Vale dashboard on iOS'`).get() as Record<string, unknown>
     expect(added).toMatchObject({
       origin: 'session', source_provider: 'claude', source_ref: '00000000-0000-4000-8000-00000000cc09', source_turn: 'abcdef0123456789',
-      due_on: '2026-12-03', goal_id: goal, created_by: 'for_you',
+      due_on: '2026-12-03', created_by: 'for_you',
     })
     const loose = db.prepare(`SELECT * FROM todos WHERE text = 'Ping the vendor'`).get() as Record<string, unknown>
     expect(loose).toMatchObject({ origin: 'session', source_provider: null, source_ref: null, source_turn: null })
@@ -433,7 +429,8 @@ describe('suggestions', () => {
 describe('readInputs', () => {
   it('reads queued turn endings by id, skipping unknown ids', () => {
     const one = queueInput()
-    expect([...readInputs(db, [one.id, 'nope']).entries()]).toEqual([[one.id, one]])
+    // The schema keeps the goal_id column goals left (TOOL-328); nothing writes it any more.
+    expect([...readInputs(db, [one.id, 'nope']).entries()]).toEqual([[one.id, { ...one, goal_id: null }]])
   })
 })
 
@@ -463,7 +460,7 @@ describe('the prompt', () => {
     expect(batch.open.find((t) => t.id === mine)).toEqual({ id: mine, text: 'Call the vendor', due: null, origin: 'manual', source: null })
     expect(batch.turnEndings).toEqual([
       {
-        id: input.id, provider: 'codex', session: 'Placeholder session', folder: '/placeholder/folder', goal: null,
+        id: input.id, provider: 'codex', session: 'Placeholder session', folder: '/placeholder/folder',
         finalText: 'Placeholder answer', appSummary: { headline: 'Placeholder' }, wrapUp: 'Placeholder wrap-up',
       },
     ])

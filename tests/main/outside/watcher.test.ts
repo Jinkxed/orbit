@@ -18,7 +18,6 @@ import { type DesktopFields, type ProviderDeps, REAL_SOURCES, watcherDeps } from
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
-import { insertGoal } from '../goalRow'
 import { createStepAndRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { costsBySession } from '../../../src/main/store/costs'
@@ -86,15 +85,15 @@ const codex = (over: Partial<OutsideSession> = {}): OutsideSession => ({
   ...over,
 })
 
-function goal(title: string, homeFolder: string | null = null): string {
-  const g = insertGoal(db, { title })
-  if (homeFolder) db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run(homeFolder, g.id)
-  return g.id
+/** A goals row, as goals (removed in TOOL-328) left one. */
+function oldGoal(): string {
+  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, 1, 1)
+  return 'g-old'
 }
 
-function run(goalId: string, folder: string, at: number, opts: { nativeRef?: string; action?: string | null } = {}): string {
+/** An Orbit run started at `at`; `formerGoal` names the goal it was in when goals were removed, as the launch left it. */
+function run(folder: string, at: number, opts: { nativeRef?: string; action?: string | null; formerGoal?: string } = {}): string {
   const r = createStepAndRun(db, {
-    goalId,
     instruction: 'Placeholder instruction',
     action: opts.action ?? null,
     provider: 'claude',
@@ -105,6 +104,10 @@ function run(goalId: string, folder: string, at: number, opts: { nativeRef?: str
   })
   db.prepare('UPDATE runs SET started_at = ?, last_event_at = ? WHERE id = ?').run(at, at, r.id)
   if (opts.nativeRef) setNativeRef(db, r.id, opts.nativeRef)
+  if (opts.formerGoal) {
+    db.prepare('UPDATE runs SET former_goal_id = ? WHERE id = ?').run(opts.formerGoal, r.id)
+    db.prepare('UPDATE steps SET former_goal_id = ? WHERE id = ?').run(opts.formerGoal, r.stepId)
+  }
   return r.id
 }
 
@@ -139,11 +142,10 @@ function watcher(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps = {}
 
 describe('SessionWatcher exclusions', () => {
   it('orbit runs are never listed', async () => {
-    const g = goal('Placeholder goal')
     const orbitClaude = claude()
     const orbitCodex = codex()
-    run(g, '/Users/placeholder/fixture/run', NOW - 5_000, { nativeRef: orbitClaude.nativeRef })
-    run(g, '/Users/placeholder/fixture/run', NOW - 4_000, { nativeRef: orbitCodex.nativeRef })
+    run('/Users/placeholder/fixture/run', NOW - 5_000, { nativeRef: orbitClaude.nativeRef })
+    run('/Users/placeholder/fixture/run', NOW - 4_000, { nativeRef: orbitCodex.nativeRef })
     const keep = [claude({ startedIn: 'terminal' }), claude({ excluded: null }), codex({ startedIn: 'terminal', excluded: null })]
     const { w, changes } = watcher({
       listClaude: async () => [
@@ -181,10 +183,9 @@ describe('SessionWatcher exclusions', () => {
   })
 
   it('removes a new row once an orbit run takes its native ref', async () => {
-    const g = goal('Placeholder goal')
     const s = codex()
     const { id } = upsertExternalSession(db, s)
-    run(g, '/Users/placeholder/fixture/run', NOW, { nativeRef: s.nativeRef })
+    run('/Users/placeholder/fixture/run', NOW, { nativeRef: s.nativeRef })
     const { w } = watcher()
 
     await w.scan()
@@ -578,8 +579,7 @@ describe('SessionWatcher scanning', () => {
     }
     const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'none') }
     // A few hundred runs (with native refs and folders) make every exclusion and folder check do real work.
-    const g = goal('Placeholder goal', '/Users/placeholder/fixture/home')
-    for (let i = 0; i < 300; i++) run(g, `/Users/placeholder/fixture/runs/${i}`, NOW - i, { nativeRef: `orbit-run-${i}` })
+    for (let i = 0; i < 300; i++) run(`/Users/placeholder/fixture/runs/${i}`, NOW - i, { nativeRef: `orbit-run-${i}` })
     let filesRead = 0
     // Once the listing is done, a timer due at once must fire while the store loop is still storing rows.
     let storedWhenTimerFired = -1
@@ -1401,28 +1401,28 @@ describe('SessionWatcher waiting checks', () => {
     expect(changes.length).toBe(before + 1)
   })
 
-  it('a session filed while it is judged broadcasts the goal it is filed under now', async () => {
+  it('a session filed while it is judged broadcasts its run, not the outside list', async () => {
     const s = claude({ lastActivityAt: NOW - 30_000 })
     const records = new Map([[s.nativeRef, record('completed', NOW - 30_000)]])
     let release: (waits: boolean) => void = () => {}
     const { hk, inputs } = waitingHousekeeper(() => new Promise<boolean>((resolve) => (release = resolve)))
-    const goals: (string | null)[] = []
-    const { w, changes, idOf } = setup([s], records, { housekeeper: () => hk, onRunChange: (goalId) => goals.push(goalId) })
+    let runChanges = 0
+    const { w, changes, idOf } = setup([s], records, { housekeeper: () => hk, onRunChange: () => void runChanges++ })
     await w.scan()
     await vi.waitFor(() => expect(inputs).toHaveLength(1))
-    const goalId = goal('Placeholder goal')
-    const runId = run(goalId, FOLDER, NOW)
+    const runId = run(FOLDER, NOW)
     markFiled(db, idOf(s), runId)
     const before = changes.length
+    const runsBefore = runChanges
 
     release(true)
     await w.waitingSettled()
     expect(getRun(db, runId)!.waitsOnYou).toBe(true)
-    expect(goals).toContain(goalId)
+    expect(runChanges).toBeGreaterThan(runsBefore)
     expect(changes.length).toBe(before)
   })
 
-  it('a filed turn that ended before a step Chad started in its goal is not judged, though exit lines moved its record later', async () => {
+  it('a filed turn that ended before a step Chad started later in its former goal does not wait on him, though exit lines moved its record later', async () => {
     const s = claude({ lastActivityAt: NOW - 10_000 })
     // The turn asked at NOW - 120s; lines the session wrote as it exited moved the record to NOW - 10s.
     const asked: ProviderHistory = {
@@ -1436,21 +1436,21 @@ describe('SessionWatcher waiting checks', () => {
     const { scan, idOf } = setup([s], records, { housekeeper: () => (on ? hk : null) })
     await scan()
     const id = idOf(s)
-    const goalId = goal('Placeholder goal')
-    const sessionRun = run(goalId, FOLDER, NOW - 200_000)
+    const goalId = oldGoal()
+    const sessionRun = run(FOLDER, NOW - 200_000, { formerGoal: goalId })
     markFiled(db, id, sessionRun)
-    // Chad started a step in the goal after the question, before the exit lines.
-    run(goalId, FOLDER, NOW - 60_000)
+    // Chad started a step in the same goal after the question, before the exit lines.
+    run(FOLDER, NOW - 60_000, { formerGoal: goalId })
     on = true
     await scan()
-    expect(inputs).toHaveLength(0)
-    expect(getRun(db, sessionRun)!.waitsOnYou).toBe(false)
-    // Settled for its record, dated by its turn's end.
+    expect(inputs).toHaveLength(1)
+    // Judged for its record, dated by its turn's end: the step after that end settles it when it is read.
     expect(db.prepare('SELECT waits_on_you, waiting_judged_at, waiting_turn_ended_at FROM external_sessions WHERE id = ?').get(id)).toEqual({
-      waits_on_you: 0,
+      waits_on_you: 1,
       waiting_judged_at: NOW - 10_000,
       waiting_turn_ended_at: NOW - 120_000,
     })
+    expect(getRun(db, sessionRun)!.waitsOnYou).toBe(false)
   })
 
   it('housekeeping switched off mid-pass makes no more calls; the sessions left are not judged and stay due', async () => {

@@ -10,27 +10,18 @@ import { errorMessage } from '../shared/errors'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
-import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
-import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
-import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
-import { previewHandoff } from './context/packet'
 import { acceptMessage, sendOrDiscard } from './attachments'
 import { mentioned } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
-import { parseHandoffRequest } from './handoffRequest'
 import { isValidAnswer } from '../shared/answer'
-import { getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
-import { goalFolder } from './store/goals'
-import { currentVersions } from './store/artifacts'
+import { getRun, markOutputSeen, setRunDone } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
-import { getComparison, listComparisons } from './store/comparisons'
-import { readSnapshotText } from './store/snapshots'
-import { addOwn, confirm, dismiss, listForGoal as listDecisions } from './store/decisions'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { readThemeFiles, setGround } from './themes'
@@ -105,11 +96,6 @@ export function broadcast(event: ChangeEvent): void {
   }
 }
 
-/** Tells every window a run changed: its goal's, or the board's sessions for a goal-less run. */
-export function broadcastRun(goalId: string | null): void {
-  broadcast(goalId === null ? { kind: 'sessions' } : { kind: 'goals', goalId })
-}
-
 /** Tells every window the follow-ups changed; called after any change to a todo or suggestion, Chad's or Tasks'. */
 export function notifyTodos(): void {
   broadcast({ kind: 'todos' })
@@ -123,13 +109,13 @@ const optional = <T>(v: unknown, ok: (v: unknown) => v is T, what: string): T | 
 const isString = (v: unknown): v is string => typeof v === 'string'
 
 /**
- * A todo patch from the renderer, shape only: text a string, due date and goal a string or null, each optional. The
- * store checks the values. A task moves between groups only through orbit:tasks:move.
+ * A todo patch from the renderer, shape only: text a string, due date a string or null, each optional. The store
+ * checks the values. A task moves between groups only through orbit:tasks:move.
  */
 function parseTodoPatch(v: unknown): TodoPatch {
-  const p = (v ?? {}) as { text?: unknown; dueOn?: unknown; goalId?: unknown }
+  const p = (v ?? {}) as { text?: unknown; dueOn?: unknown }
   if (p.text !== undefined && !isString(p.text)) throw new Error('Invalid todo text')
-  return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date'), goalId: optional(p.goalId, isString, 'goal') }
+  return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date') }
 }
 
 /** A folder from the renderer: an absolute path, or null for none. */
@@ -188,8 +174,8 @@ export type PushRename = (provider: Provider, nativeRef: string) => Promise<Rena
 function parseNewTodo(v: unknown): NewTodo {
   const text = (v as { text?: unknown } | null)?.text
   if (!isString(text)) throw new Error('Invalid todo text')
-  const { dueOn, goalId } = parseTodoPatch(v)
-  return { text, dueOn, goalId }
+  const { dueOn } = parseTodoPatch(v)
+  return { text, dueOn }
 }
 
 /** What Settings > Providers > Phone reads from main: each provider's phone connection, and Codex's phones. */
@@ -266,7 +252,7 @@ export interface IpcOptions {
 export function registerIpc(
   db: DatabaseSync,
   supervisor: RunSupervisor,
-  jobs: Pick<HousekeeperJobs, 'artifactsSettled' | 'housekeeper' | 'limited'>,
+  jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'>,
   {
     agents,
     env = Promise.resolve(),
@@ -345,45 +331,19 @@ export function registerIpc(
   // CommandCatalog.call); no later layer looks it up again. Messages Orbit builds itself are never marked.
   // A message whose command a menu row completed (`picked`) and that no longer calls it (gone since) is refused, never
   // sent as text; words typed without the menu are classified alone. The `/name` words anywhere in it are kept too
-  // (mentioned), read from Chad's words before any context (carried shell output, a handoff's packet) joins them.
+  // (mentioned), read from Chad's words before any context (carried shell output) joins them.
   const typed: TypedMessage = async (target, message, picked) => {
     const command = commands ? await commands.call(target, message.text) : null
     if (picked !== undefined && command?.name !== picked) throw new Error(`The command /${picked} is no longer available here`)
     return mentioned(command ? { ...message, command } : message)
   }
 
-  handle('orbit:pending:list', (_e, goalId: string) => listPendingForGoal(db, goalId))
   // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
   handle('orbit:pending:answer', (_e, pendingId: string, answer: RequestAnswer) => {
     if (!isValidAnswer(answer)) throw new Error('Invalid answer')
     return supervisor.answer(pendingId, answer)
   })
 
-  // The supervisor broadcasts its own changes; folder and defaults are decided in main. The message is accepted (its
-  // images saved once) after the other checks, and a send refused before the run records it removes those images.
-  // Each send and each menu list is one action for skill discovery (oneDiscoveryPerAction): the menu's lookup and the
-  // injection the send refreshes read the skills once.
-  handle('orbit:runs:start', (_e, goalId: string, provider: Provider, instruction: unknown, opts: StartRunOptions) => oneDiscoveryPerAction(async () => {
-    const model = findModel(opts?.model)
-    if (!model || model.provider !== provider) throw new Error(`Unknown ${provider} model ${String(opts?.model)}`)
-    if (typeof opts.fast !== 'boolean') throw new Error('Invalid fast mode')
-    if (opts.effort != null && typeof opts.effort !== 'string') throw new Error('Invalid effort')
-    assertEffort(model.id, opts.effort)
-    const handoff = opts.handoff === undefined ? undefined : parseHandoffRequest(opts.handoff)
-    const picked = pickedCommand(opts.command)
-    const message = await acceptMessage(instruction, opts.images)
-    // A handoff's first message is the instruction with its context packet: Orbit's, never a command. Commands are those
-    // of the provider in the folder the run starts in (goalFolder), read inside the send so an unknown goal discards the
-    // images too.
-    return sendOrDiscard(message, async () => {
-      const folder = goalFolder(db, goalId)
-      const first = handoff ? mentioned(message) : await typed({ provider, folder }, message, picked)
-      return supervisor.startRun(goalId, provider, first, { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff, folder })
-    })
-  }))
-  handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
-    previewHandoff(db, goalId, fromRunId, jobs),
-  )
   // A writer-held refusal, a Stop's once the run recorded the message, and a dot's failed send come after the record, so
   // its images stay with it.
   handle('orbit:runs:continue', (_e, runId: string, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
@@ -414,13 +374,8 @@ export function registerIpc(
     if (deliverySeq !== undefined && !Number.isSafeInteger(deliverySeq)) throw new Error('Invalid delivery')
     return supervisor.resolveDelivery(runId, action, deliverySeq as number | undefined)
   })
-  handle('orbit:runs:listForGoal', (_e, goalId: string) => listForGoal(db, goalId))
-  handle('orbit:runs:events', (_e, goalId: string, after?: number) =>
-    listEventsForGoal(db, goalId, Number.isInteger(after) && (after as number) > 0 ? (after as number) : 0),
-  )
   handle('orbit:runs:markSeen', (_e, runId: string) => {
-    const run = getRun(db, runId)
-    if (run && markOutputSeen(db, runId)) broadcastRun(run.goalId)
+    if (markOutputSeen(db, runId)) broadcast({ kind: 'sessions' })
   })
 
   // Settings and theme files answer at once, not after the launch check: the renderer reads its theme before first
@@ -493,58 +448,11 @@ export function registerIpc(
     return approvals ? approvals.full(approvalId) : null
   })
 
-  const decisionText = (text: unknown): string => {
-    if (typeof text !== 'string' || !text.trim()) throw new Error('Empty decision')
-    return text
-  }
-  handle('orbit:decisions:list', (_e, goalId: string) => listDecisions(db, goalId))
-  handle('orbit:decisions:addOwn', (_e, goalId: string, text: unknown) => {
-    const d = addOwn(db, goalId, decisionText(text))
-    broadcast({ kind: 'goals', goalId })
-    return d
-  })
-  handle('orbit:decisions:confirm', (_e, id: string, text?: unknown) => {
-    const d = confirm(db, id, text === undefined ? undefined : decisionText(text))
-    broadcast({ kind: 'goals', goalId: d.goalId })
-    return d
-  })
-  handle('orbit:decisions:dismiss', (_e, id: string) => {
-    broadcast({ kind: 'goals', goalId: dismiss(db, id) })
-  })
   /** A non-empty string from the renderer, at most `max` long. */
   const id = (v: unknown, what: string, max = Infinity): string => {
     if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
     return v
   }
-  const compare = { db, supervisor, jobs }
-  handle('orbit:comparisons:previewOpinion', (_e, goalId: unknown, runId: unknown) =>
-    previewOpinion(compare, id(goalId, 'goal'), id(runId, 'run')),
-  )
-  handle('orbit:comparisons:previewReview', (_e, goalId: unknown, target: unknown) =>
-    previewReview(compare, id(goalId, 'goal'), parseTarget(target)),
-  )
-  handle('orbit:comparisons:start', async (_e, goalId: unknown, req: unknown) => {
-    const goal = id(goalId, 'goal')
-    const run = await startComparison(compare, goal, parseCompareRequest(req))
-    broadcast({ kind: 'goals', goalId: goal })
-    return run
-  })
-  handle('orbit:comparisons:list', (_e, goalId: unknown) => listComparisons(db, id(goalId, 'goal')))
-  handle('orbit:comparisons:adopt', async (_e, reviewRunId: unknown, findingIds: unknown, requestId: unknown) => {
-    const run = await adopt(compare, ...parseAdoptArgs(reviewRunId, findingIds, requestId))
-    broadcastRun(run.goalId)
-    return run
-  })
-  // Only the snapshot path main stored for the comparison is ever read or revealed; the renderer names an id.
-  const snapshotOf = (comparisonId: unknown): string => {
-    const c = getComparison(db, id(comparisonId, 'comparison'))
-    if (!c || !c.snapshotPath) throw new Error('That comparison has no snapshot')
-    return c.snapshotPath
-  }
-  handle('orbit:comparisons:snapshotText', (_e, comparisonId: unknown) => readSnapshotText(snapshotOf(comparisonId)))
-  handle('orbit:comparisons:revealSnapshot', (_e, comparisonId: unknown) => {
-    shell.showItemInFolder(snapshotOf(comparisonId))
-  })
   // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
   // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
   early('orbit:outside:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'outside' }), outsideChanged)
@@ -556,7 +464,7 @@ export function registerIpc(
   })
   // Opens a session in its own app: the link is built here by its source from stored ids (claude:// or codex://
   // only), never taken from the renderer. A session that only resumes in a terminal has no app to open. A run (a
-  // goal-less run's card, or a filed session's thread view) opens the same way, by its provider and native ref.
+  // run's card, or a filed session's thread view) opens the same way, by its provider and native ref.
   handle('orbit:outside:open', async (_e, sessionId: unknown) => {
     const sid = id(sessionId, 'session')
     const session = getExternalSession(db, sid)
@@ -571,7 +479,7 @@ export function registerIpc(
       if (refused) throw new Error(refused)
       await shell.openExternal(url)
       if (run.provider === 'claude') supervisor.releaseWhenIdle(run.id)
-      if (markOutputSeen(db, run.id)) broadcastRun(run.goalId)
+      if (markOutputSeen(db, run.id)) broadcast({ kind: 'sessions' })
       return
     }
     const url = openWays(outside.sources, session).url
@@ -671,7 +579,7 @@ export function registerIpc(
       // A session gone meanwhile has no terminals of its own to close.
     }
   }
-  // Board sessions: goal-less runs and the thread view. Starting and replying go through the supervisor, which
+  // Board sessions: runs and the thread view. Starting and replying go through the supervisor, which
   // broadcasts the run's changes itself; a reply that files an outside session also tells the outside list.
   const sessions: SessionsDeps = {
     db,
@@ -932,7 +840,6 @@ export function registerIpc(
     if (typeof confirmed !== 'boolean') throw new Error('Invalid confirm')
     return hub.changeAddress(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(name, 'address name', 512), confirmed)
   })
-  handle('orbit:artifacts:current', (_e, goalId: string) => currentVersions(db, goalId, 'background'))
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
     const text = query.trim().slice(0, MAX_QUERY)

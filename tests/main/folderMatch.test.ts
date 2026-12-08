@@ -310,7 +310,7 @@ describe('checkFolder', () => {
 
   /** A run Orbit started in `folder` with `instruction` as its first message. */
   const run = (folder: string, instruction: string) =>
-    createStepAndRun(db, { goalId: null, instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionProfile: 'full', folder })
+    createStepAndRun(db, { instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionProfile: 'full', folder })
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'orbit-folder-check-'))

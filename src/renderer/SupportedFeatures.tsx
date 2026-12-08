@@ -72,7 +72,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Skills anywhere in a message, not just first', support: { ...both, gemini: 'Not yet tried' } },
   { name: '@ file mentions in the composer', support: all },
   { name: 'Rename synced with the provider', support: { claude: 'Claude desktop, while running', codex: 'Yes', gemini: 'Orbit only' } },
-  { name: 'Housekeeping (titles, waiting checks)', support: { claude: 'Yes', codex: 'Yes; connector lookups run on Claude', gemini: 'Yes; connector lookups run on Claude' } },
+  { name: 'Housekeeping (titles, waiting checks)', support: { claude: 'Yes', codex: 'Yes; Linear ticket checks run on Claude', gemini: 'Yes; Linear ticket checks run on Claude' } },
   { name: 'Tasks', support: all },
   { name: 'Recovery after a restart', support: all },
   { name: 'Worktree cleanup when marked done', support: all },

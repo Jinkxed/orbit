@@ -11,7 +11,6 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal } from '../goalRow'
 import { appendEvent, createStepAndRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
@@ -43,7 +42,20 @@ afterEach(() => {
 
 const add = (over: Partial<OutsideSession> = {}): string => upsertExternalSession(db, session(over)).id
 const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
-const goal = (title = 'Placeholder goal') => insertGoal(db, { title }).id
+let goals = 0
+/** A goals row, as goals (removed in TOOL-328) left one. */
+const goal = (title = 'Placeholder goal'): string => {
+  const id = `g-${++goals}`
+  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, id, root, null, 1, 1)
+  return id
+}
+/** A run kept in goal `g`, as a second opinion or review is. */
+const runInGoal = (g: string, instruction: string) => {
+  const run = createStepAndRun(db, { instruction, action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(g, run.id)
+  db.prepare('UPDATE steps SET goal_id = ? WHERE id = ?').run(g, run.stepId)
+  return run
+}
 const deps = () => ({ readHistory: (_p: Provider, ref: string) => claude.readHistory(ref) })
 
 const find = (query: string, limit?: number) => searchSessions(db, HOME, query, limit)
@@ -295,7 +307,7 @@ describe('searchSessions', () => {
     expect(ids('CAFÉ')).toEqual([cafe, body])
   })
 
-  it('a session whose card a goal-less run already holds shows once, as the run', () => {
+  it('a session whose card a run already holds shows once, as the run', () => {
     // Listed by the watcher before its next scan drops it: the run Orbit started has the same provider session.
     const s = session({ title: 'Twice-listed zebracorn', firstMessage: 'm' })
     const id = upsertExternalSession(db, s).id
@@ -327,7 +339,7 @@ describe('searchSessions', () => {
     const g = goal('Zebracorn goal')
     const s = add({ title: 'Zebracorn session', firstMessage: 'm' })
     expect(ids('zebracorn')).toEqual([s])
-    createStepAndRun(db, { goalId: g, instruction: 'Quokkafish in a goal', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    runInGoal(g, 'Quokkafish in a goal')
     expect(ids('quokkafish')).toEqual([])
   })
 })
@@ -398,7 +410,7 @@ describe('the session index follows tracked sessions', () => {
     expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'outside'").get()).toEqual({ n: 1 })
   })
 
-  it('a session continued without a goal is found as its goal-less run, still by its own first message', async () => {
+  it('a session continued in Orbit is found as its run, still by its own first message', async () => {
     const s = session({ title: 'Named session', firstMessage: 'set up the zebracorn pipeline', folder: `${HOME}/code/pipeline` })
     const id = upsertExternalSession(db, s).id
     const run = await fileOutsideSession(db, id, deps())
@@ -408,7 +420,7 @@ describe('the session index follows tracked sessions', () => {
     expect(indexed('loose', run.id)).toHaveLength(1)
   })
 
-  it('a goal-less run is found by its instruction, its generated title, its folder and its own name', () => {
+  it('a run is found by its instruction, its generated title, its folder and its own name', () => {
     const run = loose({ instruction: 'Please refactor the billing module so the zebracorn invoices reconcile', folder: `${HOME}/code/billing-narwhalbat` })
     expect(ids('zebracorn')).toEqual([run.id])
     expect(ids('~/code/billing-narwhalbat')).toEqual([run.id])
@@ -434,7 +446,7 @@ describe('the session index follows tracked sessions', () => {
 
   it('a run taken out of its goal (the launch migration does it) becomes a session hit', () => {
     const g = goal()
-    const filed = createStepAndRun(db, { goalId: g, instruction: 'Filed zebracorn run', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const filed = runInGoal(g, 'Filed zebracorn run')
     const kept = loose({ instruction: 'Kept zebracorn run' })
     expect(ids('zebracorn')).toEqual([kept.id])
     db.prepare('UPDATE runs SET goal_id = NULL WHERE id = ?').run(filed.id)

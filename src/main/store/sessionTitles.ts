@@ -184,19 +184,17 @@ export function queued(db: DatabaseSync, provider: Provider): SessionTitle[] {
 }
 
 /**
- * What to broadcast when a session's name changes: a thread event per view it shows under, the board's two lists and
- * every goal one of its runs is in (each shows the name), and the follow-ups when one names it as its source.
+ * What to broadcast when a session's name changes: a thread event per view it shows under, the board's two lists
+ * (each shows the name), and the follow-ups when one names it as its source.
  */
 export function titleChangeEvents(db: DatabaseSync, provider: Provider, ref: string): ChangeEvent[] {
   const refs = refsOfSession(db, provider, ref)
-  const goals = new Set(refs.runs.flatMap((r) => (r.goalId === null ? [] : [r.goalId])))
   const sourced = stmt(db, 'SELECT 1 FROM todos WHERE source_provider = ? AND source_ref = ? AND deleted_at IS NULL LIMIT 1').get(provider, ref) !== undefined
   return [
     ...refs.outside.map((id): ChangeEvent => ({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })),
-    ...refs.runs.map((r): ChangeEvent => ({ kind: 'thread', key: sessionKey({ type: 'run', id: r.id }) })),
+    ...refs.runs.map((id): ChangeEvent => ({ kind: 'thread', key: sessionKey({ type: 'run', id }) })),
     { kind: 'outside' },
     { kind: 'sessions' },
-    ...[...goals].map((goalId): ChangeEvent => ({ kind: 'goals', goalId })),
     ...(sourced ? [{ kind: 'todos' } as const] : []),
   ]
 }

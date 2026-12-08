@@ -10,7 +10,7 @@ import { claudeProjectsDir } from '../providers/claude/history'
 import { claudeServerName } from '../providers/claude/stream'
 import { type ChildLike, collectStderr, retryingLookup, withStderr } from '../providers/common'
 import { baseName, resultTexts } from '../tickets/parse'
-import { connectorPermissions, connectorScope, usesConnectors } from './connectors'
+import { connectorPermissions, TICKET_READS, usesConnectors } from './connectors'
 import { TASKS, parseOutput } from './prompts'
 import {
   HOUSEKEEPING_MODELS,
@@ -48,7 +48,7 @@ function listConnectedServers(bin: string): Promise<string[]> {
   const folder = scratchFolder()
   return new Promise<string[]>((resolve, reject) => {
     execFile(bin, ['mcp', 'list'], { cwd: folder.path, encoding: 'utf8', timeout: 30_000, env: claudeChildEnv() }, (err, out) => {
-      if (err) return reject(new Error(`housekeeping lookup: claude mcp list failed: ${err.message}`))
+      if (err) return reject(new Error(`housekeeping tickets: claude mcp list failed: ${err.message}`))
       resolve(parseMcpList(out))
     })
   }).finally(() => {
@@ -152,8 +152,8 @@ export interface ClaudeHousekeeperDeps {
 
 /**
  * The full argument list for one call. Every call: dontAsk with no prompts (a user default of `auto` would
- * otherwise approve writes), no hooks, file and shell tools disallowed. Title, update and decision load no
- * settings, no MCP servers and no tools. A connector task (a lookup, a ticket refresh) loads user settings only
+ * otherwise approve writes), no hooks, file and shell tools disallowed. Every other task loads no settings, no MCP
+ * servers and no tools. The connector task (the ticket refresh) loads user settings only
  * (claude.ai connectors need them), keeps only ToolSearch among built-ins (with none, every connector schema loads
  * at once and overflows the context), allows the curated read tools its scope permits on the allowed connector
  * servers, and denies their write verbs, the read tools outside its scope, and every other server.
@@ -166,7 +166,7 @@ export function claudeArgs(task: HousekeepingTask, servers: string[]): string[] 
   args.push('--json-schema', JSON.stringify(TASKS[task].schema))
   const denied = [...DISALLOWED_TOOLS]
   if (usesConnectors(task)) {
-    const perms = connectorPermissions(servers, connectorScope(task))
+    const perms = connectorPermissions(servers)
     args.push('--setting-sources', 'user', '--tools', 'ToolSearch')
     if (perms.allowed.length) args.push('--allowedTools', ...perms.allowed)
     denied.push(...perms.denied)
@@ -270,9 +270,6 @@ function parseResult(task: HousekeepingTask, out: string): unknown {
   return { ...output, tickets: output.tickets.filter((t) => stream.shown.has(t.id)) }
 }
 
-/** The Linear reads that count as a ticket lookup, by base tool name: the ones the tickets task may call. */
-const LINEAR_READS = connectorScope('tickets')?.tools ?? []
-
 /** A ticket identifier anywhere in a result's text, whole (INT-2426 does not show INT-24). */
 const TICKET_IDS = wholeTicketId(TICKET_ID, 'g')
 
@@ -300,7 +297,7 @@ function readTicketStream(out: string): { result: CliResult | null; linearRead: 
     for (const block of content) {
       if (!isRecord(block)) continue
       if (msg.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-        if (LINEAR_READS.includes(baseName(block.name))) reads.add(block.id)
+        if (TICKET_READS.includes(baseName(block.name))) reads.add(block.id)
       } else if (msg.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
         if (reads.has(block.tool_use_id) && block.is_error !== true) {
           linearRead = true

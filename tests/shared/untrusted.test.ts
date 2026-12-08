@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { applyRemoved } from '../../src/shared/handoffText'
-import type { HandoffPacket } from '../../src/shared/types'
 import { safeBlock, safeLine } from '../../src/shared/untrusted'
 
 describe('safeLine', () => {
@@ -32,17 +30,5 @@ describe('safeBlock', () => {
   it('caps at max code points with an ellipsis, and leaves shorter text whole', () => {
     expect(safeBlock('x\ny', 10)).toBe('x\ny')
     expect(safeBlock(`${'x'.repeat(9)}\nyz`, 10)).toBe(`${'x'.repeat(9)}\u2026`)
-  })
-})
-
-describe('applyRemoved', () => {
-  it('drops the removed decisions and files and keeps the rest in order', () => {
-    const packet = {
-      decisions: [{ id: 'd1' }, { id: 'd2' }],
-      files: [{ versionId: 'v1' }, { versionId: 'v2' }],
-    } as unknown as HandoffPacket
-    const kept = applyRemoved(packet, { decisionIds: ['d1'], versionIds: ['v2'] })
-    expect(kept.decisions.map((d) => d.id)).toEqual(['d2'])
-    expect(kept.files.map((f) => f.versionId)).toEqual(['v1'])
   })
 })

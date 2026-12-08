@@ -51,7 +51,7 @@ function compose() {
   codex.commands = async () => [{ name: 'compact', description: 'Compact' }]
   const supervisor = new RunSupervisor(db, adapters, () => {})
   const commands = commandCatalog(db, adapters, () => supervisor)
-  registerIpc(db, supervisor, { artifactsSettled: async () => {}, housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null }) }, commands })
+  registerIpc(db, supervisor, { housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null }) }, commands })
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
   return { claude, codex, supervisor, call }
 }
@@ -59,7 +59,7 @@ function compose() {
 describe('the launch composition (D2)', () => {
   it("serves the / menu through the catalog, which hears the supervisor's Codex app hold", async () => {
     const { codex, supervisor, call } = compose()
-    const run = await supervisor.startRun(null, 'codex', { text: 'Work', images: [] }, { folder: root })
+    const run = await supervisor.startRun('codex', { text: 'Work', images: [] }, { folder: root })
     codex.emit(run.id, { type: 'turn.completed' })
     expect(await call('orbit:commands:list', { runId: run.id })).toMatchObject({ heldElsewhere: false, commands: [{ name: 'compact' }] })
     codex.sendError = new WriterHeldError('thread already has an active writer')
@@ -70,7 +70,7 @@ describe('the launch composition (D2)', () => {
   it('the quit guard counts the messages waiting behind a command', async () => {
     const { supervisor } = compose()
     const listed: SlashCommand[] = [{ name: 'compact', description: 'Compact', source: 'builtin' }]
-    const run = await supervisor.startRun(null, 'claude', { text: 'Work', images: [] }, { folder: root })
+    const run = await supervisor.startRun('claude', { text: 'Work', images: [] }, { folder: root })
     expect(endsWithOrbitCount({ turns: 1, supervisor })).toBe(1)
     await supervisor.continueRun(run.id, typed('/compact', listed))
     await supervisor.continueRun(run.id, { text: 'and then this', images: [] })

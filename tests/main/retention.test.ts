@@ -59,7 +59,6 @@ const turnEnding = (turnKey: string) => ({
   turn_key: turnKey,
   session_title: 'Billing export',
   folder: '/work/billing',
-  goal_id: null,
   final_text: SECRET,
   app_summary: JSON.stringify({ category: 'completed' }),
   wrap_up: 'Wrapped up',
@@ -82,7 +81,7 @@ function session(nativeRef: string, listedAt: number, over: { state?: 'new' | 'f
 
 /** A run of its own session, last heard from at `lastEventAt`. */
 function run(nativeRef: string, lastEventAt: number | null, provider: Provider = 'claude'): string {
-  const id = createStepAndRun(db, { goalId: null, instruction: 'do it', action: null, provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
+  const id = createStepAndRun(db, { instruction: 'do it', action: null, provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
   db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ?, started_at = ? WHERE id = ?').run(nativeRef, lastEventAt, lastEventAt, id)
   return id
 }
@@ -139,7 +138,7 @@ describe('consumed task input text', () => {
     input('waiting')
     pruneDatabase(db, EDGE)
     // A suggestion accepted long after its batch still names the session and turn its todo came from.
-    applyBatch(db, [{ op: { op: 'add', text: 'Send the export', due: null, from: id, goal: null }, disposition: 'apply' }], { fromChad: false, batchId: 'b' })
+    applyBatch(db, [{ op: { op: 'add', text: 'Send the export', due: null, from: id }, disposition: 'apply' }], { fromChad: false, batchId: 'b' })
     expect(db.prepare('SELECT source_provider, source_ref, source_turn FROM todos').all()).toEqual([
       { source_provider: 'claude', source_ref: INPUT_SESSION, source_turn: 'turn-1' },
     ])

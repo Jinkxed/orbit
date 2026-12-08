@@ -15,7 +15,7 @@ export interface HousekeeperDeps {
 
 /**
  * The housekeeper for the housekeeping setting; null (housekeeping off) without a backend. The chosen backend runs
- * title, update, decision and waiting. Connector tasks (lookups, ticket refreshes) run only on Claude, whatever the
+ * every task but the connector one. The connector task (the ticket refresh) runs only on Claude, whatever the
  * pick (Codex and Gemini housekeeping never get connectors): every pick is a router that sends them to a Claude
  * housekeeper while `claudeInstalled()` (default: always) says Claude is there, and rejects them with
  * ConnectorsUnavailableError, spawning nothing, when it is not.

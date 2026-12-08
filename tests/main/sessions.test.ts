@@ -53,7 +53,6 @@ import {
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
-import { insertGoal } from './goalRow'
 import { appendEvent, createStepAndRun, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
@@ -990,7 +989,7 @@ describe('replyToSession', () => {
   })
 
   it('a run Orbit started, continued in Claude and held live there, takes a reply into that process', async () => {
-    const run = await sup.startRun(null, 'claude', msg('Placeholder ask'), { folder })
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
     claude.emit(run.id, { type: 'turn.completed' })
     await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
     const ref = getRun(db, run.id)!.nativeRef!
@@ -1013,7 +1012,7 @@ describe('replyToSession', () => {
   })
 
   it('a reply Orbit continues leaves the holder unknown, so the jobs its next turn starts show in background', async () => {
-    const run = await sup.startRun(null, 'claude', msg('Placeholder ask'), { folder })
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
     claude.emit(run.id, { type: 'turn.completed' })
     await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
     await replyToSession(deps, { type: 'run', id: run.id }, msg('Start two agents'))
@@ -1031,7 +1030,7 @@ describe('replyToSession', () => {
   })
 
   it("a driven run's in-progress turn reads open in the thread view only while its record is fresh", async () => {
-    const run = await sup.startRun(null, 'claude', msg('Placeholder ask'), { folder })
+    const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
     claude.emit(run.id, { type: 'turn.completed' })
     await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
     setThread(getRun(db, run.id)!.nativeRef!, THREAD, STEPS)
@@ -1049,7 +1048,7 @@ describe('replyToSession', () => {
     const { id: filedRun } = await replyToSession(deps, { type: 'outside', id }, msg('Continue here'))
     expect(markContinuedElsewhere(db, filedRun, NOW, 'claude')).toBe(true)
     expect(getRun(db, filedRun)!.outside).toMatchObject({ startedIn: 'terminal', driven: false })
-    const own = await sup.startRun(null, 'claude', msg('Placeholder ask'), { folder })
+    const own = await sup.startRun('claude', msg('Placeholder ask'), { folder })
     claude.emit(own.id, { type: 'turn.completed' })
     expect(markContinuedElsewhere(db, own.id, NOW, 'terminal')).toBe(true)
     expect(getRun(db, own.id)!.outside).toMatchObject({ startedIn: 'terminal', driven: false })
@@ -1589,7 +1588,7 @@ describe('replyToSession', () => {
   })
 
   it("a run's thread shows what waits behind a slash command, each entry its own, in order", async () => {
-    const run = await sup.startRun(null, 'claude', msg('Work on it'), { folder })
+    const run = await sup.startRun('claude', msg('Work on it'), { folder })
     const withWaiting = { ...deps, waitingFor: (runId: string) => sup.heldFor(runId) }
     await sup.continueRun(run.id, { ...msg('/compact'), command: { name: 'compact', args: '' } })
     await sup.continueRun(run.id, msg('then summarize'))
@@ -1922,13 +1921,12 @@ describe('recentFolders', () => {
     })
     // Older to newer: d0 oldest. d3 appears twice (a run and an outside session), newest use wins.
     dirs.forEach((d, i) => upsertExternalSession(db, { provider: 'codex', nativeRef: `ref-${i}`, folder: d, title: null, firstMessage: 'x', lastActivityAt: 1000 + i }))
-    const run = createStepAndRun(db, { goalId: null, instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
+    const run = createStepAndRun(db, { instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
     db.prepare('UPDATE runs SET started_at = 9000, last_event_at = 9000 WHERE id = ?').run(run.id)
     // A goal's home folder, kept from before goals were removed, is no recent folder.
     const home = join(root, 'goal-home')
     mkdirSync(home)
-    const goal = insertGoal(db, { title: 'G' })
-    db.prepare('UPDATE goals SET home_folder = ?, updated_at = 9500 WHERE id = ?').run(home, goal.id)
+    db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'G', 'g-old', home, null, 9500, 9500)
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'rel', folder: 'relative', title: null, firstMessage: 'x', lastActivityAt: 6000 })
     const got = recentFolders(db, 'background')

@@ -1,5 +1,5 @@
 /**
- * Housekeeping bake-off: runs title, update and decision on both backends over 12 recent sessions and writes an
+ * Housekeeping bake-off: runs title and waiting on both backends over 12 recent sessions and writes an
  * A/B report to <Orbit's data root>/bakeoff/<date>/report.html with results.json (the A/B mapping) beside it.
  * Run with `pnpm bakeoff`. Reads transcripts read-only; never writes into the repo.
  */

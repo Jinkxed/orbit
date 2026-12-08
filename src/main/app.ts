@@ -113,7 +113,7 @@ import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
 import { getSetting } from './store/settings'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
-import { throttle, throttleByKey } from './throttle'
+import { throttle } from './throttle'
 import { waitAtMost } from './timeout'
 import { registerVoiceIpc, sendVoice } from './voice/ipc'
 import { CodexLiveVoice } from './voice/live'
@@ -128,8 +128,8 @@ const SMOKE = process.env['ORBIT_SMOKE'] === '1'
 const SMOKE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 /** Only a launch on the real data root manages the providers' approval hooks; read before smoke sets its temp ORBIT_HOME. */
 const MANAGES_USER_HOOKS = managesUserHooks(process.env)
-/** Run changes for one goal within this window reach the renderer as one broadcast. */
-const GOAL_BROADCAST_MS = 75
+/** Run changes within this window reach the renderer as one broadcast. */
+const RUN_BROADCAST_MS = 75
 /**
  * Scan passes that changed only costs reach the renderer as one broadcast per this window: a working agent adds tokens
  * every pass, and each broadcast rebuilds every board row, so a cost the hover shows may lag this much.
@@ -534,15 +534,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open.
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
   })
-  // A run kept in a goal from before goals were removed names its goal ('goals', which no page reads); every other
-  // run's change is one 'sessions' broadcast, throttled on its own.
-  // A sessions change also looks again for thread records not found yet (a run that just started writes its first).
-  const throttledGoal = throttleByKey((goalId) => broadcast({ kind: 'goals', goalId }), GOAL_BROADCAST_MS)
+  // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
+  // that just started writes its first).
   const throttledSessions = throttle(() => {
     broadcast({ kind: 'sessions' })
     watches?.refresh()
-  }, GOAL_BROADCAST_MS)
-  const broadcastGoal = (goalId: string | null): void => (goalId === null ? throttledSessions() : throttledGoal(goalId))
+  }, RUN_BROADCAST_MS)
   // What rows carry from beside their sessions changed (Linear tickets, cost, git progress): the board lists reload on
   // 'outside', a run's open thread view on 'sessions'.
   const broadcastRowData = (): void => {
@@ -551,9 +548,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   }
   const throttledCosts = throttle(broadcastRowData, COST_BROADCAST_MS)
   // The guarded folders (~/Documents and the like) Orbit holds macOS's grant for: until Chad's own session or thread
-  // view got into one, work Orbit does on its own (git progress, worktree badges, artifact scans and checks, the
-  // composer's recent folders) leaves it alone, so a launch never sets off a privacy prompt.
-  // A new grant reads what was held back at once.
+  // view got into one, work Orbit does on its own (git progress, worktree badges, the composer's recent folders) leaves
+  // it alone, so a launch never sets off a privacy prompt. A new grant reads what was held back at once.
   const folderGrants = new FolderGrants(db, homedir(), () => {
     gitProgress?.accessGranted().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
     broadcastRowData()
@@ -578,7 +574,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // runs on it too, and a later pick needs no restart.
   const housekeeper = housekeeperFromSettings(db, agents.current)
   housekeepers = housekeeper
-  const housekeeperJobs = new HousekeeperJobs(db, housekeeper, broadcastGoal)
+  const housekeeperJobs = new HousekeeperJobs(db, housekeeper, throttledSessions)
   jobs = housekeeperJobs
   // Each completed turn of Orbit's own runs is queued for the Tasks session, read from the run's record through
   // the supervisor (bounded like a restart check); reads happen only after the supervisor exists.
@@ -593,7 +589,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
     { claude, codex, gemini, dot },
-    broadcastGoal,
+    throttledSessions,
     // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
     combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
       onCardMoved: () => broadcast({ kind: 'board' }),
@@ -888,8 +884,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     await Promise.all([stopped, toolsOpen])
     await supervisor.reconcileAfterRestart()
     runsSettled = true
-    // File scans a quit dropped (recent runs with no scan recorded) run again; then old scratch folders go.
-    housekeeperJobs.rescanUnscanned()
     // The approval hook's markers land here; created now, whatever the setting, so the folder watch can start on it.
     await mkdir(claudeSignalsDir(), { recursive: true }).catch((err: unknown) => console.warn(`[orbit] could not create the approval signals folder: ${errorMessage(err)}`))
     // Sessions started outside Orbit: scanned now, every minute while a window is open, and whenever one gains focus.
@@ -923,7 +917,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           broadcast({ kind: 'outside' })
           void heldReplies.sendDue()
         },
-        onRunChange: broadcastGoal,
+        onRunChange: throttledSessions,
         // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
         // a pass that changed only costs waits out the cost window, folded with the passes after it.
         onRowDataChange: ({ tickets }) => (tickets ? broadcastRowData() : throttledCosts()),

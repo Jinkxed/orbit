@@ -9,14 +9,12 @@ import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal, putInGoal } from '../goalRow'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  appendEvent, closePendingByProviderId, createStepAndRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
-  drivenActiveCount, drivenNow, runsNeedingScan, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
+  appendEvent, closePendingByProviderId, createStepAndRun, getRun, markOutputSeen, openPending,
+  drivenActiveCount, drivenNow, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { isObserved } from '../../../src/shared/outside'
-import { DOT_NOT_IN_GOALS } from '../../../src/shared/providerTraits'
 import type { Provider } from '../../../src/shared/types'
 import { HOME, looseRun } from '../outside/builders'
 import { REAL_SOURCES } from '../outside/fakeSources'
@@ -37,54 +35,38 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-const goal = (title = 'Placeholder goal') => insertGoal(db, { title }).id
+/**
+ * Puts a run in a goals row, as goals (removed in TOOL-328) left second opinions and reviews: such a run is no board
+ * session.
+ */
+const putInOldGoal = (runId: string) => {
+  db.prepare('INSERT OR IGNORE INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, 1, 1)
+  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run('g-old', runId)
+  db.prepare('UPDATE steps SET goal_id = ? WHERE id = (SELECT step_id FROM runs WHERE id = ?)').run('g-old', runId)
+}
 
 const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
 
 const rows = () => looseRunRows(db, HOME, SOURCES)
 const row = (id: string) => rows().find((r) => r.id === id)!
 
-describe('goal-less runs in the store', () => {
-  it('a run and its step can belong to no goal', () => {
+describe('runs in the store', () => {
+  it('a run and its step are written with no goal', () => {
     const run = loose()
     expect(run.goalId).toBeNull()
     expect(getRun(db, run.id)!.goalId).toBeNull()
     expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
   })
 
-  it('never shows in a goal: runs, events or pending', () => {
-    const g = goal()
-    const run = loose({ instruction: 'Placeholder unique loose title' })
-    appendEvent(db, run.id, { type: 'message', role: 'user', text: 'x', final: true })
-    openPending(db, run.id, { providerRequestId: 'q', kind: 'approval', prompt: {} })
-    expect(listForGoal(db, g)).toEqual([])
-    expect(listEventsForGoal(db, g)).toEqual([])
-    expect(listPendingForGoal(db, g)).toEqual([])
-  })
-
-  it('a loose run is never scanned for goal files', () => {
-    const run = loose()
-    setRunStatus(db, run.id, 'idle', { hasOutput: true })
-    expect(runsNeedingScan(db, 0).map((r) => r.id)).not.toContain(run.id)
-  })
-
-  it('setRunDone marks and clears done; a run under a goal is refused', () => {
+  it('setRunDone marks and clears done; a run kept in a goal is refused', () => {
     const run = loose()
     expect(setRunDone(db, run.id, true, 5_000)).toBe(true)
     expect(row(run.id).markedDoneAt).toBe(new Date(5_000).toISOString())
     expect(setRunDone(db, run.id, false)).toBe(true)
     expect(row(run.id).markedDoneAt).toBeNull()
     // One kept in a goal from before goals were removed is no board session.
-    putInGoal(db, run.id, goal())
+    putInOldGoal(run.id)
     expect(setRunDone(db, run.id, true)).toBe(false)
-  })
-
-  it("refuses to start one of the dot's runs in a goal, changing nothing", () => {
-    const g = goal()
-    expect(() =>
-      createStepAndRun(db, { goalId: g, instruction: 'x', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' }),
-    ).toThrow(DOT_NOT_IN_GOALS)
-    expect(listForGoal(db, g)).toEqual([])
   })
 })
 
@@ -206,19 +188,18 @@ describe('looseRunRows', () => {
     }
   })
 
-  it('lists only goal-less runs, newest activity first', () => {
-    const g = goal()
+  it('lists only runs in no goal, newest activity first', () => {
     const older = loose()
     const newer = loose()
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(1_000, older.id)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(2_000, newer.id)
-    putInGoal(db, loose().id, g)
+    putInOldGoal(loose().id)
     expect(rows().map((r) => r.id)).toEqual([newer.id, older.id])
     expect(rows()[0]!.lastActivityAt).toBe(new Date(2_000).toISOString())
   })
 })
 
-describe('filing an outside session with no goal', () => {
+describe('filing an outside session', () => {
   const session = () =>
     upsertExternalSession(db, {
       provider: 'codex',
@@ -258,7 +239,7 @@ describe('a tool approval open in Orbit', () => {
     expect(outsideRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'sess-wait') })[0]!.needsYou).toBe(false)
   })
 
-  it('puts a goal-less run (a filed outside session) in Needs you while it waits', () => {
+  it('puts a run (a filed outside session) in Needs you while it waits', () => {
     const run = loose({ provider: 'codex' })
     setNativeRef(db, run.id, 'thread-wait')
     expect(looseRunRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'thread-wait') }).find((r) => r.id === run.id)).toMatchObject({
@@ -331,19 +312,10 @@ describe('approval wiring', () => {
     expect(approvalEvents(db, 'claude', 'w-out')).toEqual({ events: [{ kind: 'thread', key: `outside:${id}` }, { kind: 'outside' }], unlisted: false })
   })
 
-  it('a goal-less run gets its thread event and one sessions event; a goal run its goal event', async () => {
+  it('a run gets its thread event and one sessions event', () => {
     const run = loose({ provider: 'codex' })
     setNativeRef(db, run.id, 'w-run')
     expect(approvalEvents(db, 'codex', 'w-run')).toEqual({ events: [{ kind: 'thread', key: `run:${run.id}` }, { kind: 'sessions' }], unlisted: false })
-    // A second opinion kept in its goal on the same session: the board run's card is still the one to refresh.
-    const kept = loose({ provider: 'codex' })
-    setNativeRef(db, kept.id, 'w-run')
-    const g = goal()
-    putInGoal(db, kept.id, g)
-    expect(approvalEvents(db, 'codex', 'w-run').events.at(-1)).toEqual({ kind: 'sessions' })
-    // Alone on its session, a run kept in a goal tells its goal.
-    putInGoal(db, run.id, g)
-    expect(approvalEvents(db, 'codex', 'w-run').events.at(-1)).toEqual({ kind: 'goals', goalId: g })
   })
 
   it('a session Orbit has not listed yet is unlisted, with no events', () => {

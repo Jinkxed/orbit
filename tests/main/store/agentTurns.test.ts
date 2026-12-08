@@ -42,7 +42,7 @@ const DAY = { from: at(0), to: at(24) }
 
 const newRun = (opts: { status?: RunStatus; origin?: Run['origin']; nativeRef?: string; provider?: Run['provider'] } = {}) =>
   createStepAndRun(db, {
-    goalId: null, instruction: 'Do it', action: null, provider: opts.provider ?? 'claude', model: 'claude-opus-5-5', effort: null,
+    instruction: 'Do it', action: null, provider: opts.provider ?? 'claude', model: 'claude-opus-5-5', effort: null,
     permissionProfile: 'auto', folder: '/tmp', status: opts.status ?? 'completed', origin: opts.origin ?? 'orbit', nativeRef: opts.nativeRef ?? null,
   }).id
 

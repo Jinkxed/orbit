@@ -30,9 +30,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     const sup = new RunSupervisor(db, { claude, codex: new CodexAdapter({ injectSkills: skillInjector(db, 'codex') }) }, () => {}, jobs)
     const folder = mkdtempSync(join(tmpdir(), 'orbit-needsyou-work-'))
     const opts = { folder, model: 'claude-haiku-5-5' }
-    const ask = await sup.startRun(
-      null,
-      'claude',
+    const ask = await sup.startRun('claude',
       {
         text:
           'Do not use any tools. Reply with one short sentence saying you need my call, then ask me exactly two numbered ' +
@@ -40,9 +38,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
           'Then stop and wait for my answers.',
         images: [],
       },
-      opts,
-    )
-    const done = await sup.startRun(null, 'claude', { text: 'Do not use any tools. Reply with exactly: Done, the file is saved.', images: [] }, opts)
+      opts)
+    const done = await sup.startRun('claude', { text: 'Do not use any tools. Reply with exactly: Done, the file is saved.', images: [] }, opts)
     const settled = async (id: string): Promise<string> => {
       for (let i = 0; i < 360; i++) {
         const status = getRun(db, id)!.status

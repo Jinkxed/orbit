@@ -112,5 +112,5 @@ export class ToollessGuard {
   }
 }
 
-/** Where the tool-less child runs by default: a folder of Orbit's own, never a goal's or a project's. */
+/** Where the tool-less child runs by default: a folder of Orbit's own, never a project's. */
 export const defaultToollessHome = (): string => join(orbitHome(), 'gemini-toolless')

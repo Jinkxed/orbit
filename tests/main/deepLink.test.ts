@@ -77,7 +77,6 @@ describe('resolveLink', () => {
     upsertExternalSession(db, { provider, nativeRef, folder: '/Users/placeholder/work', title: 'Listed', firstMessage: 'Placeholder ask', lastActivityAt: 1_000 }).id
   const runOn = (provider: Provider, nativeRef: string, startedAt: number) => {
     const run = createStepAndRun(db, {
-      goalId: null,
       instruction: 'Placeholder ask',
       action: null,
       provider,

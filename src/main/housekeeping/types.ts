@@ -11,9 +11,6 @@ import { withDeadline } from '../timeout'
 
 export type HousekeepingTask =
   | 'title'
-  | 'update'
-  | 'decision'
-  | 'lookup'
   | 'waiting'
   | 'tickets'
   | 'group_tasks'
@@ -23,15 +20,15 @@ export type { HousekeepingBackend } from '../../shared/housekeeping'
 export interface HousekeepingResult<T> {
   value: T
   model: string
-  /** The backend that actually ran the call: the only attribution. The Codex pick runs lookups on Claude. */
+  /** The backend that actually ran the call: the only attribution. The Codex pick runs ticket refreshes on Claude. */
   backend: HousekeepingBackend
   ms: number
 }
 
 /**
- * Small model calls that never write: titles, update lines, decision candidates and read-only connector lookups.
- * Every call runs in a fresh empty temp folder (never a goal folder, whose settings could widen permissions),
- * and rejects on failure or after HOUSEKEEPING_TIMEOUT_MS; callers log it and keep the plain form.
+ * Small model calls that never write: titles, waiting checks, task grouping and screening, and read-only Linear ticket
+ * refreshes. Every call runs in a fresh empty temp folder (never a project folder, whose settings could widen
+ * permissions), and rejects on failure or after HOUSEKEEPING_TIMEOUT_MS; callers log it and keep the plain form.
  */
 export interface Housekeeper {
   run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>>
@@ -49,7 +46,7 @@ export class HousekeepingOffError extends Error {
   }
 }
 
-/** A connector task (a lookup, a ticket refresh) with Claude not installed: only Claude housekeeping has connectors. */
+/** A connector task (a ticket refresh) with Claude not installed: only Claude housekeeping has connectors. */
 export class ConnectorsUnavailableError extends Error {
   constructor(task: HousekeepingTask) {
     super(`housekeeping ${task}: connector lookups need Claude, which is not installed`)
@@ -70,19 +67,8 @@ export const HOUSEKEEPING_MODELS: Record<HousekeepingBackend, string> = {
 export interface TitleOutput {
   title: string
 }
-export interface UpdateOutput {
-  line: string
-}
-export interface DecisionOutput {
-  status: 'decided' | 'unclear' | 'none'
-  text: string | null
-}
 export interface WaitingOutput {
   waiting: boolean
-}
-export interface LookupOutput {
-  text: string | null
-  evidence: { label: string; url: string }[]
 }
 /** Current Linear workflow states of the tickets asked about; a ticket the lookup could not find is left out. */
 export interface TicketsOutput {

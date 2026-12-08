@@ -291,7 +291,7 @@ describe('codexSource sub-agent jobs', () => {
 describe('sub-agent jobs of a Codex thread Orbit drives', () => {
   let db: DatabaseSync
   let runId: string
-  const noChanges = (): ScanChanges => ({ goals: new Set(), tracked: false })
+  const noChanges = (): ScanChanges => ({ runs: false, tracked: false })
   const history: ProviderHistory = { turns: [], lastActivityAt: new Date(Date.now() - 60_000).toISOString(), precision: 's' }
   const source = (caller: CodexCaller = codex) => codexSource({ codex: caller, readHistory: async () => history, env: { CODEX_HOME: home } })
   /** The watcher's job pass over every session row, the Codex source's refresh wired as the watcher wires it. */
@@ -326,7 +326,7 @@ describe('sub-agent jobs of a Codex thread Orbit drives', () => {
     const first = spawn(PARENT, child(1), RUNNING)
     spawn(PARENT, child(2), FINISHED)
     expect(jobIds()).toEqual([])
-    expect(await scan()).toEqual({ goals: new Set([null]), tracked: false })
+    expect(await scan()).toEqual({ runs: true, tracked: false })
     expect(jobIds()).toEqual([child(1)])
     appendFileSync(first, event('task_complete') + '\n')
     await scan()

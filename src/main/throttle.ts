@@ -1,6 +1,6 @@
 /**
- * Collapses calls per key into one trailing call `ms` after the first: a burst of CLI events for one goal sends
- * the renderer one change broadcast instead of one per event.
+ * Collapses calls per key into one trailing call `ms` after the first: a burst of changes for one key sends one call
+ * instead of one per change.
  */
 export function throttleByKey<K extends string>(fn: (key: K) => void, ms: number): (key: K) => void {
   const pending = new Map<K, ReturnType<typeof setTimeout>>()

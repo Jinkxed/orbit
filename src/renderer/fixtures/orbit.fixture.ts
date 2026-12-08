@@ -8,7 +8,7 @@ import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
-import { sessionContextOf } from '../../shared/handoffText'
+import { sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -56,7 +56,6 @@ import type {
   Provider,
   RenameReach,
   Run,
-  RunEvent,
   SendPreviewRow,
   SendResult,
   TaskGroup,
@@ -197,17 +196,17 @@ export interface FixtureSeed {
 
 export const isFixtureBridge = (b: OrbitBridge): b is FixtureBridge => (b as Partial<FixtureBridge>).fixture === true
 
+/** One stored event of a fixture run. */
+export interface RunEvent {
+  runId: string
+  seq: number
+  at: string
+  event: NormalizedEvent
+}
+
 const clone = <T>(v: T): T => structuredClone(v)
 let counter = 0
 const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++counter}`
-
-/**
- * A call the fixture does not support: the goal record's (handoff, second opinions, decisions, files, a goal's runs),
- * which no screen makes since goals were removed.
- */
-const unsupported = async (): Promise<never> => {
-  throw new Error('Not in the fixture: goals were removed')
-}
 
 /**
  * An in-memory bridge with the same behavior the UI relies on: status derived from runs and pending requests, a
@@ -223,9 +222,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const todos = clone(seed.todos ?? [])
   const suggestions = clone(seed.suggestions ?? [])
   /** What undo restores: the todo's fields before and after each change (a seeded lastEvent has no before: it was an add). */
-  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'goalId' | 'groupId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
+  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'groupId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
   const todoFields = (t: Todo, deleted = false): TodoFields => ({
-    text: t.text, dueOn: t.dueOn, goalId: t.goalId, groupId: t.groupId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted,
+    text: t.text, dueOn: t.dueOn, groupId: t.groupId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted,
   })
   /** Each change's fields before and after, and the batch it was made in (undoBatch reverses a batch's changes). */
   const todoEvents = new Map<string, { todoId: string; before: TodoFields | null; after: TodoFields; batchId: string | null }>(
@@ -280,7 +279,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const boardGroups: BoardGroup[] = clone(seed.board?.groups ?? [])
   const groupOf = new Map(Object.entries(seed.board?.groupOf ?? {}))
   let pinned = [...(seed.board?.pinned ?? [])]
-  let cursor = Math.max(0, ...events.map((e) => e.cursor))
 
   const emit = (e: ChangeEvent) => {
     for (const cb of [...listeners]) cb(e)
@@ -292,10 +290,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     emit({ kind: 'thread', key: sessionKey({ type: 'run', id: r.id }) })
   }
 
-  /** The fixture has no goals: a todo naming one is refused, as main refuses an unknown goal. */
-  const unknownGoal = (id: string): never => {
-    throw new Error(`Unknown goal ${id}`)
-  }
   const run = (id: string) => {
     const r = runs.find((x) => x.id === id)
     if (!r) throw new Error(`Unknown run ${id}`)
@@ -414,10 +408,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     x.closedBy = by
   }
 
-  /** Whether a suggested op could still apply, by main's rule: its todos are open; an add matches no open item and names no goal (the fixture has none). */
+  /** Whether a suggested op could still apply, by main's rule: its todos are open; an add matches no open item. */
   const stillApplies = (op: ForYouOp): boolean => {
     if (op.op === 'add') {
-      return op.goal === null && !todos.some((t) => isOpenTodo(t.id) && foldText(t.text) === foldText(op.text))
+      return !todos.some((t) => isOpenTodo(t.id) && foldText(t.text) === foldText(op.text))
     }
     return (op.op === 'merge' ? [op.keep, ...op.drop] : [op.id]).every(isOpenTodo)
   }
@@ -428,7 +422,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     switch (op.op) {
       case 'add': {
         const t: Todo = {
-          id: nextId('todo'), text: checkText(op.text), dueOn: checkDate(op.due), goalId: op.goal, origin: 'session', source: null,
+          id: nextId('todo'), text: checkText(op.text), dueOn: checkDate(op.due), origin: 'session', source: null,
           state: 'open', createdBy: by, createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
           groupId: null, sent: null, screen: null,
         }
@@ -459,7 +453,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const append = (runId: string, event: NormalizedEvent) => {
     const seq = events.filter((e) => e.runId === runId).length + 1
     const at = new Date().toISOString()
-    events.push({ runId, seq, cursor: ++cursor, at, event })
+    events.push({ runId, seq, at, event })
     run(runId).lastEventAt = at
   }
 
@@ -774,10 +768,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       generatedTitle: null,
       sessionTitle: null,
       sessionSync: null,
-      updateLine: null,
-      filesTruncated: false,
       waitsOnYou: false,
-      handedOffFrom: null,
       stepAction: null,
       outside: null,
     }
@@ -863,7 +854,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       list: async () => clone({ todos: listedTodos(), suggestions: suggestions.filter((s) => s.state === 'pending') }),
       create: async (input) => {
         const t: Todo = {
-          id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? unknownGoal(input.goalId) : null, origin: 'manual', source: null,
+          id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), origin: 'manual', source: null,
           state: 'open', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
           groupId: null, sent: null, screen: null,
         }
@@ -876,10 +867,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const next = {
           text: patch.text === undefined ? t.text : checkText(patch.text),
           dueOn: patch.dueOn === undefined ? t.dueOn : checkDate(patch.dueOn),
-          goalId: patch.goalId === undefined ? t.goalId : patch.goalId && unknownGoal(patch.goalId),
         }
         // Like main, a patch that changes nothing writes no event.
-        if (next.text === t.text && next.dueOn === t.dueOn && next.goalId === t.goalId) return
+        if (next.text === t.text && next.dueOn === t.dueOn) return
         changeTodo(t, 'edited', 'chad', (x) => Object.assign(x, next))
       },
       close: async (id, kind = 'closed') => {
@@ -1128,7 +1118,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       return { sessions, ...searchLists(query, { todos: listedTodos(), today: todayLocal(), sites, standing }) }
     },
     runs: {
-      start: unsupported,
       setFast: async (runId, fast) => relaunchSetting(runId, { fast }),
       setEffort: async (runId, effort) => relaunchSetting(runId, { effort }),
       // As main moves it (choiceForModel): a level or Fast the new model lacks resets.
@@ -1162,18 +1151,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         for (const p of pending) if (p.runId === runId && p.state === 'open') p.state = 'expired'
         runChanged(r)
       },
-      listForGoal: unsupported,
-      events: unsupported,
       markSeen: async (runId) => {
         const r = run(runId)
         if (!r.hasOutput || r.outputSeenAt) return
         r.outputSeenAt = new Date().toISOString()
         runChanged(r)
       },
-      previewHandoff: unsupported,
     },
     pending: {
-      list: unsupported,
       answer: async (pendingId) => {
         const p = pending.find((x) => x.id === pendingId)
         if (!p) return { ok: false, reason: 'not_found' }
@@ -1269,17 +1254,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       full: async (approvalId: string) => seed.outsideApprovalInputs?.[approvalId] ?? null,
     },
-    decisions: { list: unsupported, addOwn: unsupported, confirm: unsupported, dismiss: unsupported },
-    comparisons: {
-      previewOpinion: unsupported,
-      previewReview: unsupported,
-      start: unsupported,
-      list: unsupported,
-      adopt: unsupported,
-      snapshotText: unsupported,
-      revealSnapshot: unsupported,
-    },
-    artifacts: { current: unsupported },
     openExternal: async (url) => {
       if (!/^https?:\/\//.test(url)) throw new Error('Only http and https links open externally')
       window.open(url, '_blank', 'noopener')
@@ -1701,10 +1675,7 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     generatedTitle: null,
     sessionTitle: null,
     sessionSync: null,
-    updateLine: null,
-    filesTruncated: false,
     waitsOnYou: false,
-    handedOffFrom: null,
     stepAction: null,
     outside: null,
   }
@@ -1799,8 +1770,8 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
       ? {
           events: [
             ...(seed.events ?? []),
-            { runId: DOT_RUN_ID, seq: 1, cursor: 9001, at: ago(1), event: { type: 'message', role: 'user', text: 'Also ask them for a projector in both rooms.', final: true } },
-            { runId: DOT_RUN_ID, seq: 2, cursor: 9002, at: ago(1), event: { type: 'delivery.uncertain', text: 'Also ask them for a projector in both rooms.', messageSeq: 1 } },
+            { runId: DOT_RUN_ID, seq: 1, at: ago(1), event: { type: 'message', role: 'user', text: 'Also ask them for a projector in both rooms.', final: true } },
+            { runId: DOT_RUN_ID, seq: 2, at: ago(1), event: { type: 'delivery.uncertain', text: 'Also ask them for a projector in both rooms.', messageSeq: 1 } },
           ] satisfies RunEvent[],
         }
       : {}),
@@ -1846,15 +1817,15 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
   const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
   const source = (nativeRef: string, title: string): Todo['source'] => ({ provider: 'claude', nativeRef, title, runId: null, opens: true })
   const task = (id: string, text: string, over: Partial<Todo>): Todo => ({
-    id, text, dueOn: null, goalId: null, origin: 'session', source: null, state: 'open', createdBy: 'for_you', createdAt: ago(240),
+    id, text, dueOn: null, origin: 'session', source: null, state: 'open', createdBy: 'for_you', createdAt: ago(240),
     closedAt: null, closedBy: null, lastEvent: null, groupId: null, sent: null, screen: null, ...over,
   })
   const manual = { origin: 'manual' as const, createdBy: 'chad' as const }
   const sentRun = (id: string, title: string, generatedTitle: string): Run => ({
     id, stepId: `step-${id}`, goalId: null, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
     permissionProfile: 'auto', folder: '~/work/orbit', nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
-    endedAt: null, hasOutput: true, outputSeenAt: null, title, generatedTitle, sessionTitle: null, sessionSync: null, updateLine: null, filesTruncated: false,
-    waitsOnYou: false, handedOffFrom: null, stepAction: null, outside: null,
+    endedAt: null, hasOutput: true, outputSeenAt: null, title, generatedTitle, sessionTitle: null, sessionSync: null,
+    waitsOnYou: false, stepAction: null, outside: null,
   })
   const runs = [
     sentRun('ts1', 'Separate PR for the retry logic', 'Retry logic split into its own PR'),
@@ -2144,19 +2115,14 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     generatedTitle: null,
     sessionTitle: null,
     sessionSync: null,
-    updateLine: null,
-    filesTruncated: false,
     waitsOnYou: false,
-    handedOffFrom: null,
     stepAction: null,
     outside: null,
     ...extra,
   })
-  let cursor = 0
   const ev = (runId: string, seq: number, minAgo: number, event: NormalizedEvent): RunEvent => ({
     runId,
     seq,
-    cursor: ++cursor,
     at: ago(minAgo),
     event,
   })
@@ -2286,12 +2252,12 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     blockedFolders: { l2: ['~/Documents'] },
     todos: [
       {
-        id: 't1', text: 'Follow up with Elvex', dueOn: day, goalId: null, origin: 'manual', source: null, state: 'open',
+        id: 't1', text: 'Follow up with Elvex', dueOn: day, origin: 'manual', source: null, state: 'open',
         createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },
       {
-        id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: null, origin: 'session',
+        id: 't2', text: 'Separate PR for the retry logic', dueOn: null, origin: 'session',
         source: { provider: 'claude', nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
         state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
         groupId: null, sent: null, screen: null,
@@ -2570,14 +2536,12 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         lastEventAt: ago(3),
         status: 'running',
         generatedTitle: 'MSA redline summary and liability flags',
-        updateLine: 'Summarized three redlines: liability cap, data incident indemnity, renewal notice',
       }),
       r('v2', 'codex', 'Build the clause comparison table', {
         folder: '~/work/vendor-contracts',
         startedAt: ago(20),
         lastEventAt: ago(1),
         status: 'running',
-        filesTruncated: true,
       }),
       r('p1', 'codex', 'Rebuild the pricing workbook model', { folder: '~/work/pricing-model', startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
       r('d1', 'claude', 'Draft the Q4 board deck narrative', { folder: '~/work/board-deck', startedAt: ago(180), lastEventAt: ago(150), hasOutput: true }),
@@ -2603,7 +2567,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         lastEventAt: ago(95),
         hasOutput: true,
         outputSeenAt: ago(90),
-        handedOffFrom: 'd1',
       }),
     ],
     events: [

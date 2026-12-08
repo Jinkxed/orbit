@@ -34,7 +34,7 @@ afterEach(() => {
 
 /** A goal-less run on `provider`'s session `nativeRef`, its turn over. */
 function looseRun(provider: Provider, nativeRef: string): Run {
-  const run = createStepAndRun(db, { goalId: null, instruction: `On ${nativeRef}`, action: null, provider, model: provider, effort: null, permissionProfile: 'auto', folder: root, status: 'idle' })
+  const run = createStepAndRun(db, { instruction: `On ${nativeRef}`, action: null, provider, model: provider, effort: null, permissionProfile: 'auto', folder: root, status: 'idle' })
   setNativeRef(db, run.id, nativeRef)
   return run
 }

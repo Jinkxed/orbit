@@ -283,15 +283,12 @@ export function setTrackedRecord(
  */
 const waitingJudgedSql = (es: string): string => `(${es}.state = 'new' OR (${es}.state = 'filed' AND ${es}.driven_at IS NULL))`
 
-/** SQL true when a filed session (alias `es`) sits under an open goal, which shows a question however long ago it was asked. */
-const underOpenGoalSql = (es: string): string =>
-  `EXISTS (SELECT 1 FROM runs own JOIN goals g ON g.id = own.goal_id WHERE own.id = ${es}.run_id AND g.done_at IS NULL)`
-
 /**
  * SQL true while a session row's judgment (alias `es`) is current and waiting: judged waiting for the record it still
  * shows, whose last turn is still completed (a record's time is whole seconds for some providers, so a turn starting in
  * the same second leaves it unchanged). ExternalSession.waitsOnYou (fromRow) is this rule for a tracked row; for a
- * filed one its run adds that Chad has not moved on in the goal since (RUN_WAITS_ON_YOU_SQL).
+ * filed one its run adds that Chad has not moved on since in the goal it was in before goals were removed
+ * (RUN_WAITS_ON_YOU_SQL).
  */
 export const waitsOnYouSql = (es: string): string =>
   `(${es}.waits_on_you = 1 AND ${es}.waiting_judged_at = ${es}.record_activity_at AND ${es}.last_turn = 'completed')`
@@ -299,10 +296,9 @@ export const waitsOnYouSql = (es: string): string =>
 /**
  * Judged sessions (waitingJudgedSql) whose record's last turn completed and was not judged for that record yet
  * (waiting_judged_at is not its record_activity_at), at most `limit`, newest record first. Only records at or after
- * `since` (a card's Recent holds no longer), except a filed one under an open goal, which shows it however long ago it
- * asked. One whose judgment cannot move it is skipped: marked done at or after that record, or
- * tracked and already waiting on a question card (a filed row's awaiting_user is the one it had when filed, never read
- * again).
+ * `since` (a card's Recent holds no longer). One whose judgment cannot move it is skipped: marked done at or after that
+ * record, or tracked and already waiting on a question card (a filed row's awaiting_user is the one it had when filed,
+ * never read again).
  */
 export function waitingDue(
   db: DatabaseSync,
@@ -312,7 +308,7 @@ export function waitingDue(
   const rows = stmt(
     db,
     `SELECT id, provider, native_ref, run_id, record_activity_at FROM external_sessions es
-     WHERE ${waitingJudgedSql('es')} AND last_turn = 'completed' AND (record_activity_at >= ? OR ${underOpenGoalSql('es')})
+     WHERE ${waitingJudgedSql('es')} AND last_turn = 'completed' AND record_activity_at >= ?
        AND waiting_judged_at IS NOT record_activity_at
        AND (marked_done_at IS NULL OR marked_done_at < record_activity_at) AND (state != 'new' OR awaiting_user IS NOT 1)
      ORDER BY record_activity_at DESC, id LIMIT ?`,

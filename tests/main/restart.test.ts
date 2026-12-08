@@ -14,8 +14,7 @@ import { ProcessAwayError, processAwayMessage, providerStartingMessage, type Pro
 import type { Provider } from '../../src/shared/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { insertGoal } from './goalRow'
-import { appendEvent, getPending, getRun, keeperStateStore, lastUserTurn, listEventsForGoal, listPendingForGoal, openPending, storedItemIds } from '../../src/main/store/runs'
+import { appendEvent, getPending, getRun, keeperStateStore, lastUserTurn, listEventsForRun, openPending, storedItemIds } from '../../src/main/store/runs'
 import { QUITTING, RunSupervisor } from '../../src/main/supervisor'
 import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
 import { FakeAppServer, HOLD, loadFixture, noSkills } from './providers/fakeAppServer'
@@ -26,19 +25,25 @@ import { waitUntil } from '../processes'
 
 let root: string
 let db: DatabaseSync
-let goalId: string
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-restart-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  goalId = insertGoal(db, { title: 'Restart goal' }).id
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
 })
 
+/** Every request of the run, whatever its state, oldest first: read straight from the table, so a lost or extra row shows. */
+const pendingOf = (runId: string) =>
+  (db.prepare('SELECT id FROM pending_requests WHERE run_id = ? ORDER BY created_at, rowid').all(runId) as { id: string }[]).map((r) => getPending(db, r.id)!)
+/** The run's stored events, in order. */
+const eventsOf = (runId: string) => listEventsForRun(db, runId)
+/** The sequence of the run's last user message, which an uncertain delivery names: read straight from the table. */
+const lastUserSeq = (runId: string) =>
+  (db.prepare("SELECT seq FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' ORDER BY seq DESC LIMIT 1").get(runId) as { seq: number }).seq
 const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
 /** Taken before any test fakes the timers. */
 const realSetTimeout = setTimeout
@@ -111,15 +116,15 @@ function supervise(adapters: Partial<Record<Provider, ProviderAdapter>>) {
 }
 
 describe('Codex request ids across a child restart', () => {
-  it('request id 0 on a restarted child opens a new row and reaches the goal as needs you', async () => {
+  it('request id 0 on a restarted child opens a new row and waits on you', async () => {
     const { adapter, servers } = codexWith('approval', (s, i) => {
       // The restarted child's first approval reuses JSON-RPC id 0.
       if (i === 1) approvalOnNextTurn(s)
     })
     const sup = supervise({ codex: adapter })
-    const run = await sup.startRun(goalId, 'codex', msg('run the command'))
-    await waitFor(() => listPendingForGoal(db, goalId).length === 1)
-    const first = listPendingForGoal(db, goalId)[0]!
+    const run = await sup.startRun('codex', msg('run the command'), { folder: root })
+    await waitFor(() => pendingOf(run.id).length === 1)
+    const first = pendingOf(run.id)[0]!
     // Named by thread and item, never by the JSON-RPC id both children use.
     expect(first.providerRequestId).toMatch(/:exec-[0-9a-f-]+$/)
     expect(await sup.answer(first.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
@@ -130,11 +135,11 @@ describe('Codex request ids across a child restart', () => {
     await closed
     await sup.continueRun(run.id, msg('do it again'))
 
-    await waitFor(() => listPendingForGoal(db, goalId).length === 2)
-    const second = listPendingForGoal(db, goalId)[1]!
+    await waitFor(() => pendingOf(run.id).length === 2)
+    const second = pendingOf(run.id)[1]!
     expect(second.providerRequestId).toMatch(/:x$/)
     expect(second.state).toBe('open')
-    expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'request.opened')).toHaveLength(2)
+    expect(eventsOf(run.id).filter((e) => e.type === 'request.opened')).toHaveLength(2)
     expect(await sup.answer(second.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
     expect(servers[1]!.responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }])
   })
@@ -142,9 +147,9 @@ describe('Codex request ids across a child restart', () => {
   it('request id 0 after an Orbit relaunch opens a new row beside the answered one from the last launch', async () => {
     const first = codexWith('approval')
     const firstSup = supervise({ codex: first.adapter })
-    const run = await firstSup.startRun(goalId, 'codex', msg('run the command'))
-    await waitFor(() => listPendingForGoal(db, goalId).length === 1)
-    const old = listPendingForGoal(db, goalId)[0]!
+    const run = await firstSup.startRun('codex', msg('run the command'), { folder: root })
+    await waitFor(() => pendingOf(run.id).length === 1)
+    const old = pendingOf(run.id)[0]!
     expect(await firstSup.answer(old.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
     first.adapter.dispose()
@@ -155,9 +160,9 @@ describe('Codex request ids across a child restart', () => {
     await sup.continueRun(run.id, msg('do it again'))
 
     // The approval arrived; the INSERT OR IGNORE must not fold it into the answered row from the last launch.
-    await waitFor(() => listEventsForGoal(db, goalId).filter((e) => e.event.type === 'request.opened').length === 2)
-    expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['answered', 'open'])
-    const fresh = listPendingForGoal(db, goalId)[1]!
+    await waitFor(() => eventsOf(run.id).filter((e) => e.type === 'request.opened').length === 2)
+    expect(pendingOf(run.id).map((p) => p.state)).toEqual(['answered', 'open'])
+    const fresh = pendingOf(run.id)[1]!
     expect(fresh.providerRequestId).not.toBe(old.providerRequestId)
     expect(await sup.answer(fresh.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
     expect(second.servers[0]!.responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }])
@@ -170,7 +175,7 @@ describe('Parity: the CLI child dies while the run is idle, then the run continu
       if (i === 1) s.handlers.set('turn/start', () => turn2)
     })
     const sup = supervise({ codex: adapter })
-    const run = await sup.startRun(goalId, 'codex', msg('hi'))
+    const run = await sup.startRun('codex', msg('hi'), { folder: root })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
     const closed = new Promise((r) => servers[0]!.once('close', r))
     servers[0]!.die(1, ['boom'])
@@ -188,7 +193,7 @@ describe('Parity: the CLI child dies while the run is idle, then the run continu
   it('claude', async () => {
     const { adapter, children } = claudeWith('two-turns')
     const sup = supervise({ claude: adapter })
-    const run = await sup.startRun(goalId, 'claude', msg('Remember PLUM. Reply OK.'))
+    const run = await sup.startRun('claude', msg('Remember PLUM. Reply OK.'), { folder: root })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
     const closed = new Promise((r) => children[0]!.once('close', r))
     children[0]!.die(0)
@@ -220,12 +225,9 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   }
 
   const sentMethods = (a: FakeAdapter) => a.calls.map((c) => c.method).filter((m) => m !== 'readHistory')
-  const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
-  /** The sequence of the run's last user message, which an uncertain delivery names. */
-  const lastUserSeq = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId && e.event.type === 'message' && e.event.role === 'user').at(-1)!.seq
 
   it('restart recovers a turn that finished while closed: run idle with output to review, message stored with recovered flag', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     expect(getRun(db, run.id)!.status).toBe('running')
 
     const { claude, sup, hooks } = relaunch((c) =>
@@ -252,7 +254,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('restart with in-progress record leaves the run interrupted with the closed-while-active error', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { sup, hooks } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
         turns: [{ userText: 'Fix the login bug', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }],
@@ -267,7 +269,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
   it('restart marks an unconfirmed send delivery uncertain and sends nothing', async () => {
     const first = supervise({})
-    const run = await first.startRun(goalId, 'claude', msg('Draft the memo'))
+    const run = await first.startRun('claude', msg('Draft the memo'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     await first.continueRun(run.id, msg('Now shorten it'))
     expect(getRun(db, run.id)!.status).toBe('running')
@@ -286,7 +288,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('history read failure leaves the run interrupted', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { claude, sup } = relaunch((c) => {
       c.history.set(`fake-${run.id}`, {
         turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
@@ -325,7 +327,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('a timed-out read is not a check either', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     vi.useFakeTimers()
     try {
       const { claude, sup } = relaunch()
@@ -347,8 +349,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('reconcile runs each provider read in parallel with a 10s cap', async () => {
-    const a = await supervise({}).startRun(goalId, 'claude', msg('Run A'))
-    const b = await supervise({}).startRun(goalId, 'claude', msg('Run B'))
+    const a = await supervise({}).startRun('claude', msg('Run A'), { folder: root })
+    const b = await supervise({}).startRun('claude', msg('Run B'), { folder: root })
     vi.useFakeTimers()
     try {
       const started: string[] = []
@@ -385,8 +387,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('a run already interrupted by an earlier launch is checked once within a day, older ones are not', async () => {
-    const recent = await supervise({}).startRun(goalId, 'claude', msg('Recent'))
-    const old = await supervise({}).startRun(goalId, 'claude', msg('Old'))
+    const recent = await supervise({}).startRun('claude', msg('Recent'), { folder: root })
+    const old = await supervise({}).startRun('claude', msg('Old'), { folder: root })
     const day = 24 * 60 * 60 * 1000
     db.prepare('UPDATE runs SET status = ?, error = ? WHERE id IN (?, ?)').run('interrupted', CLOSED_WHILE_ACTIVE, recent.id, old.id)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(Date.now() - day - 60_000, old.id)
@@ -406,9 +408,9 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('recovering a run expires its open requests', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     openPending(db, run.id, { providerRequestId: 'r1', kind: 'approval', prompt: {} })
-    expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['open'])
+    expect(pendingOf(run.id).map((p) => p.state)).toEqual(['open'])
     const { sup } = relaunch((c) =>
       c.history.set(`fake-${run.id}`, {
         turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
@@ -417,11 +419,11 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     )
     await sup.reconcileAfterRestart()
     expect(getRun(db, run.id)!.status).toBe('idle')
-    expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['expired'])
+    expect(pendingOf(run.id).map((p) => p.state)).toEqual(['expired'])
   })
 
   it('run.started and heartbeat events after the send do not prove delivery', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Hello there'))
+    const run = await supervise({}).startRun('claude', msg('Hello there'), { folder: root })
     appendEvent(db, run.id, { type: 'heartbeat' })
     appendEvent(db, run.id, { type: 'run.started', nativeRef: `fake-${run.id}` })
     expect(eventsOf(run.id).map((e) => e.type)).toEqual(['message', 'run.started', 'heartbeat', 'run.started'])
@@ -433,7 +435,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it('a first message the record never shows is sent again as a fresh start of the same run, never a resume', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Draft the memo'))
+    const run = await supervise({}).startRun('claude', msg('Draft the memo'), { folder: root })
     const { claude, sup } = relaunch()
     await sup.reconcileAfterRestart()
     expect(eventsOf(run.id).slice(-2)).toEqual([
@@ -451,25 +453,9 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect(eventsOf(run.id).slice(-3).map((e) => e.type)).toEqual(['delivery.resolved', 'message', 'run.started'])
   })
 
-  it('a handoff first message sent again fresh keeps its handoff, so the log still shows the instruction and the context', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Carry on\n\nCONTEXT'))
-    const handoff = { instruction: 'Carry on', context: 'CONTEXT', items: 2 }
-    db.prepare("UPDATE events SET payload = json_set(payload, '$.handoff', json(?)) WHERE run_id = ? AND type = 'message'").run(
-      JSON.stringify(handoff),
-      run.id,
-    )
-    const { claude, sup } = relaunch()
-    await sup.reconcileAfterRestart()
-    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
-    expect(claude.callsOf('start').map((c) => c.firstMessage)).toEqual(['Carry on\n\nCONTEXT'])
-    const sent = eventsOf(run.id).filter((e) => e.type === 'message' && e.role === 'user')
-    expect(sent).toHaveLength(2)
-    expect(sent[1]).toEqual({ type: 'message', role: 'user', text: 'Carry on\n\nCONTEXT', final: true, handoff })
-  })
-
   it('a first message is sent fresh even when the record exists, and with no session id at all', async () => {
-    const withRecord = await supervise({}).startRun(goalId, 'claude', msg('With a record'))
-    const noRef = await supervise({}).startRun(goalId, 'claude', msg('No session id'))
+    const withRecord = await supervise({}).startRun('claude', msg('With a record'), { folder: root })
+    const noRef = await supervise({}).startRun('claude', msg('No session id'), { folder: root })
     db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(noRef.id)
     const { claude, sup } = relaunch((c) =>
       // The session exists (created at the send) but shows no turn yet.
@@ -487,7 +473,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   })
 
   it("a fresh start that gives the run its native ref moves its card and tells onCardMoved", async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', { text: 'Draft the memo', images: [] })
+    const run = await supervise({}).startRun('claude', { text: 'Draft the memo', images: [] }, { folder: root })
     db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(run.id)
     setPinned(db, `run:${run.id}`, true)
     const claude = new FakeAdapter('claude')
@@ -506,7 +492,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
   it('a later message whose session record is gone offers only dismiss', async () => {
     const first = supervise({})
-    const run = await first.startRun(goalId, 'claude', msg('Draft the memo'))
+    const run = await first.startRun('claude', msg('Draft the memo'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     await first.continueRun(run.id, msg('Now shorten it'))
     const { claude, sup } = relaunch()
@@ -532,7 +518,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
       gone(s, 'thread/read')
       gone(s, 'thread/resume')
     })
-    const run = await supervise({}).startRun(goalId, 'codex', msg('Summarize the repo'))
+    const run = await supervise({}).startRun('codex', msg('Summarize the repo'), { folder: root })
     db.prepare("UPDATE runs SET native_ref = 'thr-gone' WHERE id = ?").run(run.id)
     const sup = supervise({ codex: adapter })
     await sup.reconcileAfterRestart()
@@ -563,7 +549,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
         return new FakeClaude(loadClaudeFixture('simple'))
       },
     })
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Draft the memo'))
+    const run = await supervise({}).startRun('claude', msg('Draft the memo'), { folder: root })
     db.prepare("UPDATE runs SET status = 'interrupted', error = ? WHERE id = ?").run(CLOSED_WHILE_ACTIVE, run.id)
     appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh' })
     const sup = supervise({ claude: adapter })
@@ -578,9 +564,6 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 
 describe('Reattach at launch: runs whose process outlived the last Orbit', () => {
   const soon = () => new Date(Date.now() + 1000).toISOString()
-  const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
-  /** The sequence of the run's last user message, which an uncertain delivery names. */
-  const lastUserSeq = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId && e.event.type === 'message' && e.event.role === 'user').at(-1)!.seq
   const checkedAt = (runId: string) => (db.prepare('SELECT recovery_checked_at AS at FROM runs WHERE id = ?').get(runId) as { at: number | null }).at
   type Reattach = NonNullable<FakeAdapter['reattach']>
 
@@ -631,7 +614,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   const DEAD_PID = 9_999_999
 
   it('a reattached run stays active with no interrupted event and no recovery.record', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const before = eventsOf(run.id)
     const { claude, sup, hooks, asked } = relaunch(async () => 'attached')
     await sup.reconcileAfterRestart()
@@ -645,7 +628,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('an effort picked while a run is being taken back reaches its session once it is back', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const told: [string, string | null][] = []
     const { sup } = relaunch(
       async (cfg) => {
@@ -661,7 +644,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a replayed run ends idle with its final message unlabeled', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { claude, sup, hooks } = relaunch(async (cfg) => {
       claude.emit(cfg.runId, { type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true })
       claude.emit(cfg.runId, { type: 'turn.completed' })
@@ -680,11 +663,11 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('an idle keeper folder at launch is reattached, and one nothing takes back is cleaned once its keeper is gone', async () => {
-    const idle = await supervise({}).startRun(goalId, 'claude', msg('Idle with jobs'))
+    const idle = await supervise({}).startRun('claude', msg('Idle with jobs'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(idle.id)
-    const refused = await supervise({}).startRun(goalId, 'claude', msg('Held by another Orbit'))
+    const refused = await supervise({}).startRun('claude', msg('Held by another Orbit'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(refused.id)
-    const lost = await supervise({}).startRun(goalId, 'claude', msg('Keeper died'))
+    const lost = await supervise({}).startRun('claude', msg('Keeper died'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(lost.id)
     const kept = await keeperFolder(idle.id, process.pid, true)
     const held = await keeperFolder(refused.id, process.pid, true)
@@ -707,7 +690,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a replay that leaves the run active with no turn end and no process is settled from its record', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { claude, sup } = relaunch(
       async (cfg) => {
         // A keeper whose child never ran the turn (it never got the message): its replay ends no turn.
@@ -733,7 +716,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     }
 
     it('holds a run whose provider still starts after the launch wait, never settling it, and takes it back once it answers', async () => {
-      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
       const start = slowStart()
       vi.useFakeTimers()
       let claude!: FakeAdapter
@@ -765,7 +748,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     })
 
     it('a held run whose provider comes up but another Orbit holds it is then held for that, and says so', async () => {
-      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
       const start = slowStart()
       const KEPT = 'This session is still running in the background (keeper pid 42), and Orbit could not take it back: another client is attached.'
       vi.useFakeTimers()
@@ -790,7 +773,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     })
 
     it("times a reattach's 10 s from the connection, not from the provider's start", async () => {
-      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
       const start = slowStart()
       vi.useFakeTimers()
       let sup!: RunSupervisor
@@ -810,7 +793,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     })
 
     it('settles a run whose provider failed to start from its record, saying why', async () => {
-      const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+      const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
       const start = slowStart()
       start.fail(new Error('codex app-server exited (code 1) before it answered'))
       const { claude, sup, asked } = relaunch(async () => 'attached', start.configure)
@@ -824,8 +807,8 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a run whose process still runs out of reach keeps its status, says so, is held, and is not reconciled', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
-    const timedOut = await supervise({}).startRun(goalId, 'claude', msg('Fix the logout bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
+    const timedOut = await supervise({}).startRun('claude', msg('Fix the logout bug'), { folder: root })
     const dir = await keeperFolder(run.id, process.pid, true)
     const whys: (string | undefined)[] = []
     vi.useFakeTimers()
@@ -886,7 +869,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   }
 
   it('a send, interrupt or answer on a run another Orbit holds is refused with a clear error, changing nothing', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const pending = openPending(db, run.id, { providerRequestId: 'req-1', kind: 'approval', prompt: { tool_name: 'Bash' } })
     const { claude, sup, held } = heldRelaunch(run, async () => 'attached')
     await sup.reconcileAfterRestart()
@@ -910,7 +893,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a send on a run another Orbit holds that no launch check found is refused recording nothing, and is checked again until taken back', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     // No launch check counted it away (its unreachable timed out at launch, say): only a resume would meet its keeper.
     // The adapter still counts it as held (its unreachable answered once the check had given up).
@@ -943,7 +926,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('marking a held run away sets only its error: an ended run keeps its end time and its open requests', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     db.prepare("UPDATE runs SET status = 'completed', ended_at = 1700000000000 WHERE id = ?").run(run.id)
     const pending = openPending(db, run.id, { providerRequestId: 'req-held', kind: 'approval', prompt: { tool_name: 'Bash' } })
     const { claude, sup } = heldRelaunch(run, async () => 'attached')
@@ -958,7 +941,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a send or a voice hold that finds the run held by another Orbit shows why on the run and tells the board, until taken back', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     const why = 'This session is still running in the background (keeper pid 42), and Orbit could not take it back: another client is attached.'
     for (const via of ['send', 'voice'] as const) {
@@ -973,12 +956,12 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
         return resume(cfg)
       }
       const told: string[] = []
-      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => told.push(`${g}: ${getRun(db, run.id)!.error ?? 'no error'}`), {}, { awayRecheckMs: 60_000 })
+      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => told.push(getRun(db, run.id)!.error ?? 'no error'), {}, { awayRecheckMs: 60_000 })
       const refused = via === 'send' ? sup.continueRun(run.id, msg('One more thing')) : sup.holdForVoice(run.id, `fake-${run.id}`)
       await expect(refused).rejects.toBeInstanceOf(ProcessAwayError)
       const shown = getRun(db, run.id)!.error
       expect(shown, via).toMatch(/still running in the background/)
-      expect(told, via).toContain(`${goalId}: ${shown}`)
+      expect(told, via).toContain(shown)
       expect(getRun(db, run.id)!.status, via).toBe('idle')
       // Taken back at the next check: the error it showed goes.
       held.now = false
@@ -989,7 +972,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a dead keeper folder nothing took back goes at launch with its handled-line cursor, so no later folder of that name replays as handled', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     const dir = await keeperFolder(run.id, DEAD_PID)
     const gen = dir.split('/').at(-1)!
@@ -1001,7 +984,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a run another Orbit holds is checked again on a timer, and settles once its keeper ended, replayed', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     let claude!: FakeAdapter
     const relaunched = heldRelaunch(
       run,
@@ -1034,7 +1017,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
 
   /** A run another Orbit held, now free with nothing to replay, whose record read waits until `release`. */
   async function settlingSlowly() {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { claude, sup, held } = heldRelaunch(run, async () => 'none')
     await sup.reconcileAfterRestart()
     let release!: () => void
@@ -1076,7 +1059,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a run another Orbit held whose keeper died with nothing to replay is settled from its record', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     const { claude, sup, held } = heldRelaunch(run, async () => 'none', 20)
     claude.history.set(`fake-${run.id}`, {
       turns: [{ userText: 'Fix the login bug', status: 'completed', assistantFinal: 'Fixed.', startedAt: null, endedAt: soon() }],
@@ -1090,8 +1073,8 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a run that cannot reattach keeps today’s behaviour: reconciled from its record', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
-    const failed = await supervise({}).startRun(goalId, 'claude', msg('Fix the logout bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
+    const failed = await supervise({}).startRun('claude', msg('Fix the logout bug'), { folder: root })
     const { claude, sup, asked } = relaunch(
       async (cfg) => {
         if (cfg.runId === failed.id) throw new Error('keeper protocol 2')
@@ -1118,7 +1101,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a reattach timeout is aborted, so the adapter takes nothing back late, and falls back to reconcile', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     let signal: AbortSignal | undefined
     vi.useFakeTimers()
     try {
@@ -1152,7 +1135,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
   })
 
   it('a run an earlier launch interrupted, taken back from its keeper, is not checked against its record again', async () => {
-    const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
+    const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     db.prepare('UPDATE runs SET status = ?, error = ? WHERE id = ?').run('interrupted', CLOSED_WHILE_ACTIVE, run.id)
     await keeperFolder(run.id, process.pid, true)
     const { claude, sup, asked } = relaunch(async () => 'attached')

@@ -22,8 +22,9 @@ CREATE TABLE IF NOT EXISTS steps (
   created_at INTEGER NOT NULL
 );
 
--- goal_id is null for a goal-less run ("loose run"): started from the board's composer, or an outside session replied
--- to in Orbit. Goal views never read it; done_at is when Chad marked it done (epoch ms).
+-- goal_id is null for a board run ("loose run"): started from the board's composer, or an outside session replied to in
+-- Orbit; only a second opinion or review from before goals were removed (TOOL-328) keeps one. done_at is when Chad marked
+-- it done (epoch ms). update_line, files_truncated and artifacts_scanned_* are unused since TOOL-335.
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   step_id TEXT NOT NULL REFERENCES steps(id),
@@ -124,6 +125,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_goal ON runs(goal_id);
 CREATE INDEX IF NOT EXISTS idx_runs_step ON runs(step_id);
 CREATE INDEX IF NOT EXISTS idx_runs_native_ref ON runs(provider, native_ref);
 
+-- artifacts, artifact_versions, decisions, handoffs and comparisons: kept data, unwritten since TOOL-335.
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   goal_id TEXT NOT NULL REFERENCES goals(id),
@@ -169,7 +171,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   created_at INTEGER NOT NULL
 );
 
--- A step starts with at most one handoff; run reads join on it.
+-- A step started with at most one handoff.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_step ON handoffs(step_id);
 
 CREATE TABLE IF NOT EXISTS comparisons (
@@ -193,8 +195,8 @@ CREATE TABLE IF NOT EXISTS comparisons (
 CREATE INDEX IF NOT EXISTS idx_comparisons_goal ON comparisons(goal_id);
 
 -- Sessions started outside Orbit (the Claude desktop app or terminal, the Codex app or CLI), noticed by the outside
--- watcher. Listing only ever adds or refreshes rows; a session reaches a goal (state filed, run_id set) only through
--- Chad's file action, and a dismissed one stays dismissed. Times are epoch ms.
+-- watcher. Listing only ever adds or refreshes rows; a session is filed (state filed, run_id set) only through
+-- Chad's action, and a dismissed one stays dismissed. Times are epoch ms.
 CREATE TABLE IF NOT EXISTS external_sessions (
   id TEXT PRIMARY KEY,
   provider TEXT NOT NULL,
@@ -765,8 +767,9 @@ CREATE TRIGGER session_search_outside_del AFTER DELETE ON external_sessions BEGI
   DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
 END;
 
--- Goal-less runs: a generated title and a name (through its native ref) change its first line, and filing it into a
--- goal (goal_id) takes its row out. Nothing else of a run that is indexed changes after it is made.
+-- Board runs: a generated title and a name (through its native ref) change its first line, and a goal_id change (the
+-- TOOL-328 migration took runs out of goals) adds or removes its row. Nothing else of a run that is indexed changes
+-- after it is made.
 DROP TRIGGER IF EXISTS session_search_loose_ins;
 CREATE TRIGGER session_search_loose_ins AFTER INSERT ON runs BEGIN
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;

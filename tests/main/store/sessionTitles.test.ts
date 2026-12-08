@@ -11,8 +11,7 @@ import { sessionThread } from '../../../src/main/sessions'
 import type { SessionsDeps } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, listExternalSessions, markFiled, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal, putInGoal } from '../goalRow'
-import { createStepAndRun, getRun, listForGoal, setGeneratedTitle } from '../../../src/main/store/runs'
+import { createStepAndRun, getRun, setGeneratedTitle } from '../../../src/main/store/runs'
 import { observeAppTitle, observeAppTitles, queued, renameInOrbit, setSync, tellTitleChanges, titleChangeEvents, titleOf } from '../../../src/main/store/sessionTitles'
 import { createTodo, listTodos } from '../../../src/main/store/todos'
 import { runDisplayTitle } from '../../../src/shared/runs'
@@ -45,7 +44,6 @@ const listOutside = (provider: Provider = 'claude', nativeRef = REF, title: stri
 
 const looseRun = (provider: Provider = 'claude', nativeRef: string | null = REF, instruction = 'Placeholder loose ask') =>
   createStepAndRun(db, {
-    goalId: null,
     instruction,
     action: null,
     provider,
@@ -236,17 +234,14 @@ describe('sync and lookups', () => {
 
   it('titleChangeEvents names every view and list the session shows in', () => {
     const outsideId = listOutside()
-    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
     const loose = looseRun()
     const filed = looseRun()
-    putInGoal(db, filed.id, goal)
     expect(titleChangeEvents(db, 'claude', REF)).toEqual([
       { kind: 'thread', key: `outside:${outsideId}` },
       { kind: 'thread', key: `run:${loose.id}` },
       { kind: 'thread', key: `run:${filed.id}` },
       { kind: 'outside' },
       { kind: 'sessions' },
-      { kind: 'goals', goalId: goal },
     ])
     createTodo(db, { text: 'Placeholder follow-up', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: REF } })
     expect(titleChangeEvents(db, 'claude', REF).at(-1)).toEqual({ kind: 'todos' })
@@ -321,7 +316,7 @@ describe('display precedence', () => {
     expect(getExternalSession(db, named)!.title).toBe('Listed title')
   })
 
-  it('a goal-less run card and its thread show the session name, then the generated title, then the instruction', async () => {
+  it('a run card and its thread show the session name, then the generated title, then the instruction', async () => {
     const run = looseRun('codex', OTHER, 'Add a dark mode toggle to the docs site')
     const card = () => looseRunRows(db, HOME, SOURCES).find((r) => r.id === run.id)!
     expect(card().title).toBe('Add a dark mode toggle to the docs site')
@@ -344,17 +339,15 @@ describe('display precedence', () => {
     expect((await sessionThread(deps(), { type: 'run', id: run.id })).renamable).toBe(false)
   })
 
-  it('a goal run carries the session name, which its display title puts first', () => {
-    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
+  it('a run carries the session name, which its display title puts first', () => {
     const run = looseRun('claude', REF, 'Summarize the redlines in the MSA')
-    putInGoal(db, run.id, goal)
     setGeneratedTitle(db, run.id, 'MSA redline summary')
     expect(runDisplayTitle(getRun(db, run.id)!)).toBe('MSA redline summary')
     expect(getRun(db, run.id)).toMatchObject({ sessionTitle: null, sessionSync: null })
 
     renameInOrbit(db, 'claude', REF, 'Vendor MSA redlines')
     setSync(db, 'claude', REF, 'sending')
-    const [listed] = listForGoal(db, goal)
+    const listed = getRun(db, run.id)
     expect(listed).toMatchObject({ sessionTitle: 'Vendor MSA redlines', sessionSync: { state: 'sending', error: null }, generatedTitle: 'MSA redline summary' })
     expect(runDisplayTitle(listed!)).toBe('Vendor MSA redlines')
   })

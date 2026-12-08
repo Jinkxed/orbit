@@ -43,12 +43,12 @@ export interface SlashMenuOptions {
   setText(text: string): void
   /**
    * Whose commands to list; null: no menu and nothing run, where there is no session or folder to ask about yet, or
-   * where main never reads the message as a command (a handoff, a fork across providers).
+   * where main never reads the message as a command (a fork across providers).
    */
   target: CommandTarget | null
   /**
-   * Whose folder's files the `@` menu lists, where that is not `target` (a handoff, a fork across providers: no
-   * commands, but a folder); null: no `@` menu. Absent: `target`.
+   * Whose folder's files the `@` menu lists, where that is not `target` (a fork across providers: no commands, but
+   * a folder); null: no `@` menu. Absent: `target`.
    */
   fileTarget?: CommandTarget | null
   /** Orbit's own commands this composer runs, listed first, whenever the target is not held by another app. */

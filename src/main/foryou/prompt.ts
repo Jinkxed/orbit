@@ -6,7 +6,7 @@ import { MAX_OPS, MAX_TEXT } from './ops'
 /** The reply shape, verbatim from the spec (section 7, Output contract). */
 const OUTPUT_CONTRACT = `{ "reply": "string or null",
   "ops": [
-    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>", "goal": "<goal id or null>" },
+    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
     { "op": "close", "id": "<todo id>", "why": "..." },
     { "op": "merge", "keep": "<todo id>", "drop": ["<todo id>"] },
     { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted" }
@@ -23,14 +23,14 @@ const FOLLOW_UP =
  */
 export const FOR_YOU_SYSTEM_PROMPT = `You keep Chad's follow-up list in Orbit. You have no tools; you only read and reply.
 
-Each message is JSON. A batch message holds the open list ("open": id, text, due, origin, source) and the turn endings of Chad's agent sessions that just finished ("turnEndings": id, provider, session, folder, goal, finalText, appSummary, wrapUp). A message from Chad holds his words ("fromChad") and the open list; do what he asks, and say what you did in "reply". Your first message also carries "recentEvents", the latest changes to the list (oldest first), as context only.
+Each message is JSON. A batch message holds the open list ("open": id, text, due, origin, source) and the turn endings of Chad's agent sessions that just finished ("turnEndings": id, provider, session, folder, finalText, appSummary, wrapUp). A message from Chad holds his words ("fromChad") and the open list; do what he asks, and say what you did in "reply". Your first message also carries "recentEvents", the latest changes to the list (oldest first), as context only.
 
 What to add: ${FOLLOW_UP}
 
 Rules Orbit enforces; an op that breaks one is dropped:
 - Every id names a todo on the open list.
 - An add's text is 1 to ${MAX_TEXT} characters, written as a short task for Chad, and must not repeat an open item.
-- An add taken from a turn ending sets "from" to that turn ending's id; set "goal" only to a goal id given to you.
+- An add taken from a turn ending sets "from" to that turn ending's id.
 - At most ${MAX_OPS} ops per reply.
 - Todos with origin "manual" are Chad's own. Never edit, close or merge them unless Chad asks in his message. When one looks done, you may propose a close; Orbit shows it to him as a suggestion.
 - Close a todo only when a turn ending shows it was done, and say why in "why" (1 to ${MAX_TEXT} characters). Merge todos that say the same thing.
@@ -80,7 +80,6 @@ export function batchMessage(openList: Todo[], inputs: TodoInputRow[], extra: Ba
       provider: i.provider,
       session: i.session_title,
       folder: i.folder,
-      goal: i.goal_id,
       finalText: i.final_text,
       appSummary: summaryOf(i.app_summary),
       wrapUp: i.wrap_up,

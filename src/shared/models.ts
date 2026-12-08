@@ -380,23 +380,3 @@ function inPickerOrder(models: (provider: CliProvider) => readonly ModelInfo[]):
 export const pickerRows = (shown: Record<string, boolean>, keep?: string): { top: string[]; more: string[] } =>
   inPickerOrder((provider) => listedModels(provider, shown, keep))
 
-/**
- * The agent a second opinion or review defaults to, at its default model and effort, standard speed. Without detection:
- * Codex for a Claude run, Claude otherwise. With it, never a provider found missing: another installed one (Claude then
- * Codex then Gemini), else the source's own provider when installed (a same-provider second opinion), else another
- * whose lookup is unknown, else the source's.
- */
-export function defaultCompareChoice(source: Provider, detected?: DetectedAgents | null): AgentChoice {
-  const provider = compareProvider(source, detected)
-  const { model } = DEFAULT_MODEL[provider]
-  return { provider, model, effort: defaultEffort(model), fast: false }
-}
-
-/** Always an agent CLI: a dot session's second opinion runs on one (Claude when nothing else decides). */
-function compareProvider(source: Provider, detected?: DetectedAgents | null): CliProvider {
-  if (!detected) return source === 'claude' ? 'codex' : 'claude'
-  const others = CLI_PROVIDERS.filter((p) => p !== source)
-  const among = (presence: AgentPresence) => others.find((p) => detected[p] === presence)
-  const own = isCliProvider(source) ? source : null
-  return among('installed') ?? (own && detected[own] === 'installed' ? own : among('unknown')) ?? own ?? 'claude'
-}

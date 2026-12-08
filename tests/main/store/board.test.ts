@@ -41,7 +41,7 @@ const cardRows = () => (db.prepare('SELECT card_key FROM board_cards ORDER BY ca
 /** A goal-less run with no native ref yet. */
 const looseRun = (provider: Provider = 'codex') =>
   createStepAndRun(db, {
-    goalId: null, instruction: 'Placeholder ask', action: null, provider, model: 'placeholder-model', effort: null,
+    instruction: 'Placeholder ask', action: null, provider, model: 'placeholder-model', effort: null,
     permissionProfile: 'auto', folder: '/Users/placeholder/projects/app',
   })
 

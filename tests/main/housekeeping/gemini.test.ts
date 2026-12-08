@@ -116,17 +116,17 @@ describe('GeminiHousekeeper', () => {
   })
 
   it('parses each task shape from the reply text, a code fence around it allowed', async () => {
-    const decision = setup(reply({ status: 'decided', text: 'Ship Friday.' }))
-    expect((await decision.hk.run('decision', 'x')).value).toEqual({ status: 'decided', text: 'Ship Friday.' })
-    const fenced = setup(() => new FakeAgyAcp({ reply: '```json\n{"line":"Fixed the build."}\n```' }))
-    expect((await fenced.hk.run('update', 'x')).value).toEqual({ line: 'Fixed the build.' })
+    const waiting = setup(reply({ waiting: true }))
+    expect((await waiting.hk.run('waiting', 'x')).value).toEqual({ waiting: true })
+    const fenced = setup(() => new FakeAgyAcp({ reply: '```json\n{"title":"Fixed the build"}\n```' }))
+    expect((await fenced.hk.run('title', 'x')).value).toEqual({ title: 'Fixed the build' })
   })
 
   it('malformed model output rejects like the other housekeepers', async () => {
     const prose = setup(() => new FakeAgyAcp({ reply: 'Here is your title: RFP check' }))
     await expect(prose.hk.run('title', 'x')).rejects.toThrow(/housekeeping title: malformed model output \(not JSON\)/)
-    const wrongShape = setup(reply({ status: 'maybe', text: null }))
-    await expect(wrongShape.hk.run('decision', 'x')).rejects.toThrow(/housekeeping decision: malformed model output/)
+    const wrongShape = setup(reply({ waiting: 'maybe' }))
+    await expect(wrongShape.hk.run('waiting', 'x')).rejects.toThrow(/housekeeping waiting: malformed model output/)
   })
 
   it('a refused prompt rejects with its message; a sign-in refusal says what to do', async () => {
@@ -279,9 +279,8 @@ describe('GeminiHousekeeper', () => {
     warn.mockRestore()
   })
 
-  it('rejects a connector task without spawning: Gemini housekeeping has no connectors', async () => {
-    const { hk, spawned } = setup(reply({ text: null, evidence: [] }))
-    await expect(hk.run('lookup', 'q')).rejects.toThrow(/the Gemini backend has no connectors/)
+  it('rejects the connector task without spawning: Gemini housekeeping has no connectors', async () => {
+    const { hk, spawned } = setup(reply({ tickets: [] }))
     await expect(hk.run('tickets', 'q')).rejects.toThrow(/the Gemini backend has no connectors/)
     expect(spawned).toHaveLength(0)
   })

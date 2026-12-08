@@ -29,7 +29,7 @@ export interface DotDestination {
 }
 
 export interface DotUpdatesDeps {
-  /** The board's rows of sessions with no goal now (outsideRows and looseRunRows together). */
+  /** The board's rows of sessions (outsideRows and looseRunRows together). */
   rows(): OutsideRow[]
   /**
    * Posts text into the dot's room with `requestId` as its id (its idempotency token: a retry of the same batch reuses
@@ -65,7 +65,7 @@ interface Item {
 
 /**
  * A row's name in a line: a real title only (the app's, a generated one, Chad's rename), never its messages. A
- * goal-less run with neither a session nor a generated title is named on the board by its instruction
+ * run with neither a session nor a generated title is named on the board by its instruction
  * (OutsideRow.instructionTitle): that is no title, so it goes as untitled. A real title stands even when it reads as
  * the first message does.
  */

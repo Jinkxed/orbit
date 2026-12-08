@@ -287,10 +287,6 @@ describe('useOrbit’s sites', () => {
     // stream of them never puts the read off past it.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      // A run kept under a goal from before goals were removed changing ('goals') names no session a row links to: it reads nothing.
-      await broadcast({ kind: 'goals', goalId: 'g1' })
-      await act(async () => vi.advanceTimersByTime(SITES_SESSION_READ_MS + 5))
-      expect(list).toHaveBeenCalledTimes(3)
       await broadcast({ kind: 'outside' })
       for (let i = 0; i < 5; i++) {
         await act(async () => vi.advanceTimersByTime(SITES_SESSION_READ_MS / 5 - 1))

@@ -256,9 +256,7 @@ describe('store', () => {
   })
 
   it('a launch takes every run and step out of its goal, soft: a done goal\'s runs come back done, and no goal or record is deleted', async () => {
-    const { insertGoal } = await import('../goalRow')
     const { createStepAndRun, getRun } = await import('../../../src/main/store/runs')
-    const { addOwn } = await import('../../../src/main/store/decisions')
     const { looseRunRows } = await import('../../../src/main/outside/file')
     const { searchSessions } = await import('../../../src/main/outside/sessionSearch')
     const { ensureSessionIndex } = await import('../../../src/main/store/sessionIndex')
@@ -266,12 +264,22 @@ describe('store', () => {
     const db0 = openDb(dbPath())
     // As the launch before this change left them: the session index filled, and runs filed in two goals.
     ensureSessionIndex(db0, HOME)
-    const done = insertGoal(db0, { title: 'Shipped goal', doneAt: 5_000 })
-    const open = insertGoal(db0, { title: 'Open goal' })
+    const goal = (id: string, title: string, doneAt: number | null) => {
+      db0.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, id, root, doneAt, 1, 1)
+      return { id }
+    }
+    const done = goal('g-done', 'Shipped goal', 5_000)
+    const open = goal('g-open', 'Open goal', null)
+    /** A run and its step filed in a goal, as goals left them. */
+    const inGoal = <R extends { id: string; stepId: string }>(goalId: string, r: R): R => {
+      db0.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(goalId, r.id)
+      db0.prepare('UPDATE steps SET goal_id = ? WHERE id = ?').run(goalId, r.stepId)
+      return r
+    }
     const run = (goalId: string, instruction: string) =>
-      createStepAndRun(db0, {
-        goalId, instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work',
-      })
+      inGoal(goalId, createStepAndRun(db0, {
+        instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work',
+      }))
     const finished = run(done.id, 'Reconcile the zebracorn invoices')
     db0.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(finished.id)
     // Still running when its goal was marked done: it is not marked done with it.
@@ -283,12 +291,15 @@ describe('store', () => {
     db0.prepare('UPDATE runs SET started_at = 1000, waits_on_you_at = 2000 WHERE id = ?').run(asked.id)
     db0.prepare('UPDATE runs SET started_at = 3000 WHERE id = ?').run(ongoing.id)
     // A second opinion on the memo run, in the same goal.
-    const opinion = createStepAndRun(db0, {
-      goalId: open.id, instruction: 'Second opinion', action: 'second_opinion', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+    const opinion = inGoal(open.id, createStepAndRun(db0, {
+      instruction: 'Second opinion', action: 'second_opinion', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
       permissionProfile: 'auto', folder: '/opt/work',
-    })
+    }))
     expect(getRun(db0, asked.id)!.waitsOnYou).toBe(false)
-    const decision = addOwn(db0, open.id, 'Cap liability at 12 months')
+    // A decision Chad made in the open goal.
+    db0.prepare(`INSERT INTO decisions (id, goal_id, text, state, made_by, source_run_id, evidence, source, created_at, updated_at)
+      VALUES ('d-1', ?, 'Cap liability at 12 months', 'confirmed', 'chad', NULL, '[]', NULL, 1, 1)`).run(open.id)
+    const decision = { id: 'd-1' }
     // A goal's pin, beside a session's.
     db0.exec(`INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES ('goal:${open.id}', 1, 0), ('claude:kept', 2, 1)`)
     expect(looseRunRows(db0, HOME, [])).toEqual([])

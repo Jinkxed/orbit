@@ -16,9 +16,8 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, markDismissed, markDriven, markFiled, observedRecord, setClaudeRunning, setObservedRecord, unmarkDriven, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal, putInGoal } from '../goalRow'
 import {
-  appendEvent, createStepAndRun, getRun, listEventsForGoal, listForGoal, listLooseRuns, listPendingForGoal, openPending, runsNeedingScan, setRunStatus, setWaitsOnYou,
+  appendEvent, createStepAndRun, getRun, listEventsForRun, listLooseRuns, listOpenPendingForRun, openPending, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { runState } from '../../../src/shared/runs'
@@ -36,8 +35,8 @@ let codex: FakeAdapter
 let gemini: FakeAdapter
 let dot: FakeAdapter
 let sup: RunSupervisor
-let broadcasts: (string | null)[]
-let goalId: string
+/** How many times the supervisor and the watcher told the views a run changed. */
+let broadcasts: number
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-observe-'))
@@ -49,9 +48,8 @@ beforeEach(() => {
   codex = new FakeAdapter('codex')
   gemini = new FakeAdapter('gemini')
   dot = new FakeAdapter('dot')
-  broadcasts = []
-  sup = new RunSupervisor(db, { claude, codex, gemini, dot }, (g) => broadcasts.push(g))
-  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
+  broadcasts = 0
+  sup = new RunSupervisor(db, { claude, codex, gemini, dot }, () => void broadcasts++)
 })
 afterEach(() => {
   db.close()
@@ -96,8 +94,6 @@ async function fileWith(history: Omit<ProviderHistory, 'precision'> & Partial<Pi
   adapterFor(s.provider).history.set(s.nativeRef, history)
   const { id } = upsertExternalSession(db, s)
   const run = await fileOutsideSession(db, id, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
-  // Filed under a goal, as Chad's click did before goals were removed: observing such a run is unchanged.
-  putInGoal(db, run.id, goalId)
   return getRun(db, run.id)!
 }
 
@@ -108,7 +104,7 @@ function watcher(housekeeper: Housekeeper | null = null): SessionWatcher {
     housekeeper: () => housekeeper,
     readHistory: (p, ref) => sup.readHistory(p, ref),
     onChange: () => {},
-    onRunChange: (g) => broadcasts.push(g),
+    onRunChange: () => void broadcasts++,
     log: () => {},
   }))
 }
@@ -118,7 +114,7 @@ function createObserved(): string {
   const ref = nextRef()
   const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: null, firstMessage: 'x', lastActivityAt: Date.now() - 60_000 })
   const run = createStepAndRun(db, {
-    goalId, instruction: 'x', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+    instruction: 'x', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
   })
   db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(ref, run.id)
   markFiled(db, id, run.id)
@@ -126,13 +122,12 @@ function createObserved(): string {
   return run.id
 }
 
-const messages = (runId: string) =>
-  listEventsForGoal(db, goalId)
-    .filter((e) => e.runId === runId && e.event.type === 'message')
-    .map((e) => e.event)
+const messages = (runId: string) => listEventsForRun(db, runId, { type: 'message' })
+/** The run's external.driven markers: Orbit taking the session over. */
+const drivenMarkers = (runId: string) => listEventsForRun(db, runId).filter((e) => e.type === 'external.driven')
 
 describe('observing filed outside sessions', () => {
-  it('a new completed turn in the record appears in the goal', async () => {
+  it('a new completed turn in the record appears in its thread', async () => {
     const run = await fileWith({ turns: [turn({ userText: 'First question', assistantFinal: 'First answer' })], lastActivityAt: iso(Date.now() - 10 * 60_000) })
     db.prepare('UPDATE runs SET output_seen_at = ? WHERE id = ?').run(Date.now(), run.id)
     const w = watcher()
@@ -150,7 +145,7 @@ describe('observing filed outside sessions', () => {
       ],
       lastActivityAt: iso(activity),
     })
-    broadcasts = []
+    broadcasts = 0
     await w.scan()
 
     expect(messages(run.id)).toEqual([
@@ -163,7 +158,7 @@ describe('observing filed outside sessions', () => {
     // New output to see; the run's last activity is the record's, not the scan's.
     expect(after).toMatchObject({ status: 'idle', hasOutput: true, outputSeenAt: null, lastEventAt: iso(activity) })
     expect(after.outside).toMatchObject({ startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: iso(activity) })
-    expect(broadcasts).toEqual([goalId])
+    expect(broadcasts).toBe(1)
 
     // A rescan of the same record imports nothing twice.
     await w.scan()
@@ -413,11 +408,11 @@ describe('observing filed outside sessions', () => {
       expect(getRun(db, run.id)!.waitsOnYou).toBe(false)
 
       const { hk, calls } = judging(() => true)
-      broadcasts = []
+      broadcasts = 0
       await scanAndJudge(watcher(hk))
       expect(calls).toEqual(['waiting'])
       expect(getRun(db, run.id)!.waitsOnYou).toBe(true)
-      expect(broadcasts).toContain(goalId)
+      expect(broadcasts).toBeGreaterThan(0)
       // Its status line says so too, not that it finished in its thread.
       expect(runState(getRun(db, run.id)!, Date.now())).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
       // A reply that failed to reach it (its continuation failed before resume) reads Failed, not still waiting.
@@ -442,7 +437,7 @@ describe('observing filed outside sessions', () => {
       expect(runState(getRun(db, run.id)!, Date.now()).text).toBe('Finished in Claude')
     })
 
-    it('in a goal-less filed session puts its board card in Needs you', async () => {
+    it('in a filed session puts its board card in Needs you', async () => {
       const at = Date.now() - 60_000
       const nativeRef = nextRef()
       claude.history.set(nativeRef, asking(at))
@@ -533,8 +528,7 @@ describe('observing filed outside sessions', () => {
     const driven = getRun(db, run.id)!
     expect(driven).toMatchObject({ status: 'running', model: DEFAULT_MODEL.codex.model, origin: 'external' })
     expect(driven.outside).toMatchObject({ driven: true })
-    const marker = listEventsForGoal(db, goalId).find((e) => e.event.type === 'external.driven')
-    expect(marker?.event).toEqual({ type: 'external.driven', model: DEFAULT_MODEL.codex.model, defaultModel: true })
+    expect(drivenMarkers(run.id)).toEqual([{ type: 'external.driven', model: DEFAULT_MODEL.codex.model, defaultModel: true }])
 
     // From now on Orbit's own events drive it: the watcher no longer reads or changes it.
     const reads = codex.callsOf('readHistory').length
@@ -548,7 +542,7 @@ describe('observing filed outside sessions', () => {
     codex.emit(run.id, { type: 'turn.completed' })
     await sup.continueRun(run.id, msg('And one more'))
     expect(codex.callsOf('readHistory')).toHaveLength(reads)
-    expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'external.driven')).toHaveLength(1)
+    expect(drivenMarkers(run.id)).toHaveLength(1)
   })
 
   it("continuing uses the session's own model when its record shows it", async () => {
@@ -559,8 +553,7 @@ describe('observing filed outside sessions', () => {
     await sup.continueRun(run.id, msg('Pick it up here'))
     expect(claude.callsOf('resume')[0]!.cfg.model).toBe('claude-opus-5-5')
     expect(getRun(db, run.id)!.model).toBe('claude-opus-5-5')
-    const marker = listEventsForGoal(db, goalId).find((e) => e.event.type === 'external.driven')
-    expect(marker?.event).toEqual({ type: 'external.driven', model: 'claude-opus-5-5', defaultModel: false })
+    expect(drivenMarkers(run.id)).toEqual([{ type: 'external.driven', model: 'claude-opus-5-5', defaultModel: false }])
   })
 
   it('a takeover that fails before resuming is undone: the run shows the error and observation resumes', async () => {
@@ -630,7 +623,7 @@ describe('observing filed outside sessions', () => {
     claude.sendError = undefined
     await sup.continueRun(run.id, msg('Try again'))
     expect(claude.callsOf('send').map((c) => c.text).at(-1)).toBe('Try again')
-    expect(listEventsForGoal(db, goalId).filter((e) => e.runId === run.id && e.event.type === 'external.driven')).toHaveLength(1)
+    expect(drivenMarkers(run.id)).toHaveLength(1)
   })
 
   it('a Codex takeover that fails once resume was attempted keeps the thread mapped so a late turn still records', async () => {
@@ -717,22 +710,12 @@ describe('observing filed outside sessions', () => {
     expect(unknown.outside?.sessionStartedAt).toBeNull()
   })
 
-  it("a filed older session becomes the goal's last run, so the composer continues it", async () => {
-    const orbitRun = await sup.startRun(goalId, 'claude', msg('Placeholder Orbit work'), { folder })
-    claude.emit(orbitRun.id, { type: 'turn.completed' })
-    const filed = await fileWith(
-      { turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000), startedAt: iso(Date.now() - 7 * 24 * 3_600_000) },
-      { startedAt: Date.now() - 7 * 24 * 3_600_000 },
-    )
-    expect(listForGoal(db, goalId).map((r) => r.id)).toEqual([orbitRun.id, filed.id])
-  })
-
   it('external run never shows answer buttons for its approvals', async () => {
     const run = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000) })
     // Even if a request were somehow recorded against it, Orbit cannot answer it: the official app holds it.
     appendEvent(db, run.id, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: {} })
     openPending(db, run.id, { providerRequestId: 'req-1', kind: 'approval', prompt: {} })
-    const pending = listPendingForGoal(db, goalId)[0]!
+    const pending = listOpenPendingForRun(db, run.id)[0]!
     await expect(sup.answer(pending.id, { kind: 'approval', decision: 'accept' })).resolves.toEqual({ ok: false, reason: 'expired' })
     expect(driving(claude)).toEqual([])
     // Stop is not Orbit's to give either.
@@ -741,16 +724,13 @@ describe('observing filed outside sessions', () => {
     expect(driving(claude)).toEqual([])
   })
 
-  it('restart reconcile and the changed-files scan leave an observed outside run alone', async () => {
+  it('restart reconcile leaves an observed outside run alone', async () => {
     const run = await fileWith({ turns: [turn(), turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: iso(Date.now() - 60_000) })
     expect(getRun(db, run.id)!.status).toBe('running')
     const reads = claude.callsOf('readHistory').length
     await sup.reconcileAfterRestart()
     expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
     expect(claude.callsOf('readHistory')).toHaveLength(reads)
-
-    setRunStatus(db, run.id, 'idle', { hasOutput: true })
-    expect(runsNeedingScan(db, 0).map((r) => r.id)).not.toContain(run.id)
   })
 
   it('a resumed old session among more than OBSERVE_PER_SCAN observed runs is read on the next scan', async () => {
@@ -809,7 +789,7 @@ describe('observing filed outside sessions', () => {
   })
 })
 
-describe('tracked sessions (not filed under a goal)', () => {
+describe('tracked sessions (not filed)', () => {
   const track = (over: Partial<OutsideSession> = {}) =>
     upsertExternalSession(db, {
       provider: 'claude',
@@ -929,15 +909,15 @@ describe('tracked sessions (not filed under a goal)', () => {
     applyRecord(db, filed.id, { precision: 'ms', ...claude.history.get(filed.nativeRef!)! })
     const readHistory = vi.fn()
     const refresh = vi.fn(async (_p: string, _ref: string, jobs: readonly BackgroundJob[]) => jobs.map((j) => ({ ...j, activity: { ...j.activity!, tool: { name: 'Read', summary: `${j.activity!.tool!.summary}.next` } } })))
-    const changes = () => ({ goals: new Set<string | null>(), tracked: false })
+    const changes = () => ({ runs: false, tracked: false })
     const result = changes()
     await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, result)
     // Only sessions with jobs are read again; the session that ran none is not, nor any session's record.
     expect(refresh.mock.calls.map((c) => c[1]).sort()).toEqual([getExternalSession(db, tracked)!.nativeRef, filed.nativeRef].sort())
     expect(refresh.mock.calls.some((c) => c[1] === getExternalSession(db, idle)!.nativeRef)).toBe(false)
     expect(readHistory).not.toHaveBeenCalled()
-    // A run under a goal changed: its goal, and the sessions change its thread view follows.
-    expect(result).toEqual({ tracked: true, goals: new Set([goalId, null]) })
+    // A tracked session and a filed run changed.
+    expect(result).toEqual({ tracked: true, runs: true })
     expect(getExternalSession(db, tracked)!.jobs[0]!.activity!.tool!.summary).toBe('a.ts.next')
     expect(JSON.parse(observedRecord(db, filed.id)!.jobsText!)[0].activity.tool.summary).toBe('f.ts.next')
     // Nothing moved: nothing reported.
@@ -964,7 +944,7 @@ describe('tracked sessions (not filed under a goal)', () => {
     await observeTrackedSessions(db, deps(async (_p, ref) => (ref === getExternalSession(db, stale)!.nativeRef ? { ...history('completed', old), jobs: [job] } : { ...history('completed', Date.now()), jobs: [job] })))
     setClaudeRunning(db, [getExternalSession(db, gone)!.nativeRef], false)
     const refresh = vi.fn(async (_p: string, _r: string, jobs: readonly BackgroundJob[]) => [...jobs])
-    await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, { goals: new Set(), tracked: false })
+    await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, { runs: false, tracked: false })
     expect(refresh).not.toHaveBeenCalled()
   })
 

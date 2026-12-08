@@ -37,7 +37,7 @@ afterEach(() => {
 
 /** A run whose first turn has ended: idle, with a session. */
 async function idleRun(adapter: FakeAdapter) {
-  const run = await sup.startRun(null, adapter.provider, msg('Work on it'), { folder: root })
+  const run = await sup.startRun(adapter.provider, msg('Work on it'), { folder: root })
   adapter.emit(run.id, { type: 'turn.completed' })
   await vi.waitFor(() => expect(getRun(db, run.id)?.status).toBe('idle'))
   return getRun(db, run.id)!
@@ -68,7 +68,7 @@ describe('RunSupervisor terminals', () => {
   })
 
   it('refuses while Orbit runs a turn in the session', async () => {
-    const run = await sup.startRun(null, 'claude', msg('Work on it'), { folder: root })
+    const run = await sup.startRun('claude', msg('Work on it'), { folder: root })
     await expect(sup.openTerminal(run.id)).rejects.toThrow(TERMINAL_BUSY)
     expect(sup.terminalHolds(run.id)).toBe(false)
     expect(claude.steppedAside).toEqual([])

@@ -13,21 +13,16 @@ const orbit: OrbitBridge = {
     list: (target) => ipcRenderer.invoke('orbit:files:list', target),
   },
   pending: {
-    list: (goalId) => ipcRenderer.invoke('orbit:pending:list', goalId),
     answer: (pendingId, answer) => ipcRenderer.invoke('orbit:pending:answer', pendingId, answer),
   },
   runs: {
-    start: (goalId, provider, instruction, opts) => ipcRenderer.invoke('orbit:runs:start', goalId, provider, instruction, opts),
     continue: (runId, text, images, command) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images, command),
     setFast: (runId, fast) => ipcRenderer.invoke('orbit:runs:setFast', runId, fast),
     setEffort: (runId, effort) => ipcRenderer.invoke('orbit:runs:setEffort', runId, effort),
     setModel: (runId, model) => ipcRenderer.invoke('orbit:runs:setModel', runId, model),
     interrupt: (runId) => ipcRenderer.invoke('orbit:runs:interrupt', runId),
     resolveDelivery: (runId, action, deliverySeq) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action, deliverySeq),
-    listForGoal: (goalId) => ipcRenderer.invoke('orbit:runs:listForGoal', goalId),
-    events: (goalId, afterCursor) => ipcRenderer.invoke('orbit:runs:events', goalId, afterCursor),
     markSeen: (runId) => ipcRenderer.invoke('orbit:runs:markSeen', runId),
-    previewHandoff: (goalId, fromRunId) => ipcRenderer.invoke('orbit:runs:previewHandoff', goalId, fromRunId),
   },
   settings: {
     get: (key) => ipcRenderer.invoke('orbit:settings:get', key),
@@ -63,24 +58,6 @@ const orbit: OrbitBridge = {
   approvals: {
     answer: (approvalId, answer, sawFull) => ipcRenderer.invoke('orbit:approvals:answer', approvalId, answer, sawFull === true),
     full: (approvalId) => ipcRenderer.invoke('orbit:approvals:full', approvalId),
-  },
-  decisions: {
-    list: (goalId) => ipcRenderer.invoke('orbit:decisions:list', goalId),
-    addOwn: (goalId, text) => ipcRenderer.invoke('orbit:decisions:addOwn', goalId, text),
-    confirm: (id, text) => ipcRenderer.invoke('orbit:decisions:confirm', id, text),
-    dismiss: (id) => ipcRenderer.invoke('orbit:decisions:dismiss', id),
-  },
-  comparisons: {
-    previewOpinion: (goalId, runId) => ipcRenderer.invoke('orbit:comparisons:previewOpinion', goalId, runId),
-    previewReview: (goalId, target) => ipcRenderer.invoke('orbit:comparisons:previewReview', goalId, target),
-    start: (goalId, req) => ipcRenderer.invoke('orbit:comparisons:start', goalId, req),
-    list: (goalId) => ipcRenderer.invoke('orbit:comparisons:list', goalId),
-    adopt: (reviewRunId, findingIds, requestId) => ipcRenderer.invoke('orbit:comparisons:adopt', reviewRunId, findingIds, requestId),
-    snapshotText: (comparisonId) => ipcRenderer.invoke('orbit:comparisons:snapshotText', comparisonId),
-    revealSnapshot: (comparisonId) => ipcRenderer.invoke('orbit:comparisons:revealSnapshot', comparisonId),
-  },
-  artifacts: {
-    current: (goalId) => ipcRenderer.invoke('orbit:artifacts:current', goalId),
   },
   outside: {
     list: () => ipcRenderer.invoke('orbit:outside:list'),

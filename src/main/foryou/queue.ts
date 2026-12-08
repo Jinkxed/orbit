@@ -32,16 +32,15 @@ export interface QueueTarget {
   nativeRef: string
   title: string | null
   folder: string | null
-  goalId: string | null
 }
 
 /** A run as a queue target, when it has a session to read. */
 export const runTarget = (run: Run): QueueTarget | null =>
   run.nativeRef
-    ? { kind: 'run', id: run.id, provider: run.provider, nativeRef: run.nativeRef, title: runDisplayTitle(run), folder: run.folder || null, goalId: run.goalId }
+    ? { kind: 'run', id: run.id, provider: run.provider, nativeRef: run.nativeRef, title: runDisplayTitle(run), folder: run.folder || null }
     : null
 
-/** A tracked outside session (not filed under a goal) as a queue target. */
+/** A tracked outside session (not filed) as a queue target. */
 export const sessionTarget = (s: Pick<QueueTarget, 'id' | 'provider' | 'nativeRef' | 'title' | 'folder'>): QueueTarget => ({
   kind: 'session',
   id: s.id,
@@ -49,7 +48,6 @@ export const sessionTarget = (s: Pick<QueueTarget, 'id' | 'provider' | 'nativeRe
   nativeRef: s.nativeRef,
   title: s.title,
   folder: s.folder,
-  goalId: null,
 })
 
 /** When Tasks was first on, set now if it never was; the first sighting queues turns that ended since then. */
@@ -145,7 +143,6 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
         turn_key: e.key,
         session_title: target.title,
         folder: target.folder,
-        goal_id: target.goalId,
         final_text: e.turn.assistantFinal.slice(-FINAL_TEXT_MAX),
         app_summary: app?.summary ? JSON.stringify(app.summary) : null,
         wrap_up: app?.wrapUp ?? null,

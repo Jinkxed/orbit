@@ -80,7 +80,7 @@ function setup(
 
 function run(nativeRef: string | null, opts: { provider?: Provider; status?: RunStatus } = {}) {
   return createStepAndRun(db, {
-    goalId: null, instruction: 'Voice session', action: null, provider: opts.provider ?? 'codex', model: 'gpt-6.1-terra', effort: null,
+    instruction: 'Voice session', action: null, provider: opts.provider ?? 'codex', model: 'gpt-6.1-terra', effort: null,
     permissionProfile: 'auto', folder: root, nativeRef, status: opts.status ?? 'idle',
   })
 }

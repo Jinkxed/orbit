@@ -8,7 +8,6 @@ import { REAL_SOURCES } from '../outside/fakeSources'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { setAppStates, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal } from '../goalRow'
 import {
   closeTodo,
   createTodo,
@@ -163,13 +162,6 @@ describe('todos store', () => {
     expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)).toMatchObject({ text: 'Old wording', groupId: 'g1' })
   })
 
-  it('a goal that does not exist is refused by name on create and update', () => {
-    expect(() => manual('Orphan', { goalId: 'no-such-goal' })).toThrow('Unknown goal no-such-goal')
-    const t = manual('Unlinked')
-    expect(() => updateTodo(db, t.id, { goalId: 'no-such-goal' }, 'chad')).toThrow('Unknown goal no-such-goal')
-    expect(events(t.id)).toHaveLength(1)
-  })
-
   it('merge dismisses the dropped rows', () => {
     const keep = manual('Follow up with Elvex')
     const a = manual('Ping Elvex')
@@ -281,18 +273,19 @@ describe('todos store', () => {
   })
 
   it('falls back to the filed run title when the session has none', () => {
-    const goal = insertGoal(db, { title: 'G' })
     const ref = '00000000-0000-4000-8000-00000000cd09'
     const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 })
-    db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', ?, 'x', 1)").run(goal.id)
-    db.prepare("INSERT INTO runs (id, step_id, goal_id, provider, title, status, started_at) VALUES ('rn', 'st', ?, 'claude', 'Filed run title', 'idle', 1)").run(goal.id)
+    db.prepare("INSERT INTO steps (id, instruction, created_at) VALUES ('st', 'x', 1)").run()
+    db.prepare("INSERT INTO runs (id, step_id, provider, title, status, started_at) VALUES ('rn', 'st', 'claude', 'Filed run title', 'idle', 1)").run()
     db.prepare('UPDATE external_sessions SET run_id = ? WHERE id = ?').run('rn', id)
     createTodo(db, { text: 'T', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref } })
     expect(listTodos(db, Date.now(), []).todos[0]!.source!.title).toBe('Filed run title')
   })
 
   it('a todo from a session Orbit ran carries the newest run Orbit lists on that session, on that provider only', () => {
-    const goal = insertGoal(db, { title: 'G' })
+    // A goals row, as goals (removed in TOOL-328) left one.
+    const goal = { id: 'g-old' }
+    db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(goal.id, 'G', goal.id, root, null, 1, 1)
     db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', NULL, 'x', 1)").run()
     db.prepare("INSERT INTO steps (id, goal_id, instruction, action, created_at) VALUES ('so', ?, 'x', 'second_opinion', 1)").run(goal.id)
     const run = db.prepare("INSERT INTO runs (id, step_id, goal_id, provider, native_ref, status, started_at) VALUES (?, ?, ?, ?, ?, 'idle', 1)")
@@ -312,21 +305,17 @@ describe('todos store', () => {
     const t = manual('Draft RFP')
     const add = db.prepare('INSERT INTO todo_suggestions (id, op, target_id, batch_id, state, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     add.run('s1', JSON.stringify({ op: 'close', id: t.id, why: 'done in Codex' }), t.id, 'b1', 'pending', 1_000)
-    add.run('s2', JSON.stringify({ op: 'add', text: 'x', due: null, from: null, goal: null }), null, 'b1', 'dismissed', 2_000)
+    add.run('s2', JSON.stringify({ op: 'add', text: 'x', due: null, from: null }), null, 'b1', 'dismissed', 2_000)
     expect(listTodos(db, Date.now(), []).suggestions).toEqual([
       { id: 's1', op: { op: 'close', id: t.id, why: 'done in Codex' }, targetId: t.id, state: 'pending', createdAt: new Date(1_000).toISOString() },
     ])
   })
 
-  it('links a goal, and refuses empty text or a malformed date', () => {
-    const goal = insertGoal(db, { title: 'Vale development' })
-    const t = manual('Linked', { goalId: goal.id })
-    expect(listTodos(db, Date.now(), []).todos[0]).toMatchObject({ id: t.id, goalId: goal.id })
-    updateTodo(db, t.id, { goalId: null }, 'chad')
-    expect(listTodos(db, Date.now(), []).todos[0]!.goalId).toBeNull()
+  it('refuses empty text or a malformed date', () => {
+    const t = manual('Placeholder task')
     expect(() => manual('   ')).toThrow(/text/)
     expect(() => manual('Bad date', { dueOn: 'tomorrow' })).toThrow(/date/)
     expect(() => updateTodo(db, t.id, { dueOn: '2026-13-45x' }, 'chad')).toThrow(/date/)
-    expect(eventCount()).toBe(2)
+    expect(eventCount()).toBe(1)
   })
 })

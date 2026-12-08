@@ -69,12 +69,12 @@ export interface UserMessage {
   /**
    * The slash command Chad's typed text calls, set once where it enters main (against the `/` menu's list for the same
    * target) and recorded on the stored message, so Send again replays it as typed. Absent: text. Messages Orbit builds
-   * itself (a handoff, a comparison, voice, a prepared first message) never carry one.
+   * itself (voice, a prepared first message) never carry one.
    */
   command?: SlashCall
   /**
    * The names Chad's typed text's `/name` words call anywhere in it (slashMentions, repeats kept), read where it enters
-   * main before any context joins the text (carried shell output, a handoff's packet), and recorded with the command.
+   * main before any context joins the text (carried shell output), and recorded with the command.
    * Candidates only: Codex hands over each that names one of its skills. Absent: none, or a message Orbit built.
    */
   mentions?: string[]

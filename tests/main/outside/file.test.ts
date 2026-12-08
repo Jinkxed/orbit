@@ -560,7 +560,7 @@ describe('waiting and seen on the board row', () => {
 
     // Driven by Orbit (no session row: a Codex run it started): read from its events.
     const run = createStepAndRun(db, {
-      goalId: null, instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+      instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
     })
     const storedAt = (type: string, role?: string) => eventStoredAt(run.id, type, role)
     // No step yet: only when its turn began, so its card can time it from the start.
@@ -628,7 +628,7 @@ describe('waiting and seen on the board row', () => {
     try {
       vi.setSystemTime(T0)
       const run = createStepAndRun(db, {
-        goalId: null, instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+        instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
       })
       appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Fix the card', final: true })
       expect(loose(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
@@ -655,7 +655,7 @@ describe('waiting and seen on the board row', () => {
     const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const drivenRun = () =>
       createStepAndRun(db, {
-        goalId: null, instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+        instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
       })
     const send = (runId: string) => {
       appendEvent(db, runId, { type: 'message', role: 'user', text: 'Try again.', final: true })

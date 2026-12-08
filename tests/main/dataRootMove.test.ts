@@ -47,7 +47,7 @@ const command = () => `ls ${from}/attachments && cat ${from}/orbit.db`
 function oldRoot(): string {
   mkdirSync(from, { recursive: true })
   const db = openDb(join(from, 'orbit.db'))
-  const runId = createStepAndRun(db, { goalId: null, instruction: 'see', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
+  const runId = createStepAndRun(db, { instruction: 'see', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
   const insert = db.prepare('INSERT INTO events (run_id, seq, type, payload, at) VALUES (?, ?, ?, ?, 0)')
   insert.run(runId, 1, 'message', JSON.stringify({ images: [{ path: `${from}/attachments/a.png`, mime: 'image/png' }] }))
   insert.run(runId, 2, 'tool.started', JSON.stringify({ name: 'Bash', summary: command(), paths: [`${from}/attachments`] }))
@@ -177,7 +177,7 @@ describe('moveDataRoot', () => {
 
   it('with nothing to move, leaves a new store that uses ~/Documents/orbit as a run folder untouched', () => {
     const db = openDb(join(to, 'orbit.db'))
-    const run = createStepAndRun(db, { goalId: null, instruction: 'work', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/scratch` })
+    const run = createStepAndRun(db, { instruction: 'work', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/scratch` })
     db.close()
     expect(moveDataRoot(from, to, { ...quit, replace: true })).toEqual({ kind: 'nothing' })
     expect(existsSync(setAsidePath())).toBe(false)
@@ -375,7 +375,7 @@ describe('rewriteDbPaths', () => {
     db.exec('PRAGMA foreign_keys = OFF')
     // One row per path column, under the old root.
     db.prepare("INSERT INTO goals (id, title, slug, home_folder, created_at, updated_at) VALUES ('g', 'G', 'g', ?, 0, 0)").run(`${from}/projects/g`)
-    const inRoot = createStepAndRun(db, { goalId: null, instruction: 'a', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/vendor` })
+    const inRoot = createStepAndRun(db, { instruction: 'a', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/vendor` })
     db.prepare("INSERT INTO external_sessions (id, provider, native_ref, folder, first_message, last_activity_at, created_at) VALUES ('x', 'claude', 'n', ?, 'hi', 0, 0)").run(`${from}/for-you`)
     db.prepare("INSERT INTO todo_inputs (id, provider, native_ref, turn_key, folder, final_text, queued_at) VALUES ('t', 'claude', 'n', 'k', ?, 'done', 0)").run(from)
     db.prepare("INSERT INTO artifacts (id, goal_id, path) VALUES ('a', 'g', ?)").run(`${from}/projects/g/out.md`)
@@ -383,9 +383,9 @@ describe('rewriteDbPaths', () => {
       "INSERT INTO comparisons (id, step_id, goal_id, kind, target_kind, snapshot_path, packet, removed, request_id, created_at) VALUES ('c', 's', 'g', 'review', 'file', ?, '{}', '[]', 'q', 0)",
     ).run(`${from}/comparisons/c/snap.md`)
     // Others: a folder elsewhere, a sibling that only starts like the old root, a name repeating the old root further in.
-    const elsewhere = createStepAndRun(db, { goalId: null, instruction: 'b', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/chad/code/app' })
-    const sibling = createStepAndRun(db, { goalId: null, instruction: 'c', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}-old` })
-    const nested = createStepAndRun(db, { goalId: null, instruction: 'd', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/x${from}` })
+    const elsewhere = createStepAndRun(db, { instruction: 'b', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/chad/code/app' })
+    const sibling = createStepAndRun(db, { instruction: 'c', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}-old` })
+    const nested = createStepAndRun(db, { instruction: 'd', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/x${from}` })
     expect(rewriteDbPaths(db, from, to)).toBe(7)
     const value = (sql: string) => Object.values(db.prepare(sql).get() as Record<string, string>)[0]
     const folder = (id: string) => value(`SELECT folder FROM runs WHERE id = '${id}'`)

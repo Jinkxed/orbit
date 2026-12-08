@@ -15,10 +15,8 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { DOT_NO_PARENT, RecordedReplyError, replyToSession, sessionFolder, sessionThread, SHELL_NOT_HERE, startSession, type SessionsDeps } from '../../src/main/sessions'
 import { boardLayout } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { insertGoal } from './goalRow'
 import { getPending, getRun, listEventsForRun, listOpenPendingForRun } from '../../src/main/store/runs'
 import { isRecorded, NotSentError, RunSupervisor } from '../../src/main/supervisor'
-import { DOT_NOT_IN_GOALS } from '../../src/shared/providerTraits'
 import { deferred } from '../deferred'
 import type { TerminalManager } from '../../src/main/terminal/manager'
 import { SessionTerminals } from '../../src/main/terminal/sessionTerminals'
@@ -45,7 +43,7 @@ let sendFails: Error | null
 let states: Map<string, DotConfirmationState>
 let answers: { messageId: string; fingerprint: string; decision: string }[]
 let boardChanges: number
-/** What the supervisor does as it broadcasts a goal's change (a test makes it throw). */
+/** What the supervisor does as it broadcasts a change (a test makes it throw). */
 let onBroadcast: () => void
 
 /** The sync as the adapter listens to it: tests say when the mirror changed. */
@@ -472,12 +470,5 @@ describe('a session with the dot', () => {
     const panel = new SessionTerminals({ db, supervisor: sup, terminals })
     await expect(panel.open({ type: 'run', id: run.id }, 'agent', { cols: 80, rows: 24 })).rejects.toThrow(TERMINAL_NOT_LOCAL)
     expect(opened).toEqual([])
-  })
-
-  it("never runs a goal's step", async () => {
-    const goal = insertGoal(db, { title: 'G' })
-    await expect(sup.startRun(goal.id, 'dot', { text: 'x', images: [] }, { model: 'dot' })).rejects.toThrow(DOT_NOT_IN_GOALS)
-    expect(runCount()).toBe(0)
-    expect(sends).toEqual([])
   })
 })

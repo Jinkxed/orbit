@@ -1,5 +1,5 @@
 import { withImages } from '../../../shared/attachments'
-import { withoutOrbitContext } from '../../../shared/handoffText'
+import { withoutOrbitContext } from '../../../shared/orbitContext'
 import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem } from '../../../shared/thread'
 import { geminiToolCall, parseStep, responseText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
 import { isoAt, itemId, THREAD_IMAGE_CHARS, type RecordLine } from './tail'

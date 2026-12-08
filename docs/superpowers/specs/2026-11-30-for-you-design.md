@@ -155,7 +155,7 @@ The session replies with one JSON object (fenced or bare); anything else is a fa
 ```json
 { "reply": "string or null",
   "ops": [
-    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>", "goal": "<goal id or null>" },
+    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
     { "op": "close", "id": "<todo id>", "why": "..." },
     { "op": "merge", "keep": "<todo id>", "drop": ["<todo id>"] },
     { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted" }

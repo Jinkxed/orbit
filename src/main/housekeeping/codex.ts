@@ -32,7 +32,7 @@ export interface CodexHousekeeperDeps {
  * One ephemeral Terra thread per task in its own app-server child, so a timeout can kill it. Never writes and
  * never reaches out: read-only sandbox, approvalPolicy never, web search off, no turn-end notify program, every
  * feature in DISABLED_FEATURES off, and the user's own MCP servers off (config.toml can pre-approve their tools).
- * It has no connectors, so it rejects a connector task (a lookup, a ticket refresh): createHousekeeper routes those to Claude.
+ * It has no connectors, so it rejects the connector task (the ticket refresh): createHousekeeper routes it to Claude.
  */
 export class CodexHousekeeper implements Housekeeper {
   private calls = new LiveCalls()

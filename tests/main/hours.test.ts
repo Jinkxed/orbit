@@ -41,7 +41,7 @@ const SCHEDULE: WorkSchedule = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17
 
 const newRun = (opts: { status?: RunStatus; origin?: Run['origin']; nativeRef?: string } = {}) =>
   createStepAndRun(db, {
-    goalId: null, instruction: 'Do it', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    instruction: 'Do it', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
     permissionProfile: 'auto', folder: '/tmp', status: opts.status ?? 'completed', origin: opts.origin ?? 'orbit', nativeRef: opts.nativeRef ?? null,
   }).id
 

@@ -14,7 +14,6 @@ import { dbPath } from '../../../src/main/paths'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { insertGoal } from '../goalRow'
 import { createStepAndRun, getRun } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { analyzedOnly, combineHooks, type RunHooks } from '../../../src/main/supervisor'
@@ -24,7 +23,6 @@ import type { Run } from '../../../src/shared/types'
 let root: string
 let folder: string
 let db: DatabaseSync
-let goalId: string
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-foryou-queue-'))
@@ -32,7 +30,6 @@ beforeEach(() => {
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
-  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
   // Tasks was enabled a minute after BASE: turn(i) for i < 60 ended before it, turn(60) and later since.
   setSetting(db, FOR_YOU_ENABLED_AT_KEY, String(ENABLED_AT))
 })
@@ -70,7 +67,6 @@ interface InputRow {
   turn_key: string
   session_title: string | null
   folder: string | null
-  goal_id: string | null
   final_text: string
   app_summary: string | null
   wrap_up: string | null
@@ -90,7 +86,7 @@ function trackedTarget(nativeRef = nextRef()): QueueTarget {
     lastActivityAt: BASE,
     startedAt: null,
   })
-  return { kind: 'session', id, provider: 'claude', nativeRef, title: 'Placeholder session', folder, goalId: null }
+  return { kind: 'session', id, provider: 'claude', nativeRef, title: 'Placeholder session', folder }
 }
 
 const sessionMark = (id: string) =>
@@ -179,7 +175,7 @@ describe('queueTurnEndings', () => {
     expect(queueTurnEndings(db, target, record([turn(1), turn(2), turn(3), turn(4)]))).toBe(1)
     const rows = inputs()
     expect(rows.map((r) => r.final_text)).toEqual(['Placeholder answer 2', 'Placeholder answer 3', 'Placeholder answer 4'])
-    expect(rows[0]).toMatchObject({ provider: 'claude', native_ref: target.nativeRef, session_title: 'Placeholder session', folder, goal_id: null, consumed_at: null })
+    expect(rows[0]).toMatchObject({ provider: 'claude', native_ref: target.nativeRef, session_title: 'Placeholder session', folder, consumed_at: null })
     expect(JSON.parse(sessionMark(target.id)!)).toEqual({ key: keyOf(turn(4)), endedAt: turn(4).endedAt })
   })
 
@@ -298,7 +294,6 @@ describe('observation', () => {
       turn_key: keyOf(turn(2)),
       session_title: 'Placeholder session',
       folder,
-      goal_id: null,
       final_text: 'Placeholder answer 2',
       wrap_up: 'Placeholder wrap-up',
     })
@@ -349,11 +344,11 @@ describe('observation', () => {
     expect(JSON.parse(inputs()[0]!.app_summary!)).toMatchObject({ category: 'completed', detail: 'Placeholder detail' })
   })
 
-  it('observeFiledRuns queues a filed run under its goal', async () => {
+  it('observeFiledRuns queues a filed run', async () => {
     const nativeRef = nextRef()
     const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef, folder, title: null, firstMessage: 'x', lastActivityAt: BASE, startedAt: null })
     const run = createStepAndRun(db, {
-      goalId, instruction: 'Placeholder filed run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+      instruction: 'Placeholder filed run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
     })
     db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
     markFiled(db, id, run.id)
@@ -365,7 +360,7 @@ describe('observation', () => {
     h = record([turn(1), turn(2)])
     await observeFiledRuns(db, d)
     expect(inputs()).toEqual([
-      expect.objectContaining({ native_ref: nativeRef, goal_id: goalId, session_title: 'Placeholder filed run', folder, final_text: 'Placeholder answer 2' }),
+      expect.objectContaining({ native_ref: nativeRef, session_title: 'Placeholder filed run', folder, final_text: 'Placeholder answer 2' }),
     ])
   })
 })
@@ -373,7 +368,7 @@ describe('observation', () => {
 describe('Orbit runs', () => {
   const newRun = (nativeRef: string | null): Run => {
     const run = createStepAndRun(db, {
-      goalId, instruction: 'Placeholder run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+      instruction: 'Placeholder run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
     })
     if (nativeRef) db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
     return getRun(db, run.id)!
@@ -390,7 +385,7 @@ describe('Orbit runs', () => {
     hooks.onTurnCompleted!(getRun(db, run.id)!, 1)
     await vi.waitFor(() => expect(inputs()).toHaveLength(1))
     expect(readHistory).toHaveBeenCalledWith('claude', nativeRef)
-    expect(inputs()[0]).toMatchObject({ native_ref: nativeRef, goal_id: goalId, session_title: 'Placeholder run', final_text: 'Placeholder answer 1' })
+    expect(inputs()[0]).toMatchObject({ native_ref: nativeRef, session_title: 'Placeholder run', final_text: 'Placeholder answer 1' })
   })
 
   it('while Tasks is off a run\'s record is not read, and turning it back on queues only turns after', async () => {
@@ -427,7 +422,7 @@ describe('Orbit runs', () => {
     const readHistory = vi.fn(async () => record([turn(61), turn(62)]))
     // As the app wires them: the hooks hear only of runs whose turns Orbit analyzes.
     const hooks = analyzedOnly(forYouRunHooks(db, { readHistory, log: vi.fn() }))
-    const created = createStepAndRun(db, { goalId: null, instruction: 'Placeholder note', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
+    const created = createStepAndRun(db, { instruction: 'Placeholder note', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
     db.prepare("UPDATE runs SET native_ref = 'room-1' WHERE id = ?").run(created.id)
     const run = getRun(db, created.id)!
     hooks.onRunStarted!(run)
@@ -435,7 +430,7 @@ describe('Orbit runs', () => {
     // The hooks ask for a run's record before they return, and queue only once it is read: no read now is no read ever.
     expect(readHistory).not.toHaveBeenCalled()
     // Even read directly, its record queues nothing and leaves no mark.
-    expect(queueTurnEndings(db, { kind: 'run', id: run.id, provider: 'dot', nativeRef: 'room-1', title: 'Pip', folder, goalId: null }, record([turn(63)]))).toBe(0)
+    expect(queueTurnEndings(db, { kind: 'run', id: run.id, provider: 'dot', nativeRef: 'room-1', title: 'Pip', folder }, record([turn(63)]))).toBe(0)
     expect(inputs()).toEqual([])
     expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
   })

@@ -5,7 +5,6 @@ import type { HousekeepingTask } from './types'
 
 /** A generated title's limit; an instruction this short is shown as its own title instead. */
 export const TITLE_MAX = 60
-const UPDATE_MAX = 90
 /** A screen verdict's reason: one sentence. */
 export const SCREEN_REASON_MAX = 140
 
@@ -29,34 +28,6 @@ export const TASKS: Record<HousekeepingTask, TaskSpec> = {
       `Write a short title, at most ${TITLE_MAX} characters, naming the work this instruction asks for. ` +
       `Plain words, no quotes, no trailing period.\n\nInstruction:\n${input}`,
     schema: strict({ title: { type: 'string', minLength: 1, maxLength: TITLE_MAX } }),
-  },
-  update: {
-    prompt: (input) =>
-      `Summarize what this agent turn did as one status line, at most ${UPDATE_MAX} characters, past tense, ` +
-      `no preamble.\n\nTurn:\n${input}`,
-    schema: strict({ line: { type: 'string', minLength: 1, maxLength: UPDATE_MAX } }),
-  },
-  decision: {
-    prompt: (input) =>
-      'Did this agent turn record a decision the person made or agreed to (a choice that later work depends on)? ' +
-      'status "decided" with the decision as one sentence in text; "unclear" when one seems implied but not ' +
-      'settled, with that sentence; "none" with text null when there is no decision.\n\nTurn:\n' +
-      input,
-    schema: strict({ status: { type: 'string', enum: ['decided', 'unclear', 'none'] }, text: nullableString }),
-  },
-  lookup: {
-    prompt: (input) =>
-      'Answer the question from the connected sources using read-only tools (search, list, get, read). ' +
-      'Never send, post, create, update or delete anything. Put the answer in text (null when the sources do ' +
-      'not answer it) and each source you used in evidence with a short label and its URL.\n\nQuestion:\n' +
-      input,
-    schema: strict({
-      text: nullableString,
-      evidence: {
-        type: 'array',
-        items: strict({ label: { type: 'string' }, url: { type: 'string' } }),
-      },
-    }),
   },
   waiting: {
     prompt: (input) =>
@@ -142,19 +113,8 @@ export function validate(task: HousekeepingTask, value: unknown): boolean {
   switch (task) {
     case 'title':
       return isLine(value['title'], TITLE_MAX)
-    case 'update':
-      return isLine(value['line'], UPDATE_MAX)
-    case 'decision':
-      if (value['status'] === 'none') return isNullableString(value['text'])
-      return ['decided', 'unclear'].includes(value['status'] as string) && isLine(value['text'], Infinity)
     case 'waiting':
       return typeof value['waiting'] === 'boolean'
-    case 'lookup':
-      return (
-        isNullableString(value['text']) &&
-        Array.isArray(value['evidence']) &&
-        value['evidence'].every((e) => isObj(e) && typeof e['label'] === 'string' && typeof e['url'] === 'string')
-      )
     case 'tickets':
       return (
         Array.isArray(value['tickets']) &&

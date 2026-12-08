@@ -24,7 +24,6 @@ export const outsideSession = (over: Partial<OutsideSession> = {}): OutsideSessi
 /** A goal-less run, as the board's composer starts one. */
 export const looseRun = (db: DatabaseSync, over: { provider?: Provider; instruction?: string; folder?: string } = {}): Run =>
   createStepAndRun(db, {
-    goalId: null,
     instruction: over.instruction ?? 'Placeholder loose ask',
     action: null,
     provider: over.provider ?? 'claude',

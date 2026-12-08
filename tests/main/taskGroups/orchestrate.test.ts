@@ -19,7 +19,7 @@ import { closeTodo, createTodo, deleteTodo, listTodos, updateTodo } from '../../
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { firstMessage, groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from '../../../src/main/taskGroups'
 import { sessionCardKey } from '../../../src/shared/board'
-import { PREAMBLE } from '../../../src/shared/handoffText'
+import { PREAMBLE } from '../../../src/shared/orbitContext'
 import type { GroupTasksOutput } from '../../../src/shared/taskGroups'
 import { GROUP_NEEDS_HOUSEKEEPING, NOT_SCREENED_OFF } from '../../../src/shared/todos'
 import { GROUP_SIMILAR_MAX } from '../../../src/shared/taskGroups'
@@ -85,7 +85,6 @@ function task(text: string, opts: { manual?: boolean; ref?: string; title?: stri
       turn_key: turnKey,
       session_title: opts.title === undefined ? 'Retry work' : opts.title,
       folder: opts.folder === undefined ? work : opts.folder,
-      goal_id: null,
       final_text: opts.turn ?? 'Pushed the retry branch.',
       app_summary: null,
       wrap_up: null,
@@ -556,7 +555,7 @@ describe('sendGroup', () => {
         continueRun: real.continueRun.bind(real),
         readHistory: real.readHistory.bind(real),
         startRun: (...args: Parameters<typeof real.startRun>) =>
-          args[2].text.startsWith('Fails') ? Promise.reject(new Error('Folder not found: /gone')) : real.startRun(...args),
+          args[1].text.startsWith('Fails') ? Promise.reject(new Error('Folder not found: /gone')) : real.startRun(...args),
       },
     }
     const out = await send(null, g, [ok, bad])

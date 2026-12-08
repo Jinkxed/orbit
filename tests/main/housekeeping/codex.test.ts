@@ -67,7 +67,7 @@ describe('CodexHousekeeper', () => {
     expect(params(child, 'initialize')).toMatchObject({ clientInfo: { name: 'orbit' } })
     const thread = params(child, 'thread/start')
     expect(thread).toMatchObject({ model: 'gpt-6.1-terra', ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never' })
-    // A fresh temp folder, never a goal folder, and gone afterwards.
+    // A fresh temp folder, never a project folder, and gone afterwards.
     const cwd = thread['cwd'] as string
     expect(cwd.startsWith(tmpdir())).toBe(true)
     expect(existsSync(cwd)).toBe(false)
@@ -79,7 +79,7 @@ describe('CodexHousekeeper', () => {
   })
 
   it('every task runs with connectors, plugins, built-in tools, web search and user MCP servers off', async () => {
-    const outputs = { title: '{"title":"T"}', update: '{"line":"L"}', decision: '{"status":"none","text":null}' }
+    const outputs = { title: '{"title":"T"}', waiting: '{"waiting":false}', group_tasks: '{"groups":[]}', screen_tasks: '{"verdicts":[]}' }
     for (const [task, finalText] of Object.entries(outputs) as [keyof typeof outputs, string][]) {
       const { hk, spawned } = setup(() => new FakeCodexServer({ finalText, servers: SERVERS }))
       await hk.run(task, 'input')
@@ -148,10 +148,9 @@ describe('CodexHousekeeper', () => {
     expect(spawned[3]!.child.sent('mcpServerStatus/list')).toHaveLength(1)
   })
 
-  it('rejects a lookup without spawning: Codex housekeeping has no connectors', async () => {
+  it('rejects the ticket refresh without spawning: Codex housekeeping has no connectors', async () => {
     const spawn = vi.fn()
     const hk = new CodexHousekeeper({ binPath: '/fake/codex', spawn })
-    await expect(hk.run('lookup', 'q')).rejects.toThrow(/Codex backend has no connectors/)
     await expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/Codex backend has no connectors/)
     expect(spawn).not.toHaveBeenCalled()
   })
@@ -160,11 +159,11 @@ describe('CodexHousekeeper', () => {
     const { hk, spawned } = setup(
       () =>
         new FakeCodexServer({
-          finalText: '{"line":"x"}',
+          finalText: '{"waiting":false}',
           serverRequest: { method: 'item/commandExecution/requestApproval', params: {} },
         }),
     )
-    await hk.run('update', 'transcript')
+    await hk.run('waiting', 'transcript')
     const answers = spawned[0]!.child.responsesTo(900)
     expect(answers).toHaveLength(1)
     expect(answers[0]).toHaveProperty('error')
@@ -175,11 +174,11 @@ describe('CodexHousekeeper', () => {
     const { hk } = setup(() => new FakeCodexServer({ finalText: 'Here is your title: RFP check' }))
     await expect(hk.run('title', 'x')).rejects.toThrow(/housekeeping title: malformed model output/)
 
-    const wrongShape = setup(() => new FakeCodexServer({ finalText: '{"status":"maybe","text":null}' }))
-    await expect(wrongShape.hk.run('decision', 'x')).rejects.toThrow(/housekeeping decision: malformed model output/)
+    const wrongShape = setup(() => new FakeCodexServer({ finalText: '{"waiting":"yes"}' }))
+    await expect(wrongShape.hk.run('waiting', 'x')).rejects.toThrow(/housekeeping waiting: malformed model output/)
 
-    const emptyDecision = setup(() => new FakeCodexServer({ finalText: '{"status":"decided","text":null}' }))
-    await expect(emptyDecision.hk.run('decision', 'x')).rejects.toThrow(/housekeeping decision: malformed model output/)
+    const blankTitle = setup(() => new FakeCodexServer({ finalText: '{"title":"   "}' }))
+    await expect(blankTitle.hk.run('title', 'x')).rejects.toThrow(/housekeeping title: malformed model output/)
   })
 
   it('a failed turn rejects with the turn error', async () => {

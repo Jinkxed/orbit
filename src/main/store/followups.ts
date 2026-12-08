@@ -10,7 +10,6 @@ export interface TodoInputRow {
   turn_key: string
   session_title: string | null
   folder: string | null
-  goal_id: string | null
   /** The answer's last characters. Empty, with app_summary and wrap_up null, once consumed longer ago than the retention window (clearConsumedText). */
   final_text: string
   app_summary: string | null
@@ -29,9 +28,9 @@ export type NewTodoInput = Omit<TodoInputRow, 'id' | 'queued_at' | 'consumed_at'
 export function queueInput(db: DatabaseSync, input: NewTodoInput, id: string, queuedAt: number): boolean {
   const result = stmt(
     db,
-    `INSERT OR IGNORE INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, input.provider, input.native_ref, input.turn_key, input.session_title, input.folder, input.goal_id, input.final_text, input.app_summary, input.wrap_up, queuedAt)
+    `INSERT OR IGNORE INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, input.provider, input.native_ref, input.turn_key, input.session_title, input.folder, input.final_text, input.app_summary, input.wrap_up, queuedAt)
   return Number(result.changes) > 0
 }
 

@@ -7,6 +7,7 @@ import { assignSides, runBakeoff, summarize } from '../../scripts/bakeoff/run'
 import { tally } from '../../scripts/bakeoff/tally'
 import { extractClaude, extractCodex, sampleSessions } from '../../scripts/bakeoff/sessions'
 import type { Housekeeper, HousekeepingBackend } from '../../src/main/housekeeping/index'
+import { agentMessageBlock } from '../../src/shared/untrusted'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -108,7 +109,7 @@ function fakeHk(backend: HousekeepingBackend, fail = false): Housekeeper {
     backend,
     async run(task) {
       if (fail) throw new Error(`${backend} exited with code 1: ${backend} app-server exploded`)
-      const value = task === 'title' ? { title: `${word(backend)} title` } : task === 'update' ? { line: `${word(backend)} line` } : { status: 'none', text: null }
+      const value = task === 'title' ? { title: `${word(backend)} title` } : { waiting: backend === 'claude' }
       return { value: value as never, model: 'm', backend, ms: backend === 'claude' ? 100 : 300 }
     },
   }
@@ -117,6 +118,24 @@ function fakeHk(backend: HousekeepingBackend, fail = false): Housekeeper {
 const sample = (n: number) => ({ backend: 'claude' as const, folder: `f${n}`, date: '2026-11-25', firstUser: 'x'.repeat(500), lastAssistant: 'done' })
 
 describe('bake-off run and report', () => {
+  it("sends each task Orbit's own input: the title the raw message, waiting the agent's message fenced as data", async () => {
+    const inputs: [string, string][] = []
+    const recording = (backend: HousekeepingBackend): Housekeeper => ({
+      ...fakeHk(backend),
+      async run(task, input) {
+        inputs.push([task, input])
+        return fakeHk(backend).run(task, input)
+      },
+    })
+    await runBakeoff([sample(1)], { housekeepers: { claude: recording('claude'), codex: recording('codex') } })
+    expect(inputs).toEqual([
+      ['title', 'x'.repeat(500)],
+      ['title', 'x'.repeat(500)],
+      ['waiting', agentMessageBlock('done')],
+      ['waiting', agentMessageBlock('done')],
+    ])
+  })
+
   it('randomizes A/B per row and records the mapping', async () => {
     const seq = [0.1, 0.9, 0.1, 0.9, 0.1, 0.9]
     let i = 0
@@ -124,12 +143,16 @@ describe('bake-off run and report', () => {
       housekeepers: { claude: fakeHk('claude'), codex: fakeHk('codex') },
       rng: () => seq[i++ % seq.length]!,
     })
-    expect(rows).toHaveLength(6)
-    expect(rows.map((r) => r.mapping.A)).toEqual(['claude', 'codex', 'claude', 'codex', 'claude', 'codex'])
+    expect(rows).toHaveLength(4)
+    expect(rows.map((r) => r.task)).toEqual(['title', 'waiting', 'title', 'waiting'])
+    expect(rows.map((r) => r.mapping.A)).toEqual(['claude', 'codex', 'claude', 'codex'])
     for (const r of rows) {
-      if (r.task !== 'decision') {
-        expect(r.A.text).toContain(word(r.mapping.A))
-        expect(r.B.text).toContain(word(r.mapping.B))
+      if (r.task === 'title') {
+        expect(r.A.text).toBe(`${word(r.mapping.A)} title`)
+        expect(r.B.text).toBe(`${word(r.mapping.B)} title`)
+      } else {
+        expect(r.A.text).toBe(`waiting: ${r.mapping.A === 'claude'}`)
+        expect(r.B.text).toBe(`waiting: ${r.mapping.B === 'claude'}`)
       }
       expect(r.inputPreview).toHaveLength(r.task === 'title' ? 200 : 4)
     }
@@ -141,12 +164,12 @@ describe('bake-off run and report', () => {
     const rows = await runBakeoff([sample(1), sample(2)], {
       housekeepers: { claude: fakeHk('claude'), codex: fakeHk('codex', true) },
     })
-    expect(rows).toHaveLength(6)
+    expect(rows).toHaveLength(4)
     const codex = rows.map((r) => (r.mapping.A === 'codex' ? r.A : r.B))
     expect(codex.every((c) => c.error === 'codex exited with code 1: codex app-server exploded' && c.text === null)).toBe(true)
     expect(summarize(rows)).toEqual({
-      claude: { ok: 6, errored: 0, medianMs: 100 },
-      codex: { ok: 0, errored: 6, medianMs: null },
+      claude: { ok: 4, errored: 0, medianMs: 100 },
+      codex: { ok: 0, errored: 4, medianMs: null },
     })
   })
 

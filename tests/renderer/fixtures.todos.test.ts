@@ -105,13 +105,6 @@ describe('the fixture bridge, like main, on repeat undo and unknown goals', () =
     expect(seen).toHaveLength(1)
     expect((await bridge.todos.list()).todos[0]).toEqual(undone)
   })
-
-  it('refuses a goal that does not exist', async () => {
-    const bridge = createFixtureBridge()
-    await expect(bridge.todos.create({ text: 'Orphan', goalId: 'no-such-goal' })).rejects.toThrow('Unknown goal')
-    const t = await bridge.todos.create({ text: 'Unlinked' })
-    await expect(bridge.todos.update(t.id, { goalId: 'no-such-goal' })).rejects.toThrow('Unknown goal')
-  })
 })
 
 describe('the fixture bridge delete', () => {
@@ -196,7 +189,7 @@ describe('the fixture bridge suggestions', () => {
       ...sampleSeed(),
       suggestions: [
         { id: 's-close', op: { op: 'close', id: 't2', why: 'shipped' }, targetId: 't2', state: 'pending', createdAt: new Date().toISOString() },
-        { id: 's-add', op: { op: 'add', text: 'Ping the vendor', due: null, from: null, goal: null }, targetId: null, state: 'pending', createdAt: new Date().toISOString() },
+        { id: 's-add', op: { op: 'add', text: 'Ping the vendor', due: null, from: null }, targetId: null, state: 'pending', createdAt: new Date().toISOString() },
         { id: 's-edit', op: { op: 'edit', id: 't1', due: '2026-12-09' }, targetId: 't1', state: 'pending', createdAt: new Date().toISOString() },
       ],
     })
@@ -227,7 +220,7 @@ describe('the fixture bridge task groups', () => {
   const at = new Date('2026-12-04T10:00:00Z').toISOString()
   /** A seeded open todo: Auto when it has a source title, Manual otherwise. */
   const seeded = (id: string, text: string, source: string | null = null): Todo => ({
-    id, text, dueOn: null, goalId: null, origin: source ? 'session' : 'manual',
+    id, text, dueOn: null, origin: source ? 'session' : 'manual',
     source: source ? { provider: 'claude', nativeRef: `fixture-${id}`, title: source, runId: null, opens: true } : null,
     state: 'open', createdBy: source ? 'for_you' : 'chad', createdAt: at, closedAt: null, closedBy: null,
     lastEvent: { id: `${id}-added`, by: source ? 'for_you' : 'chad', kind: 'added' }, groupId: null, sent: null, screen: null,

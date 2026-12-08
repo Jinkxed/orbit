@@ -87,16 +87,13 @@ const { join } = await import('node:path')
 const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
 const { FolderGrants } = await import('../../src/main/folderGrant')
 const { GitProgressPoller } = await import('../../src/main/git/progress')
-const { HousekeeperJobs } = await import('../../src/main/housekeeper-jobs')
 const { looseRunRows, outsideRows } = await import('../../src/main/outside/file')
 const { dbPath } = await import('../../src/main/paths')
 const { recentFolders } = await import('../../src/main/sessions')
-const { currentVersions, recordVersions } = await import('../../src/main/store/artifacts')
 const { openDb } = await import('../../src/main/store/db')
 const { upsertExternalSession } = await import('../../src/main/store/external')
-const { insertGoal } = await import('./goalRow')
 const { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } = await import('../../src/main/store/gitProgress')
-const { appendEvent, createStepAndRun } = await import('../../src/main/store/runs')
+const { createStepAndRun } = await import('../../src/main/store/runs')
 
 let root: string
 beforeEach(() => {
@@ -111,13 +108,13 @@ afterEach(() => {
 })
 
 describe("a launch's background work with no guarded folder granted", () => {
-  it('touches nothing under ~/Documents: lists, git progress, artifact scans and checks, recent folders', async () => {
+  it('touches nothing under ~/Documents: lists, git progress, recent folders', async () => {
     const home = join(root, 'home')
     const docs = join(home, 'Documents')
     const db = openDb(dbPath())
     const NOW = Date.now()
-    const runIn = (goalId: string | null, folder: string) =>
-      createStepAndRun(db, { goalId, instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder })
+    const runIn = (folder: string) =>
+      createStepAndRun(db, { instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder })
     const session = (ref: string, folder: string) =>
       upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: 'T', firstMessage: 'x', lastActivityAt: NOW })
 
@@ -129,18 +126,11 @@ describe("a launch's background work with no guarded folder granted", () => {
     const away = join(home, '.codex/worktrees/away/app')
     mkdirSync(away, { recursive: true })
     writeFileSync(join(away, '.git'), `gitdir: ${docs}/app/.git/worktrees/away\n`)
-    // A goal whose home and run are there, its run's tool writes there, its files recorded before.
-    const goal = insertGoal(db, { title: 'G' })
-    db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run(join(docs, 'goal'), goal.id)
-    mkdirSync(join(docs, 'goal'), { recursive: true })
-    writeFileSync(join(docs, 'goal/notes.md'), 'notes')
-    const goalRun = runIn(goal.id, join(docs, 'app'))
-    await recordVersions(db, goal.id, goalRun.id, [join(docs, 'goal/notes.md')], 'user')
-    appendEvent(db, goalRun.id, { type: 'tool.started', name: 'Write', summary: 'x', paths: [join(docs, 'app/out.md'), 'rel.md'] })
-    db.prepare("UPDATE runs SET status = 'completed', ended_at = ?, last_event_at = ?, artifacts_scanned_at = NULL WHERE id = ?").run(NOW, NOW, goalRun.id)
-    // A board run and outside sessions working there, one in the worktree outside, one in a removed worktree whose
-    // repository's common dir is there.
-    runIn(null, join(docs, 'app-feat/src'))
+    // A finished run in the checkout, a board run and outside sessions working there, one in the worktree outside, one
+    // in a removed worktree whose repository's common dir is there.
+    const done = runIn(join(docs, 'app'))
+    db.prepare("UPDATE runs SET status = 'completed', ended_at = ?, last_event_at = ? WHERE id = ?").run(NOW, NOW, done.id)
+    runIn(join(docs, 'app-feat/src'))
     session('00000000-0000-4000-8000-0000000000a1', join(docs, 'app'))
     session('00000000-0000-4000-8000-0000000000a2', away)
     const removed = join(root, 'removed-wt')
@@ -168,10 +158,6 @@ describe("a launch's background work with no guarded folder granted", () => {
       prune: (listed) => pruneGitProgress(db, listed),
       log: () => {},
     }).refreshNow()
-    const jobs = new HousekeeperJobs(db, () => null, () => {}, { log: () => {} })
-    jobs.rescanUnscanned()
-    await jobs.idle()
-    await currentVersions(db, goal.id, 'background')
     recentFolders(db, 'background')
 
     expect(net.state.touched).toEqual([])

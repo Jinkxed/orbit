@@ -830,7 +830,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
       return getRun(db, runId)!
     }
     try {
-      const run = await sup.startRun(null, 'claude', { text: '/loop 1m say LOOP-TICK', images: [] }, { folder, model: HAIKU })
+      const run = await sup.startRun('claude', { text: '/loop 1m say LOOP-TICK', images: [] }, { folder, model: HAIKU })
       runId = run.id
       expect((await settled(runId)).status).toBe('idle')
       const nativeRef = getRun(db, runId)!.nativeRef!
@@ -950,7 +950,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
       return getRun(db, runId)!
     }
     try {
-      const run = await sup.startRun(null, 'claude', { text: '/loop 1m say LOOP-TICK', images: [] }, { folder, model: HAIKU })
+      const run = await sup.startRun('claude', { text: '/loop 1m say LOOP-TICK', images: [] }, { folder, model: HAIKU })
       runId = run.id
       expect((await settled(runId)).status).toBe('idle')
       nativeRef = getRun(db, runId)!.nativeRef!

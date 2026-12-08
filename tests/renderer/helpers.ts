@@ -26,10 +26,7 @@ export function run(partial: Partial<Run> & Pick<Run, 'id' | 'provider'>): Run {
     generatedTitle: null,
     sessionTitle: null,
     sessionSync: null,
-    updateLine: null,
-    filesTruncated: false,
     waitsOnYou: false,
-    handedOffFrom: null,
     stepAction: null,
     outside: null,
     ...partial,
@@ -67,7 +64,6 @@ export function outsideRow(partial: Partial<OutsideRow> & Pick<OutsideRow, 'id'>
 export function todo(partial: Partial<Todo> & Pick<Todo, 'id' | 'text'>): Todo {
   return {
     dueOn: null,
-    goalId: null,
     origin: 'manual',
     source: null,
     state: 'open',

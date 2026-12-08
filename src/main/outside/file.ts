@@ -210,14 +210,14 @@ export function outsideRows(
 }
 
 /**
- * Goal-less runs as board cards (kind 'run'), newest activity first, placed by sessionPlacement like outside rows.
- * Titled by its session's own name, else the generated title, else the instruction; working while active; needs Chad
- * while a request is open; seen unless its output is new since he looked (a run with no output has nothing to see).
- * It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app; a Claude
- * run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its thread view folds under that
- * card's row while it is on the board (a Codex run that is one of the dot's tasks, under the dot's: parentRowId). While its
- * turn runs it shows that turn's latest step: its record's while Orbit only observes it, else Orbit's own events'
- * (LooseRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
+ * Board runs (not kept in a goal) as board cards (kind 'run'), newest activity first, placed by sessionPlacement like
+ * outside rows. Titled by its session's own name, else the generated title, else the instruction; working while active;
+ * needs Chad while a request is open; seen unless its output is new since he looked (a run with no output has nothing
+ * to see). It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app;
+ * a Claude run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its
+ * thread view folds under that card's row while it is on the board (a Codex run that is one of the dot's tasks, under
+ * the dot's: parentRowId). While its turn runs it shows that turn's latest step: its record's while Orbit only observes
+ * it, else Orbit's own events' (LooseRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
  */
 export function looseRunRows(
   db: DatabaseSync,
@@ -343,7 +343,6 @@ export async function fileOutsideSession(db: DatabaseSync, id: string, deps: Fil
     if (s.state === 'filed' && s.runId) return { run: getRun(db, s.runId)!, created: false }
     if (s.state === 'dismissed') throw new Error('That session was dismissed')
     const run = createStepAndRun(db, {
-      goalId: null,
       instruction: s.title?.trim() || firstLine(s.firstMessage),
       action: EXTERNAL_ACTION,
       provider: s.provider,

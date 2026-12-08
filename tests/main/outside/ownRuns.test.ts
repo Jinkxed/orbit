@@ -15,8 +15,7 @@ import { STOP_LOOP_TAG, stopLoopText } from '../../../src/main/providers/claude/
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
-import { insertGoal } from '../goalRow'
-import { getRun, listEventsForRun, listForGoal, setNativeRef, setWaitsOnYou, TOUCH_EVERY_MS } from '../../../src/main/store/runs'
+import { getRun, listEventsForRun, listLooseRuns, setNativeRef, setWaitsOnYou, TOUCH_EVERY_MS } from '../../../src/main/store/runs'
 import {
   claudeHeldOnly, getExternalSession, jobsText, markDriven, setClaudeRunning, setOwnRecord, setTrackedRecord, upsertExternalSession,
 } from '../../../src/main/store/external'
@@ -33,7 +32,6 @@ let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
 let sup: RunSupervisor
-let goalId: string
 /** What the fake Claude listing returns: Orbit's sessions show up in it, as the real transcripts folder lists them. */
 let listed: OutsideSession[]
 
@@ -46,7 +44,6 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
   listed = []
 })
 afterEach(() => {
@@ -87,14 +84,14 @@ function watcher(supervisor: RunSupervisor = sup): SessionWatcher {
 }
 
 /**
- * A run Orbit started (in the goal, or goal-less with goalId null) whose one turn ended in Orbit `endedAgo` ago, its
+ * A run Orbit started whose one turn ended in Orbit `endedAgo` ago, its
  * session listed with `history` as its record. Orbit's process still holds it unless `releasedAgo` says when it let go.
  */
 async function orbitRun(
   history: Omit<ProviderHistory, 'precision'>,
-  opts: { goal?: string | null; endedAgo?: number; releasedAgo?: number } = {},
+  opts: { endedAgo?: number; releasedAgo?: number } = {},
 ): Promise<string> {
-  const run = await sup.startRun(opts.goal === undefined ? goalId : opts.goal, 'claude', msg('Placeholder ask'), { folder })
+  const run = await sup.startRun('claude', msg('Placeholder ask'), { folder })
   claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Placeholder answer', final: true })
   claude.emit(run.id, { type: 'turn.completed' })
   const ended = Date.now() - (opts.endedAgo ?? 30 * MIN)
@@ -140,11 +137,11 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(told.mock.calls).toEqual([[id]])
   })
 
-  it('a goal-less run continued elsewhere sits in Working on the board and imports the turn that finished there', async () => {
+  it('a run continued elsewhere sits in Working on the board and imports the turn that finished there', async () => {
     const at = Date.now() - 5 * MIN
     const id = await orbitRun(
       { turns: [turn(), turn({ userText: 'Asked in a terminal', assistantFinal: 'Answered there', endedAt: iso(at) })], lastActivityAt: iso(at) },
-      { goal: null, releasedAgo: 20 * MIN },
+      { releasedAgo: 20 * MIN },
     )
     await watcher().scan()
     const run = getRun(db, id)!
@@ -185,15 +182,15 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(runState(run, Date.now()).text).toBe('Working in background')
   })
 
-  it('a goal-less run with agents running sits in Working, in background, on the board', async () => {
-    const id = await orbitRun({ turns: [turn()], lastActivityAt: iso(Date.now() - 2 * MIN), jobs: [agent('Review the diff')] }, { goal: null })
+  it('a run with agents running sits in Working, in background, on the board', async () => {
+    const id = await orbitRun({ turns: [turn()], lastActivityAt: iso(Date.now() - 2 * MIN), jobs: [agent('Review the diff')] })
     await watcher().scan()
     expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'working', background: 1, jobs: ['Review the diff'] })
   })
 
-  it("jobs a goal-less run's record listed long ago stay gone when Orbit's own event is newer", async () => {
+  it("jobs a run's record listed long ago stay gone when Orbit's own event is newer", async () => {
     const old = Date.now() - BACKGROUND_STALE_AFTER_MS - MIN
-    const id = await orbitRun({ turns: [turn({ endedAt: iso(old) })], lastActivityAt: iso(old), jobs: [agent('Review the diff')] }, { goal: null, endedAgo: Date.now() - old })
+    const id = await orbitRun({ turns: [turn({ endedAt: iso(old) })], lastActivityAt: iso(old), jobs: [agent('Review the diff')] }, { endedAgo: Date.now() - old })
     await watcher().scan()
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(Date.now(), id)
     expect(getRun(db, id)!.outside!.jobs.map((j) => j.name)).toEqual(['Review the diff'])
@@ -214,8 +211,8 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(runState(run, Date.now()).text).toBe('Working')
   })
 
-  it("a goal-less run's card reads Orbit's live turn, not the record it read before that turn began", async () => {
-    const id = await orbitRun({ turns: [turn({ endedAt: iso(Date.now() - RECENT_MS) })], lastActivityAt: iso(Date.now() - RECENT_MS) }, { goal: null, endedAgo: RECENT_MS })
+  it("a run's card reads Orbit's live turn, not the record it read before that turn began", async () => {
+    const id = await orbitRun({ turns: [turn({ endedAt: iso(Date.now() - RECENT_MS) })], lastActivityAt: iso(Date.now() - RECENT_MS) }, { endedAgo: RECENT_MS })
     // Its record not read yet: no record time, whatever Orbit's events say.
     expect(loose(id).recordActivityAt).toBeNull()
     await watcher().scan()
@@ -489,7 +486,7 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(rows()).toHaveLength(1)
     setNativeRef(db, id, '11111111-2222-4333-8444-555555555555')
     expect(rows()).toEqual([{ native_ref: '11111111-2222-4333-8444-555555555555' }])
-    expect(listForGoal(db, goalId).filter((r) => r.id === id)).toHaveLength(1)
+    expect(listLooseRuns(db).filter((r) => r.run.id === id)).toHaveLength(1)
   })
 
   it("Orbit taking back a session continued elsewhere never continues through its stale idle process", async () => {

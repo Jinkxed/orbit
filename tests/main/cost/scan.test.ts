@@ -344,7 +344,7 @@ describe('board rows', () => {
   it("carry a goal-less run's cost by its session", async () => {
     const paths = new Map<string, string>()
     const ref = '00000000-0000-4000-8000-0000000000ff'
-    const run = createStepAndRun(db, { goalId: null, instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const run = createStepAndRun(db, { instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ?, started_at = ? WHERE id = ?').run(ref, NOW - 1_000, NOW - 1_000, run.id)
     const path = join(root, `${ref}.jsonl`)
     writeFileSync(path, message(1, 1_000, 100))
@@ -356,7 +356,7 @@ describe('board rows', () => {
   })
 
   it("give a goal-less run nothing so far while it starts or once it has a session to read, and no cost if it ended with none", () => {
-    const run = createStepAndRun(db, { goalId: null, instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const run = createStepAndRun(db, { instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     const rowOf = () => looseRunRows(db, root, recordSources(new Map())).find((r) => r.id === run.id)
     const status = (to: string) => db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(to, run.id)
     expect(rowOf()).toBeDefined()

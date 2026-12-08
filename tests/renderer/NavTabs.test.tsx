@@ -349,7 +349,7 @@ describe('NavTabs', () => {
 
   it('an overdue open todo shows its count on the Tasks tab', async () => {
     const todo = (id: string, dueOn: string | null, state: 'open' | 'done' = 'open') => ({
-      id, text: id, dueOn, goalId: null, origin: 'manual' as const, source: null, state,
+      id, text: id, dueOn, origin: 'manual' as const, source: null, state,
       createdBy: 'chad' as const, createdAt: '2026-11-01T00:00:00Z', closedAt: null, closedBy: null, lastEvent: null,
       groupId: null, sent: null, screen: null,
     })

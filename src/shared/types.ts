@@ -58,12 +58,10 @@ export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string 
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
 /**
- * 'goals': a run kept under a goal from before goals were removed changed (goalId names it); nothing on screen reads it.
  * 'outside': sessions started outside Orbit were listed. 'todos': a follow-up or suggestion changed. 'foryou': the Tasks
  * session paused or resumed (foryou.status changed).
  */
 export type ChangeEvent =
-  | { kind: 'goals'; goalId?: string }
   | { kind: 'settings'; key: string }
   | { kind: 'outside' }
   | { kind: 'todos' }
@@ -119,7 +117,6 @@ export interface Todo {
   text: string
   /** The day it is due, YYYY-MM-DD; null when it has none. */
   dueOn: string | null
-  goalId: string | null
   origin: 'manual' | 'session'
   /**
    * The session it came from, with its title, the Orbit run on it that Orbit lists as a session (opened in Orbit; null
@@ -147,10 +144,9 @@ export interface Todo {
 export interface NewTodo {
   text: string
   dueOn?: string | null
-  goalId?: string | null
 }
 
-export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn' | 'goalId'>>
+export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn'>>
 
 /** A screen's judgment of an Auto task: could an agent working alone in its folder do it now? */
 export const SCREEN_VERDICTS = ['ready', 'needs_detail', 'human_only', 'not_needed'] as const
@@ -248,7 +244,7 @@ export interface SendResult {
 
 /** One change the Tasks session asks for; stored as a suggestion until Chad accepts it, or applied at once. */
 export type ForYouOp =
-  | { op: 'add'; text: string; due: string | null; from: string | null; goal: string | null }
+  | { op: 'add'; text: string; due: string | null; from: string | null }
   | { op: 'close'; id: string; why: string }
   | { op: 'merge'; keep: string; drop: string[] }
   | { op: 'edit'; id: string; text?: string; due?: string | null }
@@ -464,13 +460,10 @@ export interface OrbitBridge {
     list(target: CommandTarget): Promise<FileListing>
   }
   pending: {
-    list(goalId: string): Promise<PendingRequest[]>
     /** Delivers the answer once; a second answer to the same request resolves {ok:false, reason:'already_answered'}. */
     answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult>
   }
   runs: {
-    /** Starts a new step and run. Main picks the folder: the goal's most recent run folder, else its home. */
-    start(goalId: string, provider: Provider, instruction: string, opts: StartRunOptions): Promise<Run>
     /** Sends to an existing run, with any attached images; mid-turn messages steer or queue on the same process. */
     /** `command`: the `/` menu command the text calls, when a row completed it; main refuses it if it has gone since. */
     continue(runId: string, text: string, images?: Attachment[], command?: string): Promise<void>
@@ -490,16 +483,8 @@ export interface OrbitBridge {
      * { ok: false } when nothing is open (already resolved), or another is.
      */
     resolveDelivery(runId: string, action: DeliveryAction, deliverySeq?: number): Promise<{ ok: boolean }>
-    listForGoal(goalId: string): Promise<Run[]>
-    /** Stored events of the goal's runs with cursor > afterCursor (all when omitted), in run order then sequence. */
-    events(goalId: string, afterCursor?: number): Promise<RunEvent[]>
     /** Records that the run's final output was seen. No-op without unseen output. */
     markSeen(runId: string): Promise<void>
-    /**
-     * What a handoff from fromRunId would carry, for the preview. The instruction is empty: it is the composer's
-     * text, and main puts it first when the run starts.
-     */
-    previewHandoff(goalId: string, fromRunId: string): Promise<HandoffPacket>
   }
   settings: {
     get(key: string): Promise<string | null>
@@ -570,35 +555,6 @@ export interface OrbitBridge {
     answer(approvalId: string, answer: OutsideApprovalAnswer, sawFull?: boolean): Promise<OutsideApprovalResult>
     /** The whole input of a request whose preview is cut (Show full input); null when it no longer waits or has none. */
     full(approvalId: string): Promise<string | null>
-  }
-  decisions: {
-    /** The goal's confirmed decisions, then its open candidates; dismissed ones are left out. */
-    list(goalId: string): Promise<Decision[]>
-    /** A decision Chad recorded himself: confirmed and his. */
-    addOwn(goalId: string, text: string): Promise<Decision>
-    /** Confirms a decision, with edited text when given. A confirmed decision is Chad's, edited or not. */
-    confirm(id: string, text?: string): Promise<Decision>
-    dismiss(id: string): Promise<void>
-  }
-  comparisons: {
-    /** What a second opinion on runId's answer would carry, for the preview; never the answer itself. */
-    previewOpinion(goalId: string, runId: string): Promise<OpinionPacket>
-    /** What a review of the target would carry: the exact answer text or file version. */
-    previewReview(goalId: string, target: CompareTarget): Promise<ReviewPacket>
-    /** Starts the comparison run; a repeated requestId returns the run it started and starts nothing. */
-    start(goalId: string, req: CompareRequest): Promise<Run>
-    /** The goal's comparisons, oldest first. */
-    list(goalId: string): Promise<Comparison[]>
-    /** Starts one step on the reviewed run's provider, model and folder with the selected findings. Same requestId rule. */
-    adopt(reviewRunId: string, findingIds: string[], requestId: string): Promise<Run>
-    /** A file review's snapshot as text: its first 200 KB, or null text for a binary file. Reads only the stored snapshot. */
-    snapshotText(comparisonId: string): Promise<{ text: string | null; truncated: boolean }>
-    /** Shows a file review's stored snapshot in Finder. */
-    revealSnapshot(comparisonId: string): Promise<void>
-  }
-  artifacts: {
-    /** The latest version of each of the goal's files still on disk, flagged when the file changed since. */
-    current(goalId: string): Promise<ArtifactVersion[]>
   }
   outside: {
     /** Sessions started outside Orbit awaiting Chad (not filed, not dismissed), newest activity first. */
@@ -921,8 +877,6 @@ export interface Run {
   sessionTitle: string | null
   /** Where Chad's rename of its session stands with the provider app; null when there is nothing to show. */
   sessionSync: SessionSync
-  /** What the run's latest turn did, as one generated line; null until housekeeping wrote one. */
-  updateLine: string | null
   /** Chad's Stop is under way (a Claude run waits for the turn that cancels its loops): it reads Stopping. */
   stopping?: true
   /**
@@ -930,17 +884,14 @@ export interface Run {
    * start its next turn toward it): Stop stays offered, to try again, until a Stop confirms it.
    */
   stopUnfinished?: true
-  /** The changed-files scan for this run hit its file cap, so its recorded artifacts may be incomplete. */
-  filesTruncated: boolean
   /**
    * Housekeeping judged its latest completed turn to end on a question or choice written as text (no question card
    * records it); false once a later turn ends, and never set while housekeeping is off. For a filed session Orbit only
-   * observes, only its record's judgment counts. Either stops counting once Chad starts a later step in its goal
-   * (RUN_WAITS_ON_YOU_SQL). It counts only while no turn runs and the run did not fail (waitsOnYou in status.ts).
+   * observes, only its record's judgment counts. Either stops counting once Chad started a later step in the goal it
+   * was in before goals were removed (RUN_WAITS_ON_YOU_SQL). It counts only while no turn runs and the run did not fail
+   * (waitsOnYou in status.ts).
    */
   waitsOnYou: boolean
-  /** The run this one was handed off from, when it started with a handoff packet. */
-  handedOffFrom: string | null
   /**
    * The action of the run's step: null for a plain step, 'second_opinion' or 'review' for a comparison run (off the
    * main line), 'adopt' for adopted findings (main line).
@@ -1013,31 +964,6 @@ export interface AgentChoice {
   fast: boolean
 }
 
-export interface StartRunOptions {
-  model: string
-  effort: string | null
-  /** Fast mode, on a model that offers it (main refuses it on one that does not). */
-  fast: boolean
-  /** Start with a handoff packet: the one Chad previewed, minus what he removed. */
-  handoff?: HandoffRequest
-  /** Images attached to the first message. */
-  images?: Attachment[]
-  /** The `/` menu command the first message calls, when a row completed it; main refuses it if it has gone since. */
-  command?: string
-}
-
-/**
- * What the preview sends back: everything it showed, so the packet sent is exactly the packet previewed. Main keeps
- * only these items and rejects the send when a kept decision or file no longer matches what was shown. Decisions
- * carry their text and author, since an edit or a confirmation changes what the agent would read.
- */
-export interface HandoffRequest {
-  fromRunId: string
-  removed: { decisionIds: string[]; versionIds: string[] }
-  decisions: { id: string; text: string; madeBy: 'chad' | 'generated' }[]
-  questionIds: string[]
-  files: { versionId: string; sha256: string; changedSince: boolean }[]
-}
 
 /** The provider's record of a session when Orbit checked it after a restart. */
 export type RecoveryRecord = 'found' | 'missing' | 'unreadable'
@@ -1051,10 +977,6 @@ export type RecoveryRecord = 'found' | 'missing' | 'unreadable'
  */
 export type NormalizedEvent = (
   | { type: 'run.started'; nativeRef: string }
-  /**
-   * handoff: on a run's first message when it started with a handoff. text is everything the agent received;
-   * instruction and context are its two parts, stored apart so the log can show them apart. items counts what was sent.
-   */
   | {
       type: 'message'
       role: 'assistant' | 'user'
@@ -1062,7 +984,6 @@ export type NormalizedEvent = (
       final: boolean
       /** Images sent with a user message, as main saved them under Orbit's attachments folder. */
       images?: StoredAttachment[]
-      handoff?: { instruction: string; context: string; items: number }
       /** Read from the provider's own record after a restart: the turn finished while Orbit was closed. */
       recovered?: true
       /** On a run's first message when it started as a fork of this Claude session (a desktop session replied to from Orbit). */
@@ -1087,8 +1008,8 @@ export type NormalizedEvent = (
    */
   | { type: 'tool.started'; name: string; summary: string; paths?: string[]; itemId?: string; historical?: true }
   /**
-   * Files a Claude subagent (an Agent call) wrote, as its Write or Edit call named them. They count among the files the
-   * run changed (the artifact scan, a second opinion's check), but are never the run's own step or log line.
+   * Files a Claude subagent (an Agent call) wrote, as its Write or Edit call named them: a sign the run worked, never the
+   * run's own step or log line.
    */
   | { type: 'files.written'; paths: string[] }
   | { type: 'request.opened'; providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }
@@ -1146,149 +1067,11 @@ export type NormalizedEvent = (
   | { type: 'external.driven'; model: string; defaultModel: boolean }
 ) & { replayed?: true }
 
-/** The most files one changed-files scan examines; past it the run is marked filesTruncated. */
-export const MAX_SCANNED_FILES = 5000
 
-/** One recorded content version of a file a goal's runs produced; artifacts are per goal. */
-export interface ArtifactVersion {
-  id: string
-  artifactId: string
-  goalId: string
-  /** Absolute, realpath-resolved. */
-  path: string
-  sha256: string
-  size: number
-  runId: string
-  recordedAt: string
-  /** currentVersions only: the file on disk no longer hashes to this version. */
-  changedSince: boolean
-}
-
-/** A source a decision candidate was checked against. */
-export interface DecisionEvidence {
-  label: string
-  url: string
-}
 
 /**
- * A decision on a goal. made_by says who wrote the text: 'generated' until Chad edits it (or records his own);
- * state says whether he confirmed, dismissed, or has yet to act on it.
+ * The step actions of comparison runs (second opinions and reviews, from before goals were removed): off the main line,
+ * kept in their goal and off the board.
  */
-export interface Decision {
-  id: string
-  goalId: string
-  text: string
-  state: 'candidate' | 'confirmed' | 'dismissed'
-  madeBy: 'chad' | 'generated'
-  sourceRunId: string | null
-  evidence: DecisionEvidence[]
-  /** 'lookup': the text came from a connector lookup, not from the agent's turn; left out of a handoff by default. */
-  source: 'lookup' | null
-  createdAt: string
-  updatedAt: string
-}
-
-/** A stored event, as the run log reads it. */
-export interface RunEvent {
-  runId: string
-  seq: number
-  /** Insertion order across all runs; seq is per run, so incremental fetches page by this. */
-  cursor: number
-  at: string
-  event: NormalizedEvent
-}
-
-/** What a handoff carries into a new run: one goal's own decisions, open questions and file versions. */
-export interface HandoffPacket {
-  goalId: string
-  objective: string
-  /** source 'lookup': found by a connector lookup; the preview starts with an unconfirmed one removed. */
-  decisions: { id: string; text: string; madeBy: 'chad' | 'generated'; source: 'lookup' | null }[]
-  openQuestions: { id: string; text: string }[]
-  files: { versionId: string; path: string; sha256: string; changedSince: boolean }[]
-  fromRunId: string
-}
-
-/** What a second opinion carries: the goal's record minus everything the answered run produced, and no answer. */
-export interface OpinionPacket {
-  goalId: string
-  answeredRunId: string
-  objective: string
-  /** The question the answered run was asked. */
-  question: string
-  decisions: HandoffPacket['decisions']
-  files: HandoffPacket['files']
-  /** What was left out because the answered run produced it. */
-  withheld: { answer: true; decisions: number; files: number }
-  /**
-   * Where the opinion runs: 'answered' (the answered run's own folder) only when nothing it wrote can be on disk: it
-   * recorded no file versions, used no tool that can write, and its file walk was not truncated. Otherwise 'fresh' (a
-   * new comparison folder with copies of the kept files in sources/).
-   */
-  folder: 'fresh' | 'answered'
-}
-
-/** What a review carries: the exact answer text or file version under review, with what it was asked to do. */
-export interface ReviewPacket {
-  goalId: string
-  target: CompareTarget
-  objective: string
-  /** The question or instruction the target answers. */
-  requirement: string
-  decisions: HandoffPacket['decisions']
-  answerText: string | null
-  file: { versionId: string; path: string; sha256: string } | null
-}
-
-/** The step actions of comparison runs: off the main line, with titles and update lines but no decision candidates. */
 export const COMPARISON_ACTIONS = ['second_opinion', 'review'] as const
-/** What a comparison preview starts: a second opinion on an answer or a review of an answer or file. */
-export type CompareKind = (typeof COMPARISON_ACTIONS)[number]
 
-/** What a comparison run does: a second opinion, a review, or adopting a review's findings. */
-export type ComparisonKind = CompareKind | 'adopt'
-
-/** What a comparison looks at: a run's final answer, or one recorded file version. */
-export type CompareTarget = { kind: 'answer'; runId: string } | { kind: 'file'; versionId: string }
-
-/**
- * What a comparison preview sends back: the choice of agent, Chad's note, what he removed, and everything the
- * preview showed, so the start can reject when a kept item no longer matches. answerSha256 is the SHA-256 hex of
- * the answer text the preview showed (null when it showed none).
- */
-export interface CompareRequest extends AgentChoice {
-  requestId: string
-  kind: CompareKind
-  target: CompareTarget
-  note: string
-  removed: { decisionIds: string[]; versionIds: string[] }
-  shown: {
-    decisions: { id: string; text: string; madeBy: 'chad' | 'generated' }[]
-    /** changedSince as the preview showed it: a kept file shown clean that is changed now rejects the start. */
-    files: { versionId: string; sha256: string; changedSince: boolean }[]
-    answerSha256: string | null
-    /** Second opinions: the SHA-256 hex of the question the preview showed (null for reviews). */
-    questionSha256: string | null
-  }
-}
-
-/** One comparison, tied to the step (and its run) that performs it. */
-export interface Comparison {
-  id: string
-  goalId: string
-  stepId: string
-  /** The comparison run, found through the step. */
-  runId: string
-  kind: ComparisonKind
-  /** The run whose answer is compared; for adopt, the review run. */
-  sourceRunId: string | null
-  target: CompareTarget
-  /** File targets: the SHA-256 the reviewed snapshot hashes to. */
-  targetSha256: string | null
-  snapshotPath: string | null
-  /** The reviewed or answered text as it was at start. */
-  answerText: string | null
-  /** File targets: the reviewed file's path (absolute); null for answers. */
-  targetPath: string | null
-  createdAt: string
-}

@@ -12,7 +12,6 @@ import { macOSBlocks } from '../../src/main/folderGrant'
 import type { SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { setClaudeRunning, setObservedRecord, setTrackedRecord, upsertExternalSession } from '../../src/main/store/external'
-import { insertGoal, putInGoal } from './goalRow'
 import { createStepAndRun, getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
@@ -73,7 +72,14 @@ const input = (over: Record<string, unknown> = {}) => ({
 /** A new Codex session forking from `parent`. */
 const codexFork = (parent: SessionRef) => input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: parent, fork: true } })
 
-/** A goal-less run that finished its turn (idle), as a family's top session. */
+/** Puts a run in a goal row, as goals (removed in TOOL-328) left some: such a run stays off the board. */
+function putInOldGoal(runId: string): void {
+  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, NOW, NOW)
+  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run('g-old', runId)
+  db.prepare('UPDATE steps SET goal_id = ? WHERE id = (SELECT step_id FROM runs WHERE id = ?)').run('g-old', runId)
+}
+
+/** A run that finished its turn (idle), as a family's top session. */
 async function parentRun(provider: Provider = 'claude', model = provider === 'claude' ? 'claude-opus-5-5' : DEFAULT_MODEL[provider].model) {
   const run = await startSession(deps, input({ provider, model, effort: null, text: 'Placeholder parent ask' }))
   db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
@@ -137,7 +143,7 @@ describe('a fresh child session', () => {
     expect(rowOf(child.id).parentId).toBe(parent)
   })
 
-  it('follows an outside parent filed as a goal-less run to that run row', async () => {
+  it('follows an outside parent filed as a run to that run row', async () => {
     const parent = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c2')
     const child = await startSession(deps, input({ parent: { ref: { type: 'outside', id: parent }, fork: false } }))
     const filed = await fileOutsideSession(db, parent, { readHistory: async () => null })
@@ -147,7 +153,7 @@ describe('a fresh child session', () => {
   it('shows standalone, never an error, when the parent row is gone from the board', async () => {
     const parent = await parentRun()
     const child = await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: false } }))
-    putInGoal(db, parent.id, insertGoal(db, { title: 'Placeholder goal' }).id)
+    putInOldGoal(parent.id)
     expect(rowOf(child.id).parentId).toBeNull()
     const outside = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c9')
     const outsideChild = await startSession(deps, input({ parent: { ref: { type: 'outside', id: outside }, fork: false } }))
@@ -160,14 +166,14 @@ describe('a fresh child session', () => {
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: 'gone' }, fork: false } }))).rejects.toThrow('Unknown run gone')
     await expect(startSession(deps, input({ parent: { ref: { type: 'outside', id: 'gone' }, fork: false } }))).rejects.toThrow('Unknown outside session gone')
     const starting = createStepAndRun(db, {
-      goalId: null, instruction: 'Placeholder starting', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder,
+      instruction: 'Placeholder starting', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder,
     })
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: starting.id }, fork: false } }))).rejects.toThrow(PARENT_NOT_STARTED)
     expect(runCount()).toBe(n + 1)
     expect((await childDefaults(deps, { type: 'run', id: starting.id })).forkBlocked).toEqual({ claude: PARENT_NOT_STARTED, codex: PARENT_NOT_STARTED, gemini: PARENT_NOT_STARTED, dot: FORK_INTO_DOT })
   })
 
-  it('an outside side session folds under its recorded parent once that parent is a goal-less run', async () => {
+  it('an outside side session folds under its recorded parent once that parent is a run', async () => {
     const parentRef = '00000000-0000-4000-8000-0000000000d1'
     const parent = outsideSession('claude', parentRef)
     const { id: side } = upsertExternalSession(db, {
@@ -253,7 +259,7 @@ describe('a forked child session', () => {
     expect(codex.callsOf('start').at(-1)!.cfg.forkFrom).toBe(ref)
   })
 
-  it('a goal-less Codex run forks natively into Codex: forkFrom its thread, only Chad’s prompt sent', async () => {
+  it('a Codex run forks natively into Codex: forkFrom its thread, only Chad’s prompt sent', async () => {
     const parent = await parentRun('codex')
     const before = codex.calls.length
     const child = await startSession(deps, codexFork({ type: 'run', id: parent.id }))

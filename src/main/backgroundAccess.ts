@@ -1,8 +1,7 @@
 /**
- * Which paths work Orbit does on its own (the board's lists, git progress, artifact scans and checks, the composer's
- * recent folders) may touch on disk: FolderGrants once the launch sets it, so a guarded folder (~/Documents and the
- * like) is left alone until Chad's own session or thread view got into it. Every path until then (tests, and before the
- * launch).
+ * Which paths work Orbit does on its own (the board's lists, git progress, the composer's recent folders) may touch on
+ * disk: FolderGrants once the launch sets it, so a guarded folder (~/Documents and the like) is left alone until Chad's
+ * own session or thread view got into it. Every path until then (tests, and before the launch).
  */
 let allowed: (path: string) => boolean = () => true
 let allAllowed: () => boolean = () => true

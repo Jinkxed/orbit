@@ -161,7 +161,7 @@ export const sessionOfIn =
   (db: DatabaseSync): SessionOf =>
   (provider, nativeRef) => {
     const refs = refsOfSession(db, provider, nativeRef)
-    const run = refs.runs[0] && getRun(db, refs.runs[0].id)
+    const run = refs.runs[0] && getRun(db, refs.runs[0])
     if (run) return { ref: { type: 'run', id: run.id }, title: runTitle(db, run) }
     const outside = refs.outside[0] && getExternalSession(db, refs.outside[0])
     return outside ? { ref: { type: 'outside', id: outside.id }, title: outsideTitle(outside) } : null

@@ -31,7 +31,7 @@ describe('Supported features', () => {
     expect(gemini.get('Sessions from other apps on the board')).toBe('No')
     expect(gemini.get('Child sessions (fresh or fork)')).toBe('Yes')
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/fork/i)
-    expect(gemini.get('Housekeeping (titles, waiting checks)')).toBe('Yes; connector lookups run on Claude')
+    expect(gemini.get('Housekeeping (titles, waiting checks)')).toBe('Yes; Linear ticket checks run on Claude')
     expect(gemini.get('Tasks')).toBe('Yes')
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })

@@ -5,14 +5,12 @@ import type { ForYouOp, NewTodo, Provider, ScreenVerdict, Todo, TodoActor, TodoE
 import { openWays } from '../outside/file'
 import type { SessionLinks } from '../outside/sources/types'
 import { iso, stmt, transaction } from './db'
-import { goalExists } from './goals'
 
 /** A todos row as stored. */
 interface TodoRow {
   id: string
   text: string
   due_on: string | null
-  goal_id: string | null
   origin: Todo['origin']
   source_provider: Provider | null
   source_ref: string | null
@@ -50,7 +48,6 @@ type TodoEvent = NonNullable<Todo['lastEvent']>
 interface Snapshot {
   text: string
   dueOn: string | null
-  goalId: string | null
   groupId: string | null
   state: Todo['state']
   closedAt: number | null
@@ -61,7 +58,6 @@ interface Snapshot {
 const snapshotOf = (r: TodoRow): Snapshot => ({
   text: r.text,
   dueOn: r.due_on,
-  goalId: r.goal_id,
   groupId: r.group_id,
   state: r.state,
   closedAt: r.closed_at,
@@ -95,7 +91,6 @@ function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | n
     id: r.id,
     text: r.text,
     dueOn: r.due_on,
-    goalId: r.goal_id,
     origin: r.origin,
     source:
       r.source_provider && r.source_ref
@@ -132,12 +127,6 @@ function liveRow(db: DatabaseSync, id: string): TodoRow {
   return row
 }
 
-/** The goal id itself, or null; a goal that does not exist is refused by name rather than by the foreign key. */
-function checkGoal(db: DatabaseSync, goalId: string | null | undefined): string | null {
-  if (goalId === null || goalId === undefined) return null
-  if (!goalExists(db, goalId)) throw new Error(`Unknown goal ${goalId}`)
-  return goalId
-}
 
 /**
  * The task group id itself, or null; a group that does not exist or is dissolved is refused by name, as getTaskGroup
@@ -259,13 +248,12 @@ export function createTodo(db: DatabaseSync, input: CreateTodoInput, sources: Se
   return transaction(db, () => {
     stmt(
       db,
-      `INSERT INTO todos (id, text, due_on, goal_id, group_id, origin, source_provider, source_ref, source_turn, state, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+      `INSERT INTO todos (id, text, due_on, group_id, origin, source_provider, source_ref, source_turn, state, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
     ).run(
       id,
       text,
       dueOn,
-      checkGoal(db, input.goalId),
       checkTaskGroup(db, input.groupId),
       input.origin,
       input.source?.provider ?? null,
@@ -283,7 +271,7 @@ export function createTodo(db: DatabaseSync, input: CreateTodoInput, sources: Se
 type TodoChange = TodoPatch & { groupId?: string | null }
 
 /**
- * Changes a todo's text, due date, goal or task group (which must be live). Returns whether anything changed; a patch
+ * Changes a todo's text, due date or task group (which must be live). Returns whether anything changed; a patch
  * that changes nothing writes no event.
  */
 export function updateTodo(db: DatabaseSync, id: string, patch: TodoChange, by: TodoActor, batchId?: string | null): boolean {
@@ -291,10 +279,9 @@ export function updateTodo(db: DatabaseSync, id: string, patch: TodoChange, by: 
     const row = liveRow(db, id)
     const text = patch.text === undefined ? row.text : checkText(patch.text)
     const dueOn = patch.dueOn === undefined ? row.due_on : checkDate(patch.dueOn)
-    const goalId = patch.goalId === undefined ? row.goal_id : checkGoal(db, patch.goalId)
     const groupId = patch.groupId === undefined ? row.group_id : checkTaskGroup(db, patch.groupId)
-    if (text === row.text && dueOn === row.due_on && goalId === row.goal_id && groupId === row.group_id) return false
-    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ?, group_id = ? WHERE id = ?').run(text, dueOn, goalId, groupId, id)
+    if (text === row.text && dueOn === row.due_on && groupId === row.group_id) return false
+    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, group_id = ? WHERE id = ?').run(text, dueOn, groupId, id)
     record(db, id, 'edited', by, snapshotOf(row), batchId ?? null)
     return true
   })
@@ -359,8 +346,8 @@ export function undoEvent(db: DatabaseSync, eventId: string): boolean {
       for (const key of Object.keys(before) as (keyof Snapshot)[]) if (before[key] !== after[key]) Object.assign(target, { [key]: before[key] })
     }
     if ((Object.keys(now) as (keyof Snapshot)[]).every((key) => target[key] === now[key])) return false
-    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, goal_id = ?, group_id = ?, state = ?, closed_at = ?, closed_by = ?, deleted_at = ? WHERE id = ?').run(
-      target.text, target.dueOn, target.goalId, target.groupId, target.state, target.closedAt, target.closedBy, target.deletedAt, event.todo_id,
+    stmt(db, 'UPDATE todos SET text = ?, due_on = ?, group_id = ?, state = ?, closed_at = ?, closed_by = ?, deleted_at = ? WHERE id = ?').run(
+      target.text, target.dueOn, target.groupId, target.state, target.closedAt, target.closedBy, target.deletedAt, event.todo_id,
     )
     const kind = undoKind({ state: now.state, deleted: now.deletedAt !== null }, { state: target.state, deleted: target.deletedAt !== null })
     record(db, event.todo_id, kind, 'chad', now, null)

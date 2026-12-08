@@ -5,7 +5,6 @@ import { checkDate, foldText as fold } from '../../shared/todos'
 import type { ForYouOp, TodoActor } from '../../shared/types'
 import { stmt, transaction } from '../store/db'
 import { inputExists, readInputs, type TodoInputRow } from '../store/followups'
-import { goalExists } from '../store/goals'
 import { sentGroupForRef } from '../store/taskGroups'
 import { closeTodo, createTodo, mergeTodos, openTodos, updateTodo } from '../store/todos'
 
@@ -106,8 +105,8 @@ const touched = (op: ForYouOp): string[] => (op.op === 'add' ? [] : op.op === 'm
  * missing nullable fields as null) and each with its disposition, and the ones dropped with why. At most MAX_OPS are
  * considered; the rest are dropped. Every id must name an open todo, judged as the batch goes, so an op on a todo an
  * earlier op in the same batch closes or merges away is dropped. An add's text is 1 to MAX_TEXT characters and must
- * not match an open item (or an earlier add), case and spacing folded; its `from` must be a queued turn ending and
- * its `goal` a goal. When Chad asked (`fromChad`, the Tell Tasks path) every valid op applies, in either mode.
+ * not match an open item (or an earlier add), case and spacing folded; its `from` must be a queued turn ending.
+ * When Chad asked (`fromChad`, the Tell Tasks path) every valid op applies, in either mode.
  * Otherwise Suggests only stores every op as a suggestion; and since manual todos are Chad's, Tasks' edit of one is
  * dropped and its close or merge of one is stored as a proposal in either mode.
  */
@@ -128,9 +127,6 @@ export function validateOps(
     if (id === null || !open.has(id)) throw new Error(`${what} is not an open todo`)
     return id
   }
-  const exists = (found: (db: DatabaseSync, id: string) => boolean, id: string | null, what: string) => {
-    if (id !== null && !found(db, id)) throw new Error(`${what} ${id} does not exist`)
-  }
 
   const check = (raw: unknown): ForYouOp => {
     if (!isRecord(raw)) throw new Error('not an object')
@@ -138,10 +134,8 @@ export function validateOps(
       case 'add': {
         const text = textOf(raw.text)
         const from = optionalId(raw.from, 'from')
-        const goal = optionalId(raw.goal, 'goal')
-        exists(inputExists, from, 'turn ending')
-        exists(goalExists, goal, 'goal')
-        const op: ForYouOp = { op: 'add', text, due: dueOf(raw.due ?? null), from, goal }
+        if (from !== null && !inputExists(db, from)) throw new Error(`turn ending ${from} does not exist`)
+        const op: ForYouOp = { op: 'add', text, due: dueOf(raw.due ?? null), from }
         if (texts.has(fold(text))) throw new Error('matches an open item')
         texts.add(fold(text))
         return op
@@ -210,7 +204,6 @@ function applyOp(db: DatabaseSync, op: ForYouOp, by: TodoActor, batchId: string,
       createTodo(db, {
         text: op.text,
         dueOn: op.due,
-        goalId: op.goal,
         by,
         origin: fromChad ? 'manual' : 'session',
         source: from ? { provider: from.provider, nativeRef: from.native_ref } : null,
@@ -274,14 +267,13 @@ function suggestionRow(db: DatabaseSync, id: string): SuggestionRow {
 const setSuggestionState = (db: DatabaseSync, id: string, state: SuggestionRow['state']) =>
   stmt(db, 'UPDATE todo_suggestions SET state = ? WHERE id = ?').run(state, id)
 
-/** Whether a stored op could still apply: every todo it touches is open, and an add matches no open item and names a goal that exists. */
+/** Whether a stored op could still apply: every todo it touches is open, and an add matches no open item. */
 function stillApplies(db: DatabaseSync, op: ForYouOp): boolean {
   const rows = openTodos(db)
   if (op.op !== 'add') {
     const open = new Set(rows.map((r) => r.id))
     return touched(op).every((id) => open.has(id))
   }
-  if (op.goal !== null && !goalExists(db, op.goal)) return false
   return !rows.some((r) => fold(r.text) === fold(op.text))
 }
 

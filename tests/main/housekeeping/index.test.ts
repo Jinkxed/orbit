@@ -7,10 +7,19 @@ import { ClaudeHousekeeper } from '../../../src/main/housekeeping/claude'
 import { CodexHousekeeper } from '../../../src/main/housekeeping/codex'
 import { GeminiHousekeeper, PendingConversations } from '../../../src/main/housekeeping/gemini'
 import { ConnectorsUnavailableError, createHousekeeper } from '../../../src/main/housekeeping/index'
-import { TASKS, parseOutput, validate } from '../../../src/main/housekeeping/prompts'
+import { TASKS, validate } from '../../../src/main/housekeeping/prompts'
 import { judgeWaiting } from '../../../src/main/housekeeping/waiting'
 import type { Housekeeper } from '../../../src/main/housekeeping/types'
 import { AGENT_MESSAGE_CHARS } from '../../../src/shared/untrusted'
+
+// A ticket refresh as Claude answers it: stream-json with a Linear read that returned (see claude.test.ts).
+const TICKETS_STDOUT = [
+  { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__claude_ai_Linear__get_issue', input: {} }] } },
+  { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '{}' }] } },
+]
+  .map((l) => JSON.stringify(l))
+  .concat(claudeResult({ tickets: [] }))
+  .join('\n')
 
 // Where the routed Gemini housekeepers record their conversations.
 let home: string
@@ -47,12 +56,12 @@ describe('createHousekeeper', () => {
       claude: {
         bin: async () => '/fake/claude',
         listServers: async () => ['claude_ai_Linear'],
-        spawn: () => new FakeClaudeOneShot({ stdout: claudeResult({ text: '9', evidence: [] }) }),
+        spawn: () => new FakeClaudeOneShot({ stdout: TICKETS_STDOUT }),
       },
     })!
     expect(hk).not.toHaveProperty('backend')
     expect(await hk.run('title', 'x')).toMatchObject({ backend: 'codex', model: 'gpt-6.1-terra' })
-    expect(await hk.run('lookup', 'q')).toMatchObject({ backend: 'claude', model: 'claude-haiku-5-5' })
+    expect(await hk.run('tickets', 'INT-1')).toMatchObject({ backend: 'claude', model: 'claude-haiku-5-5' })
   })
 
   it('the codex router disposes both its Codex and its Claude housekeeper', async () => {
@@ -62,13 +71,13 @@ describe('createHousekeeper', () => {
     hk.dispose?.()
     expect(codexDispose).toHaveBeenCalledTimes(1)
     expect(claudeDispose).toHaveBeenCalledTimes(1)
-    await expect(hk.run('lookup', 'q')).rejects.toThrow(/disposed/)
+    await expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/disposed/)
     await expect(hk.run('title', 'q')).rejects.toThrow(/disposed/)
     codexDispose.mockRestore()
     claudeDispose.mockRestore()
   })
 
-  it('the codex setting runs title on Codex and lookup on Claude', async () => {
+  it('the codex setting runs title on Codex and the ticket refresh on Claude', async () => {
     const codexSpawns: string[] = []
     const claudeSpawns: string[][] = []
     const hk = createHousekeeper('codex', {
@@ -76,36 +85,13 @@ describe('createHousekeeper', () => {
       claude: {
         bin: async () => '/fake/claude',
         listServers: async () => ['claude_ai_Linear'],
-        spawn: (_bin, args) => (claudeSpawns.push(args), new FakeClaudeOneShot({ stdout: claudeResult({ text: '9', evidence: [] }) })),
+        spawn: (_bin, args) => (claudeSpawns.push(args), new FakeClaudeOneShot({ stdout: TICKETS_STDOUT })),
       },
     })!
     expect((await hk.run('title', 'x')).backend).toBe('codex')
     expect(claudeSpawns).toHaveLength(0)
-    const lookup = await hk.run('lookup', 'How many teams?')
-    expect(lookup.backend).toBe('claude')
-    expect(codexSpawns).toHaveLength(1)
-    expect(claudeSpawns[0]).toContain('mcp__claude_ai_Linear__list_teams')
-  })
-
-  it('the codex setting runs ticket lookups on Claude', async () => {
-    const codexSpawns: string[] = []
-    const claudeSpawns: string[][] = []
-    // The ticket refresh reads stream-json and needs a Linear read that returned (see claude.test.ts).
-    const stream = [
-      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__claude_ai_Linear__get_issue', input: {} }] } },
-      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '{}' }] } },
-    ].map((l) => JSON.stringify(l))
-    const stdout = [...stream, claudeResult({ tickets: [] })].join('\n')
-    const hk = createHousekeeper('codex', {
-      codex: { binPath: '/fake/codex', spawn: (bin) => (codexSpawns.push(bin), new FakeCodexServer({ finalText: '{"title":"T"}' })) },
-      claude: {
-        bin: async () => '/fake/claude',
-        listServers: async () => ['claude_ai_Linear'],
-        spawn: (_bin, args) => (claudeSpawns.push(args), new FakeClaudeOneShot({ stdout })),
-      },
-    })!
     expect(await hk.run('tickets', 'INT-1')).toMatchObject({ backend: 'claude', value: { tickets: [] } })
-    expect(codexSpawns).toHaveLength(0)
+    expect(codexSpawns).toHaveLength(1)
     expect(claudeSpawns[0]).toContain('mcp__claude_ai_Linear__get_issue')
   })
 })
@@ -128,22 +114,22 @@ describe('createHousekeeper on Gemini, and without Claude', () => {
         listServers: async () => ['claude_ai_Linear'],
         spawn: (_bin, args) => {
           claudeSpawns.push(args)
-          // A title runs on Claude's own backend; a lookup answers with its connector result.
-          return new FakeClaudeOneShot({ stdout: claudeResult(args.includes('mcp__claude_ai_Linear__list_teams') ? { text: '9', evidence: [] } : { title: 'T' }) })
+          // A title runs on Claude's own backend; a ticket refresh answers with its Linear reads.
+          return new FakeClaudeOneShot({ stdout: args.includes('mcp__claude_ai_Linear__get_issue') ? TICKETS_STDOUT : claudeResult({ title: 'T' }) })
         },
       },
     })!
     return { hk, own, claudeSpawns }
   }
 
-  it('the gemini setting runs title on Gemini and lookup on Claude', async () => {
+  it('the gemini setting runs title on Gemini and the ticket refresh on Claude', async () => {
     const { hk, own, claudeSpawns } = routed('gemini')
     expect(await hk.run('title', 'x')).toMatchObject({ backend: 'gemini', model: 'gemini-4-hydrogen-low', value: { title: 'T' } })
     expect(own).toEqual(['/fake/agy'])
     expect(claudeSpawns).toHaveLength(0)
-    expect(await hk.run('lookup', 'How many teams?')).toMatchObject({ backend: 'claude', model: 'claude-haiku-5-5' })
+    expect(await hk.run('tickets', 'INT-1')).toMatchObject({ backend: 'claude', model: 'claude-haiku-5-5', value: { tickets: [] } })
     expect(own).toHaveLength(1)
-    expect(claudeSpawns[0]).toContain('mcp__claude_ai_Linear__list_teams')
+    expect(claudeSpawns[0]).toContain('mcp__claude_ai_Linear__get_issue')
   })
 
   it('the gemini router disposes both its Gemini and its Claude housekeeper', () => {
@@ -157,9 +143,9 @@ describe('createHousekeeper on Gemini, and without Claude', () => {
   })
 
   for (const backend of ['codex', 'gemini'] as const) {
-    it(`without Claude installed, the ${backend} setting rejects connector tasks and spawns nothing for them`, async () => {
+    it(`without Claude installed, the ${backend} setting rejects the connector task and spawns nothing for it`, async () => {
       const { hk, own, claudeSpawns } = routed(backend, () => false)
-      await expect(hk.run('lookup', 'q')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
+      await expect(hk.run('tickets', 'INT-1')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
       await expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/housekeeping tickets: connector lookups need Claude, which is not installed/)
       expect(claudeSpawns).toHaveLength(0)
       expect(own).toHaveLength(0)
@@ -167,23 +153,22 @@ describe('createHousekeeper on Gemini, and without Claude', () => {
     })
   }
 
-  it('the claude setting also rejects connector tasks without spawning while Claude is not installed, and runs them once it is', async () => {
+  it('the claude setting also rejects the connector task without spawning while Claude is not installed, and runs it once it is', async () => {
     let installed = false
     const { hk, claudeSpawns } = routed('claude', () => installed)
-    await expect(hk.run('lookup', 'q')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
     await expect(hk.run('tickets', 'INT-1')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
     expect(claudeSpawns).toHaveLength(0)
     installed = true
-    expect(await hk.run('lookup', 'How many teams?')).toMatchObject({ backend: 'claude' })
+    expect(await hk.run('tickets', 'INT-1')).toMatchObject({ backend: 'claude', value: { tickets: [] } })
     expect(claudeSpawns).toHaveLength(1)
   })
 
   it('claudeInstalled is asked per call, so an install mid-run is picked up', async () => {
     let installed = false
     const { hk, claudeSpawns } = routed('gemini', () => installed)
-    await expect(hk.run('lookup', 'q')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
+    await expect(hk.run('tickets', 'INT-1')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
     installed = true
-    expect((await hk.run('lookup', 'q')).backend).toBe('claude')
+    expect((await hk.run('tickets', 'INT-1')).backend).toBe('claude')
     expect(claudeSpawns).toHaveLength(1)
   })
 })
@@ -191,11 +176,6 @@ describe('createHousekeeper on Gemini, and without Claude', () => {
 describe('task shapes', () => {
   it('accepts each task shape', () => {
     expect(validate('title', { title: 'Check RFP answers' })).toBe(true)
-    expect(validate('update', { line: 'Drafted the summary' })).toBe(true)
-    expect(validate('decision', { status: 'decided', text: 'Use Postgres' })).toBe(true)
-    expect(validate('decision', { status: 'none', text: null })).toBe(true)
-    expect(validate('lookup', { text: null, evidence: [] })).toBe(true)
-    expect(validate('lookup', { text: 'Friday', evidence: [{ label: 'Slack', url: 'https://x' }] })).toBe(true)
     expect(validate('waiting', { waiting: true })).toBe(true)
     expect(validate('waiting', { waiting: false })).toBe(true)
     expect(validate('tickets', { tickets: [] })).toBe(true)
@@ -215,20 +195,9 @@ describe('task shapes', () => {
   it('rejects shapes outside the limits', () => {
     expect(validate('title', { title: '' })).toBe(false)
     expect(validate('title', { title: 'x'.repeat(61) })).toBe(false)
-    expect(validate('update', { line: 'x'.repeat(91) })).toBe(false)
-    expect(validate('decision', { status: 'maybe', text: null })).toBe(false)
-    expect(validate('decision', { status: 'decided' })).toBe(false)
-    expect(validate('decision', { status: 'decided', text: null })).toBe(false)
-    expect(validate('decision', { status: 'unclear', text: '  ' })).toBe(false)
-    expect(validate('lookup', { text: 'x', evidence: [{ label: 'Slack' }] })).toBe(false)
     expect(validate('title', null)).toBe(false)
     expect(validate('waiting', { waiting: 'yes' })).toBe(false)
     expect(validate('waiting', {})).toBe(false)
-  })
-
-  it('parseOutput checks the lookup shape only: evidence hosts are filtered at the store', () => {
-    const evidence = [{ label: 'Leak', url: 'https://evil.example/?q=x' }]
-    expect(parseOutput('lookup', { text: 'Friday', evidence })).toEqual({ text: 'Friday', evidence })
   })
 
   it('every schema is strict: all properties required, no extras', () => {

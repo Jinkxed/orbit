@@ -263,8 +263,8 @@ function queueFor(db: DatabaseSync, deps: ObserveDeps, id: string, target: Queue
 /**
  * The read-and-apply loop the run passes share: each run's record is read (a few at a time) and applied, unless its
  * fingerprint (its listed activity) has not changed since the last observation. A run that is Orbit's to observe after
- * the apply has its completed turns queued for Tasks. Never starts or drives a CLI. Resolves to the goals whose runs
- * changed (null: a goal-less run changed).
+ * the apply has its completed turns queued for Tasks. Never starts or drives a CLI. Resolves to whether any run
+ * changed.
  */
 async function observeRuns(
   db: DatabaseSync,
@@ -274,8 +274,8 @@ async function observeRuns(
   apply: (run: Run, history: ProviderHistory | null) => boolean | { changed: boolean; reread: true },
   stopped: () => boolean,
   readAnyway: (id: string) => boolean = () => false,
-): Promise<Set<string | null>> {
-  const changed = new Set<string | null>()
+): Promise<boolean> {
+  let changed = false
   await inBatches(ids, stopped, async (id) => {
     const run = getRun(db, id)
     if (!run?.nativeRef || (deps.providers && !deps.providers.has(run.provider))) return
@@ -293,7 +293,7 @@ async function observeRuns(
     deps.read?.add(id)
     deps.readOnce?.delete(id)
     const applied = apply(run, history)
-    if (applied === true || (typeof applied === 'object' && applied.changed)) changed.add(run.goalId)
+    if (applied === true || (typeof applied === 'object' && applied.changed)) changed = true
     // A fresh history of a run Orbit observes: its completed turns since Tasks' mark are queued for the Tasks
     // session (a session Orbit drives queues its own turns as they end).
     const target = runTarget(run)
@@ -305,20 +305,19 @@ async function observeRuns(
 
 /**
  * Reads the record of each observed outside run (at most OBSERVE_PER_SCAN, most recently active first, a few at a
- * time) and applies it (applyRecord). Resolves to the goals whose runs changed (null: a goal-less run changed).
- * observeTrackedSessions mirrors this loop for sessions not filed under a goal; observeOwnRuns runs it over sessions
- * Orbit drives.
+ * time) and applies it (applyRecord). Resolves to whether any run changed. observeTrackedSessions mirrors this loop for
+ * sessions not filed; observeOwnRuns runs it over sessions Orbit drives.
  */
-export function observeFiledRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<Set<string | null>> {
+export function observeFiledRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<boolean> {
   return observeRuns(db, deps, observedRunIds(db, OBSERVE_PER_SCAN), 'outside run', (run, history) => applyRecord(db, run.id, history), stopped)
 }
 
 /**
  * Reads the record of each Claude session Orbit drives while it runs no turn on it (at most OBSERVE_PER_SCAN, a few at
  * a time, by the same loop as observeFiledRuns) and applies it (applyOwnRecord): its background jobs, and a session
- * continued in another process, which Orbit observes from then. Resolves to the goals whose runs changed.
+ * continued in another process, which Orbit observes from then. Resolves to whether any run changed.
  */
-export function observeOwnRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<Set<string | null>> {
+export function observeOwnRuns(db: DatabaseSync, deps: ObserveDeps, stopped: () => boolean = () => false): Promise<boolean> {
   const hold = deps.orbitHold ?? (() => UNKNOWN_HOLD)
   return observeRuns(
     db,
@@ -468,9 +467,9 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
   return changed
 }
 
-/** What a watcher scan's observe passes changed: the goals of observed runs (null: a goal-less run), and any tracked session. */
+/** What a watcher scan's observe passes changed: any observed run, and any tracked session. */
 export interface ScanChanges {
-  goals: Set<string | null>
+  runs: boolean
   tracked: boolean
 }
 
@@ -502,20 +501,12 @@ export async function refreshJobs(
       return
     }
     if (stopped() || text === s.jobsText || !setJobs(db, s.id, s.jobsText, text)) return
-    noteSessionChange(db, changes, s.runId)
+    noteSessionChange(changes, s.runId)
   })
 }
 
-/**
- * Adds a session that changed to `changes`: a tracked one (no run), or its run's goal, and null too for a run under a
- * goal, since a run's thread view follows sessions changes, not its goal's.
- */
-export function noteSessionChange(db: DatabaseSync, changes: ScanChanges, runId: string | null): void {
-  if (runId === null) {
-    changes.tracked = true
-    return
-  }
-  const goalId = getRun(db, runId)?.goalId ?? null
-  changes.goals.add(goalId)
-  if (goalId !== null) changes.goals.add(null)
+/** Adds a session that changed to `changes`: a tracked one (no run), or a run. */
+export function noteSessionChange(changes: ScanChanges, runId: string | null): void {
+  if (runId === null) changes.tracked = true
+  else changes.runs = true
 }
