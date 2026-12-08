@@ -753,53 +753,138 @@ describe('ThreadView', () => {
 
   describe('where it opens', () => {
     // jsdom lays nothing out (and tests/setup.ts's scrollIntoView does nothing): the scroller is 500px tall over 3000px of
-    // thread, and the approvals start 2000px down it.
-    const layout = (view: ReturnType<typeof render>) => {
-      const size = stubScroller(view.container.firstElementChild!.children[1] as HTMLElement, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 })
-      const into = vi.fn(() => void (size.scrollTop = 2000))
+    // thread, and the approvals start `approvals` px above its end, so scrolling them to the top stops at the end when
+    // they fit. `grow` is a thumbnail arriving with no read: the thread grows and the view hears only the resize.
+    const resized: ResizeObserverCallback[] = []
+    const observed: Element[] = []
+    beforeEach(() => {
+      resized.length = 0
+      observed.length = 0
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: ResizeObserverCallback) {
+            resized.push(callback)
+          }
+          observe(el: Element) {
+            observed.push(el)
+          }
+          unobserve() {}
+          disconnect() {}
+        },
+      )
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView
+    })
+    const layout = (view: ReturnType<typeof render>, approvals = 1000) => {
+      const scroller = view.container.firstElementChild!.children[1] as HTMLElement
+      const size = stubScroller(scroller, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 })
+      const into = vi.fn(() => void (scroller.scrollTop = size.scrollHeight - approvals))
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: into })
-      return { size, into }
+      const grow = (by: number) => {
+        size.scrollHeight += by
+        act(() => resized.forEach((fire) => fire([], {} as ResizeObserver)))
+      }
+      // A scroll the view did not make (a wheel, keys, find in page): it lands where the view did not put it.
+      const scrollTo = (top: number) => {
+        size.scrollTop = top
+        fireEvent.scroll(scroller)
+      }
+      return { scroller, size, into, grow, scrollTo }
     }
-    afterEach(() => void delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView)
+    const addItem = (t: SessionThread, text: string, set: (t: SessionThread) => void, emit: (e: ChangeEvent) => void) => {
+      set({ ...t, thread: { items: [...t.thread!.items, { kind: 'assistant', id: text, text, at: null }] } })
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      return screen.findByText(text)
+    }
 
-    it('with approvals waiting, opens on the first one, not the end, and stays there as the thread re-reads', async () => {
+    it('with approvals waiting, opens on the first one, not the end, and keeps it there until Chad scrolls', async () => {
       const t = thread({ pending: [approval('p1', 'rm -rf build'), approval('p2', 'git push')] })
       const { view, emit, set } = show(t)
-      const { size, into } = layout(view)
+      const { scroller, size, into, grow, scrollTo } = layout(view)
       await screen.findByText('rm -rf build')
-      expect(into).toHaveBeenCalledTimes(1)
+      // It hears the thread's content grow and the view itself resize.
+      expect(observed).toContain(scroller)
+      expect(observed).toContain(screen.getByRole('list', { name: 'Thread' }).parentElement)
       expect(into.mock.contexts[0]).toBe(screen.getByRole('region', { name: 'Approvals' }))
       expect(into).toHaveBeenCalledWith({ block: 'start', container: 'nearest' })
       expect(size.scrollTop).toBe(2000)
-      // A re-read with Chad still on the first approval leaves him on it rather than following the end.
-      set({ ...t, thread: { items: [...t.thread!.items, { kind: 'assistant', id: 'a2', text: 'Waiting on two approvals.', at: null }] } })
+      // A re-read that adds to the thread above the approvals keeps the first one at the top rather than following the end.
+      size.scrollHeight = 3200
+      await addItem(t, 'Waiting on two approvals.', set, emit)
+      expect(size.scrollTop).toBe(2200)
+      // So does a screenshot above it arriving after the view opened; the scroll that placing it makes releases nothing.
+      grow(120)
+      expect(size.scrollTop).toBe(2320)
+      fireEvent.scroll(scroller)
+      grow(120)
+      expect(size.scrollTop).toBe(2440)
+      // Once Chad scrolls, the view is his: what arrives later leaves it where he put it.
+      scrollTo(1000)
+      grow(120)
+      expect(size.scrollTop).toBe(1000)
+    })
+
+    it('a reply from the composer leaves the approvals for the end', async () => {
+      const t = thread({ pending: [approval('p1', 'rm -rf build')] })
+      const { view, fake } = show(t)
+      const { size, grow } = layout(view)
+      await screen.findByText('rm -rf build')
+      expect(size.scrollTop).toBe(2000)
+      const box = screen.getByRole('combobox', { name: 'Message' })
+      fireEvent.change(box, { target: { value: 'Hold on, use the other folder' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalled())
+      await waitFor(() => {
+        grow(100)
+        expect(size.scrollTop).toBe(size.scrollHeight - 500)
+      })
+    })
+
+    it('once the approvals it opened on are answered, a later one does not take the view', async () => {
+      const t = thread({ pending: [approval('p1', 'rm -rf build')] })
+      const { view, emit, set } = show(t)
+      const { size, into } = layout(view)
+      await screen.findByText('rm -rf build')
+      expect(size.scrollTop).toBe(2000)
+      // Answered elsewhere (the Board, the session's own app), with no scroll here.
+      set({ ...t, pending: [] })
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
-      await screen.findByText('Waiting on two approvals.')
+      await waitFor(() => expect(screen.queryByText('rm -rf build')).toBeNull())
+      set({ ...t, pending: [approval('p3', 'git push')] })
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('git push')
       expect(into).toHaveBeenCalledTimes(1)
       expect(size.scrollTop).toBe(2000)
     })
 
-    it('when the approvals fit, opening on them leaves the view at the end, and later reads follow it', async () => {
+    it('when the approvals fit, opening on them leaves the view at the end, and the end keeps them on screen as the thread grows', async () => {
       const t = thread({ pending: [approval('p1', 'rm -rf build')] })
       const { view, emit, set } = show(t)
-      const { size, into } = layout(view)
-      into.mockImplementation(() => void (size.scrollTop = 2500))
+      const { size, grow } = layout(view, 300)
       await screen.findByText('rm -rf build')
       expect(size.scrollTop).toBe(2500)
       size.scrollHeight = 3400
-      set({ ...t, thread: { items: [...t.thread!.items, { kind: 'assistant', id: 'a2', text: 'Waiting on one approval.', at: null }] } })
-      act(() => emit({ kind: 'thread', key: 'run:r1' }))
-      await screen.findByText('Waiting on one approval.')
-      expect(into).toHaveBeenCalledTimes(1)
+      await addItem(t, 'Waiting on one approval.', set, emit)
       expect(size.scrollTop).toBe(2900)
+      // Screenshots above loading after the view opened (TOOL-330): the approval stays on screen, at the end.
+      grow(240)
+      expect(size.scrollTop).toBe(3140)
     })
 
-    it('with nothing waiting in the thread, opens at the newest message', async () => {
+    it('with nothing waiting in the thread, opens at the newest message and follows the end until Chad scrolls up', async () => {
       const { view } = show(thread())
-      const { size, into } = layout(view)
+      const { size, into, grow, scrollTo } = layout(view)
       await screen.findByText('Done: the script now checks the tag first.')
       expect(into).not.toHaveBeenCalled()
       expect(size.scrollTop).toBe(2500)
+      grow(120)
+      expect(size.scrollTop).toBe(2620)
+      scrollTo(1000)
+      grow(120)
+      expect(size.scrollTop).toBe(1000)
     })
   })
 

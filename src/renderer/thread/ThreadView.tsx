@@ -213,24 +213,51 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // Opens at the first of this run's approvals and questions, its top at the top of the view (the browser stops at the
   // end when what follows fits), else at the newest message; it stays at the end while Chad is there, and scrolled up, it
   // leaves him be. What the session waits on in its own app sits in the dock, always on screen.
+  // The approvals the view opened on stay placed until Chad scrolls the thread, sends from the composer, or they are all
+  // answered: what loads after the view opens (a thumbnail has no height until its image arrives) would otherwise push
+  // them below the view. The browser's scroll anchoring does not cover it: at the end, it holds what is at the top of the
+  // view, and what grows below that pushes the approval down.
   const pendingRef = useRef<HTMLElement>(null)
-  const placed = useRef(false)
-  useLayoutEffect(() => {
+  // Null until the first read places the view.
+  const holdFirst = useRef<boolean | null>(null)
+  // Where the hold last put the view: a scroll that lands anywhere else is Chad's (a wheel, keys, find, VoiceOver).
+  const heldAt = useRef<number | null>(null)
+  const place = useCallback(() => {
     const el = scrollRef.current
-    if (!el || !data) return
-    const first = placed.current ? null : pendingRef.current
-    placed.current = true
+    if (!el) return
+    if (holdFirst.current && !pendingRef.current) holdFirst.current = false
+    const first = holdFirst.current ? pendingRef.current : null
     if (first) {
       // `container`: only the thread scrolls, never what holds it (Chromium 140+; not yet in TypeScript's DOM types).
       first.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+      heldAt.current = el.scrollTop
       atBottom.current = nearEnd(el)
     } else if (atBottom.current) el.scrollTop = el.scrollHeight
-  }, [data])
+  }, [])
+  useLayoutEffect(() => {
+    if (!data) return
+    holdFirst.current ??= pendingRef.current !== null
+    place()
+  }, [data, place])
+  // A size change with no read (an image arriving, the window resized) keeps the same place.
+  const contentRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const observer = new ResizeObserver(place)
+    for (const el of [scrollRef.current, contentRef.current]) if (el) observer.observe(el)
+    return () => observer.disconnect()
+  }, [place])
+  // What Chad sends shows at the end: the view follows it there, leaving the approvals it opened on.
+  const followEnd = () => {
+    holdFirst.current = false
+    atBottom.current = true
+  }
   useEffect(noteSeen, [last?.id, lastSize, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = () => {
     const el = scrollRef.current
-    if (el) atBottom.current = nearEnd(el)
+    if (!el) return
+    if (holdFirst.current && Math.abs(el.scrollTop - (heldAt.current ?? el.scrollTop)) > 1) holdFirst.current = false
+    atBottom.current = nearEnd(el)
     noteSeen()
   }
 
@@ -267,7 +294,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const runShell = useCallback(
     async (command: string) => {
       await bridge.sessions.shell(sessionRef, command)
-      atBottom.current = true
+      followEnd()
     },
     [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
   )
@@ -276,7 +303,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
     const next = await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
-    atBottom.current = true
+    followEnd()
     // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
     if (sessionKey(next) !== key) moveTo(next)
   }
@@ -435,7 +462,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
         </div>
       </div>
       <div ref={scrollRef} className={styles.scroll} onScroll={onScroll}>
-        <div className={styles.measure}>
+        <div ref={contentRef} className={styles.measure}>
           {loadError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {loadError}
