@@ -28,6 +28,8 @@
   --claude: light-dark(#c2602f, #e08a5b);
   --codex: light-dark(#0d0d0d, #ededed);
   --gemini: light-dark(#2f6fe4, #6aa1ff);
+  /* The app's --fg-accent-lilac (design-system tokens.css; renderer theme.css for dark): its Experimental and dot ink. */
+  --lilac: light-dark(#6d3fc0, #b49cff);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
@@ -347,8 +349,8 @@ pre {
   height: auto;
 }
 
-/* A screenshot opened larger (zoom.js). */
-.shot img {
+/* A screenshot opened larger (zoom.js): the shot as taken, centred, the dialog scrolling when it is taller than the window. */
+.shot img:not([data-no-zoom]) {
   cursor: zoom-in;
 }
 .zoom {
@@ -362,41 +364,33 @@ pre {
   margin: 0;
   border: 0;
   padding: 4vmin;
+  overflow: auto;
+  /* Reaching the end of a tall shot does not scroll the page behind, which would close it. */
+  overscroll-behavior: contain;
   color: inherit;
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   cursor: zoom-out;
-  opacity: 0;
-  transition: opacity 0.18s ease;
 }
 .zoom[open] {
   display: grid;
-  place-items: center;
 }
 .zoom::backdrop {
   background: transparent;
 }
-.zoom.shown {
-  opacity: 1;
-}
 .zoom:focus {
   outline: none;
 }
+/* Auto margins centre it, and give way to the top and left edge when it is larger than the window. */
 .zoom img {
-  max-width: calc(100vw - 8vmin);
-  max-height: calc(100dvh - 8vmin);
-  transform: scale(0.96);
-  transition: transform 0.18s ease;
+  margin: auto;
+  max-width: 100%;
+  height: auto;
 }
-.zoom.shown img {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .zoom,
-  .zoom img {
-    transition: none;
-  }
+/* Hidden until its own file has loaded and been sized, so no earlier shot or wrong size shows first. */
+.zoom img:not(.ready) {
+  visibility: hidden;
 }
 
 /* Without script a video has no source (theme.js names it), so its poster still stands in, and the toggle has nothing to do. */
@@ -546,6 +540,23 @@ h3 {
 .mark.gemini {
   color: var(--gemini);
 }
+/* The dot is drawn in the text color, as the app's --host-dot. */
+.mark.dot {
+  color: var(--fg);
+}
+/* A feature still marked experimental in the app. */
+.experimental {
+  margin-left: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  vertical-align: 2px;
+  color: var(--lilac);
+  background: color-mix(in srgb, var(--lilac) 14%, transparent);
+}
 
 /* An icon on a soft tile of the accent (or of the text color, for a brand drawn in it). */
 .tile {
@@ -615,10 +626,11 @@ h3 {
   align-items: center;
   padding-top: 96px;
 }
-.feature:nth-of-type(even) {
+/* A row marked flip puts its text second; the rows name it, so adding a row moves no other. */
+.feature.flip {
   grid-template-columns: 7fr 5fr;
 }
-.feature:nth-of-type(even) .feature-text {
+.feature.flip .feature-text {
   order: 2;
 }
 .feature-text p {
@@ -988,12 +1000,12 @@ td {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .feature,
-  .feature:nth-of-type(even) {
+  .feature.flip {
     grid-template-columns: 1fr;
     gap: 28px;
     padding-top: 72px;
   }
-  .feature:nth-of-type(even) .feature-text {
+  .feature.flip .feature-text {
     order: 0;
   }
   section {

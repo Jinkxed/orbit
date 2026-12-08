@@ -57,7 +57,18 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature wide">
+      <div class="feature-text">
+        <p class="eyebrow">ChatGPT dot <span class="experimental">Experimental</span></p>
+        <h3>Your dot, first on the board</h3>
+        <p>If your ChatGPT account has a dot, Orbit puts it on the board as one card, named after your dot, pinned as a tab and always first in its column. Opening it shows its one ongoing conversation, all of it, and what you send goes into that same conversation. Answers you haven't read yet are marked <strong>New</strong>.</p>
+        <p>When it asks you to confirm an action, such as sending an email, its card moves to Needs you, and you approve or decline from its thread. Tasks it starts show on its card. It also sits at the top of the model menu.</p>
+        <p>It works through ChatGPT's unpublished interface on your Codex sign-in, so it may stop working; Settings › Experimental turns it off.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip pinned as a tab, and its card first in Needs you, waiting on an approval"></picture></div>
+    </article>
+
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Groups</p>
         <h3>Group sessions across projects</h3>
@@ -83,13 +94,12 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sessions-light.avif"><img loading="lazy" src="media/sessions-dark.avif" data-dark="media/sessions-dark.avif" data-light="media/sessions-light.avif" width="1800" height="1125" alt="A session's thread with its card's other sessions listed from the top bar: one finished, one working, one idle"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">One composer</p>
         <h3>Three providers, one starting point</h3>
         <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command. The terminal button opens a panel under the thread with the agent's own CLI on that same session, or your shell in its folder.</p>
         <p>Skills you've installed for any agent work in all three: one from <code>~/.claude/skills</code> runs in a Codex session. A session can start side sessions, fresh or forked into another agent, which fold under its card.</p>
-        <p>If your ChatGPT account has a dot, it joins the model menu as an experiment: its one ongoing conversation opens as a session with its whole history, its requests to confirm an action wait in Needs you, and the tasks it starts show on its card. It works through ChatGPT's unpublished interface on your Codex sign-in, so it may stop working; Settings › Experimental turns it off.</p>
       </div>
       <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
     </article>
@@ -103,7 +113,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Tasks</p>
         <h3>Follow-ups that don't get lost</h3>
@@ -121,7 +131,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Sites</p>
         <h3>Everything you've published</h3>
@@ -138,7 +148,7 @@
         <p>Hover a card's provider mark, or look at an open session's prompt box, to see what its work would cost at API list prices, side sessions and subagents included. You're billed by your plan, not this figure: it shows where the work goes, and sessions Orbit runs can read it with their <code>session_cost</code> tool, to leave it on a ticket they close.</p>
         <p>The prompt box also shows this week's agents-to-you ratio, such as <strong>2.5x</strong>: your agents' hours (every session Orbit runs, plus Claude and Codex sessions you ran elsewhere) per hour of the work time you set in Settings › Schedule, which shows the full line, such as <strong>Agents 61h · You 24h · 2.5x</strong>. It's the plainest measure of whether agents are multiplying your time or waiting on you. The window's corner shows how much of each plan's limit you've used.</p>
       </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-no-zoom data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
     </article>
   </div>
 

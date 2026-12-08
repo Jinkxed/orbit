@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { TEXT_VARS, TOKEN_KINDS } from '../../src/shared/textTheme'
 import { checkThemeFile } from '../../src/shared/themes'
-import { CLI_PROVIDERS } from '../../src/shared/types'
+import { CLI_PROVIDERS, PROVIDERS } from '../../src/shared/types'
 import { PROVIDER_NAME } from '../../src/shared/providerNames'
 import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures } from '../../src/renderer/SupportedFeatures'
 import { HOUSEKEEPING_BACKENDS, MODEL_NAME } from '../../src/shared/housekeeping'
@@ -110,12 +110,16 @@ describe('website', () => {
   // as Settings does.
   it("Home's agent marks, platforms and housekeeping models match the app's", () => {
     const home = page('index.html')
-    for (const p of CLI_PROVIDERS) {
+    // A mark the app shares between providers (the dot's is OpenAI's) is one symbol the other references.
+    const mark = (p: string): string => {
       const symbol = block(home, `<symbol id="m-${p}"`, '</symbol>')
-      expect(symbol, p).toContain(`d="${PATHS[p]}"`)
+      const shared = symbol.match(/<use href="#m-(\w+)"\/>/)
+      return shared ? mark(shared[1]!) : symbol
     }
+    for (const p of PROVIDERS) expect(mark(p), p).toContain(`d="${PATHS[p]}"`)
     const platforms = block(home, '<div class="platforms">', '</div>')
-    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...CLI_PROVIDERS])
+    // Every agent Orbit runs, the ChatGPT dot (experimental) last.
+    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...PROVIDERS])
     const models = block(home, '<ul class="models">', '</ul>')
     expect([...models.matchAll(/href="#m-(\w+)"\/><\/svg>(\w+) on /g)].map((m) => [m[1], m[2]])).toEqual(
       HOUSEKEEPING_BACKENDS.map((b) => [b, MODEL_NAME[b]]),
@@ -162,6 +166,22 @@ describe('website', () => {
     const shared = [...home.keys()].filter((src) => features.has(src))
     expect(shared.length).toBeGreaterThan(3)
     for (const src of shared) expect(home.get(src), src).toBe(features.get(src))
+  })
+
+  // A click on a still opens its file as taken (zoom.js reads media/full/<name> for media/<name>), so each has one.
+  it('every still and theme tile has its full-size file', () => {
+    const site = join(__dirname, '../../docs/site')
+    const stills = new Set<string>()
+    for (const name of Object.keys(PAGES)) {
+      // Every img but a poster's (videos do not open) and one already at full size (data-no-zoom).
+      for (const m of page(name).matchAll(/<img ([^>]*)>/g)) {
+        const attrs = m[1]!
+        if (attrs.includes('data-no-zoom')) continue
+        for (const s of attrs.matchAll(/(?:src|data-dark|data-light)="(media\/[^"]+\.avif)"/g)) if (!s[1]!.includes('-poster.')) stills.add(s[1]!)
+      }
+    }
+    expect(stills.size).toBeGreaterThan(20)
+    for (const still of stills) expect(existsSync(join(site, still.replace(/^media\//, 'media/full/'))), still).toBe(true)
   })
 
   // The theme is picked before first paint by a script written into each page's <head> (the site has no build step);

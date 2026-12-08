@@ -1,70 +1,60 @@
-// A screenshot opens larger, over a dimmed page, at up to the window's size. A click, a tap or Enter opens it as a
-// modal dialog (focus held inside, the page behind inert, focus back on the shot after). Where the pointer can hover,
-// resting it on a shot after moving there opens the same view without taking focus, and moving off both the view and
-// the shot closes it; a shot it closed over opens again only once the pointer has left it. A click, Escape or a scroll
-// closes it too. The large view follows a theme change (theme.js swaps it with the page's own shots). Videos keep
-// their own controls and do not open.
+// A screenshot opens larger when it is clicked, tapped or given Enter: a modal dialog over a dimmed page (focus held
+// inside, the page behind inert, focus back on the shot after). It shows the shot as it was taken, from media/full
+// (twice the app's size, so sharp on any screen), at the app's own size where the window has room and as wide as the
+// window where it does not, the dialog scrolling for the rest; if that file cannot load, the page's own copy stands in.
+// A click, Escape or a scroll of the page closes it. A theme change while it is open swaps it with the page's shots
+// (theme.js). Videos keep their own controls and do not open, nor does a shot already at full size (data-no-zoom).
 ;(() => {
-  const shots = document.querySelectorAll('.shot img')
+  const shots = document.querySelectorAll('.shot img:not([data-no-zoom])')
   if (!shots.length) return
   const view = document.createElement('dialog')
   view.className = 'zoom'
   const big = document.createElement('img')
   view.append(big)
   document.body.append(view)
-  const hovers = window.matchMedia('(hover: hover) and (pointer: fine)')
-  const HOVER_MS = 250
   let source = null
-  let rest = null
-  let timer = 0
-  let pointer = { x: -1, y: -1 }
-  let modal = false
 
-  const inside = (el, { x, y }) => {
-    const r = el.getBoundingClientRect()
-    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-  }
+  /** A shot's file as taken: media/<name> is media/full/<name>. */
+  const full = (src) => src.replace(/(^|\/)media\//, '$1media/full/')
 
-  function open(img, asModal) {
-    clearTimeout(timer)
-    timer = 0
-    if (view.open) view.close()
+  // The file as taken is twice the app's size: shown at half its width, the app's own. Shown only once loaded.
+  big.addEventListener('load', () => {
+    if (!source) return
+    big.style.width = big.src.includes('/media/full/') ? `${big.naturalWidth / 2}px` : ''
+    big.classList.add('ready')
+  })
+  /** A shot's file for the theme the page shows now (its src can lag a theme change until it loads). */
+  const shown = (img) => img.dataset[document.documentElement.dataset.theme] ?? img.getAttribute('src')
+  // The page's own copy stands in.
+  big.addEventListener('error', () => {
+    if (!source || !big.src.includes('/media/full/')) return
+    big.src = shown(source)
+  })
+
+  function open(img) {
     source = img
-    big.src = img.currentSrc || img.src
+    big.classList.remove('ready')
     big.alt = img.alt
-    // The page's theme swap (theme.js) reaches the large view as it does the shot.
+    // theme.js points every img with a theme set at that theme's file: here, its full one.
     for (const t of ['dark', 'light']) {
-      if (img.dataset[t]) big.dataset[t] = img.dataset[t]
+      if (img.dataset[t]) big.dataset[t] = full(img.dataset[t])
       else delete big.dataset[t]
     }
-    // The frame keeps the shot's shape while the large file loads.
-    for (const side of ['width', 'height']) {
-      const value = img.getAttribute(side)
-      if (value) big.setAttribute(side, value)
-      else big.removeAttribute(side)
-    }
+    big.src = full(shown(img))
     view.setAttribute('aria-label', img.alt)
-    modal = asModal
-    if (modal) view.showModal()
-    else {
-      // A hover is not a request for focus: whatever had it keeps it, and with nothing focused the view gives focus up.
-      const had = document.activeElement
-      view.show()
-      if (had instanceof HTMLElement && had !== document.body) had.focus({ preventScroll: true })
-      else view.blur()
-    }
-    requestAnimationFrame(() => view.open && view.classList.add('shown'))
+    view.showModal()
+    view.scrollTo(0, 0)
   }
   function close() {
     if (!view.open) return
-    clearTimeout(timer)
-    timer = 0
-    view.classList.remove('shown')
     view.close()
-    if (modal) source.focus({ preventScroll: true })
-    // Only a shot still under the pointer waits to be left before it opens again.
-    rest = inside(source, pointer) ? source : null
+    source.focus({ preventScroll: true })
     source = null
+    // Nothing left for theme.js to fetch while closed.
+    big.removeAttribute('src')
+    delete big.dataset.dark
+    delete big.dataset.light
+    big.classList.remove('ready')
   }
 
   for (const img of shots) {
@@ -72,32 +62,17 @@
     img.setAttribute('role', 'button')
     img.setAttribute('aria-haspopup', 'dialog')
     img.setAttribute('aria-label', `${img.alt}. Open larger`)
-    // Resting after moving onto a shot opens it; a shot that scrolls under a still pointer does not.
-    img.addEventListener('mousemove', () => {
-      if (!hovers.matches || rest === img || view.open || timer) return
-      timer = setTimeout(() => open(img, false), HOVER_MS)
-    })
-    img.addEventListener('mouseleave', () => {
-      clearTimeout(timer)
-      timer = 0
-      if (rest === img) rest = null
-    })
-    img.addEventListener('click', () => open(img, true))
+    img.addEventListener('click', () => open(img))
     img.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return
       e.preventDefault()
-      open(img, true)
+      open(img)
     })
   }
-  document.addEventListener('mousemove', (e) => {
-    pointer = { x: e.clientX, y: e.clientY }
-    if (view.open && !modal && hovers.matches && !inside(big, pointer) && !inside(source, pointer)) close()
-  })
   view.addEventListener('click', close)
   view.addEventListener('cancel', (e) => {
     e.preventDefault()
     close()
   })
-  document.addEventListener('keydown', (e) => e.key === 'Escape' && close())
   window.addEventListener('scroll', close, { passive: true })
 })()

@@ -1,5 +1,5 @@
 // The website's media, shot from Orbit's fixture preview (serve.mjs, sample data, never anyone's own), in one color
-// theme. shoot.sh runs it for every scene in dark and light and for the Themes gallery; run it alone to redo a scene.
+// theme, with the sample ChatGPT dot found (`?dot=ready`) and Previous work folded, as the site shows the board. shoot.sh runs it for every scene in dark and light and for the Themes gallery; run it alone to redo a scene.
 // Usage: node capture.mjs <repo> <outdir> <color-theme-id> <suffix> [scene,...]
 // Stills are 1440x900 at 2x; recordings are CDP screencast frames (1440x900) with a drawn cursor, encoded by ffmpeg.
 import { resolve } from 'node:path'
@@ -21,7 +21,9 @@ async function open({ scale = 2, query = '' } = {}) {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: scale })
   const page = await context.newPage()
   page.on('pageerror', (e) => console.log('pageerror', e.message))
-  await page.goto(`http://localhost:${port}/${query}`, { waitUntil: 'networkidle', timeout: 600_000 })
+  const params = new URLSearchParams(query.replace(/^\?/, ''))
+  params.set('dot', 'ready')
+  await page.goto(`http://localhost:${port}/?${params}`, { waitUntil: 'networkidle', timeout: 600_000 })
   // The theme goes through Orbit's own Appearance setting, so the app keeps it through every change it re-reads.
   await page.evaluate(async (color) => {
     await window.orbit.settings.set('appearance', JSON.stringify({ color }))
@@ -37,6 +39,9 @@ async function open({ scale = 2, query = '' } = {}) {
     hide()
     new MutationObserver(hide).observe(document.body, { childList: true, subtree: true })
   })
+  // Folded through the board's own control, which keeps it folded for every view after.
+  await page.getByRole('button', { name: 'Collapse Previous work' }).click()
+  await page.waitForTimeout(500)
   return { context, page }
 }
 
@@ -153,6 +158,14 @@ const scenes = {
     await page.getByText(/^\+\d+ side sessions?$/).first().hover()
     await page.waitForTimeout(900)
     await still(page, 'sessions')
+    await context.close()
+  },
+  // The dot on the board: its pinned tab in the top strip and its card first in its column.
+  async dot() {
+    const { context, page } = await open()
+    await page.mouse.move(5, 890)
+    await page.waitForTimeout(700)
+    await still(page, 'dot', { x: 0, y: 0, width: 1440, height: 470 })
     await context.close()
   },
   async sites() { const { context, page } = await open(); await tab(page, 'Sites'); await page.waitForTimeout(1300); await still(page, 'sites'); await context.close() },

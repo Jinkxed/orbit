@@ -8,7 +8,8 @@
 #   sh docs/site-tools/shoot.sh --from DIR   encode an earlier shoot's raw frames (capture.mjs output) again
 #
 # Stills and gallery tiles are AVIF (CRF 26: small UI text stays as sharp as the PNG at under half its size), 1800 wide
-# (2x for the site's widest frame) and 1000 for tiles; the board also stays a palette PNG, which the README shows.
+# (2x for the site's widest frame) and 1000 for tiles; the board also stays a palette PNG, which the README shows. Each
+# still and tile also has a full-size copy in media/full (the 2x shot as taken), which a click on the site opens.
 # Videos are H.264, 1440 wide, with an AVIF poster as wide: the frame the loop settles on (its last), except the home
 # page's hero, whose poster is its first frame. A shot that only differs in a spinner frame or a clock is not
 # worth a new blob in the public history: commit the ones that changed for real.
@@ -64,9 +65,23 @@ avif() { # <in> <out> <width> [crf]
 png() { # <in> <out> <width>: a palette PNG, for the README
   publish "$2" ffmpeg -loglevel error -y -i "$1" -vf "scale=$3:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none" -f image2 -update 1 -c:v png
 }
-mkdir -p "$media/themes"
-for n in board thread tasks agents sites sessions appearance; do
-  for m in dark light; do avif "$raw/$n-$m.png" "$media/$n-$m.avif" 1800; done
+mkdir -p "$media/themes" "$media/full/themes"
+# An earlier shoot missing a scene (one from before the scene existed) is refused before anything is encoded, so the
+# media are never left half re-encoded.
+missing=""
+for n in board thread tasks agents sites sessions appearance dot cost drag-to-group composer hero; do
+  for m in dark light; do
+    case $n in drag-to-group | composer | hero) f="$raw/$n-$m.mp4" ;; *) f="$raw/$n-$m.png" ;; esac
+    [ -f "$f" ] || missing="$missing $(basename "$f")"
+  done
+done
+[ -z "$missing" ] || { echo "shoot.sh: $raw lacks$missing; shoot again without --from" >&2; exit 1; }
+# The cost crop is shown at its full resolution already, so it has no full-size copy.
+for n in board thread tasks agents sites sessions appearance dot; do
+  for m in dark light; do
+    avif "$raw/$n-$m.png" "$media/$n-$m.avif" 1800
+    avif "$raw/$n-$m.png" "$media/full/$n-$m.avif" iw 28
+  done
 done
 for m in dark light; do
   png "$raw/board-$m.png" "$media/board-$m.png" 1800
@@ -80,8 +95,11 @@ for m in dark light; do
 done
 avif "$raw/board-dark.png" "$media/themes/default.avif" 1000
 avif "$raw/board-light.png" "$media/themes/light.avif" 1000
+cp "$media/full/board-dark.avif" "$media/full/themes/default.avif"
+cp "$media/full/board-light.avif" "$media/full/themes/light.avif"
 for f in "$raw"/themes/board-*.png; do
   t=$(basename "$f" .png | sed 's/^board-//')
   avif "$f" "$media/themes/$t.avif" 1000
+  avif "$f" "$media/full/themes/$t.avif" iw 28
 done
 echo "encoded into $media (raw shots kept in $raw for --from)"
