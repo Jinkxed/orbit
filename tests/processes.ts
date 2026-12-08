@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { expect, onTestFailed, onTestFinished } from 'vitest'
+import { mkdirSync, rmSync } from 'node:fs'
+import { afterAll, beforeAll, expect, onTestFailed, onTestFinished } from 'vitest'
 import { pidAlive } from '../src/main/outside/liveness'
 
 /** Whether a process with this pid exists now. */
@@ -14,6 +14,26 @@ export function shortOrbitHome(): string {
   const home = `/tmp/ob-${randomBytes(4).toString('hex')}`
   mkdirSync(home, { recursive: true })
   return home
+}
+
+/**
+ * Gives every test in the calling file its own ORBIT_HOME (shortOrbitHome), removed after the file: code that names a
+ * path under Orbit's data root (a relay, a keeper's folder) refuses one without it (paths.ts orbitHome), and must not
+ * pass only because the shell running the suite happens to export one. Restores what was set before.
+ */
+export function ownOrbitHome(): void {
+  let home = ''
+  let before: string | undefined
+  beforeAll(() => {
+    before = process.env['ORBIT_HOME']
+    home = shortOrbitHome()
+    process.env['ORBIT_HOME'] = home
+  })
+  afterAll(() => {
+    if (before === undefined) delete process.env['ORBIT_HOME']
+    else process.env['ORBIT_HOME'] = before
+    rmSync(home, { recursive: true, force: true })
+  })
 }
 
 /** SIGKILLs every process of `pids` still running, then waits (up to `timeoutMs`) until they are all gone. */

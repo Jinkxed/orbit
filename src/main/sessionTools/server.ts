@@ -15,7 +15,7 @@ const MAX_MESSAGE_BYTES = 1_000_000
 const LINE_MS = 10_000
 
 const notReady = (): Promise<never> => Promise.reject(new Error('Orbit is still starting; try again in a moment'))
-const NOT_READY: SessionToolHandlers = { start: notReady, list: notReady, cost: notReady }
+const NOT_READY: SessionToolHandlers = { start: notReady, list: notReady, cost: notReady, notify: notReady }
 
 /**
  * The other end of every run's `orbit` MCP relay (launch.ts): each connection carries one line,

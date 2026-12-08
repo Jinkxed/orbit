@@ -8,6 +8,9 @@ import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppSer
 import { msg } from '../helpers'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
+import { ownOrbitHome } from '../../processes'
+
+ownOrbitHome()
 
 type Json = Record<string, unknown>
 

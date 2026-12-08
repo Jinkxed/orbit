@@ -29,7 +29,9 @@ import { finalAnswers, getRun, listChildRuns, openDelivery, openPendingKinds } f
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
-import { LIST_TOOL, type SessionToolHandlers } from './mcp'
+import { LIST_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, type SessionToolHandlers } from './mcp'
+import { NoticeOutcome, type ShowNotice } from '../notices'
+import { trimmedText } from '../../shared/guards'
 
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
 export const MAX_LIVE_SIDE_SESSIONS = 8
@@ -408,12 +410,47 @@ export async function sessionCostText(db: DatabaseSync, runId: string, readUsage
 
 const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()
 
-/** The tools for the MCP server, bound to Orbit's sessions; session_cost reads usage through `readUsage`. */
-export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage): SessionToolHandlers {
+const GRAPHEMES = new Intl.Segmenter()
+
+const NOTIFY_REFUSALS: Refusals = {
+  unknown: 'Orbit has no record of this session, so it cannot notify the user for it',
+  starting: 'This session is still starting, so Orbit cannot notify the user for it yet',
+}
+
+/** A notify argument as text: trimmed, '' when absent or blank, refused when not text or past `max` characters (graphemes, as the user sees them). */
+function noticeText(value: unknown, name: string, max: number): string {
+  if (value !== undefined && typeof value !== 'string') throw new Error(`${name} must be text`)
+  const text = trimmedText(value) ?? ''
+  if (Array.from(GRAPHEMES.segment(text)).length > max) throw new Error(`${name} is longer than ${max} characters; shorten it`)
+  return text
+}
+
+/** Notifies the user for run `runId`'s session (the notify tool): a notification that opens the session when clicked. */
+export async function notifyFromSession(db: DatabaseSync, runId: string, args: Record<string, unknown>, show: ShowNotice): Promise<string> {
+  const title = noticeText(args['title'], 'title', NOTICE_TITLE_CHARS)
+  if (!title) throw new Error('title is required: what happened, in a few words')
+  const body = noticeText(args['body'], 'body', NOTICE_BODY_CHARS)
+  const run = callingRun(db, runId, NOTIFY_REFUSALS)
+  const outcome = await show({ title, body, session: runDisplayTitle(run), link: sessionLink(run.provider, run.nativeRef) })
+  if (outcome === NoticeOutcome.Waiting) {
+    return 'Orbit sent the notification, but macOS has not shown it yet: it may be asking the user to allow notifications from ' +
+      'Orbit. Once shown, clicking it opens this session in Orbit.'
+  }
+  return 'Notified the user. Clicking the notification opens this session in Orbit.'
+}
+
+const NO_NOTICES: ShowNotice = () => Promise.reject(new Error('Orbit cannot show notifications in this launch'))
+
+/**
+ * The tools for the MCP server, bound to Orbit's sessions; session_cost reads usage through `readUsage`, and notify
+ * shows its notification through `show`.
+ */
+export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, show: ShowNotice = NO_NOTICES): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
   return {
     start: (runId, args) => startSideSession(deps, oneAtATime, runId, args),
     list: async (runId) => listSideSessions(deps.db, runId),
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
+    notify: (runId, args) => notifyFromSession(deps.db, runId, args, show),
   }
 }

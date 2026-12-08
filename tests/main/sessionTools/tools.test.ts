@@ -11,6 +11,8 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionCostText, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
+import { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS } from '../../../src/main/sessionTools/mcp'
+import { NoticeOutcome, type SessionNotice } from '../../../src/main/notices'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
 import { NO_TOKENS } from '../../../src/main/cost/types'
 import { addRecordUsage, costOfSession } from '../../../src/main/store/costs'
@@ -595,6 +597,74 @@ describe('list_side_sessions', () => {
     expect(out).toContain(`${'🚀'.repeat(REPLY_CHARS)}… (cut;`)
     expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
     expect(out).not.toContain('An older reply')
+  })
+})
+
+describe('notify', () => {
+  const notifier = () => {
+    const shown: SessionNotice[] = []
+    const notify = sessionToolHandlers(deps, NO_USAGE_READ, async (n) => (shown.push(n), NoticeOutcome.Shown)).notify
+    return { shown, notify }
+  }
+
+  it('shows a notification from the calling session, with its title and a link that opens it', async () => {
+    const run = await session()
+    const { shown, notify } = notifier()
+    const text = await notify(run.id, { title: '  Build finished ', body: 'All 412 tests pass.' })
+    expect(shown).toEqual([
+      { title: 'Build finished', body: 'All 412 tests pass.', session: runDisplayTitle(getRun(db, run.id)!), link: sessionLink('claude', run.nativeRef!) },
+    ])
+    expect(text).toMatch(/^Notified the user\./)
+  })
+
+  it('takes a title alone', async () => {
+    const run = await session()
+    const { shown, notify } = notifier()
+    await notify(run.id, { title: 'Done' })
+    expect(shown[0]).toMatchObject({ title: 'Done', body: '' })
+  })
+
+  it('refuses a missing, blank or too long title or body with why, showing nothing', async () => {
+    const run = await session()
+    const { shown, notify } = notifier()
+    await expect(notify(run.id, {})).rejects.toThrow('title is required')
+    await expect(notify(run.id, { title: '   ' })).rejects.toThrow('title is required')
+    await expect(notify(run.id, { title: 7 })).rejects.toThrow('title must be text')
+    await expect(notify(run.id, { title: 'ok', body: 7 })).rejects.toThrow('body must be text')
+    await expect(notify(run.id, { title: 'x'.repeat(NOTICE_TITLE_CHARS + 1) })).rejects.toThrow(`longer than ${NOTICE_TITLE_CHARS}`)
+    await expect(notify(run.id, { title: 'ok', body: 'x'.repeat(NOTICE_BODY_CHARS + 1) })).rejects.toThrow(`longer than ${NOTICE_BODY_CHARS}`)
+    expect(shown).toEqual([])
+    // Counted as the user sees them: an emoji, even one joined from several, is one character.
+    await notify(run.id, { title: '🚀'.repeat(NOTICE_TITLE_CHARS) })
+    await notify(run.id, { title: '👩‍👩‍👧'.repeat(NOTICE_TITLE_CHARS) })
+    expect(shown).toHaveLength(2)
+  })
+
+  it('refuses for a run Orbit has no record of, or one still starting', async () => {
+    const run = await session()
+    db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(run.id)
+    const { shown, notify } = notifier()
+    await expect(notify(run.id, { title: 'x' })).rejects.toThrow('still starting')
+    await expect(notify('no-such-run', { title: 'x' })).rejects.toThrow('no record of this session')
+    expect(shown).toEqual([])
+  })
+
+  it('says why when this launch shows no notifications', async () => {
+    const run = await session()
+    await expect(sessionToolHandlers(deps, NO_USAGE_READ).notify(run.id, { title: 'x' })).rejects.toThrow('cannot show notifications')
+  })
+
+  it('says when macOS has not shown it yet, never that the user was notified', async () => {
+    const run = await session()
+    const text = await sessionToolHandlers(deps, NO_USAGE_READ, async () => NoticeOutcome.Waiting).notify(run.id, { title: 'x' })
+    expect(text).toMatch(/macOS has not shown it yet/)
+    expect(text).not.toMatch(/Notified the user/)
+  })
+
+  it('passes on why macOS refused the notification, never saying the user was notified', async () => {
+    const run = await session()
+    const refuse = () => Promise.reject(new Error('macOS did not show the notification'))
+    await expect(sessionToolHandlers(deps, NO_USAGE_READ, refuse).notify(run.id, { title: 'x' })).rejects.toThrow('macOS did not show the notification')
   })
 })
 

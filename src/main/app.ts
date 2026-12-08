@@ -3,7 +3,7 @@ import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, protocol, shell } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, protocol, shell } from 'electron'
 import { savedGround, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
@@ -71,6 +71,7 @@ import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub }
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
+import { nativeNotices } from './notices'
 import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
@@ -792,6 +793,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
     sessionTools: tools,
+    showNotice: nativeNotices({
+      supported: () => Notification.isSupported(),
+      create: (options) => new Notification(options),
+      open: (link) => deepLinks.open(link),
+    }),
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     terminals,

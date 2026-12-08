@@ -1,0 +1,89 @@
+/**
+ * Sessions' notifications (the `orbit` server's notify tool) as macOS shows them: the session's title under the
+ * notification's, and a click that opens the session in Orbit.
+ */
+
+/** A notification a session asked for: what it says, which session it is from, and the orbit:// link a click opens. */
+export interface SessionNotice {
+  title: string
+  body: string
+  /** The session's title, as its card shows it. */
+  session: string
+  link: string
+}
+
+/** How a notification Orbit sent stands when the notify call answers. */
+export enum NoticeOutcome {
+  Shown = 'shown',
+  /** macOS neither showed nor refused it within SHOW_WAIT_MS: most often it is asking the user to allow Orbit's notifications. */
+  Waiting = 'waiting',
+}
+
+/** Shows a session's notification and says how it stands; rejects with why when it cannot (none in this launch, or macOS refused it). */
+export type ShowNotice = (notice: SessionNotice) => Promise<NoticeOutcome>
+
+/** The part of Electron's Notification Orbit uses, so tests can pass a fake. */
+export interface NativeNotice {
+  on(event: 'show' | 'click' | 'close', listener: () => void): unknown
+  on(event: 'failed', listener: (event: unknown, error: string) => void): unknown
+  show(): void
+}
+
+export interface NoticeDeps {
+  /** Whether this Mac shows notifications from Orbit at all (Notification.isSupported). */
+  supported(): boolean
+  create(options: { title: string; subtitle: string; body: string }): NativeNotice
+  /** Opens the session a link names, as a link from outside Orbit does (DeepLinks.open: logged, never thrown). */
+  open(link: string): void
+}
+
+/**
+ * The most notifications held for their click at once. macOS may never say a notification left Notification Center
+ * (Electron's `close` is not promised), so the oldest are let go past this: a click on one of them then does nothing.
+ */
+export const HELD_NOTICES = 50
+
+/**
+ * How long a notification waits for macOS to show or refuse it before the call answers Waiting. macOS holds the first
+ * one until the user answers its "Allow notifications?" prompt, which can take any time, and the agent must not stall on it.
+ */
+export const SHOW_WAIT_MS = 5_000
+
+/** What the agent is told when macOS refuses a notification: most often, Orbit's notifications are turned off. */
+const refused = (error: string): Error =>
+  new Error(`macOS did not show the notification (${error}). Notifications from Orbit may be off: the user can turn them on in System Settings > Notifications > Orbit.`)
+
+/**
+ * Shows each notice as a native notification, settled once macOS shows it or refuses it (a refusal rejects with why, so
+ * the agent can tell the user), or as Waiting after SHOW_WAIT_MS. Each one is held (up to HELD_NOTICES) until it is
+ * clicked or closed: Electron drops a notification's click handler once nothing references it.
+ */
+export function nativeNotices(deps: NoticeDeps): ShowNotice {
+  const held = new Set<NativeNotice>()
+  return (notice) =>
+    new Promise<NoticeOutcome>((resolve, reject) => {
+      if (!deps.supported()) throw new Error('This Mac does not show notifications from Orbit')
+      const n = deps.create({ title: notice.title, subtitle: notice.session, body: notice.body })
+      const release = () => held.delete(n)
+      held.add(n)
+      // A Set iterates oldest first.
+      for (const old of held) if (held.size > HELD_NOTICES) held.delete(old)
+      // Settling twice is a no-op, so a show or refusal after the wait only releases the notification.
+      const waited = setTimeout(() => resolve(NoticeOutcome.Waiting), SHOW_WAIT_MS)
+      n.on('show', () => {
+        clearTimeout(waited)
+        resolve(NoticeOutcome.Shown)
+      })
+      n.on('failed', (_event, error) => {
+        clearTimeout(waited)
+        release()
+        reject(refused(error))
+      })
+      n.on('close', release)
+      n.on('click', () => {
+        release()
+        deps.open(notice.link)
+      })
+      n.show()
+    })
+}

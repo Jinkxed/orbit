@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, LIST_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
   list: vi.fn(async (runId: string) => `list for ${runId}`),
   cost: vi.fn(async (runId: string) => `cost for ${runId}`),
+  notify: vi.fn(async (runId: string, args: Record<string, unknown>) => `notified for ${runId}: ${String(args['title'])}`),
   ...over,
 })
 
@@ -26,18 +27,22 @@ describe('the orbit MCP server', () => {
     )
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
-      /Skip any step here that calls start_side_session, list_side_sessions or session_cost when that tool is not in your tool list\.$/,
+      /Skip any step here that calls start_side_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
     )
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
   })
 
-  it('lists the three tools, start taking a required prompt and an optional provider, model and folder', async () => {
+  it('lists the four tools, start taking a required prompt and an optional provider, model and folder', async () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL, COST_TOOL])
-    const [start, list, cost] = res.result.tools
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL])
+    const [start, list, cost, notify] = res.result.tools
+    expect(notify!.inputSchema['required']).toEqual(['title'])
+    expect(Object.keys(notify!.inputSchema['properties'] as object)).toEqual(['title', 'body'])
+    expect(notify!.annotations['readOnlyHint']).toBe(false)
+    expect(INSTRUCTIONS).toContain(`Call ${NOTIFY_TOOL} when the user asks to be notified`)
     // session_cost takes nothing and changes nothing; the ticket rule is said once, in the instructions, never repeated
     // in its description.
     expect(cost!.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false })
@@ -69,6 +74,9 @@ describe('the orbit MCP server', () => {
       result: { content: [{ type: 'text', text: 'cost for run-1' }] },
     })
     expect(tools.cost).toHaveBeenCalledWith('run-1')
+    expect(await ask({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: NOTIFY_TOOL, arguments: { title: 'Build done' } } }, tools)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'notified for run-1: Build done' }] },
+    })
   })
 
   it('a tool that fails answers its reason as an error result the model reads', async () => {

@@ -18,6 +18,9 @@ import { EventHub } from '../../../src/main/providers/common'
 import { msg } from '../helpers'
 import { deferred } from '../../deferred'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { ownOrbitHome } from '../../processes'
+
+ownOrbitHome()
 
 type Json = Record<string, unknown>
 

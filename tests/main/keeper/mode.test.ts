@@ -19,6 +19,9 @@ import {
 } from '../../../src/main/keeper/mode'
 // @ts-expect-error: a plain .mjs packaging hook, without types.
 import { keeperBundleNames, keeperInfo } from '../../../scripts/after-pack.mjs'
+import { ownOrbitHome } from '../../processes'
+
+ownOrbitHome()
 
 const ROOT = resolve(__dirname, '../../..')
 const ORBIT = '/Applications/Orbit.app/Contents/MacOS/Orbit'

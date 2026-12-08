@@ -46,6 +46,7 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
+import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { appInstallDeps, type ClaudeAuth, createClaudeAuth, installAgent, runClaude } from './install/agents'
 import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
@@ -215,6 +216,8 @@ export interface IpcOptions {
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting'> | null
   /** The `orbit` MCP server's socket end, whose tools are bound here once the sessions are. */
   sessionTools?: Pick<SessionToolsServer, 'bind'>
+  /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
+  showNotice?: ShowNotice
   pushRename?: PushRename
   shells?: ShellRuns
   /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
@@ -287,6 +290,7 @@ export function registerIpc(
     providerShown,
     approvals = null,
     sessionTools,
+    showNotice,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
     terminals,
@@ -697,11 +701,12 @@ export function registerIpc(
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
   // before its runs are reconciled), and its start of a side session is one action for skill discovery, as Chad's is.
-  const tools = sessionToolHandlers(sessions, outside.readUsage)
+  const tools = sessionToolHandlers(sessions, outside.readUsage, showNotice)
   sessionTools?.bind({
     start: (runId, args) => ready.then(() => oneDiscoveryPerAction(() => tools.start(runId, args))),
     list: (runId) => ready.then(() => tools.list(runId)),
     cost: (runId) => ready.then(() => tools.cost(runId)),
+    notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
   })
   early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
