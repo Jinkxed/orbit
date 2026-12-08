@@ -192,9 +192,8 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
     current = parts
     sync.on('changed', standingChanged)
     sync.on('typing', standingChanged)
-    sync.on('live', events.onLive)
-    sync.on('error', events.onError)
-    sync.on('recovered', events.onRecovered)
+    sync.on('live', events.live)
+    sync.on('health', events.health)
     sync.on('room', lookAgain)
     deps.adapter.connect({ api, identity, room, sync, mirror })
     adopt(primary, room)

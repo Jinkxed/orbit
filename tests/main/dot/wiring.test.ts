@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { DotUpdatesClock } from '../../../src/main/clock'
 import { DOT_UPDATES_HEADER, DOT_UPDATES_QUIET_MS } from '../../../src/main/dot/updates'
 import { DOT_CODEX_MISSING } from '../../../src/main/dot/service'
-import type { DotSyncEvents } from '../../../src/main/providers/dot/sync'
+import type { DotSync, DotSyncEvents } from '../../../src/main/providers/dot/sync'
 import { DOT_ROOM_REFRESH_MS, DOT_UPDATES_CHECK_MS, type DotAccountApi, type DotBoundApi, looksForDot, wireDot } from '../../../src/main/dot/wiring'
 import { dbPath } from '../../../src/main/paths'
 import type { DotLink } from '../../../src/main/providers/dot/adapter'
@@ -344,17 +344,32 @@ describe('wireDot: failing and coming back', () => {
     expect(lookups).toBe(2)
   })
 
-  it("a sync failure is said in the thread and shown as a warning, and goes once a read works; the board stays", async () => {
-    const w = wire()
+  it("the sync's health reaches the service: a failed round is said in the thread and shown as a warning, gone once a round works; the board stays", async () => {
+    let busy = false
+    const room = [message(0), message(1)]
+    const w = wire({
+      api: {
+        ...api(),
+        messages: async (_room, q) => {
+          if (busy && q.after) throw new DotError('GET messaging/rooms/{room}/messages', 'Service unavailable', 503)
+          return q.before || q.after ? [] : room
+        },
+      },
+    })
     await w.service.refresh()
-    syncSays('error', new DotError('GET messaging/rooms/{room}/messages', 'Service unavailable', 503), 'new')
+    // The real sync the wiring made (the adapter's link types it narrower).
+    const sync = links.at(-1)!.sync as DotSync
+    busy = true
+    await sync.wake()
     const said = "The dot's conversation stopped updating: GET messaging/rooms/{room}/messages: Service unavailable"
     expect(w.service.status()).toMatchObject({ state: 'ready', warning: said })
     expect(w.board()).not.toBeNull()
     expect(notices).toEqual([said])
     expect(logged).toEqual([`[orbit] ${said}`])
-    syncSays('recovered')
+    busy = false
+    await sync.wake()
     expect(w.service.status()).not.toHaveProperty('warning')
+    expect(notices).toEqual([said])
   })
 
   it('Codex signed in as someone else: a sign-in change stops the sync and looks again for their dot', async () => {

@@ -4,13 +4,10 @@
  * as it meets messages it already has. The realtime socket (realtime.ts) wakes a catch-up (`after` the newest message
  * read from ChatGPT's pages, never one only mirrored: a message Orbit sent is mirrored before a catch-up sees what came
  * before it), re-reads a message that changed, and says when the dot types. While the socket is down, the sync polls
- * every 60 s instead. Every failure is emitted as `error`, and `recovered` once each read that failed has worked since
- * (the same read again, or one that covers it: a newest page holding the catch-up's cursor, a page holding a message
- * whose re-read failed; a re-read that may pass, and a failed newest-page read once the socket is back, are tried again
- * after each catch-up); none is swallowed, and none stops the sync. A backfill stopped for paging back to the same page
- * is said as 'older-stopped' (not tried again this launch), and a re-read ChatGPT refused (a 4xx) is not tried again:
- * neither holds back recovery of the other reads.
+ * every 60 s instead. What is failing is said as one snapshot, `health` (DotSyncHealth), whenever it changes; no failure
+ * is swallowed, and none stops the sync.
  */
+import { isDeepStrictEqual } from 'node:util'
 import { errorMessage } from '../../../shared/errors'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../../clock'
 import { coalesced } from '../../serial'
@@ -19,10 +16,16 @@ import { DotRealtime, type DotSignal } from './realtime'
 import { type DotApi, DotError, type DotMessage, type DotRoom, isTransientDotError } from './types'
 
 /**
- * What a failed read holds back: 'new' the room kept current (new messages, changes), 'older' the backfill of older
- * messages (new ones still sync), 'older-stopped' the backfill stopped for this launch, which no later `recovered` covers.
+ * What is failing now, by part; empty while nothing is. `new`: why the room is not kept current (new messages, changes),
+ * until a whole round (DotSync.wake: the catch-up, the re-reads waiting, the newest page when due) finishes with no
+ * failure of this part. `older`: why older messages are not all loaded, until a backfill run reaches what is already
+ * mirrored; `lasting` when the backfill stopped for paging back to the same page, which nothing clears this launch (and
+ * which never holds back `new`).
  */
-export type DotSyncErrorKind = 'new' | 'older' | 'older-stopped'
+export interface DotSyncHealth {
+  new?: string
+  older?: { message: string; lasting: boolean }
+}
 
 export interface DotSyncEvents {
   /** The mirror has new or changed messages. */
@@ -30,10 +33,8 @@ export interface DotSyncEvents {
   typing: (typing: boolean) => void
   /** The socket is up (true) or the sync is polling instead (false). */
   live: (live: boolean) => void
-  /** A read failed: which reads it holds back (DotSyncErrorKind). */
-  error: (err: DotError, kind: DotSyncErrorKind) => void
-  /** Every read that failed and may still work has worked since: the room is kept current again. */
-  recovered: () => void
+  /** What is failing changed: the whole snapshot now. */
+  health: (health: DotSyncHealth) => void
   /** The room or the dot changed (its name, its avatar, the dot left): the dot is looked up again. */
   room: () => void
 }
@@ -69,10 +70,9 @@ const BACKFILL_PAUSE_MS = 500
 const TYPING_MS = 30_000
 const PAGE = 32
 const MESSAGES = 'GET messaging/rooms/{room}/messages'
-/** A failed re-read's key in DotSync.failed, before the message id. */
-const AROUND = 'around:'
-/** A failed backfill's key in DotSync.failed. */
-const BACKFILL = 'backfill'
+
+/** What a failure says in the health snapshot: a DotError's own message, anything else as the sync's. */
+const said = (err: unknown): string => (err instanceof DotError ? err : new DotError('dot sync', errorMessage(err))).message
 
 /** The oldest of `messages` in room order. */
 const oldest = (messages: DotMessage[]): DotMessage | undefined => messages.reduce<DotMessage | undefined>((a, m) => (!a || byRoomOrder(m, a) < 0 ? m : a), undefined)
@@ -85,8 +85,7 @@ export class DotSync {
     changed: new Set(),
     typing: new Set(),
     live: new Set(),
-    error: new Set(),
-    recovered: new Set(),
+    health: new Set(),
     room: new Set(),
   }
   private room: DotRoom | null = null
@@ -104,15 +103,18 @@ export class DotSync {
    * pages read on from it. Undefined while the room has none.
    */
   private forward: string | undefined
-  /**
-   * The reads that failed and have not worked since, by what they read: 'forward' (the catch-up from the forward
-   * cursor), 'backfill', 'newest' (the newest page, polled) and `around:<id>` (a changed message read again).
-   */
-  private readonly failed = new Set<string>()
+  /** Changed messages whose re-read failed in a way that may pass: read again in the next round. */
+  private readonly rereads = new Set<string>()
+  /** Whether the next round reads the newest page: each poll asks for it, and it stays due until a newest page is read. */
+  private newestDue = false
+  /** A read of the new part failed since the round under way began: that round clears nothing. */
+  private roundFailed = false
   private readonly clock: DotUpdatesClock
   /** Whether the socket is up; null until it first says. */
   isLive: boolean | null = null
   isTyping = false
+  /** What is failing now (DotSyncHealth), as last said. */
+  private health: DotSyncHealth = {}
 
   constructor(private readonly o: DotSyncOptions) {
     this.clock = o.clock ?? SYSTEM_CLOCK
@@ -128,30 +130,20 @@ export class DotSync {
     for (const cb of [...this.listeners[event]]) (cb as (...a: Parameters<DotSyncEvents[K]>) => void)(...args)
   }
 
-  /**
-   * The read `work` (a key of `failed`) failed: said, and, when it is tried again (`retried`), remembered until that read
-   * works. One that is not (the backfill stopped for this launch, a re-read ChatGPT refused) is never remembered: it
-   * holds back no recovery of the others, which may then be due. A dropped re-read leaves the room as current as it can
-   * be, so it recovers too once nothing else fails; the stopped backfill is said as its own kind, which nothing covers.
-   */
-  private fail(err: unknown, work: string, retried = true): void {
-    if (this.stopped) return
-    const was = this.failed.size
-    if (retried) this.failed.add(work)
-    else this.failed.delete(work)
-    const kind: DotSyncErrorKind = work !== BACKFILL ? 'new' : retried ? 'older' : 'older-stopped'
-    this.emit('error', err instanceof DotError ? err : new DotError('dot sync', errorMessage(err)), kind)
-    if (!this.failed.size && (was > 0 || kind === 'new')) this.emit('recovered')
+  /** Sets what `part` says in the health snapshot (undefined: nothing fails there); says the snapshot when it changed. */
+  private setHealth<K extends keyof DotSyncHealth>(part: K, value: DotSyncHealth[K] | undefined): void {
+    if (this.stopped || isDeepStrictEqual(this.health[part], value)) return
+    const next = { ...this.health }
+    if (value === undefined) delete next[part]
+    else next[part] = value
+    this.health = next
+    this.emit('health', next)
   }
 
-  /**
-   * The reads `works` worked, with `page` mirrored: each failed one recovers, as does a failed re-read of any message
-   * the page holds. Once none is failing, says the room is kept current again.
-   */
-  private worked(page: readonly DotMessage[], ...works: string[]): void {
-    if (!this.failed.size || this.stopped) return
-    for (const work of [...works, ...page.map((m) => AROUND + m.id)]) this.failed.delete(work)
-    if (!this.failed.size) this.emit('recovered')
+  /** A read of the new part failed: said at once, and the round under way, if any, clears nothing. */
+  private failNew(err: unknown): void {
+    this.roundFailed = true
+    this.setHealth('new', said(err))
   }
 
   private get pageSize(): number {
@@ -268,59 +260,40 @@ export class DotSync {
     }
   }
 
-  /** Polls while the socket is down: new messages, then the newest page again for changes to recent ones. */
+  /** Polls while the socket is down: a round that reads the newest page too, for changes to recent messages. */
   private async poll(): Promise<void> {
+    this.newestDue = true
     await this.wake()
-    await this.readNewest()
   }
 
   /**
-   * Reads the newest page again (changes to recent messages): each poll, and after a catch-up while the socket is up
-   * when the last one failed, so the room recovers once current.
-   */
-  private async readNewest(): Promise<void> {
-    if (this.stopped || !this.room) return
-    try {
-      const page = await this.o.api.messages(this.room.id, { limit: this.pageSize })
-      if (this.stopped) return
-      await this.keep(page)
-      // The newest page follows on from the cursor when it holds it: what came after it is read too, so a catch-up
-      // that failed has nothing left to read. One that does not hold it leaves a gap only the catch-up reads.
-      const follows = this.forward === undefined || page.some((m) => m.id === this.forward)
-      if (follows) this.forward = newest(page)?.id ?? this.forward
-      this.worked(page, 'newest', ...(follows ? ['forward'] : []))
-    } catch (err) {
-      this.fail(err, 'newest')
-    }
-  }
-
-  /**
-   * Catches up: every message after the forward cursor, a page at a time, until a page comes back short, or one moves
-   * the cursor nowhere (deleted messages ChatGPT keeps answering), then tries again the re-reads that failed. One runs
-   * at a time; a wake meanwhile runs one more after it. Resolves once the mirror is current; failures go to `error`.
-   * Also resumes a backfill that failed before reaching the room's start.
+   * Runs a round: catches up (every message after the forward cursor, a page at a time, until a page comes back short,
+   * or one moves the cursor nowhere: deleted messages ChatGPT keeps answering), then, if that worked, reads again the
+   * changed messages whose re-read may pass, then the newest page when due. A round that finishes with no failure of the
+   * new part, its own or one meanwhile, clears `health.new`. One runs at a time; a wake meanwhile runs one more after it.
+   * Resolves once the round is done. Also resumes a backfill that failed before reaching what is mirrored.
    */
   wake(): Promise<void> {
     if (this.stopped || !this.room) return Promise.resolve()
-    if (!this.backfilled && !this.backfilling) void this.backfill()
-    return this.catchUps()
+    void this.backfill()
+    return this.rounds()
   }
 
-  private readonly catchUps = coalesced(
+  private readonly rounds = coalesced(
     async () => {
+      this.roundFailed = false
       try {
         await this.catchUp()
+        for (const id of [...this.rereads]) {
+          if (this.stopped) return
+          // One the socket asked for meanwhile may have been mirrored already.
+          if (this.rereads.has(id)) await this.reread(id)
+        }
       } catch (err) {
-        return this.fail(err, 'forward')
+        this.failNew(err)
       }
-      // A re-read that failed is tried again once the room reads again (it waits on nothing else), unless a read before
-      // it in this loop covered it (a page holding its message).
-      for (const work of [...this.failed]) {
-        if (this.stopped) return
-        if (work.startsWith(AROUND) && this.failed.has(work)) await this.reread(work.slice(AROUND.length))
-      }
-      // So is a newest-page read that failed, once the socket is back (while polling, the poll reads it next anyway).
-      if (this.failed.has('newest') && this.isLive !== false) await this.readNewest()
+      if (this.newestDue) await this.readNewest()
+      if (!this.roundFailed) this.setHealth('new', undefined)
     },
     { stopped: () => this.stopped },
   )
@@ -339,14 +312,32 @@ export class DotSync {
       await this.keep(page)
       const next = newest(page)?.id
       if (next) this.forward = next
-      this.worked(page, 'forward', ...(from ? [] : ['newest']))
+      if (!from) this.newestDue = false
       if (!from || page.length < this.pageSize || next === undefined || next === from) return
     }
   }
 
+  /** Reads the newest page again (changes to recent messages), in a round where it is due. */
+  private async readNewest(): Promise<void> {
+    if (this.stopped || !this.room) return
+    try {
+      const page = await this.o.api.messages(this.room.id, { limit: this.pageSize })
+      if (this.stopped) return
+      await this.keep(page)
+      this.newestDue = false
+      // The newest page follows on from the cursor when it holds it: what came after it is read too. One that does not
+      // hold it leaves a gap only the catch-up reads.
+      if (this.forward === undefined || page.some((m) => m.id === this.forward)) this.forward = newest(page)?.id ?? this.forward
+    } catch (err) {
+      this.failNew(err)
+    }
+  }
+
   /**
-   * Reads a changed message again, by the page around it. A failure that may pass is tried again after each catch-up;
-   * one ChatGPT refused would only fail the same way each time, so it is said once and dropped.
+   * Reads a changed message again, by the page around it, until it is mirrored: any other failure tries it again in the
+   * next round. One ChatGPT refused would only fail the same way each time, so it is said once and dropped, and a round
+   * starts at once, which clears what it said when nothing else fails (nothing else would start one while the socket is
+   * up and the room quiet).
    */
   private async reread(messageId: string): Promise<void> {
     if (!this.room) return
@@ -354,19 +345,25 @@ export class DotSync {
       const page = await this.o.api.messages(this.room.id, { limit: this.pageSize, around: messageId })
       if (this.stopped) return
       await this.keep(page)
-      this.worked(page, AROUND + messageId)
+      this.rereads.delete(messageId)
     } catch (err) {
-      this.fail(err, AROUND + messageId, isTransientDotError(err))
+      const refused = err instanceof DotError && !isTransientDotError(err)
+      if (refused) this.rereads.delete(messageId)
+      else this.rereads.add(messageId)
+      this.failNew(err)
+      if (refused) void this.wake()
     }
   }
 
   /**
    * Reads older pages, back from the newest page, until an empty one, which marks the room's start. Once the start is
-   * known, a page of nothing new means everything older is mirrored too, and it stops there. A backfill that failed
-   * resumes where it stopped; one whose page brings nothing new and pages back to the same cursor stops for this launch,
-   * said as an error (asking again would only repeat it).
+   * known, a page of nothing new means everything older is mirrored too, and it stops there. A run that gets there
+   * clears `health.older`; one that failed says why there, and resumes where it stopped on the next wake. One whose page
+   * brings nothing new and pages back to the same cursor stops for this launch, said as lasting (asking again would only
+   * repeat it).
    */
   backfill(): Promise<void> {
+    if (this.backfilled) return Promise.resolve()
     if (this.backfilling) return this.backfilling
     const run = (async () => {
       try {
@@ -377,7 +374,6 @@ export class DotSync {
           if (!page.length) {
             await this.o.mirror.markRoomStart(this.cursor)
             this.cursor = undefined
-            this.worked(page, BACKFILL)
             break
           }
           const written = await this.keep(page)
@@ -385,16 +381,17 @@ export class DotSync {
           if (next !== undefined && next === this.cursor && !written.length) {
             this.cursor = undefined
             this.backfilled = true
-            this.fail(new DotError(MESSAGES, 'paging back gave the same page again, so the backfill stopped'), BACKFILL, false)
+            this.setHealth('older', { message: said(new DotError(MESSAGES, 'paging back gave the same page again, so the backfill stopped')), lasting: true })
             return
           }
-          this.worked(page, BACKFILL)
           this.cursor = next
           await this.paced()
         }
-        if (!this.stopped) this.backfilled = true
+        if (this.stopped) return
+        this.backfilled = true
+        this.setHealth('older', undefined)
       } catch (err) {
-        this.fail(err, BACKFILL)
+        this.setHealth('older', { message: said(err), lasting: false })
       }
     })().finally(() => (this.backfilling = null))
     this.backfilling = run

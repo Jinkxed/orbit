@@ -7,10 +7,10 @@ import {
   DOT_RETRY_MAX_MS,
   DOT_RETRY_MS,
   DotService,
-  type DotSyncEvents,
+  type DotSyncWatch,
   type StartDotSync,
 } from '../../../src/main/dot/service'
-import type { DotSyncErrorKind } from '../../../src/main/providers/dot/sync'
+import type { DotSyncHealth } from '../../../src/main/providers/dot/sync'
 import { DotError, type DotPrimary, type DotRoom, type DotStopReason } from '../../../src/main/providers/dot/types'
 import { CallTimeoutError } from '../../../src/main/providers/codex/pages'
 import { JsonRpcError } from '../../../src/main/providers/jsonrpc'
@@ -23,12 +23,12 @@ const PIP: DotPrimary = { roomId: 'room-1', name: 'Pip', color: '#7a5cff' }
 const ROOM: DotRoom = { id: 'room-1', dotMemberId: 'member-dot', ownerMemberId: 'member-me' }
 
 /**
- * A sync that records its starts and stops, with its live, error and recovered events fired by hand on the last one
+ * A sync that records its starts and stops, with its live and health events fired by hand on the last one
  * started; once stopped, it says nothing more (as DotSync's stop drops its listeners). Its initial read is done at once
  * unless `started` says otherwise.
  */
 function fakeSync() {
-  let events: DotSyncEvents | null = null
+  let events: DotSyncWatch | null = null
   const stop = vi.fn((_reason: DotStopReason) => {
     events = null
   })
@@ -40,9 +40,8 @@ function fakeSync() {
   return {
     start,
     stop,
-    live: (on: boolean) => events?.onLive(on),
-    fail: (err: unknown, kind: DotSyncErrorKind = 'new') => events?.onError(err, kind),
-    recover: () => events?.onRecovered(),
+    live: (on: boolean) => events?.live(on),
+    health: (h: DotSyncHealth) => events?.health(h),
     /** How each start's initial read ends from now. */
     startWith: (next: () => Promise<void>) => (started = next),
   }
@@ -263,48 +262,69 @@ describe('DotService', () => {
     expect(await service.refresh()).toMatchObject({ live: false })
   })
 
-  it('a sync failure is a warning on the ready dot (it keeps syncing), gone once a read works again; going live alone does not clear it', async () => {
+  it("the sync's new part failing is a warning on the ready dot (it keeps syncing), gone once its health no longer names it; going live alone does not clear it", async () => {
     const { service, sync } = setup()
     await service.refresh()
-    sync.fail(new Error('messages: HTTP 503'))
+    sync.health({ new: 'messages: HTTP 503' })
     expect(service.status()).toEqual({ state: 'ready', name: 'Pip', roomId: 'room-1', color: '#7a5cff', warning: "The dot's conversation stopped updating: messages: HTTP 503" })
     sync.live(true)
     expect(service.status()).toMatchObject({ state: 'ready', live: true, warning: "The dot's conversation stopped updating: messages: HTTP 503" })
-    sync.recover()
+    sync.health({})
     expect(service.status()).toEqual({ state: 'ready', name: 'Pip', roomId: 'room-1', color: '#7a5cff', live: true })
   })
 
   it('a backfill that stopped says older messages could not all be loaded, not that the conversation stopped updating', async () => {
     const { service, sync } = setup()
     await service.refresh()
-    sync.fail(new Error('messages: paging back gave the same page again, so the backfill stopped'), 'older')
+    sync.health({ older: { message: 'messages: paging back gave the same page again, so the backfill stopped', lasting: true } })
     expect(service.status()).toMatchObject({
       state: 'ready',
       warning: "Older messages in the dot's conversation could not all be loaded: messages: paging back gave the same page again, so the backfill stopped",
     })
   })
 
-  it('a backfill stopped for the launch stays a warning of its own while a later catch-up failure comes and goes', async () => {
+  it('one warning per part: a lasting older part stays while the new part comes and goes, each said once', async () => {
     const { service, sync, notices } = setup()
     await service.refresh()
+    const stopped = { message: 'messages: paging back gave the same page again, so the backfill stopped', lasting: true }
     const older = "Older messages in the dot's conversation could not all be loaded: messages: paging back gave the same page again, so the backfill stopped"
     const newer = "The dot's conversation stopped updating: messages: HTTP 503"
-    sync.fail(new Error('messages: paging back gave the same page again, so the backfill stopped'), 'older-stopped')
-    sync.fail(new Error('messages: HTTP 503'))
+    sync.health({ older: stopped })
+    sync.health({ older: stopped, new: 'messages: HTTP 503' })
     expect(service.status()).toMatchObject({ warning: `${older}\n${newer}` })
-    sync.recover()
-    // The catch-up works again: its warning goes; the backfill's, which will not be tried again, stays.
+    sync.health({ older: stopped })
+    // The room is current again: its warning goes; the backfill's, which will not be tried again, stays.
     expect(service.status()).toMatchObject({ state: 'ready', warning: older })
     expect(notices).toEqual([older, newer])
   })
 
-  it('a backfill failure that may pass goes with the recovery that covers it', async () => {
-    const { service, sync } = setup()
+  it('an older part that may pass goes once the health no longer names it, and a new message for a part is said again', async () => {
+    const { service, sync, notices } = setup()
     await service.refresh()
-    sync.fail(new Error('messages: HTTP 503'), 'older')
+    sync.health({ older: { message: 'messages: HTTP 503', lasting: false } })
     expect(service.status()).toMatchObject({ warning: "Older messages in the dot's conversation could not all be loaded: messages: HTTP 503" })
-    sync.recover()
+    sync.health({ older: { message: 'messages: HTTP 502', lasting: false } })
+    expect(service.status()).toMatchObject({ warning: "Older messages in the dot's conversation could not all be loaded: messages: HTTP 502" })
+    sync.health({})
     expect(service.status()).not.toHaveProperty('warning')
+    expect(notices).toEqual([
+      "Older messages in the dot's conversation could not all be loaded: messages: HTTP 503",
+      "Older messages in the dot's conversation could not all be loaded: messages: HTTP 502",
+    ])
+  })
+
+  it('what the sync says is failing before its initial read is done shows once the dot is ready', async () => {
+    const { service, sync, notices } = setup()
+    const read = deferred<void>()
+    sync.startWith(() => read.promise)
+    const refreshing = service.refresh()
+    await waitUntil(() => expect(sync.start).toHaveBeenCalledOnce())
+    sync.health({ older: { message: 'messages: HTTP 503', lasting: false } })
+    expect(service.status().state).toBe('looking')
+    expect(notices).toEqual([])
+    read.resolve()
+    expect(await refreshing).toMatchObject({ state: 'ready', warning: "Older messages in the dot's conversation could not all be loaded: messages: HTTP 503" })
+    expect(notices).toEqual(["Older messages in the dot's conversation could not all be loaded: messages: HTTP 503"])
   })
 
   it('a stopped sync is not heard from', async () => {
@@ -312,7 +332,7 @@ describe('DotService', () => {
     await service.refresh()
     settings.set(DOT_ENABLED_KEY, 'off')
     await service.refresh()
-    sync.fail(new Error('late'))
+    sync.health({ new: 'late' })
     sync.live(true)
     expect(service.status()).toEqual({ state: 'off' })
   })
@@ -331,7 +351,7 @@ describe('DotService', () => {
     service.dispose()
     expect(sync.stop).toHaveBeenCalledOnce()
     const told = seen.length
-    sync.fail(new Error('late'))
+    sync.health({ new: 'late' })
     expect(seen).toHaveLength(told)
   })
 
@@ -531,16 +551,18 @@ describe('DotService: notices in the thread and live (item 12)', () => {
     let signedIn = true
     const { service, sync, notices } = setup({ account: async () => (signedIn ? SIGNED_IN : Promise.reject(new DotError('Codex sign-in', 'Codex gave no ChatGPT token'))) })
     await service.refresh()
-    sync.fail(new Error('HTTP 503'))
-    sync.fail(new Error('HTTP 503'))
-    expect(notices).toEqual(["The dot's conversation stopped updating: HTTP 503"])
-    sync.recover()
-    sync.fail(new Error('HTTP 503'))
-    expect(notices).toHaveLength(2)
+    sync.health({ new: 'HTTP 503' })
+    // Another part changing leaves this one's message as it was: not said again.
+    sync.health({ new: 'HTTP 503', older: { message: 'HTTP 502', lasting: false } })
+    expect(notices).toEqual(["The dot's conversation stopped updating: HTTP 503", "Older messages in the dot's conversation could not all be loaded: HTTP 502"])
+    sync.health({})
+    sync.health({ new: 'HTTP 503' })
+    expect(notices).toHaveLength(3)
+    expect(notices[2]).toBe("The dot's conversation stopped updating: HTTP 503")
     signedIn = false
     await service.refresh()
     await service.refresh()
-    expect(notices.slice(2)).toEqual(['Could not check the Codex sign-in: Codex sign-in: Codex gave no ChatGPT token'])
+    expect(notices.slice(3)).toEqual(['Could not check the Codex sign-in: Codex sign-in: Codex gave no ChatGPT token'])
   })
 
   it('broadcasts each change of live, so the card can say live or polling', async () => {

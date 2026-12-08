@@ -4,7 +4,7 @@ import { errorMessage } from '../../shared/errors'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { CallTimeoutError } from '../providers/codex/pages'
 import { type DotAccount, sameIdentity } from '../providers/dot/auth'
-import type { DotSyncErrorKind } from '../providers/dot/sync'
+import type { DotSyncEvents, DotSyncHealth } from '../providers/dot/sync'
 import { type DotApi, type DotPrimary, type DotRoom, type DotStopReason, isTransientDotError } from '../providers/dot/types'
 import type { DotDestination } from './updates'
 
@@ -24,28 +24,20 @@ const CODEX_GONE = /^codex app-server (connection closed|closed its output|exite
  */
 const mayPass = (err: unknown): boolean => isTransientDotError(err) || err instanceof CallTimeoutError || (err instanceof Error && CODEX_GONE.test(err.message))
 
-/**
- * What the dot's sync says while it runs: its realtime socket came up or went down, a read failed, or a read worked
- * again after one failed.
- */
-export interface DotSyncEvents {
-  onLive(live: boolean): void
-  /** A read failed after the start; `kind` says which reads it holds back (DotSyncErrorKind). */
-  onError(err: unknown, kind: DotSyncErrorKind): void
-  onRecovered(): void
-}
+/** What the service hears from the dot's sync: whether its socket is live, and what is failing (its health). */
+export type DotSyncWatch = Pick<DotSyncEvents, 'live' | 'health'>
 
 /**
- * Starts the dot's sync on its room once it is found: `started` settles once its initial read is mirrored (rejecting
- * with why it could not be), and the handle stops it, saying why (DotStopReason): the dot turned off or gone, or Orbit
- * quitting ('off'), a failure, its start's included ('failed'), or another account or room taking its place
- * ('replaced'); once stopped, it says nothing more. `account` (CodexAccount's) is the one the dot was found for: the
- * sync's calls are made as it alone. Throws when it cannot start at all.
+ * Starts the dot's sync on its room once it is found, telling `events` what it says: `started` settles once its initial
+ * read is mirrored (rejecting with why it could not be), and the handle stops it, saying why (DotStopReason): the dot
+ * turned off or gone, or Orbit quitting ('off'), a failure, its start's included ('failed'), or another account or room
+ * taking its place ('replaced'); once stopped, it says nothing more. `account` (CodexAccount's) is the one the dot was
+ * found for: the sync's calls are made as it alone. Throws when it cannot start at all.
  */
 export type StartDotSync = (
   primary: DotPrimary,
   room: DotRoom,
-  events: DotSyncEvents,
+  events: DotSyncWatch,
   account: DotAccount,
 ) => { stop(reason: DotStopReason): void; started: Promise<void> }
 
@@ -87,12 +79,11 @@ export const DOT_RETRY_MS = 30_000
 export const DOT_RETRY_MAX_MS = 10 * 60_000
 
 /**
- * The parts whose failure shows as a warning on the ready dot: the sync's reads of new messages, its backfill of older
- * ones, that backfill stopped for the launch (which no recovery clears), and a lookup that failed in passing.
+ * The parts whose failure shows as a warning on the ready dot: the sync's reads of new messages and its backfill of
+ * older ones (DotSyncHealth's `new` and `older`), and a lookup that failed in passing.
  */
 const SYNC = 'sync'
 const OLDER = 'sync-older'
-const OLDER_STOPPED = 'sync-older-stopped'
 const LOOKUP = 'lookup'
 
 /** The dot found and synced: its room, the account it was found on, the sync's handle, and its socket once it said. */
@@ -106,6 +97,8 @@ interface Syncing {
   /** The initial read is done: the sync is healthy, and a lookup failing in passing leaves it running. */
   up: boolean
   live?: boolean
+  /** What the sync last said is failing; shown once it is up. */
+  health: DotSyncHealth
 }
 
 /**
@@ -118,9 +111,9 @@ interface Syncing {
  * soon as the lookup says so; a sign-in change that leaves the same account and person signed in looks nothing up. Any
  * failure on the way is an error naming the cause, never a silent off, and retried on its own (DOT_RETRY_MS doubling to
  * DOT_RETRY_MAX_MS) until it works; except that a failure that may pass (a timeout, a rate limit, ChatGPT failing, a
- * Codex call that got no answer) leaves a healthy sync running, ready with a warning. A sync's own read failures are
- * warnings too, until a read works again. An error is said in the dot's thread (notice) once while it lasts, and a
- * warning each time it changes. An unset setting stays unset when a dot is found. Only the newest refresh lands, so a
+ * Codex call that got no answer) leaves a healthy sync running, ready with a warning. What the sync says is failing (its
+ * health) shows as warnings too, one per part, gone once its health no longer names that part. An error is said in the
+ * dot's thread (notice) once while it lasts, and a warning each time it changes. An unset setting stays unset when a dot is found. Only the newest refresh lands, so a
  * slow lookup never overrides a later switch-off; nothing refreshes after dispose.
  */
 export class DotService {
@@ -264,6 +257,7 @@ export class DotService {
       handle: { stop() {} },
       started: Promise.resolve(),
       up: false,
+      health: {},
     }
     this.syncing = syncing
     try {
@@ -271,23 +265,15 @@ export class DotService {
         primary,
         room,
         {
-          onLive: (live) => {
+          live: (live) => {
             syncing.live = live
             if (this.current.state === 'ready') this.showReady(syncing)
           },
-          onError: (err, kind) => {
-            // A failure of the initial read is the start's own (refresh says it); after it, a warning while it lasts.
-            if (!syncing.up) return
-            if (kind === 'new') return this.warn(SYNC, `The dot's conversation stopped updating: ${errorMessage(err)}`)
-            const message = `Older messages in the dot's conversation could not all be loaded: ${errorMessage(err)}`
-            if (kind === 'older') return this.warn(OLDER, message)
-            // Stopped for the launch: what the backfill said before is replaced, and no recovery clears this.
-            this.warn(OLDER, null)
-            this.warn(OLDER_STOPPED, message)
-          },
-          onRecovered: () => {
-            this.warn(SYNC, null)
-            this.warn(OLDER, null)
+          health: (health) => {
+            syncing.health = health
+            // Before the initial read is done the dot is not ready (that read's own failure is the start's, which refresh
+            // says): what fails meanwhile shows once it is.
+            if (syncing.up && this.syncing === syncing) this.showHealth(health)
           },
         },
         account,
@@ -295,11 +281,18 @@ export class DotService {
       syncing.handle = { stop }
       syncing.started = started.then(() => {
         syncing.up = true
+        if (this.syncing === syncing) this.showHealth(syncing.health)
       })
     } catch (err) {
       this.syncing = null
       throw err
     }
+  }
+
+  /** The sync's health as warnings: one per part it names, none for a part it no longer names. */
+  private showHealth(health: DotSyncHealth): void {
+    this.warn(SYNC, health.new ? `The dot's conversation stopped updating: ${health.new}` : null)
+    this.warn(OLDER, health.older ? `Older messages in the dot's conversation could not all be loaded: ${health.older.message}` : null)
   }
 
   /** Ready, as the running sync has it: live once it said, with what the parts that failed say. */
