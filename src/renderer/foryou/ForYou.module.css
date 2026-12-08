@@ -36,21 +36,9 @@
   min-width: 0;
 }
 
-/* Task groups: Home's cards in a grid that fills the width, one column per 340px. */
-.groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: var(--padding-xl);
-  align-items: start;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 /* A group card's band leaves its rows a little more room than a session card's foot. */
 .groupCard {
   gap: var(--padding-sm);
-  min-width: 0;
 }
 
 /* The card's last row needs no rule under it: the foot or the card's edge follows. */
@@ -91,7 +79,7 @@
   flex: 0 1 auto;
 }
 
-/* A compact row's second line (its tags, or a new group's name), under its text past the check, never past the card. */
+/* A row's second line (a new group's name), under its text past the check. */
 .under {
   display: flex;
   margin-left: 32px;

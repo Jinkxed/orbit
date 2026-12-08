@@ -723,6 +723,13 @@ describe('ForYou task groups', () => {
     expect(card('Retry and release').getByRole('button', { name: 'Screen and send' })).toBeInTheDocument()
   })
 
+  it('a grouped task keeps its tags and source on its text line, as an ungrouped one does', () => {
+    render(<ForYou {...props({ todos: [{ ...auto, groupId: 'g1' }], taskGroups: [release] })} />)
+    const line = card('Retry and release').getByRole('button', { name: `Edit ${auto.text}` }).parentElement!
+    expect(within(line).getByText('Auto')).toBeInTheDocument()
+    expect(within(line).getByText(/Watcher work/)).toBeInTheDocument()
+  })
+
   it('a task whose group is not in the loaded list shows under Open as ungrouped, never vanishing', () => {
     const orphan = { ...auto, groupId: 'g-unloaded' }
     render(<ForYou {...props({ todos: [orphan, manual], taskGroups: [release] })} />)
@@ -744,7 +751,7 @@ describe('ForYou task groups', () => {
     expect(regions()).not.toContain('Due')
   })
 
-  it('a group with no open tasks leaves the grid; its closed tasks stay in Done this week', () => {
+  it('a group with no open tasks leaves the group list; its closed tasks stay in Done this week', () => {
     const closed = todo({ id: 'c1', text: 'Shipped it', state: 'done', closedAt: '2026-11-30T18:00:00.000Z', closedBy: 'chad', groupId: 'g1' })
     render(<ForYou {...props({ todos: [closed], taskGroups: [{ ...release, openCount: 0, sentCount: 1 }] })} />)
     expect(screen.queryByRole('list', { name: 'Task groups' })).toBeNull()

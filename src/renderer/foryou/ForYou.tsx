@@ -1,4 +1,4 @@
-import { Button, Text } from '@orbit/design-system'
+import { Button, Text, VStack } from '@orbit/design-system'
 import { CalendarClock, ChevronRight, Circle, CircleCheck, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
@@ -96,7 +96,7 @@ export interface ForYouProps {
 
 /**
  * The Tasks tab, at the window's full width: its head (the screen pass rate and Group similar), a paused session's one
- * line, quick add, the task groups as cards in a grid (a group shows while it has open tasks), then the tasks in no
+ * line, quick add, the task groups as full-width cards, one per row (a group shows while it has open tasks), then the tasks in no
  * group: Due (due today or overdue, oldest first), Open (newest first), Suggested (only while Tasks has proposals
  * waiting) and Done this week (collapsed; reopen from there), and Tell Tasks at the bottom. Which section a follow-up
  * sits in follows the local day, which turns at midnight without a new list. After a delete, Group similar or a dissolve,
@@ -207,11 +207,10 @@ export function ForYou({
     say(`Dissolved "${group.name}".`, () => onUndoBatch(batchId))
   }
 
-  const row = (t: Todo, compact = false) => (
+  const row = (t: Todo) => (
     <TodoRow
       key={t.id}
       todo={t}
-      compact={compact}
       groups={liveGroups}
       onMove={onMove}
       onNewGroup={(id, name) => onCreateGroup(name, [id])}
@@ -253,21 +252,22 @@ export function ForYou({
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
       <QuickAdd onCreate={onCreate} inputRef={quickRef} />
       {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
+      {/* One group per row at the page's full width, so each task's text has the line. */}
       {cards.length > 0 && (
-        <ul className={styles.groups} aria-label="Task groups">
+        <VStack as="ul" gap="padding-xl" aria-label="Task groups">
           {cards.map((c) => (
             <TaskGroupCard
               key={c.group.id}
               group={c.group}
               open={c.open}
-              row={(t) => row(t, true)}
+              row={row}
               onRename={onRenameGroup}
               onDissolve={dissolve}
               onScreenAndSend={(g) => setSending(g.id)}
               onOpenOnHome={onOpenOnHome}
             />
           ))}
-        </ul>
+        </VStack>
       )}
       {sendingGroup && (
         <SendDialog

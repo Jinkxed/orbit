@@ -13,7 +13,7 @@ export interface TaskGroupCardProps {
   group: TaskGroup
   /** Its open tasks, as the page orders them; the card lists them as rows (`row`). */
   open: Todo[]
-  /** One task as a compact row (TodoRow). */
+  /** One task as a row (TodoRow). */
   row(todo: Todo): ReactNode
   onRename(id: string, name: string): Promise<unknown>
   /** Dissolves it; the page names what went, with Undo. */
@@ -26,7 +26,7 @@ export interface TaskGroupCardProps {
 
 /**
  * A task group on the Tasks page, on a Home card's frame: a group mark and its name (click to rename in place), its
- * count and a More menu (Rename, Dissolve); its open tasks as compact rows; then its foot: Screen and send while it
+ * count and a More menu (Rename, Dissolve); its open tasks as rows; then its foot: Screen and send while it
  * has open tasks not yet sent, and once sent "Sent: N", with Open on Home while its Home group is live.
  */
 export function TaskGroupCard({ group, open, row, onRename, onDissolve, onScreenAndSend, onOpenOnHome }: TaskGroupCardProps) {

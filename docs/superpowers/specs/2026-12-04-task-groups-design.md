@@ -119,13 +119,14 @@ Done this week
 ```
 
 - `.page` loses its 880px cap and fills the content area at the board's padding.
-- Group cards in a grid (`repeat(auto-fill, minmax(340px, 1fr))`), on the board's card surface and tokens (no grey
-  fills, no stripes). A card: name (inline rename), count, More menu (Rename, Dissolve), its open tasks as compact
-  rows (the same `TodoRow`, due day in the needs-you color when due), then its foot: **Screen and send** while it has
+- Group cards one per row at the page's full width (TOOL-337: the 340px grid truncated task text), on the board's
+  card surface and tokens (no grey fills, no stripes). A card: name (inline rename), count, More menu (Rename,
+  Dissolve), its open tasks as the same one-line `TodoRow` the ungrouped lists use (tags and source on the text's
+  line; due day in the needs-you color when due), then its foot: **Screen and send** while it has
   unsent open tasks, and "Sent: N · Open on Home" once it was sent (opens Home with its group in view).
 - Tasks in a group show only in its card; Due and Open list the tasks in no group, as today.
 - A row's More menu gains **Move to**: each group, New group..., No group.
-- A group whose tasks are all closed leaves the grid; it is kept (soft) for its history.
+- A group whose tasks are all closed leaves the group list; it is kept (soft) for its history.
 
 ### Group similar
 
@@ -222,7 +223,7 @@ when none were screened.
 - Send: one session per ticked task on the default choice, Home group made for two or more, joined when live,
   first-message shape, partial failure, held rows.
 - Tasks session: `screened_out` and `for_tasks` in batch messages.
-- Renderer: Auto and Manual tags, verdict tags, group cards and grid, Due/Open showing only ungrouped tasks, Move to,
+- Renderer: Auto and Manual tags, verdict tags, group cards and their list, Due/Open showing only ungrouped tasks, Move to,
   the dialog's ticks and Use rewrite, full-width page. Screenshots in the fixture preview before any claim.
 
 ## 7. Decisions taken

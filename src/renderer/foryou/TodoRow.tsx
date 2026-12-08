@@ -41,8 +41,6 @@ export interface TodoRowProps {
   onOpenRun(runId: string): void
   /** Puts its text in the tab's prompt box, to start a session on it; no play button without it. */
   onStart?(text: string): void
-  /** In a group card: its tags take a line of their own under the text, and its source is left out for room. */
-  compact?: boolean
 }
 
 /**
@@ -71,7 +69,6 @@ export function TodoRow({
   runTitle,
   onOpenRun,
   onStart,
-  compact = false,
 }: TodoRowProps) {
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
@@ -146,8 +143,7 @@ export function TodoRow({
         </span>
         {!edit.editing ? (
           <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
-            {/* In a group card the text takes Home's member-row size, under the card's title. */}
-            <Text variant={compact ? 'body-sm' : 'body-md'} as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
+            <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
               {todo.text}
             </Text>
           </button>
@@ -155,7 +151,7 @@ export function TodoRow({
           <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps} />
         )}
         <div className={styles.meta}>
-          {!compact && <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />}
+          <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />
           {todo.state === 'dismissed' && (
             <Text variant="body-xs" tone="tertiary" as="span">
               dismissed
@@ -170,7 +166,7 @@ export function TodoRow({
               </Text>
             )
           )}
-          {!compact && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
+          <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />
           {todo.lastEvent?.by === 'for_you' && (
             <span className={styles.byForYou}>
               <Text variant="body-xs" tone="tertiary" as="span">
@@ -199,11 +195,6 @@ export function TodoRow({
           <MoreMenu text={todo.text} label={menuLabel} items={actions} dropdown={more} className={styles.more} />
         </div>
       </div>
-      {compact && (
-        <div className={styles.under}>
-          <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />
-        </div>
-      )}
       {naming.editing && (
         <Input
           size="sm"
