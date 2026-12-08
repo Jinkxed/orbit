@@ -62,16 +62,14 @@ describe('useOrbit refresh', () => {
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.ready).toBe(true))
     await act(async () => new Promise<void>((r) => setTimeout(r, 20)))
-    // waitFor polls every 50 ms; the hook itself starts no interval (the old minute refresh of goals is gone).
+    // waitFor polls every 50 ms; the hook itself starts no interval.
     expect(intervals.mock.calls.filter(([, ms]) => (ms ?? 0) >= 1_000)).toEqual([])
   })
 })
 
 describe('useOrbit stored selection', () => {
-  it('a stored selection holding a former goal id opens on the board, ready without reading any goals', async () => {
+  it('a stored selection that names no view opens on the board, ready', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'g-pricing-model' } })
-    // The bridge has no goals to read: the hook must not reach for them.
-    expect('goals' in bridge).toBe(false)
     const get = vi.spyOn(bridge.settings, 'get')
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.ready).toBe(true))

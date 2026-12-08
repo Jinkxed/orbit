@@ -16,7 +16,7 @@ import { type DotTokens, DotTokenSource } from '../../../src/main/providers/dot/
 import { DotMirror } from '../../../src/main/providers/dot/mirror'
 import { type DotApi, DotError, type DotMessage, type DotStopReason } from '../../../src/main/providers/dot/types'
 import { openDb } from '../../../src/main/store/db'
-import { createStepAndRun, openPending, setNativeRef } from '../../../src/main/store/runs'
+import { createRun, openPending, setNativeRef } from '../../../src/main/store/runs'
 import { titleOf } from '../../../src/main/store/sessionTitles'
 import { setSetting } from '../../../src/main/store/settings'
 import { parseCardKey } from '../../../src/shared/board'
@@ -134,7 +134,7 @@ const wire = (over: WireOptions = {}) => {
   return w
 }
 
-/** A board row of a Claude session with no goal, as the updates read it. */
+/** A board row of a Claude session, as the updates read it. */
 const boardRow = (id: string, needsYou: boolean): OutsideRow => ({
   id,
   kind: 'outside',
@@ -157,7 +157,7 @@ const boardRow = (id: string, needsYou: boolean): OutsideRow => ({
 })
 
 const dotRun = () => {
-  const run = createStepAndRun(db, { instruction: 'hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: root })
+  const run = createRun(db, { instruction: 'hi', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: root })
   setNativeRef(db, run.id, ROOM)
   return run
 }

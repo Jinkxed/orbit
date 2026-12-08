@@ -1,9 +1,8 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
-import { COMPARISON_ACTIONS } from '../../shared/types'
 import schema from './schema.sql?raw'
 
 /** A stored epoch-ms time as ISO text; null stays null. */
@@ -94,10 +93,6 @@ export function onRollback(db: DatabaseSync, undo: () => void): void {
  */
 const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'generated_title', decl: 'TEXT' },
-  { column: 'update_line', decl: 'TEXT' },
-  { column: 'files_truncated', decl: 'INTEGER NOT NULL DEFAULT 0' },
-  { column: 'artifacts_scanned_at', decl: 'INTEGER' },
-  { column: 'artifacts_scanned_seq', decl: 'INTEGER NOT NULL DEFAULT 0' },
   { column: 'recovery_checked_at', decl: 'INTEGER' },
   { column: 'followups_through', decl: 'TEXT' },
   { column: 'done_at', decl: 'INTEGER' },
@@ -123,7 +118,6 @@ const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
   { column: 'desktop_awaiting', decl: 'INTEGER' },
   { column: 'waits_on_you', decl: 'INTEGER' },
   { column: 'waiting_judged_at', decl: 'INTEGER' },
-  { column: 'waiting_turn_ended_at', decl: 'INTEGER' },
   { column: 'seen_at', decl: 'INTEGER' },
   { column: 'marked_done_at', decl: 'INTEGER' },
   { column: 'followups_through', decl: 'TEXT' },
@@ -133,65 +127,100 @@ const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
   { column: 'session_step', decl: 'TEXT' },
 ]
 
+/** The table's column names; none for a table it does not have. */
+const columnNames = (db: DatabaseSync, table: string): Set<string> =>
+  new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name))
+
 /** Adds each column the table lacks; CREATE TABLE IF NOT EXISTS never adds columns to a table that already exists. */
 function addMissingColumns(db: DatabaseSync, table: string, columns: { column: string; decl: string }[]): void {
-  const have = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name))
+  const have = columnNames(db, table)
   for (const { column, decl } of columns) {
     if (!have.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
   }
 }
 
-/** The tables whose goal_id became nullable for goal-less runs: steps before runs, which reference them. */
-const GOAL_OPTIONAL_TABLES = ['steps', 'runs'] as const
+const hasTable = (db: DatabaseSync, name: string): boolean =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined
 
-const goalIdRequired = (db: DatabaseSync, table: string): boolean =>
-  (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; notnull: number }[]).some((c) => c.name === 'goal_id' && c.notnull === 1)
+/** Drops each of the table's columns it still has. */
+function dropColumns(db: DatabaseSync, table: string, columns: string[]): void {
+  const have = columnNames(db, table)
+  for (const column of columns) if (have.has(column)) db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`)
+}
 
-/** The foreign key violations in the whole database, each as one comparable string. */
-const foreignKeyViolations = (db: DatabaseSync): Set<string> => new Set(db.prepare('PRAGMA foreign_key_check').all().map((v) => JSON.stringify(v)))
+/** The goal-era tables, each before any table it references. */
+const GOAL_ERA_TABLES = ['handoffs', 'comparisons', 'artifact_versions', 'artifacts', 'decisions', 'steps', 'goals']
 
 /**
- * Rebuilds steps and runs with goal_id nullable, on a database made before goal-less runs (SQLite cannot drop a NOT
- * NULL in place). Each table is recreated from its own stored definition with only that constraint removed, so every
- * column added since (and its default) is kept; rows are copied with their rowid (run order and event cursors read
- * it). Foreign keys are off for the swap (a no-op inside a transaction, so it is set before BEGIN) and legacy ALTER
- * TABLE is on for the rename, so the tables that reference runs and steps keep naming them and the search view that
- * reads runs is not re-checked mid-swap. The swap is one transaction and is refused if it would add a foreign key
- * violation. Indexes and triggers go with the old table; the caller reapplies the schema to recreate them.
- * Returns whether anything was rebuilt.
+ * Before goal-era data is dropped, a copy of the whole database as it stands, once, in the data root's backups folder:
+ * nothing is lost for good. A database with no file (in memory) has nothing to copy.
  */
-function makeGoalOptional(db: DatabaseSync): boolean {
-  const tables = GOAL_OPTIONAL_TABLES.filter((t) => goalIdRequired(db, t))
-  if (tables.length === 0) return false
-  const foreignKeys = (db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys
-  db.exec('PRAGMA foreign_keys = OFF')
-  db.exec('PRAGMA legacy_alter_table = ON')
-  try {
-    const violationsBefore = foreignKeyViolations(db)
-    transaction(db, () => {
-      for (const table of tables) {
-        const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string }
-        const rebuilt = sql
-          .replace(/^CREATE TABLE(?: IF NOT EXISTS)?\s+"?\w+"?/i, `CREATE TABLE ${table}_new`)
-          .replace(/\bgoal_id\s+TEXT\s+NOT\s+NULL\b/i, 'goal_id TEXT')
-        if (rebuilt === sql || /\bgoal_id\s+TEXT\s+NOT\s+NULL\b/i.test(rebuilt)) throw new Error(`Cannot rebuild ${table}: unexpected definition`)
-        const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => `"${c.name}"`).join(', ')
-        db.exec(rebuilt)
-        db.exec(`INSERT INTO ${table}_new (rowid, ${columns}) SELECT rowid, ${columns} FROM ${table}`)
-        db.exec(`DROP TABLE ${table}`)
-        db.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`)
-      }
-      const added = [...foreignKeyViolations(db)].filter((v) => !violationsBefore.has(v))
-      if (added.length > 0) throw new Error(`Rebuilding ${tables.join(' and ')} broke references: ${added.slice(0, 3).join('; ')}`)
-    })
-  } finally {
-    db.exec('PRAGMA legacy_alter_table = OFF')
-    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`)
-  }
-  return true
+function snapshotBeforeGoalRemoval(db: DatabaseSync): void {
+  const main = (db.prepare('PRAGMA database_list').all() as { name: string; file: string }[]).find((d) => d.name === 'main')
+  if (!main?.file) return
+  const folder = join(dirname(main.file), 'backups')
+  const target = join(folder, 'orbit-before-goal-removal.db')
+  if (existsSync(target)) return
+  mkdirSync(folder, { recursive: true })
+  db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`)
+}
+
+/**
+ * Takes out what goals left in a database made before they were removed (TOOL-328, TOOL-341): their tables, the
+ * goal_id columns, the run columns only goals wrote, and steps (a goal's units of work, one run each), whose
+ * instruction moves onto its run. A run that was in a goal stays, as a session on the board: done when its goal was
+ * done or it was a second opinion or review (which answered other runs), and waiting on no one, as Chad may have moved
+ * past its question in the goal. It runs before the schema is applied, and drops the search view and triggers first
+ * (the schema recreates them): SQLite refuses to drop a column a view or trigger names. The database is copied first
+ * (snapshotBeforeGoalRemoval), then changed in one transaction; a database without goals has nothing to take out.
+ */
+function dropGoalEra(db: DatabaseSync): void {
+  if (!hasTable(db, 'goals')) return
+  snapshotBeforeGoalRemoval(db)
+  transaction(db, () => {
+    const runColumns = columnNames(db, 'runs')
+    const now = Date.now()
+    if (runColumns.has('goal_id') && runColumns.has('done_at')) {
+      db.prepare(`UPDATE runs SET done_at = (SELECT g.done_at FROM goals g WHERE g.id = runs.goal_id)
+        WHERE done_at IS NULL AND goal_id IN (SELECT id FROM goals WHERE done_at IS NOT NULL) AND status NOT IN ('starting', 'running')`).run()
+    }
+    if (runColumns.has('step_id') && runColumns.has('done_at') && columnNames(db, 'steps').has('action')) {
+      db.prepare(`UPDATE runs SET done_at = ? WHERE done_at IS NULL AND status NOT IN ('starting', 'running')
+        AND step_id IN (SELECT id FROM steps WHERE action IN ('second_opinion', 'review'))`).run(now)
+    }
+    const inGoal = ['goal_id', 'former_goal_id'].filter((c) => runColumns.has(c)).map((c) => `${c} IS NOT NULL`).join(' OR ')
+    if (inGoal && runColumns.has('waits_on_you_at')) db.exec(`UPDATE runs SET waits_on_you_at = NULL WHERE ${inGoal}`)
+    if (inGoal && columnNames(db, 'external_sessions').has('waits_on_you')) {
+      db.exec(`UPDATE external_sessions SET waits_on_you = 0 WHERE waits_on_you = 1 AND run_id IN (SELECT id FROM runs WHERE ${inGoal})`)
+    }
+    const searchTriggers = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name GLOB 'search_*' OR name GLOB 'session_search_*')")
+      .all() as { name: string }[]
+    for (const { name } of searchTriggers) db.exec(`DROP TRIGGER "${name}"`)
+    db.exec('DROP VIEW IF EXISTS session_search_rows')
+    // The goal search index's own view and tables, on a database from before TOOL-328.
+    db.exec('DROP VIEW IF EXISTS search_rows')
+    db.exec('DROP TABLE IF EXISTS search_fts')
+    db.exec('DROP TABLE IF EXISTS search_index')
+    // Indexes on the run columns that go: SQLite refuses to drop an indexed column.
+    for (const index of ['idx_runs_goal', 'idx_runs_goal_line', 'idx_runs_step']) db.exec(`DROP INDEX IF EXISTS ${index}`)
+    if (hasTable(db, 'steps')) {
+      addMissingColumns(db, 'runs', [{ column: 'instruction', decl: "TEXT NOT NULL DEFAULT ''" }])
+      db.exec("UPDATE runs SET instruction = coalesce((SELECT s.instruction FROM steps s WHERE s.id = runs.step_id), '')")
+    }
+    dropColumns(db, 'runs', ['step_id', 'goal_id', 'former_goal_id', 'update_line', 'files_truncated', 'artifacts_scanned_at', 'artifacts_scanned_seq'])
+    dropColumns(db, 'todos', ['goal_id'])
+    dropColumns(db, 'todo_inputs', ['goal_id'])
+    // waiting_turn_ended_at only served the rule that settled a question once a later step started in its goal.
+    dropColumns(db, 'external_sessions', ['suggested_goal_id', 'suggestion_source', 'suggestion_tried_at', 'waiting_turn_ended_at'])
+    for (const table of GOAL_ERA_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`)
+    // A goal's pin names no card (a board_cards row with neither a group nor a pin is removed).
+    if (hasTable(db, 'board_cards')) db.exec("DELETE FROM board_cards WHERE card_key LIKE 'goal:%'")
+  })
 }
 
 export function migrate(db: DatabaseSync): void {
+  dropGoalEra(db)
   db.exec(schema)
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
@@ -207,30 +236,8 @@ export function migrate(db: DatabaseSync): void {
     { column: 'retired_at', decl: 'INTEGER' },
     { column: 'archived_at', decl: 'INTEGER' },
   ])
-  // Goal-less runs: goal_id was NOT NULL on steps and runs before them. Once rebuilt, the schema is applied again
-  // for the indexes and search triggers the old tables took with them.
-  if (makeGoalOptional(db)) db.exec(schema)
-  // Goals were removed (2026-12-08, TOOL-328): every run and step filed in one comes back as a session on the board, a
-  // run of a goal marked done as done (Previous work). Soft: which goal each was in stays in former_goal_id, and the
-  // goals rows and the decisions, files and comparisons keyed to them are kept. Changing goal_id moves each run's rows
-  // into session search (session_search_loose_upd). A goal's pin names no card now, so its layout row goes (a
-  // board_cards row with neither a group nor a pin is removed; a goal card was never in a group).
-  addMissingColumns(db, 'runs', [{ column: 'former_goal_id', decl: 'TEXT' }])
-  addMissingColumns(db, 'steps', [{ column: 'former_goal_id', decl: 'TEXT' }])
-  // movedOnSinceSql matches runs by the goal they are or were in: indexed, or every run read scans runs.
-  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_goal_line ON runs(coalesce(goal_id, former_goal_id))')
-  db.exec(`UPDATE runs SET done_at = (SELECT g.done_at FROM goals g WHERE g.id = runs.goal_id)
-    WHERE goal_id IN (SELECT id FROM goals WHERE done_at IS NOT NULL) AND done_at IS NULL AND status NOT IN ('starting', 'running')`)
-  // A goal's second opinions and reviews stay in it: they answered its other runs and are no sessions of their own (the
-  // board keeps comparison folders off it too).
-  const comparison = `action IN (${sqlList(COMPARISON_ACTIONS)})`
-  db.exec(`UPDATE runs SET former_goal_id = goal_id, goal_id = NULL
-    WHERE goal_id IS NOT NULL AND step_id NOT IN (SELECT id FROM steps WHERE ${comparison})`)
-  db.exec(`UPDATE steps SET former_goal_id = goal_id, goal_id = NULL WHERE goal_id IS NOT NULL AND (action IS NULL OR NOT ${comparison})`)
-  db.exec("DELETE FROM board_cards WHERE card_key LIKE 'goal:%'")
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
-  // they were sent to: here, not in the schema, as these columns came by addMissingColumns above, and after any
-  // rebuild, which drops a table's indexes.
+  // they were sent to: here, not in the schema, as these columns came by addMissingColumns above.
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_group ON todos(group_id)')

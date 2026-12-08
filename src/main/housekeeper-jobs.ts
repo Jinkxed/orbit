@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
 import type { DetectedAgents } from '../shared/agents'
 import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, housekeepingChoice } from '../shared/housekeeping'
-import { isComparisonAction } from '../shared/runs'
 import type { NormalizedEvent, Run } from '../shared/types'
 import { readPreferredAgent } from './agents'
 import { createHousekeeper } from './housekeeping'
@@ -123,17 +122,11 @@ export class HousekeeperJobs implements RunHooks {
     // Whatever the run's earlier turn asked was answered or overtaken by this one: only this turn, once judged, can
     // wait on Chad. Cleared before the judging, so a failed or interrupted turn keeps no older question.
     this.latestEnded.set(run.id, { afterSeq: this.latestEnded.get(run.id)?.uptoSeq ?? 0, uptoSeq })
-    if (setWaitsOnYou(this.db, run.id, null)) this.broadcast()
+    if (setWaitsOnYou(this.db, run.id, false)) this.broadcast()
   }
 
   onTurnCompleted(run: Run, uptoSeq: number): void {
-    // A second opinion or review (kept in its goal from before goals were removed) weighs in on the main line: Chad
-    // never replies to one, so its questions wait on no one.
-    if (isComparisonAction(run.stepAction)) return
-    // Current while no later turn ended in any way. Stored with the turn's end, now (the supervisor tells this as the
-    // turn ends, on the clock runs start by): a step started since in the goal the run was in before goals were removed
-    // stops it counting (RUN_WAITS_ON_YOU_SQL).
-    const endedAt = Date.now()
+    // Current while no later turn ended in any way.
     const stillLatest = () => this.latestEnded.get(run.id)?.uptoSeq === uptoSeq
     // It reads only this turn's messages: a turn Claude started itself (after a background task, no message from Chad)
     // that wrote no answer is not judged on the turn before it.
@@ -141,7 +134,7 @@ export class HousekeeperJobs implements RunHooks {
     const span = this.latestEnded.get(run.id)
     const afterSeq = span?.uptoSeq === uptoSeq && span.afterSeq > 0 ? span.afterSeq : previousTurnEndSeq(this.db, run.id, uptoSeq)
     const ownMessages = () => listEventsForRun(this.db, run.id, { afterSeq, uptoSeq, type: 'message' })
-    this.enqueue(run, 'waiting', () => this.waiting(run, ownMessages(), endedAt, stillLatest))
+    this.enqueue(run, 'waiting', () => this.waiting(run, ownMessages(), stillLatest))
   }
 
   /** Runs `fn` in one of the shared MAX_CONCURRENT_CALLS model-call slots (other housekeeping callers use this too). */
@@ -189,17 +182,17 @@ export class HousekeeperJobs implements RunHooks {
   }
 
   /**
-   * Judges whether the turn (ended at `endedAt`) waits on Chad by its final message, and stores it when it does;
+   * Judges whether the turn waits on Chad by its final message, and stores it when it does;
    * `stillLatest` is false once a later turn ended (that turn's end cleared it, and an older judgment must not set it
    * again). The housekeeper is resolved in the call's slot: with housekeeping off by then, nothing is sent or stored.
    */
-  private async waiting(run: Run, messages: NormalizedEvent[], endedAt: number, stillLatest: () => boolean): Promise<boolean> {
+  private async waiting(run: Run, messages: NormalizedEvent[], stillLatest: () => boolean): Promise<boolean> {
     const answered = turnAnswer(messages)
     if (!answered || !stillLatest()) return false
     const waits = await this.limited(async () => {
       const hk = this.housekeeper()
       return hk !== null && judgeWaiting(hk, answered)
     })
-    return waits && stillLatest() && setWaitsOnYou(this.db, run.id, endedAt)
+    return waits && stillLatest() && setWaitsOnYou(this.db, run.id, true)
   }
 }

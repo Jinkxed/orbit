@@ -79,7 +79,7 @@ describe('Search', () => {
     expect(search).toHaveBeenCalledWith('brief')
   })
 
-  it('with only sessions matching, lists one Sessions group and no goal, decision, file or run groups', async () => {
+  it('with only sessions matching, lists one Sessions group and no decision, file or run groups', async () => {
     setup()
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'code' } })
@@ -91,7 +91,7 @@ describe('Search', () => {
       expect.stringMatching(/^AnthropicWrite the vendor briefvendor/),
       expect.stringMatching(/^AnthropicLiability cap reviewcontracts/),
     ])
-    for (const kind of ['Goal', 'Decision', 'File', 'Run']) expect(within(list).queryByText(kind)).not.toBeInTheDocument()
+    for (const kind of ['Decision', 'File', 'Run']) expect(within(list).queryByText(kind)).not.toBeInTheDocument()
   })
 
   it('arrow keys move the active result and enter opens that session', async () => {
@@ -430,14 +430,14 @@ describe('Search: sessions', () => {
 
   it('a run found by search opens its own thread', async () => {
     setup((s) => {
-      s.runs!.push(run({ id: 'r-loose', provider: 'codex', title: 'Loose zebracorn run', folder: '/Users/placeholder/code/zebra' }))
+      s.runs!.push(run({ id: 'r-zebra', provider: 'codex', title: 'Board zebracorn run', folder: '/Users/placeholder/code/zebra' }))
     })
     const input = await openSearch()
     fireEvent.change(input, { target: { value: 'zebracorn' } })
-    const option = await screen.findByRole('option', { name: /Loose zebracorn run/ })
-    expect(option).toHaveTextContent(/^OpenAILoose zebracorn runzebra/)
+    const option = await screen.findByRole('option', { name: /Board zebracorn run/ })
+    expect(option).toHaveTextContent(/^OpenAIBoard zebracorn runzebra/)
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Loose zebracorn run'))
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Board zebracorn run'))
   })
 
   it('focusing the field again asks again for the text kept in it', async () => {

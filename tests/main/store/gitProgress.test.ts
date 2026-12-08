@@ -140,14 +140,12 @@ describe('git progress store', () => {
     outside('recent', '/shared', 5_000)
     outside('nofolder', null, 9_000)
     markDismissed(db, outside('dismissed', '/dismissed', 9_000).id)
-    // Runs need a step only for the foreign key; the candidates read folder and times.
-    db.exec('PRAGMA foreign_keys = OFF')
-    db.exec(`INSERT INTO runs (id, step_id, provider, status, folder, started_at, last_event_at) VALUES
+    // The candidates read folder and times.
+    db.exec(`INSERT INTO runs (id, instruction, provider, status, folder, started_at, last_event_at) VALUES
       ('r1', 's', 'codex', 'idle', '/shared', 1_000, 7_000),
       ('r2', 's', 'codex', 'idle', '/run', 6_000, NULL),
       ('r3', 's', 'codex', 'idle', '/stale', 1_000, 1_500),
       ('r4', 's', 'codex', 'idle', NULL, 8_000, 8_000)`)
-    db.exec('PRAGMA foreign_keys = ON')
     expect(gitProbeFolders(db, 2_000)).toEqual([
       { folder: '/shared', activity: 7_000 },
       { folder: '/run', activity: 6_000 },

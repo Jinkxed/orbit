@@ -119,7 +119,7 @@ describe('keeper mode', () => {
     expect(keeperInvocation([ORBIT])).toBeNull()
     expect(keeperInvocation([ELECTRON, '/repo'])).toBeNull()
     // A deep link, or Playwright's switches, are an app launch.
-    expect(keeperInvocation([ORBIT, 'orbit://goal/abc'])).toBeNull()
+    expect(keeperInvocation([ORBIT, 'orbit://session/claude/abc'])).toBeNull()
     expect(keeperInvocation([ELECTRON, '--inspect=0', '--remote-debugging-port=0', '/repo'])).toBeNull()
   })
 
@@ -143,7 +143,7 @@ describe('keeper mode', () => {
   })
 
   it('any other command line starts the app, with the Dock icon and no keeper', () => {
-    for (const argv of [[ORBIT], [ORBIT, 'orbit://goal/abc'], [ELECTRON, '/repo'], [ELECTRON, '--inspect=0', '--remote-debugging-port=0', '/repo']]) {
+    for (const argv of [[ORBIT], [ORBIT, 'orbit://session/claude/abc'], [ELECTRON, '/repo'], [ELECTRON, '--inspect=0', '--remote-debugging-port=0', '/repo']]) {
       expect(dispatch(argv)).toEqual({ took: 'app', calls: ['startApp'], keeper: null })
     }
   })

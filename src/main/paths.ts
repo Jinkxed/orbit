@@ -39,14 +39,6 @@ export function orbitHome(): string {
   return dataRootIn(process.env)
 }
 
-/**
- * Where comparison runs (second opinions and reviews, from before goals were removed) worked, one folder per run:
- * sessions there are never listed as outside sessions.
- */
-export function comparisonsRoot(): string {
-  return join(orbitHome(), 'comparisons')
-}
-
 /** Where Scratch sessions run, a new folder each (newScratchFolder): never a recent folder. */
 export function scratchRoot(): string {
   return join(orbitHome(), 'scratch')

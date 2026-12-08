@@ -67,13 +67,12 @@ const snapshotOf = (r: TodoRow): Snapshot => ({
 
 /**
  * The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. Its
- * Orbit run: the newest run on that session Orbit opens as a session of its own (goal_id null: never a second opinion
- * or review kept in its former goal, TOOL-328). The group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
+ * Orbit run: the newest run on that session. The group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
  * latest one that judged the todo's current text, so an edited task reads as not screened. The status of the run it was
  * sent to tells a failed send.
  */
 const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id,
-  (SELECT o.id FROM runs o WHERE o.provider = t.source_provider AND o.native_ref = t.source_ref AND o.goal_id IS NULL
+  (SELECT o.id FROM runs o WHERE o.provider = t.source_provider AND o.native_ref = t.source_ref
     ORDER BY o.rowid DESC LIMIT 1) AS source_run_id,
   g.id AS live_group_id, sc.id AS screen_id, sc.verdict AS screen_verdict, sc.reason AS screen_reason,
   sc.rewrite AS screen_rewrite, sc.at AS screen_at, sr.status AS sent_status`

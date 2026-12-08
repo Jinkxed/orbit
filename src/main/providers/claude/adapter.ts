@@ -481,8 +481,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /**
    * A new session's config with fast mode dropped on a model this Claude Code is too old for, and the run told which
-   * version it needs, so the run is recorded standard whichever path started it (the picker greys it, but a
-   * comparison, an adopt or a resume does not pass the picker).
+   * version it needs, so the run is recorded standard whichever path started it (the picker greys it, but a resume
+   * does not pass the picker).
    */
   private fastSlowed<C extends RunConfig>(cfg: C, gap: { needs: string; has: string } | null): C {
     if (!gap) return cfg

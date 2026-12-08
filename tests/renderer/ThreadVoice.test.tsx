@@ -27,7 +27,7 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     stoppable: PROVIDER_TRAITS.claude.stoppable,
     shell: PROVIDER_TRAITS.claude.shell,
     thread: { items },
-    run: ref.type === 'run' ? run({ id: ref.id, goalId: null, provider: 'claude' }) : null,
+    run: ref.type === 'run' ? run({ id: ref.id, provider: 'claude' }) : null,
     pending: [],
     approvals: [],
     opensIn: null,
@@ -140,7 +140,7 @@ function moving(
       folders: vi.fn(async () => ['/Users/me/work/vale']),
       chooseFolder: vi.fn(async () => null),
       // A new child session started from the card is the run r5.
-      start: vi.fn(async () => run({ id: 'r5', goalId: null, provider: 'claude' })),
+      start: vi.fn(async () => run({ id: 'r5', provider: 'claude' })),
     },
     runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}) },
     // Sessions started from a composer stay where Chad is unless started by voice.

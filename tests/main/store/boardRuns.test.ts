@@ -4,19 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fileOutsideSession, looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { fileOutsideSession, runRows, outsideRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  appendEvent, closePendingByProviderId, createStepAndRun, getRun, markOutputSeen, openPending,
+  closePendingByProviderId, getRun, markOutputSeen, openPending, runInstruction,
   drivenActiveCount, drivenNow, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { isObserved } from '../../../src/shared/outside'
 import type { Provider } from '../../../src/shared/types'
-import { HOME, looseRun } from '../outside/builders'
+import { HOME, boardRun } from '../outside/builders'
 import { REAL_SOURCES } from '../outside/fakeSources'
 
 const SOURCES = Object.values(REAL_SOURCES)
@@ -25,7 +25,7 @@ let root: string
 let db: DatabaseSync
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'orbit-loose-'))
+  root = mkdtempSync(join(tmpdir(), 'orbit-board-runs-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
 })
@@ -35,44 +35,31 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-/**
- * Puts a run in a goals row, as goals (removed in TOOL-328) left second opinions and reviews: such a run is no board
- * session.
- */
-const putInOldGoal = (runId: string) => {
-  db.prepare('INSERT OR IGNORE INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, 1, 1)
-  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run('g-old', runId)
-  db.prepare('UPDATE steps SET goal_id = ? WHERE id = (SELECT step_id FROM runs WHERE id = ?)').run('g-old', runId)
-}
+const newRun = (over: Parameters<typeof boardRun>[1] = {}) => boardRun(db, over)
 
-const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
-
-const rows = () => looseRunRows(db, HOME, SOURCES)
+const rows = () => runRows(db, HOME, SOURCES)
 const row = (id: string) => rows().find((r) => r.id === id)!
 
 describe('runs in the store', () => {
-  it('a run and its step are written with no goal', () => {
-    const run = loose()
-    expect(run.goalId).toBeNull()
-    expect(getRun(db, run.id)!.goalId).toBeNull()
-    expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
+  it('a run is written with the instruction it was started with', () => {
+    const run = newRun({ instruction: 'Placeholder first message' })
+    expect(getRun(db, run.id)).toMatchObject({ id: run.id, title: 'Placeholder first message' })
+    expect(runInstruction(db, run.id)).toBe('Placeholder first message')
   })
 
-  it('setRunDone marks and clears done; a run kept in a goal is refused', () => {
-    const run = loose()
+  it('setRunDone marks and clears done; an unknown run is refused', () => {
+    const run = newRun()
     expect(setRunDone(db, run.id, true, 5_000)).toBe(true)
     expect(row(run.id).markedDoneAt).toBe(new Date(5_000).toISOString())
     expect(setRunDone(db, run.id, false)).toBe(true)
     expect(row(run.id).markedDoneAt).toBeNull()
-    // One kept in a goal from before goals were removed is no board session.
-    putInOldGoal(run.id)
-    expect(setRunDone(db, run.id, true)).toBe(false)
+    expect(setRunDone(db, 'no-such-run', true)).toBe(false)
   })
 })
 
-describe('looseRunRows', () => {
+describe('runRows', () => {
   it('maps a working run with an open approval: needs you, in progress, kind run, folder home-relative', () => {
-    const run = loose({ instruction: 'Placeholder working ask\nwith a second line' })
+    const run = newRun({ instruction: 'Placeholder working ask\nwith a second line' })
     setRunStatus(db, run.id, 'running')
     openPending(db, run.id, { providerRequestId: 'q', kind: 'approval', prompt: {} })
     expect(row(run.id)).toEqual({
@@ -104,11 +91,11 @@ describe('looseRunRows', () => {
   })
 
   it('names why it waits: an open approval, then an open question, then a question asked in text; none once answered', () => {
-    const run = loose()
+    const run = newRun()
     setRunStatus(db, run.id, 'idle')
     expect(row(run.id)).toMatchObject({ needsYou: false })
     expect(row(run.id).waitingReason).toBeUndefined()
-    setWaitsOnYou(db, run.id, Date.now())
+    setWaitsOnYou(db, run.id, true)
     expect(row(run.id)).toMatchObject({ needsYou: true, waitingReason: 'text' })
     openPending(db, run.id, { providerRequestId: 'q', kind: 'question', prompt: {} })
     expect(row(run.id)).toMatchObject({ needsYou: true, waitingReason: 'question' })
@@ -116,33 +103,33 @@ describe('looseRunRows', () => {
     expect(row(run.id)).toMatchObject({ needsYou: true, waitingReason: 'approval' })
     closePendingByProviderId(db, run.id, 'a')
     closePendingByProviderId(db, run.id, 'q')
-    setWaitsOnYou(db, run.id, null)
+    setWaitsOnYou(db, run.id, false)
     expect(row(run.id)).toMatchObject({ needsYou: false })
     expect(row(run.id).waitingReason).toBeUndefined()
   })
 
   it("an Orbit-started run's search text is its own instruction, not the title its tracked session row holds", () => {
-    const run = loose({ provider: 'claude', instruction: 'Please refactor the billing module so the zebracorn invoices reconcile' })
+    const run = newRun({ provider: 'claude', instruction: 'Please refactor the billing module so the zebracorn invoices reconcile' })
     // Setting the ref tracks the session, whose row holds only the run's short title as its first message.
     setNativeRef(db, run.id, 'orbit-run-ref')
     setGeneratedTitle(db, run.id, 'Billing refactor')
     expect(row(run.id).firstMessage).toBe('Please refactor the billing module so the zebracorn invoices reconcile')
     expect(searchSessions(db, HOME, 'zebracorn invoices').map((h) => h.id)).toEqual([run.id])
     // Its index row: the title, the instruction, no outside session's message, the folder (whole: no home is set here).
-    expect(db.prepare("SELECT text FROM session_search_index WHERE kind = 'loose' AND ref_id = ?").all(run.id)).toEqual([
+    expect(db.prepare("SELECT text FROM session_search_index WHERE kind = 'run' AND ref_id = ?").all(run.id)).toEqual([
       { text: `Billing refactor\nPlease refactor the billing module so the zebracorn invoices reconcile\n\n${HOME}/projects/app` },
     ])
   })
 
   it("keys a run's card by run id until its native ref is set, then by provider and ref, as an outside session is", () => {
-    const run = loose({ provider: 'codex' })
+    const run = newRun({ provider: 'codex' })
     expect(row(run.id).cardKey).toBe(`run:${run.id}`)
     setNativeRef(db, run.id, '019a0000-0000-7000-8000-00000000c0de')
     expect(row(run.id).cardKey).toBe('codex:019a0000-0000-7000-8000-00000000c0de')
   })
 
   it('an answered or expired request no longer needs Chad', () => {
-    const run = loose()
+    const run = newRun()
     setRunStatus(db, run.id, 'running')
     openPending(db, run.id, { providerRequestId: 'q', kind: 'approval', prompt: {} })
     setRunStatus(db, run.id, 'failed', { error: 'boom' })
@@ -150,13 +137,13 @@ describe('looseRunRows', () => {
   })
 
   it('a finished Codex run opens in the Codex app and resumes by its thread id; a generated title wins', () => {
-    const run = loose({ provider: 'codex' })
+    const run = newRun({ provider: 'codex' })
     setNativeRef(db, run.id, 'placeholder-thread-1')
     setRunStatus(db, run.id, 'idle', { hasOutput: true })
     setGeneratedTitle(db, run.id, 'Placeholder generated title')
     expect(row(run.id)).toMatchObject({
       title: 'Placeholder generated title',
-      firstMessage: 'Placeholder loose ask',
+      firstMessage: 'Placeholder ask',
       lastTurn: 'completed',
       opensIn: 'codex',
       resumeCommand: 'codex resume placeholder-thread-1',
@@ -165,13 +152,13 @@ describe('looseRunRows', () => {
   })
 
   it('a Claude run Orbit started opens in the Claude app (which imports it) and resumes in a terminal', () => {
-    const run = loose()
+    const run = newRun()
     setNativeRef(db, run.id, 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a')
     expect(row(run.id)).toMatchObject({ opensIn: 'claude', resumeCommand: 'claude --resume fa241ef6-2160-48a7-a2ce-1a67b912eb4a' })
   })
 
   it('unseen output reads as unseen until it is marked seen; a run with no output has nothing to see', () => {
-    const run = loose()
+    const run = newRun()
     expect(row(run.id).seenAt).toBe(row(run.id).lastActivityAt)
     setRunStatus(db, run.id, 'idle', { hasOutput: true })
     expect(row(run.id).seenAt).toBeNull()
@@ -182,18 +169,17 @@ describe('looseRunRows', () => {
   it('maps every status to a last turn', () => {
     const expected = { starting: 'in_progress', running: 'in_progress', idle: 'completed', completed: 'completed', interrupted: 'interrupted', failed: 'failed' } as const
     for (const [status, lastTurn] of Object.entries(expected)) {
-      const run = loose()
+      const run = newRun()
       db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id)
       expect(row(run.id).lastTurn).toBe(lastTurn)
     }
   })
 
-  it('lists only runs in no goal, newest activity first', () => {
-    const older = loose()
-    const newer = loose()
+  it('lists every run, newest activity first', () => {
+    const older = newRun()
+    const newer = newRun()
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(1_000, older.id)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(2_000, newer.id)
-    putInOldGoal(loose().id)
     expect(rows().map((r) => r.id)).toEqual([newer.id, older.id])
     expect(rows()[0]!.lastActivityAt).toBe(new Date(2_000).toISOString())
   })
@@ -211,10 +197,10 @@ describe('filing an outside session', () => {
       startedIn: 'codex_app',
     }).id
 
-  it('becomes a loose observed run, leaves the outside list, and shows as a run card', async () => {
+  it('becomes a newRun observed run, leaves the outside list, and shows as a run card', async () => {
     const id = session()
     const run = await fileOutsideSession(db, id, { readHistory: async () => null })
-    expect(run).toMatchObject({ goalId: null, origin: 'external', nativeRef: 'placeholder-thread-2', folder: `${HOME}/projects/outside` })
+    expect(run).toMatchObject({ origin: 'external', nativeRef: 'placeholder-thread-2', folder: `${HOME}/projects/outside` })
     expect(isObserved(run)).toBe(true)
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
     expect(outsideRows(db, HOME, SOURCES)).toEqual([])
@@ -240,24 +226,24 @@ describe('a tool approval open in Orbit', () => {
   })
 
   it('puts a run (a filed outside session) in Needs you while it waits', () => {
-    const run = loose({ provider: 'codex' })
+    const run = newRun({ provider: 'codex' })
     setNativeRef(db, run.id, 'thread-wait')
-    expect(looseRunRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'thread-wait') }).find((r) => r.id === run.id)).toMatchObject({
+    expect(runRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'thread-wait') }).find((r) => r.id === run.id)).toMatchObject({
       needsYou: true,
       waitingReason: 'approval',
     })
     expect(row(run.id).needsYou).toBe(false)
     // Over a question it asked in text, the held approval is the reason.
     setRunStatus(db, run.id, 'idle')
-    setWaitsOnYou(db, run.id, Date.now())
+    setWaitsOnYou(db, run.id, true)
     expect(row(run.id).waitingReason).toBe('text')
-    expect(looseRunRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'thread-wait') }).find((r) => r.id === run.id)!.waitingReason).toBe('approval')
+    expect(runRows(db, HOME, SOURCES, { waiting: waitingOn('codex', 'thread-wait') }).find((r) => r.id === run.id)!.waitingReason).toBe('approval')
   })
 })
 
 describe('drivenNow', () => {
   it('is true only while a run Orbit drives under that session is starting or running', async () => {
-    const run = loose({ provider: 'codex' })
+    const run = newRun({ provider: 'codex' })
     setNativeRef(db, run.id, 'thread-mine')
     setRunStatus(db, run.id, 'running')
     expect(drivenNow(db, 'codex', 'thread-mine')).toBe(true)
@@ -280,9 +266,9 @@ describe('drivenActiveCount', () => {
 
   it('counts only runs Orbit drives through a starting or running turn', async () => {
     expect(drivenActiveCount(db, ALL)).toBe(0)
-    const a = loose({ provider: 'codex' })
-    const b = loose({ provider: 'claude' })
-    const c = loose({ provider: 'claude' })
+    const a = newRun({ provider: 'codex' })
+    const b = newRun({ provider: 'claude' })
+    const c = newRun({ provider: 'claude' })
     setRunStatus(db, a.id, 'running')
     setRunStatus(db, c.id, 'idle')
     // b stays starting: it counts.
@@ -297,9 +283,9 @@ describe('drivenActiveCount', () => {
   })
 
   it('counts only the providers asked for', () => {
-    setRunStatus(db, loose({ provider: 'gemini' }).id, 'running')
-    setRunStatus(db, loose({ provider: 'claude' }).id, 'running')
-    loose({ provider: 'codex' })
+    setRunStatus(db, newRun({ provider: 'gemini' }).id, 'running')
+    setRunStatus(db, newRun({ provider: 'claude' }).id, 'running')
+    newRun({ provider: 'codex' })
     expect(drivenActiveCount(db, ['gemini'])).toBe(1)
     expect(drivenActiveCount(db, ['claude', 'codex'])).toBe(2)
     expect(drivenActiveCount(db, [])).toBe(0)
@@ -313,7 +299,7 @@ describe('approval wiring', () => {
   })
 
   it('a run gets its thread event and one sessions event', () => {
-    const run = loose({ provider: 'codex' })
+    const run = newRun({ provider: 'codex' })
     setNativeRef(db, run.id, 'w-run')
     expect(approvalEvents(db, 'codex', 'w-run')).toEqual({ events: [{ kind: 'thread', key: `run:${run.id}` }, { kind: 'sessions' }], unlisted: false })
   })

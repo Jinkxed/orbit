@@ -133,7 +133,7 @@ const runCount = () => (db.prepare("SELECT count(*) AS n FROM runs WHERE provide
 describe('a session with the dot', () => {
   it('starts the dot run once, pinned and named after the dot, with no folder; the next start continues it', async () => {
     const first = await startSession(deps, newDot('Plan my week'))
-    expect(first).toMatchObject({ provider: 'dot', nativeRef: ROOM.id, goalId: null, status: 'idle', folder: '' })
+    expect(first).toMatchObject({ provider: 'dot', nativeRef: ROOM.id, status: 'idle', folder: '' })
     expect(boardLayout(db).pinned).toEqual([`dot:${ROOM.id}`])
     const second = await startSession(deps, newDot('And book lunch'))
     expect(second.id).toBe(first.id)

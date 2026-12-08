@@ -304,12 +304,9 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
   if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
   if (undelivered) throw new Error(`The side session may not have received its task; check ${LIST_TOOL} before starting it again`)
   const where = child.nativeRef ? ` Link: ${sessionLink(child.provider, child.nativeRef)}` : ''
-  // A run kept in a goal (a second opinion or review, from before goals were removed) has no card to fold a side
-  // session under.
-  const shows = parent.goalId === null ? 'shows under this session in Orbit' : 'shows on Orbit\'s board as a card of its own'
   // Delivered, then stopped (or being stopped) at once: it got its task, but may not be working on it.
   const stopped = child.status === 'interrupted' || child.status === 'starting' || child.stopping ? ` A Stop was made on it as it started; check ${LIST_TOOL} for where it stands.` : ''
-  return `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and ${shows}.${where}${stopped}`
+  return `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}`
 }
 
 const WAITING: Record<NeedsYouReason, string> = {

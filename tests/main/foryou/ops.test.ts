@@ -72,11 +72,10 @@ const NO_EXTRA = { screenedOut: [], forTasks: {} }
 const groupOf = (id: string) => (db.prepare('SELECT group_id FROM todos WHERE id = ?').get(id) as { group_id: string | null }).group_id
 
 let runs = 0
-/** Files an Orbit run of `provider` on session `nativeRef` (a loose run) and returns its id. */
+/** Files an Orbit run of `provider` on session `nativeRef` and returns its id. */
 function run(provider: string, nativeRef: string): string {
   const id = `run-${++runs}`
-  db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES (?, NULL, 'Placeholder', 1)").run(`step-${id}`)
-  db.prepare("INSERT INTO runs (id, step_id, provider, native_ref, status, started_at) VALUES (?, ?, ?, ?, 'idle', 1)").run(id, `step-${id}`, provider, nativeRef)
+  db.prepare("INSERT INTO runs (id, instruction, provider, native_ref, status, started_at) VALUES (?, 'Placeholder', ?, ?, 'idle', 1)").run(id, provider, nativeRef)
   return id
 }
 /** A session todo in a new task group, sent as a session on `nativeRef`; returns the todo's and the group's ids. */
@@ -429,8 +428,7 @@ describe('suggestions', () => {
 describe('readInputs', () => {
   it('reads queued turn endings by id, skipping unknown ids', () => {
     const one = queueInput()
-    // The schema keeps the goal_id column goals left (TOOL-328); nothing writes it any more.
-    expect([...readInputs(db, [one.id, 'nope']).entries()]).toEqual([[one.id, { ...one, goal_id: null }]])
+    expect([...readInputs(db, [one.id, 'nope']).entries()]).toEqual([[one.id, one]])
   })
 })
 

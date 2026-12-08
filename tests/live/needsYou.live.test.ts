@@ -15,7 +15,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     const { openDb } = await import('../../src/main/store/db')
     const { dbPath } = await import('../../src/main/paths')
     const { setSetting } = await import('../../src/main/store/settings')
-    const { getRun, listLooseRuns } = await import('../../src/main/store/runs')
+    const { getRun, listBoardRuns } = await import('../../src/main/store/runs')
     const { HousekeeperJobs, housekeeperFromSettings } = await import('../../src/main/housekeeper-jobs')
     const { isActive } = await import('../../src/shared/status')
     const { RunSupervisor } = await import('../../src/main/supervisor')
@@ -51,9 +51,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     expect([await settled(ask.id), await settled(done.id)]).toEqual(['idle', 'idle'])
     await jobs.idle()
 
-    const loose = listLooseRuns(db)
-    const asked = loose.find((l) => l.run.id === ask.id)!
-    const finished = loose.find((l) => l.run.id === done.id)!
+    const runs = listBoardRuns(db)
+    const asked = runs.find((l) => l.run.id === ask.id)!
+    const finished = runs.find((l) => l.run.id === done.id)!
     console.log(`live needs-you (ORBIT_HOME ${home}):`, JSON.stringify({ ask: asked.waitingReason ?? null, done: finished.waitingReason ?? null }))
     expect(getRun(db, ask.id)!.waitsOnYou).toBe(true)
     expect(asked.waitingReason).toBe('text')

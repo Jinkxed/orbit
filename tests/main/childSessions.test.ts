@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { boardRowsByRef, dismissOutsideSession, fileOutsideSession, looseRunRows, outsideRows } from '../../src/main/outside/file'
+import { boardRowsByRef, dismissOutsideSession, fileOutsideSession, runRows, outsideRows } from '../../src/main/outside/file'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { childDefaults, parseNewSession, startSession } from '../../src/main/sessions'
@@ -12,7 +12,7 @@ import { macOSBlocks } from '../../src/main/folderGrant'
 import type { SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { setClaudeRunning, setObservedRecord, setTrackedRecord, upsertExternalSession } from '../../src/main/store/external'
-import { createStepAndRun, getRun } from '../../src/main/store/runs'
+import { createRun, getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -72,13 +72,6 @@ const input = (over: Record<string, unknown> = {}) => ({
 /** A new Codex session forking from `parent`. */
 const codexFork = (parent: SessionRef) => input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, parent: { ref: parent, fork: true } })
 
-/** Puts a run in a goal row, as goals (removed in TOOL-328) left some: such a run stays off the board. */
-function putInOldGoal(runId: string): void {
-  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, NOW, NOW)
-  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run('g-old', runId)
-  db.prepare('UPDATE steps SET goal_id = ? WHERE id = (SELECT step_id FROM runs WHERE id = ?)').run('g-old', runId)
-}
-
 /** A run that finished its turn (idle), as a family's top session. */
 async function parentRun(provider: Provider = 'claude', model = provider === 'claude' ? 'claude-opus-5-5' : DEFAULT_MODEL[provider].model) {
   const run = await startSession(deps, input({ provider, model, effort: null, text: 'Placeholder parent ask' }))
@@ -95,7 +88,7 @@ function outsideSession(provider: Provider, nativeRef: string, lastTurn = 'compl
   return id
 }
 
-const rowOf = (id: string) => looseRunRows(db, root, deps.sources).find((r) => r.id === id)!
+const rowOf = (id: string) => runRows(db, root, deps.sources).find((r) => r.id === id)!
 const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n
 
 describe('parseNewSession with a parent', () => {
@@ -120,7 +113,7 @@ describe('parseNewSession with a parent', () => {
   })
 
   it('refuses a malformed parent', () => {
-    for (const bad of [{ ref: { type: 'goal', id: 'g' }, fork: false }, { ref: { type: 'run', id: 'r' }, fork: 'yes' }, 'run:r1']) {
+    for (const bad of [{ ref: { type: 'group', id: 'g' }, fork: false }, { ref: { type: 'run', id: 'r' }, fork: 'yes' }, 'run:r1']) {
       expect(() => parseNewSession(input({ parent: bad }))).toThrow()
     }
   })
@@ -151,10 +144,6 @@ describe('a fresh child session', () => {
   })
 
   it('shows standalone, never an error, when the parent row is gone from the board', async () => {
-    const parent = await parentRun()
-    const child = await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: false } }))
-    putInOldGoal(parent.id)
-    expect(rowOf(child.id).parentId).toBeNull()
     const outside = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c9')
     const outsideChild = await startSession(deps, input({ parent: { ref: { type: 'outside', id: outside }, fork: false } }))
     dismissOutsideSession(db, outside)
@@ -165,8 +154,8 @@ describe('a fresh child session', () => {
     const n = runCount()
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: 'gone' }, fork: false } }))).rejects.toThrow('Unknown run gone')
     await expect(startSession(deps, input({ parent: { ref: { type: 'outside', id: 'gone' }, fork: false } }))).rejects.toThrow('Unknown outside session gone')
-    const starting = createStepAndRun(db, {
-      instruction: 'Placeholder starting', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder,
+    const starting = createRun(db, {
+      instruction: 'Placeholder starting', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder,
     })
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: starting.id }, fork: false } }))).rejects.toThrow(PARENT_NOT_STARTED)
     expect(runCount()).toBe(n + 1)
@@ -189,8 +178,8 @@ describe('a fresh child session', () => {
     const child = await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: false } }))
     const map = boardRowsByRef(db)
     expect(map.get(`claude:${parent.nativeRef}`)).toBe(parent.id)
-    expect(looseRunRows(db, root, deps.sources, { rowByRef: map }).find((r) => r.id === child.id)!.parentId).toBe(parent.id)
-    expect(looseRunRows(db, root, deps.sources, { rowByRef: new Map() }).find((r) => r.id === child.id)!.parentId).toBeNull()
+    expect(runRows(db, root, deps.sources, { rowByRef: map }).find((r) => r.id === child.id)!.parentId).toBe(parent.id)
+    expect(runRows(db, root, deps.sources, { rowByRef: new Map() }).find((r) => r.id === child.id)!.parentId).toBeNull()
   })
 
   it('a session started without a parent has none', async () => {

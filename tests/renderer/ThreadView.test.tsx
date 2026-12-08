@@ -1113,7 +1113,7 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
   })
 
-  it('a run whose last Stop left something running (a goal still active) offers Stop again, to the run (R4)', async () => {
+  it('a run whose last Stop left something running (a Codex goal still active) offers Stop again, to the run (R4)', async () => {
     const { fake } = show(thread({ title: 'Goal one', run: run({ id: 'r1', provider: 'codex', status: 'interrupted', stopUnfinished: true }) }))
     await screen.findByRole('heading', { name: 'Goal one' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))

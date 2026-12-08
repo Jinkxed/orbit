@@ -9,7 +9,7 @@ import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, getRun, listEventsForRun } from '../../../src/main/store/runs'
+import { createRun, getRun, listEventsForRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import {
@@ -79,8 +79,8 @@ function setup(
 }
 
 function run(nativeRef: string | null, opts: { provider?: Provider; status?: RunStatus } = {}) {
-  return createStepAndRun(db, {
-    instruction: 'Voice session', action: null, provider: opts.provider ?? 'codex', model: 'gpt-6.1-terra', effort: null,
+  return createRun(db, {
+    instruction: 'Voice session', provider: opts.provider ?? 'codex', model: 'gpt-6.1-terra', effort: null,
     permissionProfile: 'auto', folder: root, nativeRef, status: opts.status ?? 'idle',
   })
 }

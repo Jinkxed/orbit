@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
+import { dismissOutsideSession, fileOutsideSession, runRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
@@ -17,7 +17,7 @@ import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
 import { writeGitProgress } from '../../../src/main/store/gitProgress'
 import { setWorkFolder } from '../../../src/main/store/workFolders'
-import { appendEvent, createStepAndRun, listEventsForRun, setRunStatus } from '../../../src/main/store/runs'
+import { appendEvent, createRun, listEventsForRun, setRunStatus } from '../../../src/main/store/runs'
 import { NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
 import { fakeJobs } from '../../fakeJobs'
@@ -88,12 +88,11 @@ describe('filing outside sessions', () => {
     expect(await w.scan()).toBe(2)
     await w.scan()
 
-    // Listing files nothing: no step, no run, no filed row.
+    // Listing files nothing: no run, no filed row.
     const rows = listExternalSessions(db)
     expect(rows).toHaveLength(2)
     expect(rows.every((r) => r.state === 'new' && r.runId === null)).toBe(true)
     expect(runCount()).toBe(0)
-    expect((db.prepare('SELECT count(*) AS n FROM steps').get() as { n: number }).n).toBe(0)
 
     // Dismissing files nothing either.
     dismissOutsideSession(db, rows[0]!.id)
@@ -102,7 +101,7 @@ describe('filing outside sessions', () => {
     expect(driven(codex)).toEqual([])
   })
 
-  it('files as a run on the board, in no goal, importing its last completed turn', async () => {
+  it('files as a run on the board, importing its last completed turn', async () => {
     const s = session({ title: 'Placeholder desktop title' })
     const { id } = upsertExternalSession(db, s)
     claude.history.set(s.nativeRef, {
@@ -113,23 +112,18 @@ describe('filing outside sessions', () => {
     const run = await fileOutsideSession(db, id, deps())
 
     expect(run).toMatchObject({
-      goalId: null,
       provider: 'claude',
       origin: 'external',
       nativeRef: s.nativeRef,
       folder: FOLDER,
       model: 'unknown',
       permissionProfile: 'auto',
-      stepAction: 'external',
       title: 'Placeholder desktop title',
       status: 'idle',
       hasOutput: true,
     })
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
-    expect((db.prepare('SELECT instruction, action FROM steps WHERE id = ?').get(run.stepId) as object)).toEqual({
-      instruction: 'Placeholder desktop title',
-      action: 'external',
-    })
+    expect(db.prepare('SELECT instruction FROM runs WHERE id = ?').get(run.id)).toEqual({ instruction: 'Placeholder desktop title' })
     // Only the last completed turn is imported: its user message, then its final answer, both replayed (read, not seen live).
     expect(listEventsForRun(db, run.id)).toEqual([
       { type: 'message', role: 'user', text: 'Second question', final: true, replayed: true },
@@ -145,9 +139,7 @@ describe('filing outside sessions', () => {
     })
     const { id } = upsertExternalSession(db, s)
     const run = await fileOutsideSession(db, id, deps())
-    expect((db.prepare('SELECT instruction FROM steps WHERE id = ?').get(run.stepId) as { instruction: string }).instruction).toBe(
-      '/review the draft',
-    )
+    expect((db.prepare('SELECT instruction FROM runs WHERE id = ?').get(run.id) as { instruction: string }).instruction).toBe('/review the draft')
   })
 
   it('a turn in progress files as running and still imports the last completed turn', async () => {
@@ -250,10 +242,10 @@ describe('filing outside sessions', () => {
     expect(listEventsForRun(db, run.id)).toEqual([])
   })
 
-  it('caps a long first message at 500 characters in the step instruction', async () => {
+  it("caps a long first message at 500 characters in the run's instruction", async () => {
     const { id } = upsertExternalSession(db, session({ firstMessage: 'x'.repeat(2_000) }))
     const run = await fileOutsideSession(db, id, deps())
-    const { instruction } = db.prepare('SELECT instruction FROM steps WHERE id = ?').get(run.stepId) as { instruction: string }
+    const { instruction } = db.prepare('SELECT instruction FROM runs WHERE id = ?').get(run.id) as { instruction: string }
     expect(Array.from(instruction)).toHaveLength(500)
     expect(instruction).toBe(`${'x'.repeat(499)}…`)
   })
@@ -319,10 +311,9 @@ describe('outsideRows', () => {
     expect(rows[1]!.folder).toBe('/Users/placeholderx/app')
     expect(rows[1]!.title).toBe('Placeholder title')
     expect(rows[2]).toMatchObject({ folder: '~/projects/app' })
-    expect(rows[2]).not.toHaveProperty('suggestion')
   })
 
-  it('names the worktree a session or goal-less run started in, its path from ~; none outside one', async () => {
+  it('names the worktree a session or run started in, its path from ~; none outside one', async () => {
     process.env['CODEX_HOME'] = '/Users/placeholder/.codex'
     const tree = upsertExternalSession(db, session({ folder: '/Users/placeholder/code/app/.claude/worktrees/fix-login/src' })).id
     const plain = upsertExternalSession(db, session()).id
@@ -332,7 +323,7 @@ describe('outsideRows', () => {
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
     expect(rows.get(tree)!.worktree).toEqual({ name: 'fix-login', path: '~/code/app/.claude/worktrees/fix-login' })
     expect(rows.get(plain)!).not.toHaveProperty('worktree')
-    expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.worktree).toEqual({ name: '46f4', path: '~/.codex/worktrees/46f4/app' })
+    expect(runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.worktree).toEqual({ name: '46f4', path: '~/.codex/worktrees/46f4/app' })
   })
 
   it("carries its folder's stored git progress, keyed by the absolute folder; none for a folder never read", async () => {
@@ -346,7 +337,7 @@ describe('outsideRows', () => {
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
     expect(rows.get(tracked)!.git).toEqual(progress)
     expect(rows.get(plain)!).not.toHaveProperty('git')
-    expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.git).toEqual(progress)
+    expect(runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.git).toEqual(progress)
   })
 
   it('a session that moved into a worktree shows that worktree and its git progress, still named by the folder it started in', async () => {
@@ -365,7 +356,7 @@ describe('outsideRows', () => {
     expect(rows.get(movedId)).toMatchObject({ folder: '~/code/app', worktree: { name: 'fix-login', path: '~/code/app/.claude/worktrees/fix-login' }, git: { branch: 'fix-login' } })
     expect(rows.get(stayed)).toMatchObject({ folder: '~/code/app', git: { branch: 'main' } })
     expect(rows.get(stayed)).not.toHaveProperty('worktree')
-    expect(looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)).toMatchObject({
+    expect(runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)).toMatchObject({
       folder: '~/code/app',
       worktree: { name: 'fix-login' },
       git: { branch: 'fix-login' },
@@ -390,10 +381,9 @@ describe('outsideRows', () => {
     const parentId = upsertExternalSession(db, parent).id
     const child = upsertExternalSession(db, session({ parentRef: parent.nativeRef })).id
     const run = await fileOutsideSession(db, child, { readHistory: async () => null })
-    const loose = looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!
-    expect(loose.parentId).toBe(parentId)
-    const stored = db.prepare('SELECT goal_id, parent_ref FROM runs WHERE id = ?').get(run.id) as { goal_id: string | null; parent_ref: string | null }
-    expect(stored).toEqual({ goal_id: null, parent_ref: `claude:${parent.nativeRef}` })
+    const runRow = runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!
+    expect(runRow.parentId).toBe(parentId)
+    expect(db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(run.id)).toEqual({ parent_ref: `claude:${parent.nativeRef}` })
   })
 
   it('caps the first message at 500 characters with an ellipsis', () => {
@@ -547,8 +537,8 @@ describe('waiting and seen on the board row', () => {
     expect(row(id).step).toBeUndefined()
   })
 
-  it("a goal-less run Orbit observes carries its record's step; one Orbit drives carries its running turn's newest step from its own events", async () => {
-    const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+  it("a run Orbit observes carries its record's step; one Orbit drives carries its running turn's newest step from its own events", async () => {
+    const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     // Observed: the step its record showed while that turn runs.
     const s = session()
     const id = upsertExternalSession(db, s).id
@@ -556,58 +546,58 @@ describe('waiting and seen on the board row', () => {
     const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: write, step: edit })
     const observed = await fileOutsideSession(db, id, deps())
-    expect(loose(observed.id).step).toEqual(edit)
+    expect(runRow(observed.id).step).toEqual(edit)
 
     // Driven by Orbit (no session row: a Codex run it started): read from its events.
-    const run = createStepAndRun(db, {
-      instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+    const run = createRun(db, {
+      instruction: 'Fix the card', provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
     })
     const storedAt = (type: string, role?: string) => eventStoredAt(run.id, type, role)
     // No step yet: only when its turn began, so its card can time it from the start.
     appendEvent(db, run.id, { type: 'turn.started' })
     const begun = storedAt('turn.started')
-    expect(loose(run.id).step).toEqual({ tool: null, text: null, startedAt: begun })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: null, startedAt: begun })
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm\n  test' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     // A child the run moved on from: not this turn's step.
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'old', historical: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     // A subagent's file write, kept for its path: not the run's own step either.
     appendEvent(db, run.id, { type: 'files.written', paths: ['/repo/notes.md'] })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: begun })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'Tests pass.\nWriting it up.', final: false })
-    expect(loose(run.id).step).toEqual({ tool: null, text: 'Tests pass. Writing it up.', startedAt: begun })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: 'Tests pass. Writing it up.', startedAt: begun })
     // A long answer is one short line, cut with an ellipsis, however much of it there is.
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'All green. '.repeat(500), final: false })
-    expect(loose(run.id).step).toEqual({ tool: null, text: textLine('All green. '.repeat(500)), startedAt: begun })
-    expect(loose(run.id).step!.text).toMatch(/^All green\. .{90,}…$/)
+    expect(runRow(run.id).step).toEqual({ tool: null, text: textLine('All green. '.repeat(500)), startedAt: begun })
+    expect(runRow(run.id).step!.text).toMatch(/^All green\. .{90,}…$/)
     // The turn ended: none.
     appendEvent(db, run.id, { type: 'turn.completed' })
     setRunStatus(db, run.id, 'idle')
-    expect(loose(run.id).step).toBeUndefined()
+    expect(runRow(run.id).step).toBeUndefined()
     // A new message sent and running, before its turn starts: timed from the send, and the turn before's answer never
     // stands in.
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'And the board?', final: true })
     setRunStatus(db, run.id, 'running')
     // Timed from the send, which began the turn, before and after the turn reports it started.
     const second = storedAt('message', 'user')
-    expect(loose(run.id).step).toEqual({ tool: null, text: null, startedAt: second })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'turn.started' })
     appendEvent(db, run.id, { type: 'tool.started', name: 'file change', summary: '/repo/Board.tsx' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
     // A message steered into the running turn, or one replayed from history, leaves its step and start as they were.
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Also the group card.', final: true, steer: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'An older ask.', final: true, historical: true })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'file change', summary: '/repo/Board.tsx' }, text: null, startedAt: second })
     appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
-    expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: second })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: second })
     // The observed run's step is still its record's.
-    expect(loose(observed.id).step).toEqual(edit)
+    expect(runRow(observed.id).step).toEqual(edit)
   })
 
   it("an observed run's step is only ever its record's, never one read from the events imported into it", async () => {
-    const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+    const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const s = session()
     const id = upsertExternalSession(db, s).id
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: new Date(Date.now() - 60_000).toISOString() })
@@ -617,45 +607,45 @@ describe('waiting and seen on the board row', () => {
     appendEvent(db, observed.id, { type: 'turn.started' })
     appendEvent(db, observed.id, { type: 'tool.started', name: 'Read', summary: 'a.ts' })
     appendEvent(db, observed.id, { type: 'message', role: 'assistant', text: 'Imported from the record.', final: true })
-    expect(loose(observed.id).lastTurn).toBe('in_progress')
-    expect(loose(observed.id).step).toBeUndefined()
+    expect(runRow(observed.id).lastTurn).toBe('in_progress')
+    expect(runRow(observed.id).step).toBeUndefined()
   })
 
   it("a driven run's turn is timed from Chad's send, never jumping back when the CLI reports the turn started", () => {
-    const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+    const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const T0 = Date.parse('2026-12-04T12:00:00.000Z')
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(T0)
-      const run = createStepAndRun(db, {
-        instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+      const run = createRun(db, {
+        instruction: 'Fix the card', provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
       })
       appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Fix the card', final: true })
-      expect(loose(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
+      expect(runRow(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
       // The CLI took 12 s to start: its turn.started lands late, and the time keeps counting from the send.
       vi.setSystemTime(T0 + 12_000)
       appendEvent(db, run.id, { type: 'turn.started' })
       appendEvent(db, run.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
-      expect(loose(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: new Date(T0).toISOString() })
+      expect(runRow(run.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: new Date(T0).toISOString() })
       // A steer mid-turn moves nothing.
       vi.setSystemTime(T0 + 20_000)
       appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Also the group card.', final: true, steer: true })
-      expect(loose(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
+      expect(runRow(run.id).step?.startedAt).toBe(new Date(T0).toISOString())
       // A turn no send began (a loop's wakeup, say) counts from its own start.
       appendEvent(db, run.id, { type: 'turn.completed' })
       vi.setSystemTime(T0 + 60_000)
       appendEvent(db, run.id, { type: 'turn.started' })
-      expect(loose(run.id).step?.startedAt).toBe(new Date(T0 + 60_000).toISOString())
+      expect(runRow(run.id).step?.startedAt).toBe(new Date(T0 + 60_000).toISOString())
     } finally {
       vi.useRealTimers()
     }
   })
 
   it("a driven run's next send shows no step from the turn before, however that turn ended", () => {
-    const loose = (runId: string) => looseRunRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+    const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const drivenRun = () =>
-      createStepAndRun(db, {
-        instruction: 'Fix the card', action: null, provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+      createRun(db, {
+        instruction: 'Fix the card', provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
       })
     const send = (runId: string) => {
       appendEvent(db, runId, { type: 'message', role: 'user', text: 'Try again.', final: true })
@@ -667,12 +657,12 @@ describe('waiting and seen on the board row', () => {
     const failed = drivenRun()
     appendEvent(db, failed.id, { type: 'turn.started' })
     appendEvent(db, failed.id, { type: 'tool.started', name: 'command', summary: 'pnpm test' })
-    expect(loose(failed.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: eventStoredAt(failed.id, 'turn.started') })
+    expect(runRow(failed.id).step).toEqual({ tool: { name: 'command', summary: 'pnpm test' }, text: null, startedAt: eventStoredAt(failed.id, 'turn.started') })
     appendEvent(db, failed.id, { type: 'run.failed', message: 'Codex exited' })
     setRunStatus(db, failed.id, 'failed')
     send(failed.id)
     // Timed from the send alone: none of the failed turn's step stands in.
-    expect(loose(failed.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(failed.id, 'message', 'user') })
+    expect(runRow(failed.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(failed.id, 'message', 'user') })
 
     // An interrupted turn: no end event at all.
     const interrupted = drivenRun()
@@ -680,7 +670,7 @@ describe('waiting and seen on the board row', () => {
     appendEvent(db, interrupted.id, { type: 'message', role: 'assistant', text: 'Reading the board.', final: false })
     setRunStatus(db, interrupted.id, 'interrupted')
     send(interrupted.id)
-    expect(loose(interrupted.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(interrupted.id, 'message', 'user') })
+    expect(runRow(interrupted.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(interrupted.id, 'message', 'user') })
 
     // A turn a restart recovered: its answer read back from the record, with no turn end.
     const recovered = drivenRun()
@@ -688,43 +678,43 @@ describe('waiting and seen on the board row', () => {
     appendEvent(db, recovered.id, { type: 'message', role: 'assistant', text: 'Done while Orbit was closed.', final: true, recovered: true })
     setRunStatus(db, recovered.id, 'idle')
     send(recovered.id)
-    expect(loose(recovered.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
+    expect(runRow(recovered.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
     // Its own turn starting and working shows its step, timed from the send that began it.
     appendEvent(db, recovered.id, { type: 'turn.started' })
     appendEvent(db, recovered.id, { type: 'tool.started', name: 'command', summary: 'ls src' })
-    expect(loose(recovered.id).step).toEqual({ tool: { name: 'command', summary: 'ls src' }, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
+    expect(runRow(recovered.id).step).toEqual({ tool: { name: 'command', summary: 'ls src' }, text: null, startedAt: eventStoredAt(recovered.id, 'message', 'user') })
   })
 
-  it("a replied outside session keeps its own first message searchable as a goal-less run", async () => {
+  it('a replied outside session keeps its own first message searchable as a run', async () => {
     const s = session({ title: 'Named session', firstMessage: 'set up the zebracorn pipeline' })
     const id = upsertExternalSession(db, s).id
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'completed', assistantFinal: 'ok' })], lastActivityAt: new Date().toISOString() })
     const run = await fileOutsideSession(db, id, deps())
-    const row = looseRunRows(db, '/home', SOURCES).find((r) => r.id === run.id)!
+    const row = runRows(db, '/home', SOURCES).find((r) => r.id === run.id)!
     // Its step instruction is the title; the session's message stays for search.
     expect(row.firstMessage).toBe('Named session')
     expect(searchSessions(db, '/home', 'zebracorn pipeline')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Named session' })])
   })
 
-  it('a goal-less run Orbit observes carries its jobs on its board row; one Orbit drives carries what its own record shows between turns', async () => {
+  it('a run Orbit observes carries its jobs on its board row; one Orbit drives carries what its own record shows between turns', async () => {
     const s = session()
     const id = upsertExternalSession(db, s).id
     const write = new Date(Date.now() - 60_000).toISOString()
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'completed', assistantFinal: 'ok', endedAt: write })], lastActivityAt: write, jobs: fakeJobs(2) })
     const run = await fileOutsideSession(db, id, deps())
-    const loose = () => looseRunRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === run.id)!
-    expect(loose().jobs).toHaveLength(2)
-    expect(loose().recordActivityAt).toBe(write)
+    const runRow = () => runRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === run.id)!
+    expect(runRow().jobs).toHaveLength(2)
+    expect(runRow().recordActivityAt).toBe(write)
     // Taken over: the jobs it showed while observed are gone (a takeover waits for them to end).
     expect(markDriven(db, run.id, Date.now())).toBe(true)
-    expect(loose().jobs).toBeUndefined()
+    expect(runRow().jobs).toBeUndefined()
     // Read again between Orbit's turns: the jobs its record shows still running.
     setOwnRecord(db, run.id, { lastTurn: 'completed', recordActivityAt: Date.parse(write), jobsText: jobsText(fakeJobs(1)) })
-    expect(loose().jobs).toHaveLength(1)
-    expect(loose().recordActivityAt).toBe(write)
+    expect(runRow().jobs).toHaveLength(1)
+    expect(runRow().recordActivityAt).toBe(write)
     // None while Orbit runs a turn in it.
     setRunStatus(db, run.id, 'running')
-    expect(loose().jobs).toBeUndefined()
+    expect(runRow().jobs).toBeUndefined()
   })
 
   it('seen is the later of a focus in Claude desktop and an open from Orbit, and never moves back', () => {

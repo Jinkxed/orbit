@@ -9,7 +9,7 @@ import { parseOrbitUrl } from '../../src/shared/orbitLinks'
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
-import { createStepAndRun } from '../../src/main/store/runs'
+import { createRun } from '../../src/main/store/runs'
 import { NAVIGATE_CHANNEL } from '../../src/shared/navigate'
 import type { Provider } from '../../src/shared/types'
 
@@ -48,7 +48,7 @@ describe('parseOrbitUrl', () => {
   it('refuses another scheme, host, port, user, query or hash', () => {
     expect(parseOrbitUrl(`https://session/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit-dev://session/claude/${CLAUDE_REF}`)).toBeNull()
-    expect(parseOrbitUrl(`orbit://goal/claude/${CLAUDE_REF}`)).toBeNull()
+    expect(parseOrbitUrl(`orbit://task/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://Session/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://session:80/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://chad@session/claude/${CLAUDE_REF}`)).toBeNull()
@@ -76,9 +76,8 @@ describe('resolveLink', () => {
   const listOutside = (provider: Provider, nativeRef: string) =>
     upsertExternalSession(db, { provider, nativeRef, folder: '/Users/placeholder/work', title: 'Listed', firstMessage: 'Placeholder ask', lastActivityAt: 1_000 }).id
   const runOn = (provider: Provider, nativeRef: string, startedAt: number) => {
-    const run = createStepAndRun(db, {
+    const run = createRun(db, {
       instruction: 'Placeholder ask',
-      action: null,
       provider,
       model: 'placeholder-model',
       effort: null,

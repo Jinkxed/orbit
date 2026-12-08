@@ -50,7 +50,7 @@ export type Word = readonly string[]
  * every session costs one small row each. An outside session has `lastActivityAt`; a run on the board has the rest.
  */
 export interface SessionMatch {
-  kind: 'outside' | 'loose'
+  kind: 'outside' | 'run'
   id: string
   provider: Provider
   /** Its own name (session_titles); null when it has none. */
@@ -99,19 +99,18 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
     `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
        coalesce(os.title, r.title) AS title, r.generated_title AS generatedTitle,
        CASE WHEN st.title IS NULL AND os.title IS NULL AND r.generated_title IS NULL
-         THEN substr(coalesce(os.first_message, step.instruction), 1, ${Math.trunc(messageChars)}) END AS message,
+         THEN substr(coalesce(os.first_message, r.instruction), 1, ${Math.trunc(messageChars)}) END AS message,
        coalesce(os.folder, r.folder) AS folder, os.last_activity_at AS lastActivityAt,
        coalesce(os.record_activity_at, es.record_activity_at) AS recordActivityAt,
        r.last_event_at AS lastEventAt, r.started_at AS startedAt, r.status, es.id IS NOT NULL AS tracked,
        es.driven_at AS drivenAt, es.background_job_list AS jobList, es.desktop_running AS desktopRunning
      ${from}
      LEFT JOIN external_sessions os ON s.kind = 'outside' AND os.id = s.ref_id
-     LEFT JOIN runs r ON s.kind = 'loose' AND r.id = s.ref_id
-     LEFT JOIN steps step ON step.id = r.step_id
+     LEFT JOIN runs r ON s.kind = 'run' AND r.id = s.ref_id
      LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
      LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
      WHERE ${where}
-       AND (r.goal_id IS NULL AND r.id IS NOT NULL
-         OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.goal_id IS NULL AND held.provider = os.provider AND held.native_ref = os.native_ref))`,
+       AND (r.id IS NOT NULL
+         OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref))`,
   ).all(...params) as unknown as SessionMatch[]
 }

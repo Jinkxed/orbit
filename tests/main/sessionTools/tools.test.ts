@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { sessionLink } from '../../../src/shared/orbitLinks'
 import { macOSBlocks } from '../../../src/main/folderGrant'
-import { looseRunRows } from '../../../src/main/outside/file'
+import { runRows } from '../../../src/main/outside/file'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
@@ -84,7 +84,7 @@ describe('start_side_session', () => {
     expect(text).toContain(sessionLink('claude', child.nativeRef!))
     expect(text).toMatch(/^Started side session ".+" on claude \(claude-opus-5-5\)/)
     // The board folds it under the caller's card.
-    expect(looseRunRows(db, root, []).find((r) => r.id === child.id)!.parentId).toBe(parent.id)
+    expect(runRows(db, root, []).find((r) => r.id === child.id)!.parentId).toBe(parent.id)
   })
 
   it('an auto parent never starts a full child: the profile is the parent\'s, whatever the agent passes', async () => {
@@ -144,15 +144,9 @@ describe('start_side_session', () => {
     await expect(start(parent.id, { prompt: 'x' })).resolves.not.toMatch(/A Stop was made/)
   })
 
-  it('a run kept in a goal is told its side session shows as a card of its own', async () => {
+  it('a run is told its side session shows under it in Orbit', async () => {
     const parent = await session()
-    // Kept in a goals row, as goals (removed in TOOL-328) left second opinions and reviews.
-    db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, 1, 1)
-    db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run('g-old', parent.id)
-    db.prepare('UPDATE steps SET goal_id = ? WHERE id = ?').run('g-old', parent.stepId)
-    await expect(start(parent.id, { prompt: 'x' })).resolves.toMatch(/shows on Orbit's board as a card of its own/)
-    const loose = await session()
-    await expect(start(loose.id, { prompt: 'x' })).resolves.toMatch(/shows under this session in Orbit/)
+    await expect(start(parent.id, { prompt: 'x' })).resolves.toMatch(/ runs on its own and shows under this session in Orbit\./)
   })
 })
 

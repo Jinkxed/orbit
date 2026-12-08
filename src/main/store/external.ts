@@ -286,9 +286,8 @@ const waitingJudgedSql = (es: string): string => `(${es}.state = 'new' OR (${es}
 /**
  * SQL true while a session row's judgment (alias `es`) is current and waiting: judged waiting for the record it still
  * shows, whose last turn is still completed (a record's time is whole seconds for some providers, so a turn starting in
- * the same second leaves it unchanged). ExternalSession.waitsOnYou (fromRow) is this rule for a tracked row; for a
- * filed one its run adds that Chad has not moved on since in the goal it was in before goals were removed
- * (RUN_WAITS_ON_YOU_SQL).
+ * the same second leaves it unchanged). ExternalSession.waitsOnYou (fromRow) is this rule for a tracked row, and
+ * RUN_WAITS_ON_YOU_SQL for a filed one.
  */
 export const waitsOnYouSql = (es: string): string =>
   `(${es}.waits_on_you = 1 AND ${es}.waiting_judged_at = ${es}.record_activity_at AND ${es}.last_turn = 'completed')`
@@ -317,14 +316,14 @@ export function waitingDue(
 }
 
 /**
- * Records whether the record read at `recordActivityAt` waits on Chad, with when its judged turn ended (`turnEndedAt`,
- * the record's time when it gives none), only while the session is still judged (waitingJudgedSql) and shows that
- * record with its last turn completed: a judgment landing after a newer read is dropped. True when it was stored.
+ * Records whether the record read at `recordActivityAt` waits on Chad, only while the session is still judged
+ * (waitingJudgedSql) and shows that record with its last turn completed: a judgment landing after a newer read is
+ * dropped. True when it was stored.
  */
-export function setWaitingJudgment(db: DatabaseSync, id: string, recordActivityAt: number, waits: boolean, turnEndedAt = recordActivityAt): boolean {
-  const sql = `UPDATE external_sessions AS es SET waits_on_you = ?1, waiting_judged_at = ?2, waiting_turn_ended_at = ?3
-     WHERE id = ?4 AND ${waitingJudgedSql('es')} AND record_activity_at = ?2 AND last_turn = 'completed'`
-  return Number(stmt(db, sql).run(waits ? 1 : 0, recordActivityAt, turnEndedAt, id).changes) === 1
+export function setWaitingJudgment(db: DatabaseSync, id: string, recordActivityAt: number, waits: boolean): boolean {
+  const sql = `UPDATE external_sessions AS es SET waits_on_you = ?1, waiting_judged_at = ?2
+     WHERE id = ?3 AND ${waitingJudgedSql('es')} AND record_activity_at = ?2 AND last_turn = 'completed'`
+  return Number(stmt(db, sql).run(waits ? 1 : 0, recordActivityAt, id).changes) === 1
 }
 
 /**

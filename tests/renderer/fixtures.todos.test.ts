@@ -91,7 +91,7 @@ describe('the fixture bridge follows main on the edge cases', () => {
   })
 })
 
-describe('the fixture bridge, like main, on repeat undo and unknown goals', () => {
+describe('the fixture bridge, like main, on repeat undo', () => {
   it('undoing the same event twice changes and tells once', async () => {
     const bridge = createFixtureBridge()
     const t = await bridge.todos.create({ text: 'Twice' })
@@ -427,7 +427,7 @@ describe('the fixture bridge task groups', () => {
     expect((await bridge.tasks.groups()).groups.map((g) => [g.id, g.openCount])).toEqual([[made.id, 1]])
   })
 
-  it("a new Home group holds only this send's sessions: an earlier one left loose stays loose, like main", async () => {
+  it("a new Home group holds only this send's sessions: an earlier one left ungrouped stays ungrouped, like main", async () => {
     const bridge = createFixtureBridge(seed())
     const g = await bridge.tasks.createGroup('Send these', ['a1', 'a2', 'm1', 'm2'])
     const req = { groupId: g.id, held: [], folder: '/Users/me/work/orbit', screens: {}, choice, permissionProfile: 'auto' as const }

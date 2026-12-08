@@ -186,8 +186,8 @@ function queue(n: number): string[] {
   for (let i = 0; i < n; i++) {
     const id = `input-${++inputs}`
     db.prepare(
-      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
-       VALUES (?, 'claude', '00000000-0000-4000-8000-00000000cc01', ?, 'Placeholder session', '/placeholder', NULL, ?, NULL, NULL, ?, NULL)`,
+      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
+       VALUES (?, 'claude', '00000000-0000-4000-8000-00000000cc01', ?, 'Placeholder session', '/placeholder', ?, NULL, NULL, ?, NULL)`,
     ).run(id, String(inputs).padStart(16, '0'), `Placeholder answer ${inputs}`, Date.now() + inputs)
     ids.push(id)
   }
@@ -244,16 +244,15 @@ describe('ForYouRunner', () => {
 
   it("feeds the batch the screened-out tasks and, on a sent session's turn ending, the todos it was sent for", async () => {
     const sent = createTodo(db, { text: 'Fix the retry', by: 'for_you', origin: 'session' })
-    db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', NULL, 'Placeholder', 1)").run()
-    db.prepare("INSERT INTO runs (id, step_id, provider, native_ref, status, started_at) VALUES ('rn', 'st', 'claude', '00000000-0000-4000-8000-00000000cc01', 'idle', 1)").run()
+    db.prepare("INSERT INTO runs (id, instruction, provider, native_ref, status, started_at) VALUES ('rn', 'Placeholder', 'claude', '00000000-0000-4000-8000-00000000cc01', 'idle', 1)").run()
     recordSend(db, sent.id, 'sent', 'rn', null)
     const vague = createTodo(db, { text: 'Look into it', by: 'for_you', origin: 'session' })
     recordScreen(db, vague.id, { text: 'Look into it', verdict: 'needs_detail', reason: 'No file or outcome named', rewrite: null, backend: 'claude', model: 'haiku' })
     start()
     const [fromSent] = queue(1)
     const input = db.prepare(
-      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, app_summary, wrap_up, queued_at, consumed_at)
-       VALUES (?, ?, ?, ?, NULL, NULL, NULL, 'Other answer', NULL, NULL, ?, NULL)`,
+      `INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, final_text, app_summary, wrap_up, queued_at, consumed_at)
+       VALUES (?, ?, ?, ?, NULL, NULL, 'Other answer', NULL, NULL, ?, NULL)`,
     )
     input.run('input-other', 'codex', 'unrelated-ref', 'k', Date.now() + 100)
     // A second turn ending of the sent session carries its todos too.
@@ -331,7 +330,7 @@ describe('ForYouRunner', () => {
     start()
     await tick(15_000)
     expect(queued()).toEqual(ids)
-    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', due: null, from: ids[0], goal: null }] }))
+    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', due: null, from: ids[0] }] }))
     await tick(0)
     expect(queued()).toEqual([])
     const todo = db.prepare('SELECT text, origin, created_by FROM todos').get() as { text: string; origin: string; created_by: string }

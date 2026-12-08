@@ -15,10 +15,10 @@ import {
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { RECENT_MS } from '../../../src/shared/outside'
 import { type DesktopFields, type ProviderDeps, REAL_SOURCES, watcherDeps } from './fakeSources'
-import { dbPath, orbitHome } from '../../../src/main/paths'
+import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
-import { createStepAndRun, getRun, setNativeRef } from '../../../src/main/store/runs'
+import { createRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { costsBySession } from '../../../src/main/store/costs'
 import { storedRoutines } from '../../../src/main/store/routines'
@@ -85,17 +85,10 @@ const codex = (over: Partial<OutsideSession> = {}): OutsideSession => ({
   ...over,
 })
 
-/** A goals row, as goals (removed in TOOL-328) left one. */
-function oldGoal(): string {
-  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'Placeholder goal', 'g-old', root, null, 1, 1)
-  return 'g-old'
-}
-
-/** An Orbit run started at `at`; `formerGoal` names the goal it was in when goals were removed, as the launch left it. */
-function run(folder: string, at: number, opts: { nativeRef?: string; action?: string | null; formerGoal?: string } = {}): string {
-  const r = createStepAndRun(db, {
+/** An Orbit run started at `at`. */
+function run(folder: string, at: number, opts: { nativeRef?: string } = {}): string {
+  const r = createRun(db, {
     instruction: 'Placeholder instruction',
-    action: opts.action ?? null,
     provider: 'claude',
     model: 'placeholder-model',
     effort: null,
@@ -104,10 +97,6 @@ function run(folder: string, at: number, opts: { nativeRef?: string; action?: st
   })
   db.prepare('UPDATE runs SET started_at = ?, last_event_at = ? WHERE id = ?').run(at, at, r.id)
   if (opts.nativeRef) setNativeRef(db, r.id, opts.nativeRef)
-  if (opts.formerGoal) {
-    db.prepare('UPDATE runs SET former_goal_id = ? WHERE id = ?').run(opts.formerGoal, r.id)
-    db.prepare('UPDATE steps SET former_goal_id = ? WHERE id = ?').run(opts.formerGoal, r.stepId)
-  }
   return r.id
 }
 
@@ -193,14 +182,12 @@ describe('SessionWatcher exclusions', () => {
     expect(getExternalSession(db, id)).toBeNull()
   })
 
-  it('comparison and temp folders are excluded; Claude desktop scratch workspaces and other folders are kept', async () => {
+  it('temp folders are excluded; Claude desktop scratch workspaces and other folders are kept', async () => {
     const tmp = tmpdir()
     const keep = claude({ folder: '/Users/placeholder/fixture/work' })
     const desktopScratch = claude({ folder: join(homedir(), 'Library', 'Application Support', 'Claude', 'scratch-workspaces', 'a', 'b') })
     const { w } = watcher({
       listClaude: async () => [
-        claude({ folder: join(orbitHome(), 'comparisons', 'run-1') }),
-        claude({ folder: join(orbitHome(), 'comparisons', 'run-2', 'nested') }),
         claude({ folder: join(tmp, 'orbit-housekeeping-abc123') }),
         claude({ folder: join(realpathSync(tmp), 'orbit-housekeeping-def456') }),
         claude({ folder: join(tmp, 'orbit-live-claude-xyz') }),
@@ -1420,37 +1407,6 @@ describe('SessionWatcher waiting checks', () => {
     expect(getRun(db, runId)!.waitsOnYou).toBe(true)
     expect(runChanges).toBeGreaterThan(runsBefore)
     expect(changes.length).toBe(before)
-  })
-
-  it('a filed turn that ended before a step Chad started later in its former goal does not wait on him, though exit lines moved its record later', async () => {
-    const s = claude({ lastActivityAt: NOW - 10_000 })
-    // The turn asked at NOW - 120s; lines the session wrote as it exited moved the record to NOW - 10s.
-    const asked: ProviderHistory = {
-      turns: [{ userText: 'Placeholder ask', status: 'completed', assistantFinal: QUESTION, startedAt: null, endedAt: iso(NOW - 120_000) }],
-      lastActivityAt: iso(NOW - 10_000),
-      precision: 'ms',
-    }
-    const records = new Map([[s.nativeRef, asked]])
-    const { hk, inputs } = waitingHousekeeper(() => true)
-    let on = false
-    const { scan, idOf } = setup([s], records, { housekeeper: () => (on ? hk : null) })
-    await scan()
-    const id = idOf(s)
-    const goalId = oldGoal()
-    const sessionRun = run(FOLDER, NOW - 200_000, { formerGoal: goalId })
-    markFiled(db, id, sessionRun)
-    // Chad started a step in the same goal after the question, before the exit lines.
-    run(FOLDER, NOW - 60_000, { formerGoal: goalId })
-    on = true
-    await scan()
-    expect(inputs).toHaveLength(1)
-    // Judged for its record, dated by its turn's end: the step after that end settles it when it is read.
-    expect(db.prepare('SELECT waits_on_you, waiting_judged_at, waiting_turn_ended_at FROM external_sessions WHERE id = ?').get(id)).toEqual({
-      waits_on_you: 1,
-      waiting_judged_at: NOW - 10_000,
-      waiting_turn_ended_at: NOW - 120_000,
-    })
-    expect(getRun(db, sessionRun)!.waitsOnYou).toBe(false)
   })
 
   it('housekeeping switched off mid-pass makes no more calls; the sessions left are not judged and stay due', async () => {

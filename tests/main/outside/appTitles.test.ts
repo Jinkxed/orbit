@@ -13,7 +13,7 @@ import { appTitlesKey, cursorKey, SessionWatcher, type WatcherDeps } from '../..
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, setNativeRef } from '../../../src/main/store/runs'
+import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import { renameInOrbit, setSync, tellTitleChanges, titleOf } from '../../../src/main/store/sessionTitles'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import type { ChangeEvent, Provider } from '../../../src/shared/types'
@@ -107,9 +107,8 @@ const codexSession = (nativeRef: string): OutsideSession => ({
 })
 
 function run(provider: Provider, nativeRef: string): string {
-  const r = createStepAndRun(db, {
+  const r = createRun(db, {
     instruction: 'Placeholder instruction',
-    action: null,
     provider,
     model: 'placeholder-model',
     effort: null,

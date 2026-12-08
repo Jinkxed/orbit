@@ -310,21 +310,13 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('the board shows no goal cards and the strip no goal tabs: a former goal id stored as the view opens the board, under Home, Tasks, Agents and Sites', async () => {
-    // 'vendor' was the sample's Vendor contract review goal; its runs are now sessions of their own on the board.
+  it('a stored view key that names no view opens the board, under Home, Tasks, Agents and Sites', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     const nav = screen.getByRole('tablist', { name: 'Navigation' })
     expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), 'Agents', 'Sites'])
     expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('tablist', { name: 'Goals' })).not.toBeInTheDocument()
     const main = within(screen.getByRole('main'))
-    for (const title of ['Vendor contract review', 'Pricing model refresh', 'Q4 board deck', 'Hiring plan', 'Launch notes', 'Customer interviews']) {
-      expect(screen.queryByRole('tab', { name: new RegExp(title) })).not.toBeInTheDocument()
-      expect(main.queryByRole('listitem', { name: title })).not.toBeInTheDocument()
-      expect(main.queryByRole('heading', { name: title })).not.toBeInTheDocument()
-    }
-    // A former goal's run is a session card like any other.
     expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()
   })
 

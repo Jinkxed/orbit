@@ -119,14 +119,13 @@ describe('NavTabs', () => {
   })
 
   it.each(['top', 'left'] as const)(
-    'the %s layout is one tablist named Navigation holding exactly Home, Tasks, Agents and Sites, with no goal tabs',
+    'the %s layout is one tablist named Navigation holding exactly Home, Tasks, Agents and Sites',
     (layout) => {
       render(<NavTabs view={BOARD} layout={layout} onSelect={() => {}} />)
       expect(screen.getAllByRole('tablist')).toEqual([nav()])
       expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
       expect(nav()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical')
-      expect(screen.queryByRole('tablist', { name: 'Goals' })).not.toBeInTheDocument()
-      // No tab offers a menu of goal actions.
+      // No tab offers a context menu.
       fireEvent.contextMenu(screen.getByRole('tab', { name: 'Home' }))
       expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     },
@@ -245,7 +244,7 @@ describe('NavTabs', () => {
   it.each(['top', 'left'] as const)('the %s layout has no New button: sessions start from the prompt box, todos from Tasks', (layout) => {
     render(<NavTabs layout={layout} {...base} />)
     expect(screen.queryByRole('button', { name: 'New' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: /New (Goal|Todo)/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /^New\b/ })).not.toBeInTheDocument()
   })
 
   it.each(['top', 'left'] as const)('Tasks sits after Home in the %s layout and selects', (layout) => {

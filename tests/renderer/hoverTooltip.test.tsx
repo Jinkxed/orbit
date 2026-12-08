@@ -24,8 +24,8 @@ describe('HoverTooltip trigger width', () => {
 
   it('fills its parent when asked, keeping the class the caller passes', () => {
     render(
-      <HoverTooltip content="A tab for one outcome" focusable={false} fill className="row" data-testid="tip">
-        <div role="menuitem">New Goal</div>
+      <HoverTooltip content="A todo for later" focusable={false} fill className="row" data-testid="tip">
+        <div role="menuitem">New todo</div>
       </HoverTooltip>,
     )
     const trigger = screen.getByTestId('tip')
@@ -48,8 +48,8 @@ describe('HoverTooltip trigger width', () => {
   })
 
   it("a menu row's tooltip fills the menu, so the row's highlight spans it", () => {
-    render(<MenuList label="New" items={[{ label: 'New Goal', tooltip: 'A tab for one outcome', onSelect: () => {} }]} onClose={() => {}} />)
-    const wrapper = screen.getByRole('menuitem', { name: 'New Goal' }).parentElement
+    render(<MenuList label="New" items={[{ label: 'New todo', tooltip: 'A todo for later', onSelect: () => {} }]} onClose={() => {}} />)
+    const wrapper = screen.getByRole('menuitem', { name: 'New todo' }).parentElement
     expect(wrapper).toHaveClass(styles.trigger, styles.fill)
   })
 })

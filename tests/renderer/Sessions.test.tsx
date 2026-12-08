@@ -23,7 +23,7 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
   }
 
-  it('shows goal-less runs beside outside sessions, and the composer at the bottom', async () => {
+  it('shows runs beside outside sessions, and the composer at the bottom', async () => {
     open()
     // Its open approval puts the working Claude run in Needs you.
     const needsYou = await screen.findByRole('region', { name: 'Needs you' })
@@ -246,16 +246,14 @@ describe('Board sessions on the fixture bridge', () => {
     expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
   })
 
-  it("the dot's card offers Rename like every other session's card, and neither offers Add to goal", async () => {
+  it("the dot's card offers Rename like every other session's card", async () => {
     const name = dotDisplayName(DOT_PREVIEWS.ready!)
     render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'ready'))} />)
     const card = await screen.findByRole('listitem', { name })
-    expect(within(card).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
     fireEvent.click(within(card).getByRole('button', { name: `Rename ${name}` }))
     expect(within(card).getByRole('textbox')).toHaveValue(name)
     const other = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
     expect(within(other).getByRole('button', { name: 'Rename Docs site dark mode toggle' })).toBeInTheDocument()
-    expect(within(other).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
   })
 
   it("the dot's card says when Orbit polls its conversation instead of hearing it live", async () => {

@@ -27,11 +27,9 @@ afterEach(() => {
 const outside = (nativeRef: string, folder: string | null, lastActivityAt: number, provider: 'claude' | 'codex' = 'claude') =>
   upsertExternalSession(db, { provider, nativeRef, folder, title: null, firstMessage: nativeRef, lastActivityAt })
 
-/** Runs need a step only for the foreign key; these reads use provider, ref, folder and times. */
+/** Runs by their columns, instruction second; these reads use provider, ref, folder and times. */
 function runs(values: string): void {
-  db.exec('PRAGMA foreign_keys = OFF')
-  db.exec(`INSERT INTO runs (id, step_id, provider, native_ref, status, folder, started_at, last_event_at) VALUES ${values}`)
-  db.exec('PRAGMA foreign_keys = ON')
+  db.exec(`INSERT INTO runs (id, instruction, provider, native_ref, status, folder, started_at, last_event_at) VALUES ${values}`)
 }
 
 describe('session work folders store', () => {

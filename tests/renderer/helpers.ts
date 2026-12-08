@@ -6,8 +6,6 @@ import { AT_READY } from '../launchEvents'
 
 export function run(partial: Partial<Run> & Pick<Run, 'id' | 'provider'>): Run {
   return {
-    goalId: null,
-    stepId: `step-${partial.id}`,
     model: partial.provider === 'codex' ? 'gpt-6.2-sol' : 'claude-opus-5-5',
     effort: partial.provider === 'codex' ? null : 'high',
     fast: false,
@@ -27,7 +25,6 @@ export function run(partial: Partial<Run> & Pick<Run, 'id' | 'provider'>): Run {
     sessionTitle: null,
     sessionSync: null,
     waitsOnYou: false,
-    stepAction: null,
     outside: null,
     ...partial,
   }

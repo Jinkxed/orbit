@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
-import { createStepAndRun } from '../../../src/main/store/runs'
+import { createRun } from '../../../src/main/store/runs'
 import type { Provider, Run } from '../../../src/shared/types'
 
 /** The clock the builders date their sessions by. */
@@ -21,11 +21,10 @@ export const outsideSession = (over: Partial<OutsideSession> = {}): OutsideSessi
   ...over,
 })
 
-/** A goal-less run, as the board's composer starts one. */
-export const looseRun = (db: DatabaseSync, over: { provider?: Provider; instruction?: string; folder?: string } = {}): Run =>
-  createStepAndRun(db, {
-    instruction: over.instruction ?? 'Placeholder loose ask',
-    action: null,
+/** A run, as the board's composer starts one. */
+export const boardRun = (db: DatabaseSync, over: { provider?: Provider; instruction?: string; folder?: string } = {}): Run =>
+  createRun(db, {
+    instruction: over.instruction ?? 'Placeholder ask',
     provider: over.provider ?? 'claude',
     model: 'placeholder-model',
     effort: null,

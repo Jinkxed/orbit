@@ -539,7 +539,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const openPending = (runId: string) => pending.filter((p) => p.runId === runId && p.state === 'open')
 
-  /** A run as a board row, like main's looseRunRows. */
+  /** A run as a board row, like main's runRows. */
   const runRow = (r: Run): OutsideRow => {
     const first = events.find((e) => e.runId === r.id && e.event.type === 'message' && e.event.role === 'user')
     const at = r.lastEventAt ?? r.startedAt
@@ -613,7 +613,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   /** What a new session under a card starts with, built like main's sessions.childDefaults. */
   const childDefaults = (ref: SessionRef): ChildDefaults => {
-    const r = ref.type === 'run' ? looseRun(ref.id) : null
+    const r = ref.type === 'run' ? run(ref.id) : null
     const o = ref.type === 'outside' ? outside.find((x) => x.id === ref.id) : undefined
     if (!r && !o) throw new Error(`Unknown session ${ref.id}`)
     const provider = r?.provider ?? o!.provider
@@ -637,12 +637,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** Where an outside row runs, as a sentence names it: its app, else a terminal. */
   const placeOf = (o: OutsideRow) => OUTSIDE_PLACE[o.opensIn === 'codex' ? 'codex_app' : o.opensIn === 'claude' ? 'claude' : 'terminal']
 
-  const looseRun = (id: string) => {
-    const r = run(id)
-    if (r.goalId !== null) throw new Error('That run belongs to a goal')
-    return r
-  }
-
   /** Replies held until a session's turn ends; the fixture's turns never end, so they stay held. */
   const heldReplies = new Map<string, HeldReply>()
 
@@ -660,7 +654,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** What the thread view shows, built like main's sessions.thread. */
   const sessionThread = (ref: SessionRef): SessionThread => {
     if (ref.type === 'run') {
-      const r = looseRun(ref.id)
+      const r = run(ref.id)
       const row = runRow(r)
       return {
         ref,
@@ -743,12 +737,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
    * A new run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
    * native ref it carries).
    */
-  const startLoose = (input: AgentChoice & { folder: string; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
+  const startBoardRun = (input: AgentChoice & { folder: string; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
     const now = new Date().toISOString()
     const r: Run = {
       id: nextId('run'),
-      stepId: nextId('step'),
-      goalId: null,
       provider: input.provider,
       model: input.model,
       effort: input.effort,
@@ -769,7 +761,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       sessionTitle: null,
       sessionSync: null,
       waitsOnYou: false,
-      stepAction: null,
       outside: null,
     }
     runs.push(r)
@@ -1062,7 +1053,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
             out.failed.push({ todoId, error: 'It has no folder: choose a folder for the group' })
             continue
           }
-          const r = startLoose({ ...req.choice, folder, permissionProfile: req.permissionProfile, text: `${t.text}\n\nWhen done, say so plainly in your final message.` })
+          const r = startBoardRun({ ...req.choice, folder, permissionProfile: req.permissionProfile, text: `${t.text}\n\nWhen done, say so plainly in your final message.` })
           t.sent = { runId: r.id, at: new Date().toISOString(), failed: false }
           out.started.push({ todoId, runId: r.id })
         }
@@ -1453,7 +1444,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const native = view !== null && view.provider === input.provider
         const context = view?.thread && !native ? sessionContextOf({ title: view.title, folder: view.folder, thread: view.thread }) : null
         const text = context ? `${input.text.trim()}\n\n${context}` : input.text.trim()
-        const r = startLoose({ ...rest, text, images: saveAttachments(images) }, native ? items : [], 'orbit', parent?.ref.id)
+        const r = startBoardRun({ ...rest, text, images: saveAttachments(images) }, native ? items : [], 'orbit', parent?.ref.id)
         return clone(r)
       },
       thread: async (ref) => sessionThread(ref),
@@ -1470,7 +1461,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       retryHeld: async () => {},
       reply: async (ref, text, images) => {
         if (ref.type === 'run') {
-          await bridge.runs.continue(looseRun(ref.id).id, text, images)
+          await bridge.runs.continue(ref.id, text, images)
           return ref
         }
         const view = sessionThread(ref)
@@ -1505,7 +1496,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const card = parseCardKey(o.cardKey)
         if (card?.kind !== 'session') throw new Error(`Outside session ${o.id} has no native ref`)
         // A side session stays under the session that started it, as main keeps its parent ref.
-        const r = startLoose({ ...base, nativeRef: card.nativeRef }, history, 'external', o.parentId ?? undefined)
+        const r = startBoardRun({ ...base, nativeRef: card.nativeRef }, history, 'external', o.parentId ?? undefined)
         r.title = (o.title ?? o.firstMessage).slice(0, 60)
         outside.splice(outside.indexOf(o), 1)
         emit({ kind: 'outside' })
@@ -1535,7 +1526,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return reach(o.provider, o.opensIn === 'claude')
       },
       setDone: async (runId, done) => {
-        looseRun(runId)
+        run(runId)
         if (done) runsDone.set(runId, new Date().toISOString())
         else runsDone.delete(runId)
         emit({ kind: 'sessions' })
@@ -1654,8 +1645,6 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
   const roomId = dot.state === 'ready' ? dot.roomId : 'room-dot'
   const run: Run = {
     id: DOT_RUN_ID,
-    stepId: `step-${DOT_RUN_ID}`,
-    goalId: null,
     provider: 'dot',
     model: DOT_MODEL,
     effort: null,
@@ -1676,7 +1665,6 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     sessionTitle: null,
     sessionSync: null,
     waitsOnYou: false,
-    stepAction: null,
     outside: null,
   }
   const room: ThreadItem[] = [
@@ -1822,10 +1810,10 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
   })
   const manual = { origin: 'manual' as const, createdBy: 'chad' as const }
   const sentRun = (id: string, title: string, generatedTitle: string): Run => ({
-    id, stepId: `step-${id}`, goalId: null, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
+    id, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
     permissionProfile: 'auto', folder: '~/work/orbit', nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
     endedAt: null, hasOutput: true, outputSeenAt: null, title, generatedTitle, sessionTitle: null, sessionSync: null,
-    waitsOnYou: false, stepAction: null, outside: null,
+    waitsOnYou: false, outside: null,
   })
   const runs = [
     sentRun('ts1', 'Separate PR for the retry logic', 'Retry logic split into its own PR'),
@@ -1871,7 +1859,7 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
         groupId: 'tg-docs', source: source('fixture-watcher', 'Watcher test timing'),
         screen: screen('sc6', 'not_needed', 'The source turn shows it fixed in TOOL-66.'),
       }),
-      task('g7', 'Remove the old goals section from the README', { groupId: 'tg-docs', source: source('fixture-docs', 'Docs pass after goals') }),
+      task('g7', 'Remove the old setup section from the README', { groupId: 'tg-docs', source: source('fixture-docs', 'Docs pass after the setup rewrite') }),
       task('g8', 'Ask Jack about the docs queue', { ...manual, groupId: 'tg-docs' }),
       task('g9', 'Book the security review for the release', { ...manual, createdAt: ago(30) }),
     ],
@@ -2094,8 +2082,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   const orbitGit = gitAt({ branch: 'main', state: 'clean' })
   const r = (id: string, provider: Run['provider'], title: string, extra: Partial<Run>): Run => ({
     id,
-    stepId: `step-${id}`,
-    goalId: null,
     provider,
     model: DEFAULT_MODEL[provider].model,
     effort: defaultEffort(DEFAULT_MODEL[provider].model),
@@ -2116,7 +2102,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     sessionTitle: null,
     sessionSync: null,
     waitsOnYou: false,
-    stepAction: null,
     outside: null,
     ...extra,
   })
@@ -2486,7 +2471,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
             kind: 'user',
             id: 'o4-8',
             // A multi-line reply in Chad's style: his own numbering and blank lines, kept as typed.
-            text: '1. agree\n2. yes, rerun it on a fresh account\n3. table is fine\n\nAlso check whether Globex asks for a card before export. If it does, that changes the story for the pricing goal.',
+            text: '1. agree\n2. yes, rerun it on a fresh account\n3. table is fine\n\nAlso check whether Globex asks for a card before export. If it does, that changes the story for the pricing page.',
             at: ago(0),
           },
         ],

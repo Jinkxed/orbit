@@ -11,7 +11,7 @@ import { sweepAttachments } from '../../src/main/retention'
 import { attachmentRefsAmong, getOrSetAttachmentRefsSince } from '../../src/main/store/attachmentRefs'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
-import { fileOutsideSession, looseRunRows, outsideRows } from '../../src/main/outside/file'
+import { fileOutsideSession, runRows, outsideRows } from '../../src/main/outside/file'
 import { addRecordUsage } from '../../src/main/store/costs'
 import { setScan } from '../../src/main/store/scans'
 import { NO_TOKENS } from '../../src/main/cost/types'
@@ -53,7 +53,7 @@ import {
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
-import { appendEvent, createStepAndRun, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
+import { appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -196,7 +196,7 @@ const finished = (ref: string): void => void
 describe('parseSessionRef and parseNewSession', () => {
   it('accepts a well-formed ref and refuses anything else', () => {
     expect(parseSessionRef({ type: 'run', id: 'r1' })).toEqual({ type: 'run', id: 'r1' })
-    for (const bad of [null, 'run:r1', { type: 'goal', id: 'x' }, { type: 'run', id: '' }, { type: 'outside', id: 4 }]) {
+    for (const bad of [null, 'run:r1', { type: 'folder', id: 'x' }, { type: 'run', id: '' }, { type: 'outside', id: 4 }]) {
       expect(() => parseSessionRef(bad)).toThrow('Invalid session')
     }
   })
@@ -220,9 +220,9 @@ describe('parseSessionRef and parseNewSession', () => {
 })
 
 describe('startSession', () => {
-  it('starts a goal-less run in the folder with the chosen model and profile', async () => {
+  it('starts a run in the folder with the chosen model and profile', async () => {
     const run = await startSession(deps, valid())
-    expect(run).toMatchObject({ goalId: null, folder, model: 'claude-opus-5-5', permissionProfile: 'full', status: 'running' })
+    expect(run).toMatchObject({ folder, model: 'claude-opus-5-5', permissionProfile: 'full', status: 'running' })
     expect(claude.callsOf('start')[0]!.cfg).toMatchObject({ folder, permissionProfile: 'full', effort: 'high' })
     expect(claude.callsOf('start')[0]!.cfg.forkFrom).toBeUndefined()
   })
@@ -377,9 +377,9 @@ describe('sessionThread', () => {
 
   it('names a refused folder only when macOS keeps Orbit itself out of it: a sandbox refusing a write is not macOS', async () => {
     // Codex in workspace-write refusing a write under ~/Documents, as its tool output records it, for a run whose folder
-    // is outside every guarded folder (a goal home in Application Support).
+    // is outside every guarded folder (one in Application Support).
     const denied = { outputs: [JSON.stringify({ exit_code: 1, output: 'touch: ~/Documents/github/x/.git/hooks/pre-commit: Operation not permitted\n' })] }
-    const dir = join(root, 'Library', 'Application Support', 'Orbit', 'goals', 'g1')
+    const dir = join(root, 'Library', 'Application Support', 'Orbit', 'work')
     mkdirSync(dir, { recursive: true })
     const run = await startSession(deps, { ...valid(), folder: dir })
     writeFileSync(recordOf(run.nativeRef!), [...THREAD.items, denied].map((i) => JSON.stringify(i)).join('\n') + '\n')
@@ -572,7 +572,7 @@ describe('sessionThread', () => {
     recordTickets(db, 'claude', run.nativeRef!, { created: found(linearTicket('INT-3')), seen: [] }, NOW)
     expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-3'])
     expect(await sessionThread(deps, { type: 'run', id: plain.id })).not.toHaveProperty('tickets')
-    const rows = looseRunRows(db, root, deps.sources)
+    const rows = runRows(db, root, deps.sources)
     expect(rows.find((r) => r.id === run.id)?.tickets).toEqual([linearTicket('INT-3')])
     expect(rows.find((r) => r.id === plain.id)).not.toHaveProperty('tickets')
   })
@@ -885,7 +885,7 @@ describe('replyToSession', () => {
     expect(live.runningNow).toHaveBeenCalledWith(ref, DESKTOP_ID)
     expect(live.deliver).not.toHaveBeenCalled()
     expect(getExternalSession(db, id)).toMatchObject({ processRunning: false, state: 'filed', runId: next.id })
-    expect(getRun(db, next.id)).toMatchObject({ goalId: null, provider: 'claude', origin: 'external', nativeRef: ref })
+    expect(getRun(db, next.id)).toMatchObject({ provider: 'claude', origin: 'external', nativeRef: ref })
     // The same session record: resumed, never forked, nothing new started.
     expect(claude.callsOf('resume')[0]!.cfg).toMatchObject({ nativeRef: ref })
     expect(claude.callsOf('resume')[0]!.cfg.forkFrom).toBeUndefined()
@@ -1054,13 +1054,13 @@ describe('replyToSession', () => {
     expect(getRun(db, own.id)!.outside).toMatchObject({ startedIn: 'terminal', driven: false })
   })
 
-  it('continues a Codex thread in place: files it with no goal and takes it over', async () => {
+  it('continues a Codex thread in place: files it and takes it over', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000b3'
     codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     const id = outsideSession('codex', ref)
     const next = await replyToSession(deps, { type: 'outside', id }, msg('Continue'))
     const run = getRun(db, next.id)!
-    expect(run).toMatchObject({ goalId: null, origin: 'external', nativeRef: ref })
+    expect(run).toMatchObject({ origin: 'external', nativeRef: ref })
     expect(codex.callsOf('resume')[0]!.cfg.nativeRef).toBe(ref)
     expect(codex.callsOf('send').map((c) => c.text)).toEqual(['Continue'])
     expect(claude.callsOf('start')).toEqual([])
@@ -1704,7 +1704,7 @@ describe('replyToSession', () => {
       expect((await sessionThread(deps, { type: 'run', id: withPdf.id })).title).toBe('Q3 report.pdf')
       const imageOnly = await startSession(deps, { ...valid(), text: '', images: [png] })
       expect((await sessionThread(deps, { type: 'run', id: imageOnly.id })).title).toBe('Attached image')
-      const rows = looseRunRows(db, root, [])
+      const rows = runRows(db, root, [])
       expect([withPdf.id, imageOnly.id].map((id) => rows.find((r) => r.id === id)?.title)).toEqual(['Q3 report.pdf', 'Attached image'])
       // Text, when there is any, names it as before.
       const said = await startSession(deps, { ...valid(), text: 'Read this', images: [pdf] })
@@ -1921,12 +1921,8 @@ describe('recentFolders', () => {
     })
     // Older to newer: d0 oldest. d3 appears twice (a run and an outside session), newest use wins.
     dirs.forEach((d, i) => upsertExternalSession(db, { provider: 'codex', nativeRef: `ref-${i}`, folder: d, title: null, firstMessage: 'x', lastActivityAt: 1000 + i }))
-    const run = createStepAndRun(db, { instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
+    const run = createRun(db, { instruction: 'x', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
     db.prepare('UPDATE runs SET started_at = 9000, last_event_at = 9000 WHERE id = ?').run(run.id)
-    // A goal's home folder, kept from before goals were removed, is no recent folder.
-    const home = join(root, 'goal-home')
-    mkdirSync(home)
-    db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('g-old', 'G', 'g-old', home, null, 9500, 9500)
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'rel', folder: 'relative', title: null, firstMessage: 'x', lastActivityAt: 6000 })
     const got = recentFolders(db, 'background')
@@ -1935,7 +1931,6 @@ describe('recentFolders', () => {
     expect(new Set(got).size).toBe(12)
     expect(got.slice(1, 4)).toEqual([dirs[14], dirs[13], dirs[12]])
     expect(got).not.toContain(join(root, 'deleted'))
-    expect(got).not.toContain(home)
   })
 
   it('lists a folder background work may not touch without checking it is there', async () => {

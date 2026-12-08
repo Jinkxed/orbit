@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DataRootUndoFailed, lsofInUse, moveDataRoot, PATH_COLUMNS, rewriteDbFile, rewriteDbPaths } from '../../src/main/dataRootMove'
 import { approvalSocketPath, defaultOrbitHome, legacyOrbitHome } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
-import { createStepAndRun } from '../../src/main/store/runs'
+import { createRun } from '../../src/main/store/runs'
 
 
 let root: string
@@ -47,7 +47,7 @@ const command = () => `ls ${from}/attachments && cat ${from}/orbit.db`
 function oldRoot(): string {
   mkdirSync(from, { recursive: true })
   const db = openDb(join(from, 'orbit.db'))
-  const runId = createStepAndRun(db, { instruction: 'see', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
+  const runId = createRun(db, { instruction: 'see', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
   const insert = db.prepare('INSERT INTO events (run_id, seq, type, payload, at) VALUES (?, ?, ?, ?, 0)')
   insert.run(runId, 1, 'message', JSON.stringify({ images: [{ path: `${from}/attachments/a.png`, mime: 'image/png' }] }))
   insert.run(runId, 2, 'tool.started', JSON.stringify({ name: 'Bash', summary: command(), paths: [`${from}/attachments`] }))
@@ -66,11 +66,11 @@ function emptyNewStore(): void {
 
 /**
  * The new root as a launch before the move leaves it: hooks, run with the approval socket left behind, signals, themes,
- * and a database with a goal in it. Returns the entries.
+ * and a database with a run in it. Returns the entries.
  */
 async function launchedNewRoot(): Promise<string[]> {
   const db = openDb(join(to, 'orbit.db'))
-  db.prepare("INSERT INTO goals (id, title, slug, home_folder, created_at, updated_at) VALUES ('g', 'Made after the update', 'g', '/x', 0, 0)").run()
+  db.prepare("INSERT INTO runs (id, instruction, provider, status) VALUES ('kept', 'Made after the update', 'claude', 'idle')").run()
   db.prepare("INSERT INTO settings (key, value) VALUES ('forYou.enabledAt', '1')").run()
   db.close()
   write(join(to, 'hooks', 'orbit-approval-forwarder.pl'), 'perl')
@@ -177,7 +177,7 @@ describe('moveDataRoot', () => {
 
   it('with nothing to move, leaves a new store that uses ~/Documents/orbit as a run folder untouched', () => {
     const db = openDb(join(to, 'orbit.db'))
-    const run = createStepAndRun(db, { instruction: 'work', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/scratch` })
+    const run = createRun(db, { instruction: 'work', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/scratch` })
     db.close()
     expect(moveDataRoot(from, to, { ...quit, replace: true })).toEqual({ kind: 'nothing' })
     expect(existsSync(setAsidePath())).toBe(false)
@@ -212,7 +212,7 @@ describe('moveDataRoot', () => {
     expect(readdirSync(setAsidePath()).sort()).toEqual(launched)
     expect(lstatSync(join(setAsidePath(), 'run', 'approvals.sock')).isSocket()).toBe(true)
     const kept = new DatabaseSync(join(setAsidePath(), 'orbit.db'))
-    expect(kept.prepare("SELECT title FROM goals WHERE id = 'g'").get()).toEqual({ title: 'Made after the update' })
+    expect(kept.prepare("SELECT instruction FROM runs WHERE id = 'kept'").get()).toEqual({ instruction: 'Made after the update' })
     kept.close()
     expect(payloads(to, runId)[0]!['images']).toEqual([{ path: `${to}/attachments/a.png`, mime: 'image/png' }])
   })
@@ -372,29 +372,20 @@ describe('rewriteDbPaths', () => {
 
   it('rewrites every path column of a real Orbit database: the root itself, paths under it, and nothing else', () => {
     const db = openDb(join(root, 'paths.db'))
-    db.exec('PRAGMA foreign_keys = OFF')
     // One row per path column, under the old root.
-    db.prepare("INSERT INTO goals (id, title, slug, home_folder, created_at, updated_at) VALUES ('g', 'G', 'g', ?, 0, 0)").run(`${from}/projects/g`)
-    const inRoot = createStepAndRun(db, { instruction: 'a', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/vendor` })
+    const inRoot = createRun(db, { instruction: 'a', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/vendor` })
     db.prepare("INSERT INTO external_sessions (id, provider, native_ref, folder, first_message, last_activity_at, created_at) VALUES ('x', 'claude', 'n', ?, 'hi', 0, 0)").run(`${from}/for-you`)
     db.prepare("INSERT INTO todo_inputs (id, provider, native_ref, turn_key, folder, final_text, queued_at) VALUES ('t', 'claude', 'n', 'k', ?, 'done', 0)").run(from)
-    db.prepare("INSERT INTO artifacts (id, goal_id, path) VALUES ('a', 'g', ?)").run(`${from}/projects/g/out.md`)
-    db.prepare(
-      "INSERT INTO comparisons (id, step_id, goal_id, kind, target_kind, snapshot_path, packet, removed, request_id, created_at) VALUES ('c', 's', 'g', 'review', 'file', ?, '{}', '[]', 'q', 0)",
-    ).run(`${from}/comparisons/c/snap.md`)
     // Others: a folder elsewhere, a sibling that only starts like the old root, a name repeating the old root further in.
-    const elsewhere = createStepAndRun(db, { instruction: 'b', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/chad/code/app' })
-    const sibling = createStepAndRun(db, { instruction: 'c', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}-old` })
-    const nested = createStepAndRun(db, { instruction: 'd', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/x${from}` })
-    expect(rewriteDbPaths(db, from, to)).toBe(7)
+    const elsewhere = createRun(db, { instruction: 'b', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/chad/code/app' })
+    const sibling = createRun(db, { instruction: 'c', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}-old` })
+    const nested = createRun(db, { instruction: 'd', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/x${from}` })
+    expect(rewriteDbPaths(db, from, to)).toBe(4)
     const value = (sql: string) => Object.values(db.prepare(sql).get() as Record<string, string>)[0]
     const folder = (id: string) => value(`SELECT folder FROM runs WHERE id = '${id}'`)
-    expect(value("SELECT home_folder FROM goals WHERE id = 'g'")).toBe(`${to}/projects/g`)
     expect(folder(inRoot.id)).toBe(`${to}/projects/vendor`)
     expect(value("SELECT folder FROM external_sessions WHERE id = 'x'")).toBe(`${to}/for-you`)
     expect(value("SELECT folder FROM todo_inputs WHERE id = 't'")).toBe(to)
-    expect(value("SELECT path FROM artifacts WHERE id = 'a'")).toBe(`${to}/projects/g/out.md`)
-    expect(value("SELECT snapshot_path FROM comparisons WHERE id = 'c'")).toBe(`${to}/comparisons/c/snap.md`)
     expect(folder(elsewhere.id)).toBe('/Users/chad/code/app')
     expect(folder(sibling.id)).toBe(`${from}-old`)
     expect(folder(nested.id)).toBe(`${to}/projects/x${from}`)

@@ -10,7 +10,7 @@ import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, rena
 import { openDb } from '../../../src/main/store/db'
 import { GROUP_KEYS_MAX } from '../../../src/shared/board'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, setNativeRef } from '../../../src/main/store/runs'
+import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import type { Provider } from '../../../src/shared/types'
 
 let root: string
@@ -31,6 +31,8 @@ const A = 'claude:00000000-0000-4000-8000-0000000000a1'
 const B = 'claude:00000000-0000-4000-8000-0000000000b2'
 const C = 'codex:019a0000-0000-7000-8000-0000000000c3'
 const D = 'run:00000000-0000-4000-8000-0000000000d4'
+const E = 'run:00000000-0000-4000-8000-0000000000e6'
+const F = 'run:00000000-0000-4000-8000-0000000000f7'
 
 const groupRow = (id: string) => db.prepare('SELECT label, created_at, dissolved_at FROM board_groups WHERE id = ?').get(id) as {
   label: string
@@ -38,10 +40,10 @@ const groupRow = (id: string) => db.prepare('SELECT label, created_at, dissolved
   dissolved_at: number | null
 }
 const cardRows = () => (db.prepare('SELECT card_key FROM board_cards ORDER BY card_key').all() as { card_key: string }[]).map((r) => r.card_key)
-/** A goal-less run with no native ref yet. */
-const looseRun = (provider: Provider = 'codex') =>
-  createStepAndRun(db, {
-    instruction: 'Placeholder ask', action: null, provider, model: 'placeholder-model', effort: null,
+/** A run with no native ref yet. */
+const boardRun = (provider: Provider = 'codex') =>
+  createRun(db, {
+    instruction: 'Placeholder ask', provider, model: 'placeholder-model', effort: null,
     permissionProfile: 'auto', folder: '/Users/placeholder/projects/app',
   })
 
@@ -174,15 +176,15 @@ describe('groups', () => {
 })
 
 describe('pins', () => {
-  it('pins and unpins goal, session and group cards, in pin order', () => {
+  it('pins and unpins run, session and group cards, in pin order', () => {
     const g = makeGroup(db, [A, B], 'Billing')
-    setPinned(db, 'goal:g1', true, 100)
+    setPinned(db, E, true, 100)
     setPinned(db, C, true, 200)
     setPinned(db, `group:${g.id}`, true, 300)
-    expect(boardLayout(db).pinned).toEqual(['goal:g1', C, `group:${g.id}`])
+    expect(boardLayout(db).pinned).toEqual([E, C, `group:${g.id}`])
 
     setPinned(db, C, false)
-    setPinned(db, 'goal:g1', false)
+    setPinned(db, E, false)
     expect(boardLayout(db).pinned).toEqual([`group:${g.id}`])
     expect(cardRows()).toEqual([A, B, `group:${g.id}`].sort())
   })
@@ -215,15 +217,15 @@ describe('pins', () => {
   it('moves a pin to just before another, renumbering every pin from 1; a new pin then goes after them', () => {
     setPinned(db, A, true)
     setPinned(db, B, true)
-    setPinned(db, 'goal:g1', true)
-    movePin(db, 'goal:g1', A)
-    expect(boardLayout(db).pinned).toEqual(['goal:g1', A, B])
-    expect(positions()).toEqual([['goal:g1', 1], [A, 2], [B, 3]])
-    movePin(db, A, 'goal:g1')
-    expect(boardLayout(db).pinned).toEqual([A, 'goal:g1', B])
+    setPinned(db, E, true)
+    movePin(db, E, A)
+    expect(boardLayout(db).pinned).toEqual([E, A, B])
+    expect(positions()).toEqual([[E, 1], [A, 2], [B, 3]])
+    movePin(db, A, E)
+    expect(boardLayout(db).pinned).toEqual([A, E, B])
     setPinned(db, C, true)
-    expect(boardLayout(db).pinned).toEqual([A, 'goal:g1', B, C])
-    expect(positions()).toEqual([[A, 1], ['goal:g1', 2], [B, 3], [C, 4]])
+    expect(boardLayout(db).pinned).toEqual([A, E, B, C])
+    expect(positions()).toEqual([[A, 1], [E, 2], [B, 3], [C, 4]])
   })
 
   it('moves a pin to the end of the pinned tabs when beforeKey is null', () => {
@@ -262,9 +264,9 @@ describe('pins', () => {
     makeGroup(db, [C, D], 'Billing')
     expect(() => movePin(db, C, A)).toThrow(`${C} is not pinned`)
     expect(() => movePin(db, A, C)).toThrow(`${C} is not pinned`)
-    expect(() => movePin(db, 'goal:nope', null)).toThrow('goal:nope is not pinned')
-    expect(() => movePin(db, B, 'goal:nope')).toThrow('goal:nope is not pinned')
-    expect(() => movePin(db, 'goal:nope', 'goal:nope')).toThrow('goal:nope is not pinned')
+    expect(() => movePin(db, 'run:nope', null)).toThrow('run:nope is not pinned')
+    expect(() => movePin(db, B, 'run:nope')).toThrow('run:nope is not pinned')
+    expect(() => movePin(db, 'run:nope', 'run:nope')).toThrow('run:nope is not pinned')
     expect(positions()).toEqual([[A, 1], [B, 2]])
     expect(cardRows()).toEqual([A, B, C, D].sort())
   })
@@ -279,13 +281,13 @@ describe('pins', () => {
   })
 
   it("a new group takes the joining cards' first pin in tab order, at that pin's place and time", () => {
-    setPinned(db, 'goal:g1', true, 100)
+    setPinned(db, E, true, 100)
     setPinned(db, B, true, 200)
-    setPinned(db, 'goal:g2', true, 300)
+    setPinned(db, F, true, 300)
     setPinned(db, A, true, 400)
     const g = makeGroup(db, [A, B], 'Billing')
-    expect(boardLayout(db).pinned).toEqual(['goal:g1', `group:${g.id}`, 'goal:g2'])
-    expect(positions()).toEqual([['goal:g1', 1], [`group:${g.id}`, 2], ['goal:g2', 3]])
+    expect(boardLayout(db).pinned).toEqual([E, `group:${g.id}`, F])
+    expect(positions()).toEqual([[E, 1], [`group:${g.id}`, 2], [F, 3]])
     expect(db.prepare('SELECT pinned_at FROM board_cards WHERE card_key = ?').get(`group:${g.id}`)).toEqual({ pinned_at: 200 })
   })
 
@@ -363,27 +365,27 @@ describe('rekeying a card', () => {
   })
 
   it('a pinned run rekeyed onto a grouped key hands its pin to the group, keeping its place in the tab order', () => {
-    setPinned(db, 'goal:g1', true)
+    setPinned(db, E, true)
     setPinned(db, D, true)
-    setPinned(db, 'goal:g2', true)
+    setPinned(db, F, true)
     const g = makeGroup(db, [C, A], 'Billing')
     rekeyCard(db, D, C)
-    expect(boardLayout(db)).toEqual({ groups: [g], groupOf: { [A]: g.id, [C]: g.id }, pinned: ['goal:g1', `group:${g.id}`, 'goal:g2'] })
+    expect(boardLayout(db)).toEqual({ groups: [g], groupOf: { [A]: g.id, [C]: g.id }, pinned: [E, `group:${g.id}`, F] })
     // A group already pinned keeps its own pin and place; the member's pin goes.
     const h = makeGroup(db, [B, 'claude:00000000-0000-4000-8000-0000000000e5'], 'Pinned')
     setPinned(db, `group:${h.id}`, true)
     setPinned(db, D, true)
     rekeyCard(db, D, B)
-    expect(boardLayout(db).pinned).toEqual(['goal:g1', `group:${g.id}`, 'goal:g2', `group:${h.id}`])
+    expect(boardLayout(db).pinned).toEqual([E, `group:${g.id}`, F, `group:${h.id}`])
     expect(boardLayout(db).groupOf[B]).toBe(h.id)
   })
 
   it('a grouped run rekeyed onto a pinned key hands that pin to the group', () => {
-    setPinned(db, 'goal:g1', true)
+    setPinned(db, E, true)
     setPinned(db, C, true)
     const g = makeGroup(db, [D, A], 'Billing')
     rekeyCard(db, D, C)
-    expect(boardLayout(db)).toEqual({ groups: [g], groupOf: { [A]: g.id, [C]: g.id }, pinned: ['goal:g1', `group:${g.id}`] })
+    expect(boardLayout(db)).toEqual({ groups: [g], groupOf: { [A]: g.id, [C]: g.id }, pinned: [E, `group:${g.id}`] })
   })
 
   it('two keys of one group becoming one key leave it one card short, so it dissolves', () => {
@@ -394,8 +396,8 @@ describe('rekeying a card', () => {
   })
 
   it("setting a run's native ref carries its run-keyed group and pin to its provider:ref key", () => {
-    const run = looseRun()
-    const pinnedRun = looseRun()
+    const run = boardRun()
+    const pinnedRun = boardRun()
     const g = makeGroup(db, [`run:${run.id}`, A], 'Billing')
     setPinned(db, `run:${pinnedRun.id}`, true)
     expect(setNativeRef(db, run.id, '019a0000-0000-7000-8000-00000000beef')).toBe(true)
@@ -412,7 +414,7 @@ describe('rekeying a card', () => {
   })
 
   it('setting the ref a run already has writes nothing and moves no card', () => {
-    const run = looseRun('claude')
+    const run = boardRun('claude')
     const ref = '00000000-0000-4000-8000-00000000cafe'
     const refKey = `claude:${ref}`
     expect(setNativeRef(db, run.id, ref)).toBe(false)
@@ -432,9 +434,9 @@ describe('rekeying a card', () => {
 describe('a run key the run has outgrown', () => {
   const ref = '019a0000-0000-7000-8000-0000000000e5'
   const refKey = `codex:${ref}`
-  /** A goal-less run whose native ref arrived after the renderer read its `run:<id>` key. */
+  /** A run whose native ref arrived after the renderer read its `run:<id>` key. */
   const rekeyedRun = () => {
-    const run = looseRun()
+    const run = boardRun()
     expect(setNativeRef(db, run.id, ref)).toBe(false)
     return `run:${run.id}`
   }
@@ -493,8 +495,7 @@ describe('a card that leaves the board for good', () => {
     const g = makeGroup(db, [A, B], 'Billing')
     setPinned(db, C, true)
     const before = boardLayout(db)
-    const run = await file(id)
-    expect(run.goalId).toBeNull()
+    await file(id)
     expect(boardLayout(db)).toEqual(before)
     expect(before.groupOf[A]).toBe(g.id)
 

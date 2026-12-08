@@ -103,14 +103,11 @@ function exists(path: string): boolean {
   }
 }
 
-/** Columns that hold one absolute path: a goal's home folder, a run's or session's folder, a file, a snapshot. */
+/** Columns that hold one absolute path: a run's or session's folder. */
 export const PATH_COLUMNS: readonly (readonly [table: string, column: string])[] = [
-  ['goals', 'home_folder'],
   ['runs', 'folder'],
   ['external_sessions', 'folder'],
   ['todo_inputs', 'folder'],
-  ['artifacts', 'path'],
-  ['comparisons', 'snapshot_path'],
 ]
 
 /** A JSON `"path"` key's value as it starts when it lies under `root`, as JSON.stringify writes it. */

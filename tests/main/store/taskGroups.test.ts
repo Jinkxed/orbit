@@ -348,12 +348,11 @@ describe('task groups store', () => {
   })
 })
 
-/** Files an Orbit run of `provider` on session `nativeRef` (a loose run, no goal) and returns its id. */
+/** Files an Orbit run of `provider` on session `nativeRef` and returns its id. */
 let runs = 0
 function run(provider: string, nativeRef: string): string {
   const id = `run-${++runs}`
-  db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES (?, NULL, 'Placeholder', 1)").run(`step-${id}`)
-  db.prepare("INSERT INTO runs (id, step_id, provider, native_ref, status, started_at) VALUES (?, ?, ?, ?, 'idle', 1)").run(id, `step-${id}`, provider, nativeRef)
+  db.prepare("INSERT INTO runs (id, instruction, provider, native_ref, status, started_at) VALUES (?, 'Placeholder', ?, ?, 'idle', 1)").run(id, provider, nativeRef)
   return id
 }
 

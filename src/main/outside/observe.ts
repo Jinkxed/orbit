@@ -405,7 +405,7 @@ export function applyOwnRecord(db: DatabaseSync, runId: string, history: Provide
       markContinuedElsewhere(db, runId, since, prev.desktopSessionId ? 'claude' : 'terminal')
       // Whatever Orbit's own last turn asked was answered or overtaken there: observed, only its record's judgment
       // counts (RUN_WAITS_ON_YOU_SQL), and Orbit's is dropped so taking the session back does not revive it.
-      setWaitsOnYou(db, runId, null)
+      setWaitsOnYou(db, runId, false)
       // Requests Orbit's own process opened are answered there no more (it is declined and released): none waits on Chad.
       expirePending(db, runId)
       applyRecord(db, runId, history)

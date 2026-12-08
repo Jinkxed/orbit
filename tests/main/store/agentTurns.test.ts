@@ -15,7 +15,7 @@ import {
 } from '../../../src/main/store/agentTurns'
 import { openDb } from '../../../src/main/store/db'
 import { claudeHeldOnly, setClaudeRunning, upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun } from '../../../src/main/store/runs'
+import { createRun } from '../../../src/main/store/runs'
 import { OUTSIDE_STALE_AFTER_MS, turnLive } from '../../../src/shared/status'
 import type { Run, RunStatus } from '../../../src/shared/types'
 
@@ -41,8 +41,8 @@ const at = (h: number, m = 0) => DAY0 + h * HOUR + m * MIN
 const DAY = { from: at(0), to: at(24) }
 
 const newRun = (opts: { status?: RunStatus; origin?: Run['origin']; nativeRef?: string; provider?: Run['provider'] } = {}) =>
-  createStepAndRun(db, {
-    instruction: 'Do it', action: null, provider: opts.provider ?? 'claude', model: 'claude-opus-5-5', effort: null,
+  createRun(db, {
+    instruction: 'Do it', provider: opts.provider ?? 'claude', model: 'claude-opus-5-5', effort: null,
     permissionProfile: 'auto', folder: '/tmp', status: opts.status ?? 'completed', origin: opts.origin ?? 'orbit', nativeRef: opts.nativeRef ?? null,
   }).id
 

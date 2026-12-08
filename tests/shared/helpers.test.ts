@@ -34,7 +34,7 @@ describe('errorMessage', () => {
   it("strips Electron's remote-method prefix so the main process message shows alone", () => {
     expect(errorMessage(new Error("Error invoking remote method 'orbit:runs:start': Error: A file changed since the preview. Review again.")))
       .toBe('A file changed since the preview. Review again.')
-    expect(errorMessage(new Error("Error invoking remote method 'orbit:goals:create': Folder exists"))).toBe('Folder exists')
+    expect(errorMessage(new Error("Error invoking remote method 'orbit:todos:create': Folder exists"))).toBe('Folder exists')
   })
 })
 

@@ -1,5 +1,5 @@
 import { watch as fsWatch } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
@@ -20,7 +20,6 @@ import {
   type OrbitHold, type ScanChanges,
 } from './observe'
 import { scanSessionUsage } from '../cost/scan'
-import { comparisonsRoot, isInside } from '../paths'
 import { scanSessionTickets } from '../tickets/scan'
 import type { AppState, AppTitles, OutsideSession, SessionSource } from './sources/types'
 import { inTempFolder, tempRoots } from './folders'
@@ -128,14 +127,13 @@ export interface WatcherDeps {
   clearTimeout?: (timer: NodeJS.Timeout) => void
 }
 
-/** Why a folder is one no person works in (a comparison or a temp folder), or null. */
-const excludedFolder = (folder: string, roots: string[]): string | null =>
-  isInside(resolve(comparisonsRoot()), resolve(folder)) ? 'comparison folder' : inTempFolder(folder, roots) ? 'temp folder' : null
+/** Why a folder is one no person works in (a temp folder), or null. */
+const excludedFolder = (folder: string, roots: string[]): string | null => (inTempFolder(folder, roots) ? 'temp folder' : null)
 
 /**
  * Why a listed session is not one Chad started by hand outside Orbit, or null when it is: a session of an Orbit run
  * (its native ref is among `orbitRefs`, orbitNativeRefs), one its source excluded (automation, or a thread Orbit
- * created), a comparison or temp folder, a session he archived in its app, or a scheduled task's.
+ * created), a temp folder, a session he archived in its app, or a scheduled task's.
  */
 export function exclusionReason(s: OutsideSession, orbitRefs: ReadonlySet<string>, roots: string[] = tempRoots()): string | null {
   if (orbitRefs.has(s.nativeRef)) return 'orbit run'
@@ -577,7 +575,7 @@ export class SessionWatcher {
   }
 
   /**
-   * Removes 'new' rows stored in a folder Orbit excludes (a comparison or one of its temp folders): a row stored before
+   * Removes 'new' rows stored in a folder Orbit excludes (one of its temp folders): a row stored before
    * a folder was excluded is never listed again once the cursor passes it.
    */
   private removeExcludedFolders(roots: string[]): number {
@@ -645,9 +643,6 @@ export class SessionWatcher {
     const changes: ScanChanges = { runs: false, tracked: false }
     await inBatches(due, () => this.disposed, async (s) => {
       let waits = false
-      // When the judged turn ended: the record's time unless it says. Exit lines a session appends later move its
-      // record, not its turn.
-      let turnEndedAt = s.recordActivityAt
       try {
         const history = (await this.deps.sources.find((source) => source.provider === s.provider)?.readHistory(s.nativeRef)) ?? null
         const activity = history?.lastActivityAt ? Date.parse(history.lastActivityAt) : null
@@ -660,7 +655,6 @@ export class SessionWatcher {
         // Only a completed last turn that said something is asked about; anything else is settled as not waiting.
         const last = activity === s.recordActivityAt && watchedLastTurn(history) === 'completed' ? history!.turns.at(-1) : undefined
         const final = last?.assistantFinal
-        if (last?.endedAt) turnEndedAt = Date.parse(last.endedAt)
         if (final?.trim()) waits = await judgeWaiting(hk, final)
       } catch (err) {
         // Housekeeping went off before the call was sent: the session stays due, unjudged.
@@ -669,7 +663,7 @@ export class SessionWatcher {
       }
       if (this.disposed) return
       // Broadcast under the run it is filed under now: Chad may have filed it while it was judged.
-      if (setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits, turnEndedAt) && waits) {
+      if (setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits) && waits) {
         noteSessionChange(changes, getExternalSession(this.db, s.id)?.runId ?? null)
       }
     })

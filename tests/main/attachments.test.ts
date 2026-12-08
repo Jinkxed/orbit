@@ -246,7 +246,7 @@ describe('sendOrDiscard', () => {
     ])
     // One already gone is fine.
     rmSync(message.images[1]!.path)
-    await expect(sendOrDiscard(message, async () => Promise.reject(new Error('Unknown goal g1')))).rejects.toThrow('Unknown goal g1')
+    await expect(sendOrDiscard(message, async () => Promise.reject(new Error('Unknown session s1')))).rejects.toThrow('Unknown session s1')
     expect(readdirSync(attachmentsDir())).toEqual([])
   })
 })

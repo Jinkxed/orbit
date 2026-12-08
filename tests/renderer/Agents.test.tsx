@@ -458,7 +458,7 @@ describe('runningNow', () => {
     ])
     expect(running[0]!.ref).toEqual({ type: 'run', id: 'r7' })
     expect(running[1]!.ref).toEqual({ type: 'outside', id: 's1' })
-    // A job names its session and nothing else: no goal to open it under.
+    // A job names its session and nothing else.
     for (const r of running) expect(Object.keys(r).sort()).toEqual(['key', 'kind', 'label', 'provider', 'ref', 'session', 'startedAt'])
     // No rows, no jobs: nothing is read from anywhere else.
     expect(runningNow([], NOW)).toEqual([])

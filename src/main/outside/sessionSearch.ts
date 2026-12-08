@@ -7,7 +7,7 @@ import { iso } from '../store/db'
 import { liveJobs, recordRead } from '../store/external'
 import { matchSessions } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
-import { FIRST_LINE_READ, firstLine, looseRunTitle, runActivity } from './file'
+import { FIRST_LINE_READ, firstLine, boardRunTitle, runActivity } from './file'
 
 /**
  * A query word as matched: as typed, and, when it is a path inside the home folder, in the `~/...` form folders are
@@ -20,7 +20,7 @@ const toWord = (typed: string, home: string): Word =>
 
 /**
  * A match as the part of its board row a result reads, by the rules its row is built with (outsideRows,
- * looseRunRows). `firstMessage` is only filled where it names the session.
+ * runRows). `firstMessage` is only filled where it names the session.
  */
 function line(m: SessionMatch, home: string): SessionLine {
   const folder = m.folder ? homeRelative(m.folder, home) : null
@@ -47,7 +47,7 @@ function line(m: SessionMatch, home: string): SessionLine {
       ? { recordActivityAt: iso(m.recordActivityAt), jobs: recordRead(m.drivenAt, m.status!) ? liveJobs(m.jobList, m.desktopRunning, m.drivenAt !== null) : [] }
       : null,
   }
-  return { id: m.id, kind: 'run', provider: m.provider, title: looseRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
+  return { id: m.id, kind: 'run', provider: m.provider, title: boardRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
 }
 
 /**

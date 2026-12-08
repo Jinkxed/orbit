@@ -87,13 +87,13 @@ const { join } = await import('node:path')
 const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
 const { FolderGrants } = await import('../../src/main/folderGrant')
 const { GitProgressPoller } = await import('../../src/main/git/progress')
-const { looseRunRows, outsideRows } = await import('../../src/main/outside/file')
+const { runRows, outsideRows } = await import('../../src/main/outside/file')
 const { dbPath } = await import('../../src/main/paths')
 const { recentFolders } = await import('../../src/main/sessions')
 const { openDb } = await import('../../src/main/store/db')
 const { upsertExternalSession } = await import('../../src/main/store/external')
 const { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } = await import('../../src/main/store/gitProgress')
-const { createStepAndRun } = await import('../../src/main/store/runs')
+const { createRun } = await import('../../src/main/store/runs')
 
 let root: string
 beforeEach(() => {
@@ -114,7 +114,7 @@ describe("a launch's background work with no guarded folder granted", () => {
     const db = openDb(dbPath())
     const NOW = Date.now()
     const runIn = (folder: string) =>
-      createStepAndRun(db, { instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder })
+      createRun(db, { instruction: 'x', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder })
     const session = (ref: string, folder: string) =>
       upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: 'T', firstMessage: 'x', lastActivityAt: NOW })
 
@@ -148,7 +148,7 @@ describe("a launch's background work with no guarded folder granted", () => {
     )
     net.state.guarded = docs
     outsideRows(db, home, [])
-    looseRunRows(db, home, [])
+    runRows(db, home, [])
     await new GitProgressPoller(() => {}, {
       folders: (since) => gitProbeFolders(db, since),
       stored: (folder) => storedGit(db, folder),

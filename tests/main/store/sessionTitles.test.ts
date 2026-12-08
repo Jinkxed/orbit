@@ -5,13 +5,13 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { macOSBlocks } from '../../../src/main/folderGrant'
-import { looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { runRows, outsideRows } from '../../../src/main/outside/file'
 import { dbPath } from '../../../src/main/paths'
 import { sessionThread } from '../../../src/main/sessions'
 import type { SessionsDeps } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, listExternalSessions, markFiled, upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, getRun, setGeneratedTitle } from '../../../src/main/store/runs'
+import { createRun, getRun, setGeneratedTitle } from '../../../src/main/store/runs'
 import { observeAppTitle, observeAppTitles, queued, renameInOrbit, setSync, tellTitleChanges, titleChangeEvents, titleOf } from '../../../src/main/store/sessionTitles'
 import { createTodo, listTodos } from '../../../src/main/store/todos'
 import { runDisplayTitle } from '../../../src/shared/runs'
@@ -42,10 +42,9 @@ const row = (provider: Provider = 'claude', ref = REF) => titleOf(db, provider, 
 const listOutside = (provider: Provider = 'claude', nativeRef = REF, title: string | null = 'Listed title') =>
   upsertExternalSession(db, { provider, nativeRef, folder: `${HOME}/work/vale`, title, firstMessage: 'Placeholder first ask', lastActivityAt: 1_000 }).id
 
-const looseRun = (provider: Provider = 'claude', nativeRef: string | null = REF, instruction = 'Placeholder loose ask') =>
-  createStepAndRun(db, {
+const boardRun = (provider: Provider = 'claude', nativeRef: string | null = REF, instruction = 'Placeholder ask') =>
+  createRun(db, {
     instruction,
-    action: null,
     provider,
     model: 'placeholder-model',
     effort: null,
@@ -204,7 +203,7 @@ describe('sync and lookups', () => {
   it('an outside session read by id, by run or in a list carries its own name and sync, matched by provider and ref', () => {
     const named = listOutside('claude', REF)
     const unnamed = listOutside('codex', REF)
-    const filed = looseRun('codex', OTHER)
+    const filed = boardRun('codex', OTHER)
     const filedRow = listOutside('codex', OTHER)
     markFiled(db, filedRow, filed.id)
     renameInOrbit(db, 'claude', REF, 'Claude name')
@@ -234,11 +233,11 @@ describe('sync and lookups', () => {
 
   it('titleChangeEvents names every view and list the session shows in', () => {
     const outsideId = listOutside()
-    const loose = looseRun()
-    const filed = looseRun()
+    const plain = boardRun()
+    const filed = boardRun()
     expect(titleChangeEvents(db, 'claude', REF)).toEqual([
       { kind: 'thread', key: `outside:${outsideId}` },
-      { kind: 'thread', key: `run:${loose.id}` },
+      { kind: 'thread', key: `run:${plain.id}` },
       { kind: 'thread', key: `run:${filed.id}` },
       { kind: 'outside' },
       { kind: 'sessions' },
@@ -263,7 +262,7 @@ describe('sync and lookups', () => {
   })
 
   it('observeAppTitles applies the one-session rules to many at once, returning only the sessions it named or landed', () => {
-    const run = looseRun('claude', OTHER)
+    const run = boardRun('claude', OTHER)
     listOutside('claude', REF)
     const unlisted = '6c1f0b2e-93d4-4a57-9e1c-0b5f7a2d8c31'
     renameInOrbit(db, 'claude', OTHER, 'Orbit name')
@@ -317,8 +316,8 @@ describe('display precedence', () => {
   })
 
   it('a run card and its thread show the session name, then the generated title, then the instruction', async () => {
-    const run = looseRun('codex', OTHER, 'Add a dark mode toggle to the docs site')
-    const card = () => looseRunRows(db, HOME, SOURCES).find((r) => r.id === run.id)!
+    const run = boardRun('codex', OTHER, 'Add a dark mode toggle to the docs site')
+    const card = () => runRows(db, HOME, SOURCES).find((r) => r.id === run.id)!
     expect(card().title).toBe('Add a dark mode toggle to the docs site')
     setGeneratedTitle(db, run.id, 'Docs dark mode')
     expect(card()).toMatchObject({ title: 'Docs dark mode', sync: null })
@@ -335,12 +334,12 @@ describe('display precedence', () => {
   })
 
   it('a run that never started a provider session is not renamable', async () => {
-    const run = looseRun('claude', null)
+    const run = boardRun('claude', null)
     expect((await sessionThread(deps(), { type: 'run', id: run.id })).renamable).toBe(false)
   })
 
   it('a run carries the session name, which its display title puts first', () => {
-    const run = looseRun('claude', REF, 'Summarize the redlines in the MSA')
+    const run = boardRun('claude', REF, 'Summarize the redlines in the MSA')
     setGeneratedTitle(db, run.id, 'MSA redline summary')
     expect(runDisplayTitle(getRun(db, run.id)!)).toBe('MSA redline summary')
     expect(getRun(db, run.id)).toMatchObject({ sessionTitle: null, sessionSync: null })

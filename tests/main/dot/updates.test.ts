@@ -190,9 +190,9 @@ describe('DotUpdates', () => {
     expect(t.sent).toEqual([post('Needs you: "Renamed" (Claude)', 'Needs you: "Untitled session" (Claude)')])
   })
 
-  it("names a session by a real title only: never its instruction, which a goal-less run's card shows when it has none", async () => {
+  it("names a session by a real title only: never its instruction, which a run's card shows when it has none", async () => {
     const t = setup()
-    // A run with no session or generated title: the board names it by its instruction (looseRunTitle), and says so.
+    // A run with no session or generated title: the board names it by its instruction (boardRunTitle), and says so.
     const fallback = { title: 'secret ask c', firstMessage: 'secret ask c', instructionTitle: true as const }
     // Real titles that read as the first message does: the app's title of an outside session, a run's generated title.
     const outside = { kind: 'outside' as const, title: 'Fix the login page', firstMessage: 'Fix the login page' }

@@ -36,7 +36,7 @@ describe('navigation guards', () => {
     expect(wc.navigate('https://evil.example/phish')).toBe(true)
     expect(wc.navigate('file:///etc/passwd')).toBe(true)
     expect(wc.navigate(app)).toBe(false)
-    expect(wc.navigate(`${app}#goal`)).toBe(false)
+    expect(wc.navigate(`${app}#tasks`)).toBe(false)
   })
 
   it('treats the dev server origin and path as the app', () => {
@@ -53,7 +53,7 @@ describe('navigation guards', () => {
     onAppReload(contents as never, app, reload)
     listener!({ url: 'file:///Users/chad/Desktop/notes.txt', isMainFrame: true, isSameDocument: false })
     listener!({ url: 'https://example.com/', isMainFrame: true, isSameDocument: false })
-    listener!({ url: `${app}#goal`, isMainFrame: true, isSameDocument: true })
+    listener!({ url: `${app}#tasks`, isMainFrame: true, isSameDocument: true })
     listener!({ url: app, isMainFrame: false, isSameDocument: false })
     expect(reload).not.toHaveBeenCalled()
     listener!({ url: app, isMainFrame: true, isSameDocument: false })

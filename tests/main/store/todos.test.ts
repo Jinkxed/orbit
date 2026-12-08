@@ -151,7 +151,7 @@ describe('todos store', () => {
     const t = manual('Old wording')
     db.prepare("INSERT INTO task_groups (id, name, created_by, created_at) VALUES ('g1', 'Group', 'chad', 1)").run()
     db.prepare("UPDATE todos SET text = 'New wording', group_id = 'g1' WHERE id = ?").run(t.id)
-    const snap = (text: string) => JSON.stringify({ text, dueOn: null, goalId: null, state: 'open', closedAt: null, closedBy: null, deletedAt: null })
+    const snap = (text: string) => JSON.stringify({ text, dueOn: null, state: 'open', closedAt: null, closedBy: null, deletedAt: null })
     db.prepare(`INSERT INTO todo_events (id, todo_id, kind, "by", before, after, at) VALUES ('old-edit', ?, 'edited', 'chad', ?, ?, ?)`).run(
       t.id,
       snap('Old wording'),
@@ -275,25 +275,18 @@ describe('todos store', () => {
   it('falls back to the filed run title when the session has none', () => {
     const ref = '00000000-0000-4000-8000-00000000cd09'
     const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 })
-    db.prepare("INSERT INTO steps (id, instruction, created_at) VALUES ('st', 'x', 1)").run()
-    db.prepare("INSERT INTO runs (id, step_id, provider, title, status, started_at) VALUES ('rn', 'st', 'claude', 'Filed run title', 'idle', 1)").run()
+    db.prepare("INSERT INTO runs (id, instruction, provider, title, status, started_at) VALUES ('rn', 'x', 'claude', 'Filed run title', 'idle', 1)").run()
     db.prepare('UPDATE external_sessions SET run_id = ? WHERE id = ?').run('rn', id)
     createTodo(db, { text: 'T', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref } })
     expect(listTodos(db, Date.now(), []).todos[0]!.source!.title).toBe('Filed run title')
   })
 
   it('a todo from a session Orbit ran carries the newest run Orbit lists on that session, on that provider only', () => {
-    // A goals row, as goals (removed in TOOL-328) left one.
-    const goal = { id: 'g-old' }
-    db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(goal.id, 'G', goal.id, root, null, 1, 1)
-    db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', NULL, 'x', 1)").run()
-    db.prepare("INSERT INTO steps (id, goal_id, instruction, action, created_at) VALUES ('so', ?, 'x', 'second_opinion', 1)").run(goal.id)
-    const run = db.prepare("INSERT INTO runs (id, step_id, goal_id, provider, native_ref, status, started_at) VALUES (?, ?, ?, ?, ?, 'idle', 1)")
-    run.run('older', 'st', null, 'codex', 'thread-1')
-    run.run('newer', 'st', null, 'codex', 'thread-1')
-    // A second opinion kept in its former goal on the same session, newer still, and a run on another provider's thread of that id.
-    run.run('second-opinion', 'so', goal.id, 'codex', 'thread-1')
-    run.run('elsewhere', 'st', null, 'claude', 'thread-1')
+    const run = db.prepare("INSERT INTO runs (id, instruction, provider, native_ref, status, started_at) VALUES (?, 'x', ?, ?, 'idle', 1)")
+    run.run('older', 'codex', 'thread-1')
+    run.run('newer', 'codex', 'thread-1')
+    // A run on another provider's thread of that id, newer still.
+    run.run('elsewhere', 'claude', 'thread-1')
     createTodo(db, { text: 'From Orbit', by: 'for_you', origin: 'session', source: { provider: 'codex', nativeRef: 'thread-1' } })
     createTodo(db, { text: 'From nowhere Orbit ran', by: 'for_you', origin: 'session', source: { provider: 'codex', nativeRef: 'thread-2' } })
     const byText = Object.fromEntries(listTodos(db, Date.now(), sources).todos.map((x) => [x.text, x]))

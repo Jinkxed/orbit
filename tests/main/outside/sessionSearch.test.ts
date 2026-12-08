@@ -4,20 +4,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, runRows, outsideRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, createStepAndRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
+import { appendEvent, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { outsideLine, SESSION_HITS_MAX, sessionHit } from '../../../src/shared/outside'
 import type { OutsideRow, Provider } from '../../../src/shared/types'
-import { HOME, looseRun, NOW, outsideSession as session } from './builders'
+import { HOME, boardRun, NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES } from './fakeSources'
 
 const SOURCES = Object.values(REAL_SOURCES)
@@ -41,27 +41,13 @@ afterEach(() => {
 })
 
 const add = (over: Partial<OutsideSession> = {}): string => upsertExternalSession(db, session(over)).id
-const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
-let goals = 0
-/** A goals row, as goals (removed in TOOL-328) left one. */
-const goal = (title = 'Placeholder goal'): string => {
-  const id = `g-${++goals}`
-  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, id, root, null, 1, 1)
-  return id
-}
-/** A run kept in goal `g`, as a second opinion or review is. */
-const runInGoal = (g: string, instruction: string) => {
-  const run = createStepAndRun(db, { instruction, action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
-  db.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(g, run.id)
-  db.prepare('UPDATE steps SET goal_id = ? WHERE id = ?').run(g, run.stepId)
-  return run
-}
+const newRun = (over: Parameters<typeof boardRun>[1] = {}) => boardRun(db, over)
 const deps = () => ({ readHistory: (_p: Provider, ref: string) => claude.readHistory(ref) })
 
 const find = (query: string, limit?: number) => searchSessions(db, HOME, query, limit)
 const ids = (query: string, limit?: number) => find(query, limit).map((h) => h.id)
 /** The index's own rows for a session, for what a trigger did to them. */
-const indexed = (kind: 'outside' | 'loose', id: string) =>
+const indexed = (kind: 'outside' | 'run', id: string) =>
   db.prepare('SELECT text FROM session_search_index WHERE kind = ? AND ref_id = ?').all(kind, id) as { text: string }[]
 /** Rows written by `fn`, the index's and its text index's own tables included. */
 const written = (fn: () => void): number => {
@@ -98,21 +84,21 @@ describe('searchSessions', () => {
     const untitled = add({ title: null, firstMessage: `<command-name>/review</command-name>\n<command-args>zebracorn two</command-args>`, folder: '/opt/work', lastActivityAt: NOW - 4_000 })
     const read = add({ title: 'Read session', firstMessage: 'zebracorn three', folder: null, lastActivityAt: NOW - 9_000 })
     setTrackedRecord(db, read, { lastTurn: 'completed', recordActivityAt: NOW - 1_000, awaitingUser: false, jobsText: null, sig: null })
-    const run = loose({ instruction: 'zebracorn four, as a goal-less run', folder: HOME })
+    const run = newRun({ instruction: 'zebracorn four, as a run', folder: HOME })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'ok', final: true })
     // A run of Orbit's whose session is tracked, its record read later than Orbit's own last event.
-    const tracked = loose({ instruction: 'zebracorn five, tracked' })
+    const tracked = newRun({ instruction: 'zebracorn five, tracked' })
     setNativeRef(db, tracked.id, 'orbit-run-ref')
     trackOrbitSession(db, tracked.id)
     db.prepare('UPDATE external_sessions SET record_activity_at = ? WHERE run_id = ?').run(Date.now() + 60_000, tracked.id)
     // Another whose record is older than Orbit's last event but lists a job still running: the record's write counts.
-    const working = loose({ instruction: 'zebracorn six, with a job running' })
+    const working = newRun({ instruction: 'zebracorn six, with a job running' })
     setNativeRef(db, working.id, 'orbit-job-ref')
     trackOrbitSession(db, working.id)
     setRunStatus(db, working.id, 'idle')
     db.prepare('UPDATE external_sessions SET record_activity_at = 1000, background_job_list = ? WHERE run_id = ?').run('[{"id":"job-1"}]', working.id)
 
-    const rows = new Map<string, OutsideRow>([...outsideRows(db, HOME, SOURCES), ...looseRunRows(db, HOME, SOURCES)].map((r) => [r.id, r]))
+    const rows = new Map<string, OutsideRow>([...outsideRows(db, HOME, SOURCES), ...runRows(db, HOME, SOURCES)].map((r) => [r.id, r]))
     const hits = find('zebracorn')
     expect(hits.map((h) => h.id).sort()).toEqual([named, untitled, read, run.id, tracked.id, working.id].sort())
     for (const hit of hits) expect(hit).toEqual(sessionHit(rows.get(hit.id)!))
@@ -122,7 +108,7 @@ describe('searchSessions', () => {
     expect(byId.get(untitled)).toMatchObject({ title: '/review zebracorn two', folder: '/opt/work' })
     // Its record's newer write is its activity.
     expect(byId.get(read)).toMatchObject({ folder: null, activityAt: new Date(NOW - 1_000).toISOString() })
-    expect(byId.get(run.id)).toMatchObject({ kind: 'run', provider: 'claude', title: 'zebracorn four, as a goal-less run', folder: '~' })
+    expect(byId.get(run.id)).toMatchObject({ kind: 'run', provider: 'claude', title: 'zebracorn four, as a run', folder: '~' })
     expect(Date.parse(byId.get(tracked.id)!.activityAt)).toBeGreaterThan(Date.now())
     expect(byId.get(working.id)!.activityAt).toBe(new Date(1000).toISOString())
   })
@@ -131,7 +117,7 @@ describe('searchSessions', () => {
     const oldTitled = add({ title: 'Quarterly zebracorn review', firstMessage: 'm', lastActivityAt: NOW - 90_000 })
     const newTitled = add({ title: 'Zebracorn rollout', firstMessage: 'm', lastActivityAt: NOW - 10_000 })
     const newest = add({ title: 'Something else', firstMessage: 'mentions the zebracorn', lastActivityAt: NOW - 1_000 })
-    const run = loose({ instruction: 'A goal-less zebracorn run' })
+    const run = newRun({ instruction: 'A zebracorn run' })
     // The run was just started, so it is the newest of the titled ones.
     expect(ids('zebracorn')).toEqual([run.id, newTitled, oldTitled, newest])
     // One word in the title is not enough: both words must be there to rank as a title match.
@@ -254,8 +240,8 @@ describe('searchSessions', () => {
   it('a word that matches every session costs one small row each: only the start of a message a card could show, and only where it names the session', () => {
     const pasted = add({ title: null, firstMessage: `zebracorn ${'log line\n'.repeat(40_000)}` })
     const titled = add({ title: 'Titled zebracorn', firstMessage: `zebracorn ${'x'.repeat(40_000)}` })
-    const run = loose({ instruction: `zebracorn ${'y'.repeat(40_000)}` })
-    const named = loose({ instruction: `zebracorn ${'z'.repeat(40_000)}` })
+    const run = newRun({ instruction: `zebracorn ${'y'.repeat(40_000)}` })
+    const named = newRun({ instruction: `zebracorn ${'z'.repeat(40_000)}` })
     setGeneratedTitle(db, named.id, 'Generated title')
     // Room for the tags and whitespace a line drops, and far short of what the index holds.
     expect(FIRST_LINE_READ).toBeGreaterThanOrEqual(FIRST_MESSAGE_MAX * 2)
@@ -273,7 +259,7 @@ describe('searchSessions', () => {
     // The card's line is the cut one, not the whole message.
     expect(pastedRow.firstMessage.endsWith('…')).toBe(true)
     expect(hits.get(pasted)).toBe(pastedRow.firstMessage)
-    expect(hits.get(run.id)).toBe(looseRunRows(db, HOME, SOURCES).find((r) => r.id === run.id)!.title)
+    expect(hits.get(run.id)).toBe(runRows(db, HOME, SOURCES).find((r) => r.id === run.id)!.title)
     // A slash command's tags and a long run of blank lines ahead of the text still leave the whole line.
     const padded = add({ title: null, firstMessage: `<command-name>/review</command-name>\n<command-args>quokkafish</command-args>${'\n'.repeat(900)}${'word '.repeat(400)}` })
     const paddedRow = outsideRows(db, HOME, SOURCES).find((r) => r.id === padded)!
@@ -285,7 +271,7 @@ describe('searchSessions', () => {
   it('a word shorter than three characters matches too: every word as a substring', () => {
     const go = add({ title: 'Go live', firstMessage: 'm', folder: `${HOME}/x` })
     const hiring = add({ title: 'Hiring plan', firstMessage: 'm', folder: `${HOME}/y` })
-    const run = loose({ instruction: 'Ship v2 on Friday', folder: `${HOME}/z` })
+    const run = newRun({ instruction: 'Ship v2 on Friday', folder: `${HOME}/z` })
     expect(ids('go')).toEqual([go])
     expect(ids('GO li')).toEqual([go])
     expect(ids('v2')).toEqual([run.id])
@@ -312,7 +298,7 @@ describe('searchSessions', () => {
     const s = session({ title: 'Twice-listed zebracorn', firstMessage: 'm' })
     const id = upsertExternalSession(db, s).id
     expect(ids('zebracorn')).toEqual([id])
-    const run = loose({ provider: 'codex', instruction: 'Twice-listed zebracorn run' })
+    const run = newRun({ provider: 'codex', instruction: 'Twice-listed zebracorn run' })
     setNativeRef(db, run.id, 'codex-thread-1')
     db.prepare("UPDATE external_sessions SET provider = 'codex', native_ref = 'codex-thread-1' WHERE id = ?").run(id)
     expect(outsideRows(db, HOME, SOURCES).map((r) => r.id)).toEqual([id])
@@ -333,14 +319,6 @@ describe('searchSessions', () => {
     expect(ids('%_')).toEqual([odd])
     expect(ids('%')).toEqual([odd])
     expect(ids('_')).toEqual([odd])
-  })
-
-  it('a goal kept from before goals were removed is never a session hit, nor is a run still in one', () => {
-    const g = goal('Zebracorn goal')
-    const s = add({ title: 'Zebracorn session', firstMessage: 'm' })
-    expect(ids('zebracorn')).toEqual([s])
-    runInGoal(g, 'Quokkafish in a goal')
-    expect(ids('quokkafish')).toEqual([])
   })
 })
 
@@ -417,11 +395,11 @@ describe('the session index follows tracked sessions', () => {
     expect(find('zebracorn')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Named session', folder: '~/code/pipeline' })])
     expect(ids('named session')).toEqual([run.id])
     expect(indexed('outside', id)).toEqual([])
-    expect(indexed('loose', run.id)).toHaveLength(1)
+    expect(indexed('run', run.id)).toHaveLength(1)
   })
 
   it('a run is found by its instruction, its generated title, its folder and its own name', () => {
-    const run = loose({ instruction: 'Please refactor the billing module so the zebracorn invoices reconcile', folder: `${HOME}/code/billing-narwhalbat` })
+    const run = newRun({ instruction: 'Please refactor the billing module so the zebracorn invoices reconcile', folder: `${HOME}/code/billing-narwhalbat` })
     expect(ids('zebracorn')).toEqual([run.id])
     expect(ids('~/code/billing-narwhalbat')).toEqual([run.id])
     setGeneratedTitle(db, run.id, 'Billing quokkafish refactor')
@@ -433,30 +411,20 @@ describe('the session index follows tracked sessions', () => {
     renameInOrbit(db, 'claude', 'orbit-run-ref', 'Renamed axolotl')
     expect(find('axolotl')).toEqual([expect.objectContaining({ id: run.id, title: 'Renamed axolotl' })])
     expect(ids('quokkafish')).toEqual([])
-    expect(indexed('loose', run.id)).toHaveLength(1)
+    expect(indexed('run', run.id)).toHaveLength(1)
   })
 
   it('a session named before its run had its native ref is found by that name once the run has the ref', () => {
-    const run = loose({ instruction: 'Placeholder instruction that runs well past the title cut: zebracorn' })
+    const run = newRun({ instruction: 'Placeholder instruction that runs well past the title cut: zebracorn' })
     renameInOrbit(db, 'claude', 'late-ref', 'Named pangolin')
     expect(ids('pangolin')).toEqual([])
     setNativeRef(db, run.id, 'late-ref')
     expect(find('pangolin')).toEqual([expect.objectContaining({ id: run.id, title: 'Named pangolin' })])
   })
 
-  it('a run taken out of its goal (the launch migration does it) becomes a session hit', () => {
-    const g = goal()
-    const filed = runInGoal(g, 'Filed zebracorn run')
-    const kept = loose({ instruction: 'Kept zebracorn run' })
-    expect(ids('zebracorn')).toEqual([kept.id])
-    db.prepare('UPDATE runs SET goal_id = NULL WHERE id = ?').run(filed.id)
-    expect(ids('zebracorn').sort()).toEqual([filed.id, kept.id].sort())
-    expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'loose'").get()).toEqual({ n: 2 })
-  })
-
   it('a search matches in the text index first, then reads only the rows it matched, in one statement', () => {
     add({ title: 'Zebracorn', firstMessage: 'm' })
-    loose({ instruction: 'Zebracorn run' })
+    newRun({ instruction: 'Zebracorn run' })
     // The statements the search really runs, as it prepares them.
     const prepared: string[] = []
     const prepare = db.prepare.bind(db)
@@ -501,7 +469,7 @@ describe('ensureSessionIndex', () => {
 
   it('a database whose index was filled from another definition, or from none, is refilled once; the next launch does nothing', () => {
     const outside = add({ title: 'Listed zebracorn', firstMessage: 'm' })
-    const run = loose({ instruction: 'Goal-less zebracorn run' })
+    const run = newRun({ instruction: 'Zebracorn run' })
     const both = [outside, run.id].sort()
 
     // Filled from the current definition: a launch reads and writes nothing.
@@ -536,7 +504,7 @@ describe('ensureSessionIndex', () => {
     const listed = add({ title: 'Listed zebracorn', firstMessage: 'find the regression', folder: `${HOME}/code/app`, lastActivityAt: 300 })
     const gone = add({ title: 'Dismissed zebracorn', firstMessage: 'm' })
     dismissOutsideSession(db, gone)
-    const run = loose({ instruction: 'Ship the axolotl importer', folder: `${HOME}/code/importer` })
+    const run = newRun({ instruction: 'Ship the axolotl importer', folder: `${HOME}/code/importer` })
     // As that Orbit left it: sessions and runs in their tables, no session index and nothing recorded of one.
     db.exec('DROP TABLE session_search_fts')
     db.exec('DROP TABLE session_search_index')

@@ -546,7 +546,7 @@ describe('Board tracks outside sessions', () => {
     expect(lifted).toHaveTextContent('1m ago')
   })
 
-  it('every session card, an outside session and a run alike, offers Rename and no Add to goal', () => {
+  it('every session card, an outside session and a run alike, offers Rename and no menu', () => {
     const { col } = setup({
       outside: [...outside, session({ id: 'run1', kind: 'run', firstMessage: 'Run ask', cardKey: 'run:run1' })],
     })
@@ -559,10 +559,8 @@ describe('Board tracks outside sessions', () => {
     for (const card of cards) {
       const name = card.getAttribute('aria-label')!
       expect(within(card).getByRole('button', { name: `Rename ${name}` })).toBeInTheDocument()
-      expect(within(card).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
       expect(within(card).queryByRole('menu')).not.toBeInTheDocument()
     }
-    expect(screen.queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
   })
 
   it("Rename turns a card's title into a field; Enter saves the new title through onRenameRow, for an outside session and a run", async () => {
@@ -770,8 +768,8 @@ describe('Board card tools on the fixture bridge', () => {
     expect(after.groups.map((x) => x.id)).not.toContain(g.id)
     expect(after.groupOf['claude:fixture-o2']).toBeUndefined()
     expect(after.pinned).toEqual(['codex:fixture-o5'])
-    // A goal's key names no card any more: pinning one is refused.
-    await expect(bridge.board.pin('goal:vendor', true)).rejects.toThrow()
+    // A key that names no card is refused.
+    await expect(bridge.board.pin('nope:vendor', true)).rejects.toThrow()
     await bridge.board.pin('claude:fixture-o2', true)
     // A key, or a key to move before, that is not pinned is refused.
     await expect(bridge.board.movePin('claude:fixture-o1', null)).rejects.toThrow()

@@ -1,11 +1,6 @@
 import { isObserved, OUTSIDE_PLACE } from './outside'
 import { isActive, liveBackgroundJobs, turnWorking, waitsOnYou } from './status'
-import { COMPARISON_ACTIONS } from './types'
 import type { NormalizedEvent, Provider, Run } from './types'
-
-/** Whether a step action is a second opinion or review: a comparison run, off the main line. */
-export const isComparisonAction = (stepAction: string | null | undefined): boolean =>
-  (COMPARISON_ACTIONS as readonly unknown[]).includes(stepAction)
 
 /** A run's final answer: an assistant message marked final. */
 export const isFinalAnswer = (e: NormalizedEvent): e is Extract<NormalizedEvent, { type: 'message' }> =>

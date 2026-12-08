@@ -1,34 +1,8 @@
-CREATE TABLE IF NOT EXISTS goals (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  slug TEXT NOT NULL UNIQUE,
-  icon TEXT,
-  color TEXT,
-  tab_position INTEGER,
-  tab_open INTEGER NOT NULL DEFAULT 1,
-  home_folder TEXT,
-  done_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
--- goal_id is null for a goal-less run's step (a session started from the board, not under a goal).
-CREATE TABLE IF NOT EXISTS steps (
-  id TEXT PRIMARY KEY,
-  goal_id TEXT REFERENCES goals(id),
-  instruction TEXT NOT NULL,
-  action TEXT,
-  parent_step_id TEXT,
-  created_at INTEGER NOT NULL
-);
-
--- goal_id is null for a board run ("loose run"): started from the board's composer, or an outside session replied to in
--- Orbit; only a second opinion or review from before goals were removed (TOOL-328) keeps one. done_at is when Chad marked
--- it done (epoch ms). update_line, files_truncated and artifacts_scanned_* are unused since TOOL-335.
+-- A session Orbit tracks as its own: started from the board's composer, or an outside session replied to in Orbit.
+-- instruction is the first message it was started with. done_at is when Chad marked it done (epoch ms).
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
-  step_id TEXT NOT NULL REFERENCES steps(id),
-  goal_id TEXT REFERENCES goals(id),
+  instruction TEXT NOT NULL,
   provider TEXT NOT NULL,
   model TEXT,
   effort TEXT,
@@ -42,10 +16,6 @@ CREATE TABLE IF NOT EXISTS runs (
   has_output INTEGER NOT NULL DEFAULT 0,
   title TEXT,
   generated_title TEXT,
-  update_line TEXT,
-  files_truncated INTEGER NOT NULL DEFAULT 0,
-  artifacts_scanned_at INTEGER,
-  artifacts_scanned_seq INTEGER NOT NULL DEFAULT 0,
   recovery_checked_at INTEGER,
   started_at INTEGER,
   last_event_at INTEGER,
@@ -58,9 +28,8 @@ CREATE TABLE IF NOT EXISTS runs (
   -- The session a run was started under from Orbit's thread view, as provider:native_ref (the shape of
   -- external_sessions.parent_ref); null for a session of its own.
   parent_ref TEXT,
-  -- When the run's latest completed turn ended (ms), once housekeeping judged it to end on a question or choice
-  -- written as text (no question card records it); null when not, and once any later turn ends. It stops counting
-  -- once Chad starts a later step in the goal (RUN_WAITS_ON_YOU_SQL).
+  -- When housekeeping judged the run's latest completed turn to end on a question or choice written as text (ms; no
+  -- question card records it); null when not, and once any later turn ends (RUN_WAITS_ON_YOU_SQL).
   waits_on_you_at INTEGER,
   -- A kept Claude run's turn state (JSON: gen, busy, heldText, dropping, speedNotice), written whenever it changes, with
   -- the events of the line that changed it. Null for other runs.
@@ -120,79 +89,7 @@ CREATE TABLE IF NOT EXISTS for_you_session (
   archived_at INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_steps_goal ON steps(goal_id);
-CREATE INDEX IF NOT EXISTS idx_runs_goal ON runs(goal_id);
-CREATE INDEX IF NOT EXISTS idx_runs_step ON runs(step_id);
 CREATE INDEX IF NOT EXISTS idx_runs_native_ref ON runs(provider, native_ref);
-
--- artifacts, artifact_versions, decisions, handoffs and comparisons: kept data, unwritten since TOOL-335.
-CREATE TABLE IF NOT EXISTS artifacts (
-  id TEXT PRIMARY KEY,
-  goal_id TEXT NOT NULL REFERENCES goals(id),
-  path TEXT NOT NULL,
-  UNIQUE (goal_id, path)
-);
-
-CREATE TABLE IF NOT EXISTS artifact_versions (
-  id TEXT PRIMARY KEY,
-  artifact_id TEXT NOT NULL REFERENCES artifacts(id),
-  sha256 TEXT NOT NULL,
-  size INTEGER NOT NULL,
-  -- The file's stat when this version was recorded: a read that finds the same one skips the rehash.
-  mtime_ms REAL NOT NULL,
-  ctime_ms REAL NOT NULL,
-  ino INTEGER NOT NULL,
-  run_id TEXT NOT NULL REFERENCES runs(id),
-  recorded_at INTEGER NOT NULL,
-  UNIQUE (artifact_id, sha256)
-);
-
-CREATE TABLE IF NOT EXISTS decisions (
-  id TEXT PRIMARY KEY,
-  goal_id TEXT NOT NULL REFERENCES goals(id),
-  text TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('candidate', 'confirmed', 'dismissed')),
-  made_by TEXT NOT NULL CHECK (made_by IN ('chad', 'generated')),
-  source_run_id TEXT REFERENCES runs(id),
-  evidence TEXT NOT NULL DEFAULT '[]',
-  source TEXT CHECK (source IN ('lookup')),
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_decisions_goal ON decisions(goal_id);
-
-CREATE TABLE IF NOT EXISTS handoffs (
-  id TEXT PRIMARY KEY,
-  step_id TEXT NOT NULL REFERENCES steps(id),
-  from_run_id TEXT REFERENCES runs(id),
-  packet TEXT NOT NULL,
-  removed TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-
--- A step started with at most one handoff.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_step ON handoffs(step_id);
-
-CREATE TABLE IF NOT EXISTS comparisons (
-  id TEXT PRIMARY KEY,
-  step_id TEXT NOT NULL UNIQUE REFERENCES steps(id),
-  goal_id TEXT NOT NULL REFERENCES goals(id),
-  kind TEXT NOT NULL CHECK (kind IN ('second_opinion', 'review', 'adopt')),
-  source_run_id TEXT REFERENCES runs(id),
-  target_kind TEXT NOT NULL CHECK (target_kind IN ('answer', 'file')),
-  target_run_id TEXT,
-  target_version_id TEXT,
-  target_sha256 TEXT,
-  snapshot_path TEXT,
-  answer_text TEXT,
-  packet TEXT NOT NULL,
-  removed TEXT NOT NULL,
-  request_id TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_comparisons_goal ON comparisons(goal_id);
 
 -- Sessions started outside Orbit (the Claude desktop app or terminal, the Codex app or CLI), noticed by the outside
 -- watcher. Listing only ever adds or refreshes rows; a session is filed (state filed, run_id set) only through
@@ -205,12 +102,8 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   title TEXT,
   first_message TEXT NOT NULL,
   last_activity_at INTEGER NOT NULL,
-  suggested_goal_id TEXT REFERENCES goals(id),
-  suggestion_source TEXT CHECK (suggestion_source IN ('folder', 'generated')),
   state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'filed', 'dismissed')),
   run_id TEXT REFERENCES runs(id),
-  -- When housekeeping was last asked for a goal suggestion (epoch ms); null when never. Unused since goals went (TOOL-328).
-  suggestion_tried_at INTEGER,
   -- Where it was started: 'claude' (the desktop app), 'codex_app' or 'terminal' (a CLI); null for a row listed before
   -- this was stored (read as the provider's app).
   started_in TEXT,
@@ -237,11 +130,8 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   -- 1 when housekeeping judged its last completed turn to end on a question or choice written as text, so it waits on
   -- Chad; 0 when judged otherwise. waiting_judged_at is the record_activity_at that judgment was for: a newer record
   -- is judged again, and until then waits_on_you only counts while record_activity_at still equals it.
-  -- waiting_turn_ended_at is when the judged turn ended (the record's time when it gives none): a filed session's
-  -- judgment stops counting once Chad starts a later step in its goal (RUN_WAITS_ON_YOU_SQL).
   waits_on_you INTEGER,
   waiting_judged_at INTEGER,
-  waiting_turn_ended_at INTEGER,
   -- Background jobs (shells, subagents) its record showed started and not yet ended when last read, as JSON (a
   -- BackgroundJob list); null: none. The count is its length. (Databases from before keep an unused background_jobs.)
   background_job_list TEXT,
@@ -479,7 +369,6 @@ CREATE TABLE IF NOT EXISTS todos (
   id TEXT PRIMARY KEY,
   text TEXT NOT NULL,
   due_on TEXT,
-  goal_id TEXT REFERENCES goals(id),
   origin TEXT NOT NULL CHECK (origin IN ('manual', 'session')),
   -- The session it came from (provider and native ref, as external_sessions keys them) and the turn's key.
   source_provider TEXT,
@@ -543,7 +432,6 @@ CREATE TABLE IF NOT EXISTS todo_inputs (
   turn_key TEXT NOT NULL,
   session_title TEXT,
   folder TEXT,
-  goal_id TEXT REFERENCES goals(id),
   final_text TEXT NOT NULL,
   app_summary TEXT,
   wrap_up TEXT,
@@ -640,26 +528,6 @@ CREATE TABLE IF NOT EXISTS board_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_board_cards_group ON board_cards(group_id);
 
--- The goal search index (goal titles, decisions, file paths and run titles) went with goals (TOOL-328): its triggers,
--- view and tables are dropped. It held only copies of other tables' text, rebuilt from them, so nothing is lost.
-DROP TRIGGER IF EXISTS search_fts_ins;
-DROP TRIGGER IF EXISTS search_fts_del;
-DROP TRIGGER IF EXISTS search_goal_ins;
-DROP TRIGGER IF EXISTS search_goal_upd;
-DROP TRIGGER IF EXISTS search_goal_del;
-DROP TRIGGER IF EXISTS search_decision_ins;
-DROP TRIGGER IF EXISTS search_decision_upd;
-DROP TRIGGER IF EXISTS search_decision_del;
-DROP TRIGGER IF EXISTS search_artifact_ins;
-DROP TRIGGER IF EXISTS search_artifact_upd;
-DROP TRIGGER IF EXISTS search_artifact_del;
-DROP TRIGGER IF EXISTS search_run_ins;
-DROP TRIGGER IF EXISTS search_run_upd;
-DROP TRIGGER IF EXISTS search_run_del;
-DROP VIEW IF EXISTS search_rows;
-DROP TABLE IF EXISTS search_fts;
-DROP TABLE IF EXISTS search_index;
-
 -- Messages Orbit holds for a run (kind 'run', key the run id) or an outside session not yet filed (kind 'outside', key its
 -- id) until they may go: behind a slash command, or until the session is quiet where it runs. A row goes once the run
 -- records its message, or once it is sent or dropped; what is left at a launch goes out then (outbox.ts).
@@ -675,10 +543,8 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_by_key ON outbox(kind, key, id);
 
--- Search over tracked sessions: outside sessions awaiting filing and goal-less runs, by title, first message and folder.
--- Its own index pair, apart from search_index: one shared text index would rank goal hits by statistics that include
--- every session's first message. Same pattern: session_search_index is the keyed content table the triggers keep in
--- step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
+-- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.
+-- session_search_index is the keyed content table the triggers keep in step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
 -- it at launch whenever the stored copy of the view's definition differs from the view (so a change to what is indexed
 -- reaches every database once). Every trigger here is dropped and recreated, like the view, so a changed body reaches
 -- an existing database too.
@@ -704,12 +570,12 @@ CREATE TRIGGER session_search_fts_del AFTER DELETE ON session_search_index BEGIN
 END;
 
 -- What the session index holds, defined once. A tracked session is one row, so every word of a query can match
--- anywhere in it: an outside session awaiting filing ('outside', by its id) or a goal-less run ('loose', by its run id).
+-- anywhere in it: an outside session awaiting filing ('outside', by its id) or a run ('run', by its run id).
 -- Its text is three lines:
 -- - its name: its own (session_titles) first, as on its card;
 -- - its first message, 16,000 characters of it at most (INDEXED_MESSAGE_CHARS in sessionIndex.ts, which a test holds
 --   every substr below to): far past what anyone types, while a pasted multi-megabyte log does not fill the index. A
---   run's is its step's instruction and, for a session started outside Orbit, that session's own first message. Claude
+--   run's is its instruction and, for a session started outside Orbit, that session's own first message. Claude
 --   records a slash command as wrapper tags; a card shows "/name args" (outsideLine), so the tags are taken out and
 --   the name has its one slash whether or not the record kept it, or "command" would match every such session;
 -- - its folder as its card shows it: from ~ when under the home folder settings holds as search.home.
@@ -732,22 +598,20 @@ CREATE VIEW session_search_rows (kind, ref_id, text) AS
       LEFT JOIN settings h ON h.key = 'search.home'
       WHERE es.state = 'new'
     UNION ALL
-    SELECT 'loose', r.id, coalesce(st.title, r.generated_title, r.title, ''),
-        substr(coalesce(s.instruction, ''), 1, 16000) || char(10)
+    SELECT 'run', r.id, coalesce(st.title, r.generated_title, r.title, ''),
+        substr(r.instruction, 1, 16000) || char(10)
         || coalesce((SELECT substr(es.first_message, 1, 16000) FROM external_sessions es
              WHERE es.run_id = r.id AND r.origin = 'external' ORDER BY es.created_at, es.id LIMIT 1), ''),
         r.folder, h.value
       FROM runs r
-      LEFT JOIN steps s ON s.id = r.step_id
       LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref
       LEFT JOIN settings h ON h.key = 'search.home'
-      WHERE r.goal_id IS NULL
   );
 
 -- One trigger for each write Orbit makes to something indexed. An update only replaces a row when a field it reads
 -- changed: the outside watcher rewrites a listed session's title, first message and folder on every scan, mostly
--- unchanged. Filing or dismissing (state) takes the session's own row out; filing without a goal (run_id) gives the
--- goal-less run it became its first message.
+-- unchanged. Filing or dismissing (state) takes the session's own row out; filing (run_id) gives the run
+-- it became its first message.
 DROP TRIGGER IF EXISTS session_search_outside_ins;
 CREATE TRIGGER session_search_outside_ins AFTER INSERT ON external_sessions BEGIN
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
@@ -758,8 +622,8 @@ WHEN old.title IS NOT new.title OR old.first_message IS NOT new.first_message OR
   OR old.state IS NOT new.state OR old.run_id IS NOT new.run_id BEGIN
   DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
-  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = new.run_id;
-  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.run_id;
+  DELETE FROM session_search_index WHERE kind = 'run' AND ref_id = new.run_id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'run' AND ref_id = new.run_id;
 END;
 -- The watcher drops a session's row once a run of Orbit's has its provider session.
 DROP TRIGGER IF EXISTS session_search_outside_del;
@@ -767,37 +631,36 @@ CREATE TRIGGER session_search_outside_del AFTER DELETE ON external_sessions BEGI
   DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
 END;
 
--- Board runs: a generated title and a name (through its native ref) change its first line, and a goal_id change (the
--- TOOL-328 migration took runs out of goals) adds or removes its row. Nothing else of a run that is indexed changes
--- after it is made.
-DROP TRIGGER IF EXISTS session_search_loose_ins;
-CREATE TRIGGER session_search_loose_ins AFTER INSERT ON runs BEGIN
-  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+-- Runs: a generated title and a name (through its native ref) change its first line. Nothing else of a run that is
+-- indexed changes after it is made.
+DROP TRIGGER IF EXISTS session_search_run_ins;
+CREATE TRIGGER session_search_run_ins AFTER INSERT ON runs BEGIN
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'run' AND ref_id = new.id;
 END;
-DROP TRIGGER IF EXISTS session_search_loose_upd;
-CREATE TRIGGER session_search_loose_upd AFTER UPDATE OF generated_title, goal_id, native_ref ON runs
-WHEN old.generated_title IS NOT new.generated_title OR old.goal_id IS NOT new.goal_id OR old.native_ref IS NOT new.native_ref BEGIN
-  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = old.id;
-  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+DROP TRIGGER IF EXISTS session_search_run_upd;
+CREATE TRIGGER session_search_run_upd AFTER UPDATE OF generated_title, native_ref ON runs
+WHEN old.generated_title IS NOT new.generated_title OR old.native_ref IS NOT new.native_ref BEGIN
+  DELETE FROM session_search_index WHERE kind = 'run' AND ref_id = old.id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'run' AND ref_id = new.id;
 END;
 
 -- A session's own name is its card's title: naming or renaming one replaces the rows of its provider session (at most
--- one outside session, by the table's unique key; any goal-less runs under that native ref).
+-- one outside session, by the table's unique key; any runs under that native ref).
 DROP TRIGGER IF EXISTS session_search_title_ins;
 CREATE TRIGGER session_search_title_ins AFTER INSERT ON session_titles BEGIN
   DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
     WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
-  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'run' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
-    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+    WHERE kind = 'run' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
 END;
 DROP TRIGGER IF EXISTS session_search_title_upd;
 CREATE TRIGGER session_search_title_upd AFTER UPDATE OF title ON session_titles WHEN old.title IS NOT new.title BEGIN
   DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
     WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
-  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'run' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
-    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+    WHERE kind = 'run' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
 END;

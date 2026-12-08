@@ -17,7 +17,7 @@ import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/pro
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, markDismissed, markDriven, markFiled, observedRecord, setClaudeRunning, setObservedRecord, unmarkDriven, upsertExternalSession } from '../../../src/main/store/external'
 import {
-  appendEvent, createStepAndRun, getRun, listEventsForRun, listLooseRuns, listOpenPendingForRun, openPending, setRunStatus, setWaitsOnYou,
+  appendEvent, createRun, getRun, listEventsForRun, listBoardRuns, listOpenPendingForRun, openPending, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { runState } from '../../../src/shared/runs'
@@ -113,8 +113,8 @@ function watcher(housekeeper: Housekeeper | null = null): SessionWatcher {
 function createObserved(): string {
   const ref = nextRef()
   const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: null, firstMessage: 'x', lastActivityAt: Date.now() - 60_000 })
-  const run = createStepAndRun(db, {
-    instruction: 'x', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+  const run = createRun(db, {
+    instruction: 'x', provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
   })
   db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(ref, run.id)
   markFiled(db, id, run.id)
@@ -445,7 +445,7 @@ describe('observing filed outside sessions', () => {
         provider: 'claude', nativeRef, folder, title: 'Placeholder loose session', firstMessage: 'x', lastActivityAt: at, startedIn: 'claude',
       })
       const run = await fileOutsideSession(db, id, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
-      const reason = () => listLooseRuns(db).find((r) => r.run.id === run.id)!.waitingReason
+      const reason = () => listBoardRuns(db).find((r) => r.run.id === run.id)!.waitingReason
       expect(reason()).toBeUndefined()
 
       await scanAndJudge(watcher(judging(() => true).hk))
@@ -454,7 +454,7 @@ describe('observing filed outside sessions', () => {
 
     it("Orbit's own judgment counts only while Orbit drives the session; observed, only its record's does", () => {
       const runId = createObserved()
-      setWaitsOnYou(db, runId, Date.now())
+      setWaitsOnYou(db, runId, true)
       expect(getRun(db, runId)!.waitsOnYou).toBe(false)
       markDriven(db, runId, Date.now())
       expect(getRun(db, runId)!.waitsOnYou).toBe(true)

@@ -9,7 +9,7 @@ import { checkFolder, folderNames, MARGIN, MIN_SCORE, MIN_SESSIONS, scores, sugg
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
-import { createStepAndRun } from '../../src/main/store/runs'
+import { createRun } from '../../src/main/store/runs'
 import { SCRATCH } from '../../src/shared/thread'
 
 describe('words', () => {
@@ -310,7 +310,7 @@ describe('checkFolder', () => {
 
   /** A run Orbit started in `folder` with `instruction` as its first message. */
   const run = (folder: string, instruction: string) =>
-    createStepAndRun(db, { instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionProfile: 'full', folder })
+    createRun(db, { instruction, provider: 'claude', model: 'claude-opus-5-5', effort: 'high', permissionProfile: 'full', folder })
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'orbit-folder-check-'))

@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { boardRowsByRef, type DotBoard, fileOutsideSession, looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { boardRowsByRef, type DotBoard, fileOutsideSession, runRows, outsideRows } from '../../../src/main/outside/file'
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, setGeneratedTitle, setNativeRef } from '../../../src/main/store/runs'
+import { createRun, setGeneratedTitle, setNativeRef } from '../../../src/main/store/runs'
 import { observeAppTitle } from '../../../src/main/store/sessionTitles'
 import { sessionFamilies } from '../../../src/shared/outside'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
@@ -32,9 +32,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-/** A goal-less run on `provider`'s session `nativeRef`, its turn over. */
-function looseRun(provider: Provider, nativeRef: string): Run {
-  const run = createStepAndRun(db, { instruction: `On ${nativeRef}`, action: null, provider, model: provider, effort: null, permissionProfile: 'auto', folder: root, status: 'idle' })
+/** A run on `provider`'s session `nativeRef`, its turn over. */
+function boardRun(provider: Provider, nativeRef: string): Run {
+  const run = createRun(db, { instruction: `On ${nativeRef}`, provider, model: provider, effort: null, permissionProfile: 'auto', folder: root, status: 'idle' })
   setNativeRef(db, run.id, nativeRef)
   return run
 }
@@ -56,15 +56,15 @@ const job = (id: string, readAgoMs: number): BackgroundJob => ({
 
 describe("the dot's tasks on the board", () => {
   it("folds a local Codex session that is one of the dot's tasks under the dot's run, across providers", () => {
-    const dot = looseRun('dot', ROOM)
+    const dot = boardRun('dot', ROOM)
     const task = outside('codex', 'task-1')
     const other = outside('codex', 'not-a-task')
     const sameIdElsewhere = outside('claude', 'task-1')
-    const taskRun = looseRun('codex', 'task-2')
+    const taskRun = boardRun('codex', 'task-2')
     const board: DotBoard = { roomId: ROOM, jobs: [], taskIds: new Set(['task-1', 'task-2']) }
     const rowByRef = boardRowsByRef(db)
     const outsideOf = (id: string, d: DotBoard | null) => outsideRows(db, root, [], { rowByRef, dot: d }).find((r) => r.id === id)!
-    const runOf = (id: string, d: DotBoard | null) => looseRunRows(db, root, [], { rowByRef, dot: d }).find((r) => r.id === id)!
+    const runOf = (id: string, d: DotBoard | null) => runRows(db, root, [], { rowByRef, dot: d }).find((r) => r.id === id)!
     expect(outsideOf(task, board).parentId).toBe(dot.id)
     expect(runOf(taskRun.id, board).parentId).toBe(dot.id)
     // Only a Codex thread whose id is a task folds; the dot itself has no parent.
@@ -77,7 +77,7 @@ describe("the dot's tasks on the board", () => {
     // Nor while the dot has no run on the board to fold under.
     expect(outsideOf(task, { ...board, roomId: 'another-room' }).parentId).toBeNull()
 
-    const rows = [...outsideRows(db, root, [], { rowByRef, dot: board }), ...looseRunRows(db, root, [], { rowByRef, dot: board })]
+    const rows = [...outsideRows(db, root, [], { rowByRef, dot: board }), ...runRows(db, root, [], { rowByRef, dot: board })]
     const families = sessionFamilies(rows, NOW)
     const family = families.find((f) => f.row.id === dot.id)!
     expect(family.children.map((c) => c.row.id).sort()).toEqual([task, taskRun.id].sort())
@@ -85,7 +85,7 @@ describe("the dot's tasks on the board", () => {
   })
 
   it('folds a local Codex session the dot created (listed with the dot marker) under the dot, though its id is no task in the room', async () => {
-    const dot = looseRun('dot', ROOM)
+    const dot = boardRun('dot', ROOM)
     const { id: made } = upsertExternalSession(db, {
       provider: 'codex',
       nativeRef: 'local-made-by-dot',
@@ -106,28 +106,28 @@ describe("the dot's tasks on the board", () => {
     // Continued in Orbit, the run keeps the marker and still folds under the dot.
     const filed = await fileOutsideSession(db, made, { readHistory: async () => null })
     expect((db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(filed.id) as { parent_ref: string }).parent_ref).toBe(DOT_PARENT_REF)
-    const runRow = looseRunRows(db, root, [], { rowByRef: boardRowsByRef(db), dot: board }).find((r) => r.id === filed.id)!
+    const runRow = runRows(db, root, [], { rowByRef: boardRowsByRef(db), dot: board }).find((r) => r.id === filed.id)!
     expect(runRow.parentId).toBe(dot.id)
   })
 
   it("puts the dot's running tasks on its row as jobs, so it works in background while they run", () => {
-    const dot = looseRun('dot', ROOM)
+    const dot = boardRun('dot', ROOM)
     // The dot last spoke 40 days ago: its running tasks still bring its card to Working.
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(NOW - 40 * 86_400_000, dot.id)
     const board: DotBoard = { roomId: ROOM, jobs: [job('t1', 20_000), job('t2', 5_000)], taskIds: new Set(['t1', 't2']) }
-    const row = looseRunRows(db, root, [], { dot: board }).find((r) => r.id === dot.id)!
+    const row = runRows(db, root, [], { dot: board }).find((r) => r.id === dot.id)!
     expect(row.jobs).toEqual(board.jobs)
     expect(row.recordActivityAt).toBe(iso(5_000))
     const [family] = sessionFamilies([row], NOW, () => true)
     expect(family!.placement).toMatchObject({ column: 'working', background: 2, jobs: ['Task t1', 'Task t2'] })
     // No running task: no jobs, and the row's activity is the run's own (a run has no record of its own to read).
-    const idle = looseRunRows(db, root, [], { dot: { ...board, jobs: [] } }).find((r) => r.id === dot.id)!
+    const idle = runRows(db, root, [], { dot: { ...board, jobs: [] } }).find((r) => r.id === dot.id)!
     expect(idle.jobs).toBeUndefined()
     expect(idle.recordActivityAt).toBeNull()
     expect(idle.lastActivityAt).toBe(new Date(NOW - 40 * 86_400_000).toISOString())
     // Another provider's run never takes the dot's jobs.
-    const other = looseRun('codex', ROOM)
-    expect(looseRunRows(db, root, [], { dot: board }).find((r) => r.id === other.id)!.jobs).toBeUndefined()
+    const other = boardRun('codex', ROOM)
+    expect(runRows(db, root, [], { dot: board }).find((r) => r.id === other.id)!.jobs).toBeUndefined()
   })
 })
 
@@ -139,24 +139,24 @@ describe("what Orbit's updates to the dot read of a row", () => {
     expect(rows.find((r) => r.id === made)!.dotTask).toBe(true)
     expect(rows.find((r) => r.id === plain)!).not.toHaveProperty('dotTask')
     const filed = await fileOutsideSession(db, made, { readHistory: async () => null })
-    expect(looseRunRows(db, root, [], { dot: null }).find((r) => r.id === filed.id)!.dotTask).toBe(true)
+    expect(runRows(db, root, [], { dot: null }).find((r) => r.id === filed.id)!.dotTask).toBe(true)
   })
 
   it("marks the dot's tasks by this launch's ids with the dot off, and what folds under the dot's row; never the dot's own row", () => {
-    const dot = looseRun('dot', ROOM)
+    const dot = boardRun('dot', ROOM)
     const task = outside('codex', 'task-1')
-    const taskRun = looseRun('codex', 'task-2')
+    const taskRun = boardRun('codex', 'task-2')
     const folded = outside('codex', 'task-3')
     const plain = outside('codex', 'plain')
     const rowByRef = boardRowsByRef(db)
     const launch = new Set(['task-1', 'task-2'])
     // Off (no board), the launch's task ids still mark its tasks.
-    const off = [...outsideRows(db, root, [], { rowByRef, dot: null, dotTaskIds: launch }), ...looseRunRows(db, root, [], { rowByRef, dot: null, dotTaskIds: launch })]
+    const off = [...outsideRows(db, root, [], { rowByRef, dot: null, dotTaskIds: launch }), ...runRows(db, root, [], { rowByRef, dot: null, dotTaskIds: launch })]
     const marked = (rows: typeof off) => rows.filter((r) => r.dotTask === true).map((r) => r.id).sort()
     expect(marked(off)).toEqual([task, taskRun.id].sort())
     // Connected, one of its current tasks folds under its row and is marked though this launch never named it.
     const board: DotBoard = { roomId: ROOM, jobs: [], taskIds: new Set(['task-3']) }
-    const on = [...outsideRows(db, root, [], { rowByRef, dot: board, dotTaskIds: launch }), ...looseRunRows(db, root, [], { rowByRef, dot: board, dotTaskIds: launch })]
+    const on = [...outsideRows(db, root, [], { rowByRef, dot: board, dotTaskIds: launch }), ...runRows(db, root, [], { rowByRef, dot: board, dotTaskIds: launch })]
     expect(on.find((r) => r.id === folded)!.parentId).toBe(dot.id)
     expect(marked(on)).toEqual([task, taskRun.id, folded].sort())
     expect(on.find((r) => r.id === plain)!).not.toHaveProperty('dotTask')
@@ -164,12 +164,12 @@ describe("what Orbit's updates to the dot read of a row", () => {
   })
 
   it("marks a run's title that is only its instruction, never a session or generated title (even one that reads the same)", () => {
-    const untitled = looseRun('claude', 'untitled')
-    const generated = looseRun('claude', 'generated')
+    const untitled = boardRun('claude', 'untitled')
+    const generated = boardRun('claude', 'generated')
     setGeneratedTitle(db, generated.id, 'On generated')
-    const named = looseRun('claude', 'named')
+    const named = boardRun('claude', 'named')
     observeAppTitle(db, 'claude', 'named', 'On named', true)
-    const rows = looseRunRows(db, root, [])
+    const rows = runRows(db, root, [])
     const of = (id: string) => rows.find((r) => r.id === id)!
     expect(of(untitled.id)).toMatchObject({ title: 'On untitled', instructionTitle: true })
     expect(of(generated.id)).toMatchObject({ title: 'On generated', firstMessage: 'On generated' })

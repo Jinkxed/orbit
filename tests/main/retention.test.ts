@@ -12,7 +12,7 @@ import { ATTACHMENT_REFS_SINCE_KEY, attachmentRefsAmong, getOrSetAttachmentRefsS
 import { addRecordUsage, costsBySession } from '../../src/main/store/costs'
 import { openDb } from '../../src/main/store/db'
 import { consumeInput, pendingInputs, queueInput } from '../../src/main/store/followups'
-import { appendEvent, createStepAndRun } from '../../src/main/store/runs'
+import { appendEvent, createRun } from '../../src/main/store/runs'
 import { getSetting } from '../../src/main/store/settings'
 import { scanCandidates, scansOf, setScan } from '../../src/main/store/scans'
 import { recordTickets, ticketsForSession } from '../../src/main/store/tickets'
@@ -81,7 +81,7 @@ function session(nativeRef: string, listedAt: number, over: { state?: 'new' | 'f
 
 /** A run of its own session, last heard from at `lastEventAt`. */
 function run(nativeRef: string, lastEventAt: number | null, provider: Provider = 'claude'): string {
-  const id = createStepAndRun(db, { instruction: 'do it', action: null, provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
+  const id = createRun(db, { instruction: 'do it', provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root }).id
   db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ?, started_at = ? WHERE id = ?').run(nativeRef, lastEventAt, lastEventAt, id)
   return id
 }
@@ -235,7 +235,7 @@ describe('ticket scans no pass reads any more', () => {
     scan('dismissed')
     const ticket = { id: 'TOOL-1', title: 'A ticket', description: null, url: null, status: 'Todo', statusType: 'unstarted' as const, updatedAt: '2026-08-01T00:00:00.000Z' }
     recordTickets(db, 'claude', 'dismissed', { created: [{ ticket, at: EDGE - DAY, createdAt: EDGE - DAY }], seen: [] }, EDGE - DAY)
-    const tables = ['external_sessions', 'runs', 'steps', 'events', 'linear_tickets', 'session_tickets']
+    const tables = ['external_sessions', 'runs', 'events', 'linear_tickets', 'session_tickets']
     const before = tables.map(rows)
     expect(pruneDatabase(db, EDGE).ticketScans).toBe(1)
     expect(tables.map(rows)).toEqual(before)

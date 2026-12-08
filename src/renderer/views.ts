@@ -51,7 +51,7 @@ export function viewKey(view: View): string {
   return view.kind
 }
 
-/** The view a key names; no key, 'board', or a key that names nothing (a goal's id, stored before goals went) is the board. */
+/** The view a key names; no key, 'board', or a key that names nothing (one stored by an older version) is the board. */
 export function viewFromKey(key: string | null | undefined): View {
   if (!key || key === 'board') return BOARD
   if (key === 'for-you') return FOR_YOU

@@ -293,14 +293,12 @@ describe('ticket store', () => {
     outside('scanned', 5_000)
     outside('rescan', 6_000)
     markDismissed(db, outside('dismissed', 9_000).id)
-    // Runs need a step only for the foreign key; the candidates read provider, native ref and times.
-    db.exec(`PRAGMA foreign_keys = OFF`)
-    db.exec(`INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES
+    // The candidates read provider, native ref and times.
+    db.exec(`INSERT INTO runs (id, instruction, provider, status, native_ref, started_at, last_event_at) VALUES
       ('r1', 's', 'codex', 'idle', 'run-ref', 1_500, 7_000),
       ('r2', 's', 'codex', 'idle', 'run-ref', 1_000, 2_000),
       ('r3', 's', 'claude', 'idle', NULL, 1_000, 8_000),
       ('r4', 's', 'codex', 'idle', 'started-only', 3_000, NULL)`)
-    db.exec(`PRAGMA foreign_keys = ON`)
     // Scanned at its last activity: not newer, so passed over.
     setScan(db, 'ticket_scans', 'claude', 'scanned', '/p', 10, 5_000)
     setScan(db, 'ticket_scans', 'claude', 'rescan', '/p', 10, 5_500)
@@ -318,12 +316,10 @@ describe('ticket store', () => {
   })
 
   it('scanCandidates (ticket_scans) filters by provider before the limit', () => {
-    db.exec(`PRAGMA foreign_keys = OFF`)
-    db.exec(`INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES
+    db.exec(`INSERT INTO runs (id, instruction, provider, status, native_ref, started_at, last_event_at) VALUES
       ('r1', 's', 'codex', 'idle', 'codex-new', 1_000, 9_000),
       ('r2', 's', 'codex', 'idle', 'codex-newer', 1_000, 9_500),
       ('r3', 's', 'claude', 'idle', 'claude-old', 1_000, 2_000)`)
-    db.exec(`PRAGMA foreign_keys = ON`)
     // The two newer Codex sessions would fill a limit of 2 were they not filtered out first.
     expect(scanCandidates(db, 'ticket_scans', 2, ['claude'], NOW)).toEqual([{ provider: 'claude', nativeRef: 'claude-old' }])
     expect(scanCandidates(db, 'ticket_scans', 1, ['codex'], NOW)).toEqual([{ provider: 'codex', nativeRef: 'codex-newer' }])

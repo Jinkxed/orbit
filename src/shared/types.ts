@@ -423,8 +423,7 @@ export interface BoardLayout {
   groupOf: Record<string, string>
   /**
    * Keys of pinned cards in their tab order (pin order: a new pin goes last, until Chad reorders): a session's cardKey,
-   * or `group:<id>`. Each pinned card is also a tab, left of every other tab. (Goals' pins were removed with goals at
-   * launch, TOOL-328.)
+   * or `group:<id>`. Each pinned card is also a tab, left of every other tab.
    */
   pinned: string[]
 }
@@ -844,12 +843,6 @@ export const isPermissionProfile = (v: unknown): v is PermissionProfile => PERMI
 
 export interface Run {
   id: string
-  stepId: string
-  /**
-   * The goal it was filed under, for a run kept from before goals were removed; null for the runs on the board (started
-   * from its composer, or an outside session replied to in Orbit).
-   */
-  goalId: string | null
   provider: Provider
   model: string
   effort: string | null
@@ -866,7 +859,7 @@ export interface Run {
   endedAt: string | null
   hasOutput: boolean
   outputSeenAt: string | null
-  /** First 40 characters of the step instruction. */
+  /** First 40 characters of the instruction it was started with. */
   title: string
   /** A housekeeping title for the run; generated text, null until (or unless) housekeeping wrote one. */
   generatedTitle: string | null
@@ -887,16 +880,10 @@ export interface Run {
   /**
    * Housekeeping judged its latest completed turn to end on a question or choice written as text (no question card
    * records it); false once a later turn ends, and never set while housekeeping is off. For a filed session Orbit only
-   * observes, only its record's judgment counts. Either stops counting once Chad started a later step in the goal it
-   * was in before goals were removed (RUN_WAITS_ON_YOU_SQL). It counts only while no turn runs and the run did not fail
-   * (waitsOnYou in status.ts).
+   * observes, only its record's judgment counts (RUN_WAITS_ON_YOU_SQL). It counts only while no turn runs and the run
+   * did not fail (waitsOnYou in status.ts).
    */
   waitsOnYou: boolean
-  /**
-   * The action of the run's step: null for a plain step, 'second_opinion' or 'review' for a comparison run (off the
-   * main line), 'adopt' for adopted findings (main line).
-   */
-  stepAction: string | null
   /**
    * The run's session as its own record shows it: a filed outside session (origin 'external'), or a Claude session
    * Orbit started. Observed (not driven) while it runs outside Orbit; driven while Orbit runs it. Null when it has no
@@ -1068,10 +1055,4 @@ export type NormalizedEvent = (
 ) & { replayed?: true }
 
 
-
-/**
- * The step actions of comparison runs (second opinions and reviews, from before goals were removed): off the main line,
- * kept in their goal and off the board.
- */
-export const COMPARISON_ACTIONS = ['second_opinion', 'review'] as const
 

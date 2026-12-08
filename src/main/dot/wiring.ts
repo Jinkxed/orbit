@@ -49,7 +49,7 @@ export interface DotWiringDeps {
   /** Whether this launch may look for the dot (looksForDot); when not, it reads as off. */
   allowed: boolean
   /**
-   * The board's rows of sessions (outsideRows and looseRunRows, as the board reads them): what Orbit's
+   * The board's rows of sessions (outsideRows and runRows, as the board reads them): what Orbit's
    * updates to the dot watch.
    */
   rows(): OutsideRow[]

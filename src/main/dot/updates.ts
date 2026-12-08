@@ -29,7 +29,7 @@ export interface DotDestination {
 }
 
 export interface DotUpdatesDeps {
-  /** The board's rows of sessions (outsideRows and looseRunRows together). */
+  /** The board's rows of sessions (outsideRows and runRows together). */
   rows(): OutsideRow[]
   /**
    * Posts text into the dot's room with `requestId` as its id (its idempotency token: a retry of the same batch reuses

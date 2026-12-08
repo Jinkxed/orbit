@@ -25,7 +25,7 @@ import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { runState } from '../../src/shared/runs'
 import {
-  appendEvent, createStepAndRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runTitle, TOUCH_EVERY_MS,
+  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runTitle, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
@@ -145,8 +145,8 @@ describe('RunSupervisor', () => {
 
     const haiku = await sup.startRun('claude', msg('Small'), { folder: root, model: 'claude-haiku-5-5' })
     expect(() => sup.setFast(haiku.id, true)).toThrow('Fast mode is not available on claude-haiku-5-5')
-    const outside = createStepAndRun(db, {
-      instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    const outside = createRun(db, {
+      instruction: 'Outside', provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     expect(() => sup.setFast(outside.id, true)).toThrow('Fast mode is not available')
@@ -195,13 +195,13 @@ describe('RunSupervisor', () => {
     // Codex takes ultra; Claude does not.
     await expect(sup.setEffort(run.id, 'ultra')).rejects.toThrow('Unknown effort ultra for claude-opus-5-5')
     expect(getRun(db, run.id)?.effort).toBe('low')
-    const outside = createStepAndRun(db, {
-      instruction: 'Outside', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    const outside = createRun(db, {
+      instruction: 'Outside', provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     await expect(sup.setEffort(outside.id, 'high')).rejects.toThrow('Effort is not available on claude-opus-5-5')
-    const unlisted = createStepAndRun(db, {
-      instruction: 'Old model', action: null, provider: 'claude', model: 'claude-opus-4-1', effort: 'high',
+    const unlisted = createRun(db, {
+      instruction: 'Old model', provider: 'claude', model: 'claude-opus-4-1', effort: 'high',
       permissionProfile: 'auto', folder: '/tmp',
     })
     await expect(sup.setEffort(unlisted.id, 'low')).rejects.toThrow('Effort is not available on claude-opus-4-1')
@@ -303,14 +303,14 @@ describe('RunSupervisor', () => {
     claude.setModel = (_runId, model) => void told.push(model)
     claude.setEffort = (_runId, effort) => void told.push(effort)
     // Stored outside the checks (an effort Claude does not take, as a run from before a catalog change could hold).
-    const odd = createStepAndRun(db, {
-      instruction: 'Odd', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
+    const odd = createRun(db, {
+      instruction: 'Odd', provider: 'claude', model: 'claude-opus-5-5', effort: 'ultra',
       permissionProfile: 'auto', folder: '/tmp',
     })
     await sup.setModel(odd.id, 'claude-haiku-5-5')
     expect(getRun(db, odd.id)).toMatchObject({ model: 'claude-haiku-5-5', effort: 'high' })
-    const plain = createStepAndRun(db, {
-      instruction: 'Plain', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    const plain = createRun(db, {
+      instruction: 'Plain', provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp',
     })
     await sup.setModel(plain.id, 'claude-fable-5-2')
@@ -323,8 +323,8 @@ describe('RunSupervisor', () => {
     const run = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol' })
     await expect(sup.setModel(run.id, 'claude-opus-5-5')).rejects.toThrow('claude-opus-5-5 is not a codex model')
     await expect(sup.setModel(run.id, 'gpt-9')).rejects.toThrow('gpt-9 is not a codex model')
-    const outside = createStepAndRun(db, {
-      instruction: 'Outside', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+    const outside = createRun(db, {
+      instruction: 'Outside', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
       permissionProfile: 'auto', folder: '/tmp', origin: 'external',
     })
     await expect(sup.setModel(outside.id, 'gpt-6.2-astra')).rejects.toThrow('Switching model is not available on gpt-6.2-sol')
@@ -639,8 +639,8 @@ describe('RunSupervisor', () => {
   })
 
   it('a new run is heard from when it is created, so it can go stale before any event', () => {
-    const run = createStepAndRun(db, {
-      instruction: 'Bare', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+    const run = createRun(db, {
+      instruction: 'Bare', provider: 'claude', model: 'claude-opus-5-5', effort: null,
       permissionProfile: 'auto', folder: '/tmp',
     })
     expect(run.lastEventAt).not.toBeNull()
@@ -1500,17 +1500,17 @@ describe('the folders runs get into (onFolderReached)', () => {
 
 describe('a run in a folder', () => {
   it('startRun runs in the given folder with the given permissions and broadcasts', async () => {
-    const folder = join(root, 'loose')
+    const folder = join(root, 'work')
     mkdirSync(folder)
-    const run = await sup.startRun('codex', msg('Placeholder loose ask'), { folder, permissionProfile: 'full', model: 'gpt-5.5' })
-    expect(run).toMatchObject({ goalId: null, folder, permissionProfile: 'full', status: 'running', nativeRef: `fake-${run.id}` })
+    const run = await sup.startRun('codex', msg('Placeholder ask'), { folder, permissionProfile: 'full', model: 'gpt-5.5' })
+    expect(run).toMatchObject({ folder, permissionProfile: 'full', status: 'running', nativeRef: `fake-${run.id}` })
     expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ folder, permissionProfile: 'full', model: 'gpt-5.5' })
-    expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
+    expect(db.prepare('SELECT instruction FROM runs WHERE id = ?').get(run.id)).toEqual({ instruction: 'Placeholder ask' })
     expect(broadcasts).toBeGreaterThan(0)
   })
 
   it('its events, continues and interrupts broadcast', async () => {
-    const folder = join(root, 'loose')
+    const folder = join(root, 'work')
     mkdirSync(folder)
     const run = await sup.startRun('claude', msg('Go'), { folder })
     broadcasts = 0

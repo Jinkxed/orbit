@@ -50,11 +50,6 @@ type IpcJobs = Parameters<typeof registerIpc>[2]
 const NO_JOBS: IpcJobs = { housekeeper: () => null, limited: (fn) => fn() }
 /** session_cost's read of records, for the tests that never call it. */
 const NO_USAGE_READ = async () => {}
-/** A goals row as goals (removed in TOOL-328) left one in the database. */
-const insertOldGoal = (id: string, title: string): string => {
-  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, id, root, null, 1, 1)
-  return id
-}
 
 beforeEach(() => {
   handlers.clear()
@@ -123,15 +118,15 @@ describe('registerIpc before the launch check finishes', () => {
 
   it("the board's lists answer from the database while ready is still pending", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createRun } = await import('../../src/main/store/runs')
     const { createTodo } = await import('../../src/main/store/todos')
     const { setPinned } = await import('../../src/main/store/board')
     upsertExternalSession(db, {
       provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cd01', folder: null, title: 'Outside placeholder', firstMessage: 'Placeholder ask', lastActivityAt: 1,
     })
     // A run a quit left running: its card shows that status until the launch settles it.
-    createStepAndRun(db, {
-      instruction: 'Loose placeholder', action: 'run', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+    createRun(db, {
+      instruction: 'Placeholder run', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
       permissionProfile: 'auto', folder: '', status: 'running',
     })
     createTodo(db, { text: 'Ping the vendor', by: 'chad', origin: 'manual' })
@@ -139,15 +134,15 @@ describe('registerIpc before the launch check finishes', () => {
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: new Promise<void>(() => {}) })
 
     expect(await call('orbit:outside:list')).toMatchObject([{ kind: 'outside', provider: 'claude', title: 'Outside placeholder' }])
-    expect(await call('orbit:sessions:list')).toMatchObject([{ kind: 'run', provider: 'codex', title: 'Loose placeholder', lastTurn: 'in_progress' }])
+    expect(await call('orbit:sessions:list')).toMatchObject([{ kind: 'run', provider: 'codex', title: 'Placeholder run', lastTurn: 'in_progress' }])
     expect(await call('orbit:board:layout')).toEqual({ groups: [], groupOf: {}, pinned: ['claude:00000000-0000-4000-8000-00000000cd01'] })
     expect(await call('orbit:todos:list')).toMatchObject({ todos: [{ text: 'Ping the vendor', state: 'open' }], suggestions: [] })
   })
 
   it("the board's lists carry the dot's running tasks on its row and fold its local Codex task under it", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
-    const dotRun = createStepAndRun(db, { instruction: 'Hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    const { createRun, setNativeRef } = await import('../../src/main/store/runs')
+    const dotRun = createRun(db, { instruction: 'Hi', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
     setNativeRef(db, dotRun.id, 'room-pip')
     const { id: taskId } = upsertExternalSession(db, { provider: 'codex', nativeRef: 'task-1', folder: null, title: 'Local task', firstMessage: 'Placeholder', lastActivityAt: 1 })
     const jobs = [{ id: 'task-1', kind: 'agent' as const, name: 'Local task', startedAt: new Date().toISOString(), activity: null }]
@@ -159,11 +154,11 @@ describe('registerIpc before the launch check finishes', () => {
 
   it("the board's lists mark the dot's own work by every task id it named this launch, as the updates' rows do, while it is not connected", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
+    const { createRun, setNativeRef } = await import('../../src/main/store/runs')
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'task-2', folder: null, title: 'Earlier task', firstMessage: 'Placeholder', lastActivityAt: 1 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'typed', folder: null, title: 'Typed by hand', firstMessage: 'Placeholder', lastActivityAt: 2 })
     // A task of the dot's Chad continued in Orbit is a run on the board: still the dot's own work.
-    const continued = createStepAndRun(db, { instruction: 'Hi', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
+    const continued = createRun(db, { instruction: 'Hi', provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
     setNativeRef(db, continued.id, 'task-3')
     const off = { state: 'off' as const }
     const dot = { status: () => off, refresh: async () => off, board: () => null, taskIds: () => new Set(['task-2', 'task-3']) }
@@ -371,7 +366,7 @@ describe('agent detection channel', () => {
 })
 
 describe('outside session channels', () => {
-  it('lists and scans outside sessions without filing them or driving a CLI; nothing files one into a goal', async () => {
+  it('lists and scans outside sessions without filing them or driving a CLI', async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
@@ -387,7 +382,7 @@ describe('outside session channels', () => {
     expect(await call('orbit:outside:list')).toHaveLength(1)
     await call('orbit:outside:scan')
     expect(scan).toHaveBeenCalledTimes(1)
-    for (const channel of ['orbit:outside:file', 'orbit:sessions:file', 'orbit:goals:list', 'orbit:goals:create', 'orbit:standing:goalJobs']) {
+    for (const channel of ['orbit:outside:file', 'orbit:sessions:file']) {
       expect(handlers.has(channel)).toBe(false)
     }
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
@@ -426,7 +421,7 @@ describe('outside session channels', () => {
 
   it("orbit:outside:open hands an idle Claude run to the Claude app by its resume link, letting Orbit's process go", async () => {
     const { setNativeRef, setRunStatus } = await import('../../src/main/store/runs')
-    const { looseRun } = await import('./outside/builders')
+    const { boardRun } = await import('./outside/builders')
     const { REAL_SOURCES } = await import('./outside/fakeSources')
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
@@ -436,7 +431,7 @@ describe('outside session channels', () => {
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const ref = 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2'
-    const run = looseRun(db, { provider: 'claude' })
+    const run = boardRun(db, { provider: 'claude' })
     setNativeRef(db, run.id, ref)
     setRunStatus(db, run.id, 'idle')
 
@@ -818,7 +813,7 @@ describe('orbit:search', () => {
   it('answers with the sessions matching the query, and refuses a query that is not text', async () => {
     const { homedir } = await import('node:os')
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createRun } = await import('../../src/main/store/runs')
     const { ensureSessionIndex } = await import('../../src/main/store/sessionIndex')
     // As at launch, before any channel answers.
     ensureSessionIndex(db, homedir())
@@ -826,28 +821,26 @@ describe('orbit:search', () => {
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
 
-    // A goal kept from before goals were removed is no hit: only sessions are searched.
-    insertOldGoal('g-zebracorn', 'Zebracorn launch')
     const { id: outsideId } = upsertExternalSession(db, {
       provider: 'codex', nativeRef: '00000000-0000-4000-8000-00000000ab07', folder: `${homedir()}/fixture/outside`, title: 'Outside zebracorn session',
       firstMessage: 'Placeholder ask about the quokkafish', lastActivityAt: 2_000,
     })
-    const loose = createStepAndRun(db, {
-      instruction: 'Goal-less zebracorn run', action: null, provider: 'claude', model: 'placeholder-model', effort: null,
-      permissionProfile: 'auto', folder: '/opt/fixture/loose',
+    const plain = createRun(db, {
+      instruction: 'Plain zebracorn run', provider: 'claude', model: 'placeholder-model', effort: null,
+      permissionProfile: 'auto', folder: '/opt/fixture/plain',
     })
 
     const found = (await call('orbit:search', '  zebracorn  ')) as SearchResults
-    // Sessions, tasks, sites and agents, and nothing for the goal.
+    // Sessions, tasks, sites and agents, and nothing else.
     expect(Object.keys(found).sort()).toEqual(['agents', 'sessions', 'sites', 'tasks'])
     // Both title matches, the run (just started) newer than the listed session.
     expect(found.sessions).toEqual([
-      { id: loose.id, kind: 'run', provider: 'claude', title: 'Goal-less zebracorn run', folder: '/opt/fixture/loose', activityAt: loose.startedAt },
+      { id: plain.id, kind: 'run', provider: 'claude', title: 'Plain zebracorn run', folder: '/opt/fixture/plain', activityAt: plain.startedAt },
       { id: outsideId, kind: 'outside', provider: 'codex', title: 'Outside zebracorn session', folder: '~/fixture/outside', activityAt: new Date(2_000).toISOString() },
     ])
     // The same rows the board lists, by the same ids.
     expect(((await call('orbit:outside:list')) as { id: string }[]).map((r) => r.id)).toEqual([outsideId])
-    expect(((await call('orbit:sessions:list')) as { id: string }[]).map((r) => r.id)).toEqual([loose.id])
+    expect(((await call('orbit:sessions:list')) as { id: string }[]).map((r) => r.id)).toEqual([plain.id])
 
     // By first message and by folder as shown.
     expect(await call('orbit:search', 'quokkafish')).toEqual({ ...NO_LISTS, sessions: [expect.objectContaining({ id: outsideId })] })
@@ -1071,8 +1064,7 @@ describe('session channels', () => {
     await expect(call('orbit:sessions:start', { ...VALID(root), folder: join(root, 'missing') })).rejects.toThrow(/Folder not found/)
     await expect(call('orbit:sessions:start', { ...VALID(root), permissionProfile: 'any' })).rejects.toThrow(/Invalid permission profile/)
     expect(claude.calls).toEqual([])
-    const run = (await call('orbit:sessions:start', VALID(root))) as { id: string; goalId: string | null }
-    expect(run.goalId).toBeNull()
+    const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
     const rows = (await call('orbit:sessions:list')) as { id: string; kind: string }[]
     expect(rows.map((r) => [r.id, r.kind])).toEqual([[run.id, 'run']])
     const t = (await call('orbit:sessions:thread', { type: 'run', id: run.id })) as { reply: { mode: string } }
@@ -1240,7 +1232,7 @@ describe('session channels', () => {
     const { call } = setup()
     const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
     await expect(call('orbit:sessions:setDone', run.id, 'yes')).rejects.toThrow(/Invalid done/)
-    await expect(call('orbit:sessions:setDone', 'nope', true)).rejects.toThrow(/not a session/)
+    await expect(call('orbit:sessions:setDone', 'nope', true)).rejects.toThrow(/Unknown run/)
     await call('orbit:sessions:setDone', run.id, true)
     expect(((await call('orbit:sessions:list')) as { markedDoneAt: string | null }[])[0]!.markedDoneAt).not.toBeNull()
   })
@@ -1257,7 +1249,7 @@ describe('session channels', () => {
     expect(await call('orbit:sessions:chooseFolder')).toBeNull()
   })
 
-  it('orbit:outside:open opens a goal-less Codex run in the Codex app, marks its output seen, and refuses a Claude run mid-turn', async () => {
+  it('orbit:outside:open opens a Codex run in the Codex app, marks its output seen, and refuses a Claude run mid-turn', async () => {
     const { REAL_SOURCES } = await import('./outside/fakeSources')
     const { shell, BrowserWindow } = await import('electron')
     const { setNativeRef, setRunStatus, getRun } = await import('../../src/main/store/runs')
@@ -1353,8 +1345,6 @@ describe('board channels', () => {
       await expect(call('orbit:board:join', A, '')).rejects.toThrow('Invalid group')
       await expect(call('orbit:board:join', A, 'no-such-group')).rejects.toThrow(/Unknown group/)
       await expect(call('orbit:board:leave', 'group:x')).rejects.toThrow('Invalid session card')
-      // A goal's key names no card since goals were removed: it is neither pinned nor moved.
-      await expect(call('orbit:board:pin', 'goal:g1', true)).rejects.toThrow('Invalid card')
       await expect(call('orbit:board:rename', 'no-such-group', 'Label')).rejects.toThrow(/Unknown group/)
       await expect(call('orbit:board:ungroup', 5)).rejects.toThrow('Invalid group')
       await expect(call('orbit:board:pin', 'folder:x', true)).rejects.toThrow('Invalid card')
@@ -1364,7 +1354,6 @@ describe('board channels', () => {
       await expect(call('orbit:board:movePin', C, 'folder:x')).rejects.toThrow('Invalid card')
       await expect(call('orbit:board:movePin', C, undefined)).rejects.toThrow('Invalid card')
       await expect(call('orbit:board:movePin', C, 7)).rejects.toThrow('Invalid card')
-      await expect(call('orbit:board:movePin', 'goal:g1', null)).rejects.toThrow('Invalid card')
       await expect(call('orbit:board:movePin', A, null)).rejects.toThrow(`${A} is not pinned`)
       await expect(call('orbit:board:movePin', A, C)).rejects.toThrow(`${A} is not pinned`)
       // A key is one line, whole, and at most 512 characters; a group names at most 100 cards.
@@ -1411,7 +1400,7 @@ describe('board channels', () => {
     const { execFileSync } = await import('node:child_process')
     const { mkdirSync, writeFileSync } = await import('node:fs')
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createRun } = await import('../../src/main/store/runs')
     const git = (cwd: string, ...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' })
     const repo = join(root, 'repo')
@@ -1427,13 +1416,13 @@ describe('board channels', () => {
       upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
     const inWorktree = session('00000000-0000-4000-8000-0000000000d1', join(wt, 'src'))
     const noFolder = session('00000000-0000-4000-8000-0000000000d2', null)
-    const run = createStepAndRun(db, {
-      instruction: 'Placeholder ask', action: null, provider: 'codex', model: 'placeholder-model', effort: null,
+    const run = createRun(db, {
+      instruction: 'Placeholder ask', provider: 'codex', model: 'placeholder-model', effort: null,
       permissionProfile: 'auto', folder: repo,
     })
 
     await withBoard(async (call, sent) => {
-      await expect(call('orbit:board:cleanUpWorktree', 'goal', inWorktree, false)).rejects.toThrow('Invalid row kind')
+      await expect(call('orbit:board:cleanUpWorktree', 'folder', inWorktree, false)).rejects.toThrow('Invalid row kind')
       await expect(call('orbit:board:cleanUpWorktree', 'outside', inWorktree, 'yes')).rejects.toThrow('Invalid force')
       await expect(call('orbit:board:cleanUpWorktree', 'outside', '', false)).rejects.toThrow('Invalid session')
       await expect(call('orbit:board:cleanUpWorktree', 'outside', 'no-such-session', false)).rejects.toThrow('Unknown session')
@@ -1500,7 +1489,7 @@ describe('board channels', () => {
           expect(await call('orbit:board:worktreeOf', 'outside', id)).toEqual({ name: 'wt', path: wt })
           expect(await call('orbit:board:worktreeOf', 'outside', plain)).toBeNull()
           expect(granted).toEqual([folder, repo])
-          await expect(call('orbit:board:worktreeOf', 'goal', id)).rejects.toThrow('Invalid row kind')
+          await expect(call('orbit:board:worktreeOf', 'folder', id)).rejects.toThrow('Invalid row kind')
           await expect(call('orbit:board:worktreeOf', 'outside', 'no-such-session')).rejects.toThrow('Unknown session')
         },
         { grantFolder: (path) => granted.push(path) },
@@ -1538,7 +1527,7 @@ describe('board channels', () => {
   // worktree left behind.
   it("reads and cleans up the worktree a row's session moved into, not the main checkout it started in", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createRun } = await import('../../src/main/store/runs')
     const { setWorkFolder } = await import('../../src/main/store/workFolders')
     const { git, tempRepo } = await import('./git/repo')
     const { root: repoRoot, repo } = await tempRepo('orbit-ipc-work-folder-')
@@ -1547,8 +1536,8 @@ describe('board channels', () => {
     const ref = '00000000-0000-4000-8000-0000000000f1'
     const runRef = '00000000-0000-4000-8000-0000000000f2'
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
-    const run = createStepAndRun(db, {
-      instruction: 'Placeholder ask', action: null, provider: 'claude', model: 'placeholder-model', effort: null,
+    const run = createRun(db, {
+      instruction: 'Placeholder ask', provider: 'claude', model: 'placeholder-model', effort: null,
       permissionProfile: 'auto', folder: repo, nativeRef: runRef,
     })
     // Both kinds of row started in the main checkout and moved into the worktree.
@@ -1723,9 +1712,9 @@ describe('orbit:sessions:rename', () => {
   })
 
   it('renames a run by its run ref, tells the board, and with the default push is not Orbit-only', async () => {
-    const { createStepAndRun } = await import('../../src/main/store/runs')
-    const run = createStepAndRun(db, {
-      instruction: 'Add a dark mode toggle', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+    const { createRun } = await import('../../src/main/store/runs')
+    const run = createRun(db, {
+      instruction: 'Add a dark mode toggle', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
       permissionProfile: 'auto', folder: root, nativeRef: CODEX_REF,
     })
     const { sent, call } = await setup()
@@ -1747,10 +1736,10 @@ describe('orbit:sessions:rename', () => {
   })
 
   it('refuses a bad name, an unknown session and a run with no provider session, storing and pushing nothing', async () => {
-    const { createStepAndRun } = await import('../../src/main/store/runs')
+    const { createRun } = await import('../../src/main/store/runs')
     const id = await listOutside('claude', REF)
-    const unstarted = createStepAndRun(db, {
-      instruction: 'Placeholder', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: root,
+    const unstarted = createRun(db, {
+      instruction: 'Placeholder', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: root,
     })
     const push = vi.fn(async (): Promise<RenameReach> => ({ orbitOnly: false }))
     const { sent, call } = await setup(push)
@@ -1872,8 +1861,8 @@ describe('image attachment channels', () => {
 
   it("a dot send that failed after the run recorded the message keeps its image, and the log says it was not sent", async () => {
     const { call, dot } = setup()
-    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
-    const run = createStepAndRun(db, { instruction: 'Hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    const { createRun, setNativeRef } = await import('../../src/main/store/runs')
+    const run = createRun(db, { instruction: 'Hi', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
     setNativeRef(db, run.id, 'room-pip')
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
     dot.sendError = new Error('POST messages: HTTP 503')
@@ -2017,7 +2006,7 @@ describe('command channel', () => {
     const list = vi.fn(async () => ({ commands: [compact], heldElsewhere: false }))
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, commands: { list, call: vi.fn(async () => null) } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
-    for (const bad of [{}, null, 'run-1', { runId: '' }, { provider: 'claude', folder: 42 }, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder: root }, { goalId: 'g-1', provider: 'codex' }]) {
+    for (const bad of [{}, null, 'run-1', { runId: '' }, { provider: 'claude', folder: 42 }, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder: root }]) {
       await expect(call('orbit:commands:list', bad)).rejects.toThrow('Invalid command target')
     }
     await expect(call('orbit:commands:list', { session: { type: 'run' } })).rejects.toThrow('Invalid session')
@@ -2047,8 +2036,7 @@ describe('file channel', () => {
     // A new Scratch session's folder is made when it starts: nothing to list, and the scratch root is neither read nor made.
     expect(await call('orbit:files:list', { provider: 'claude', folder: 'scratch' })).toEqual({ files: [], truncated: false })
     expect(existsSync(join(root, 'scratch'))).toBe(false)
-    // A goal's target, gone with goals, is refused like any unknown shape.
-    for (const bad of [{}, null, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder }, { goalId: 'g-1', provider: 'codex' }]) {
+    for (const bad of [{}, null, { provider: 'claude', folder: 'relative/path' }, { provider: 'nope', folder }]) {
       await expect(call('orbit:files:list', bad)).rejects.toThrow('Invalid command target')
     }
     await expect(call('orbit:files:list', { provider: 'claude', folder: join(root, 'gone') })).rejects.toThrow('is not there')

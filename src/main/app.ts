@@ -265,8 +265,8 @@ const quitGuard = new QuitGuard({
 
 /** Smoke check: the built app has migrated the database in the temp ORBIT_HOME. */
 function smokeDb(): boolean {
-  const row = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('goals','steps','runs','events','pending_requests','settings','decisions')").get() as { n: number }
-  return row.n === 7
+  const row = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('runs','events','pending_requests','settings')").get() as { n: number }
+  return row.n === 4
 }
 
 function createWindow(): void {

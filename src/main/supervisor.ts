@@ -26,7 +26,7 @@ import {
   answerPending,
   appendEvent,
   closePendingByProviderId,
-  createStepAndRun,
+  createRun,
   expirePending,
   expirePendingById,
   getPending,
@@ -68,7 +68,7 @@ export interface StartOptions {
   permissionProfile?: PermissionProfile
   /** Where it works: absolute, and it must exist (none for a provider that runs nowhere on this Mac: the dot). */
   folder?: string
-  /** The full text the agent receives, used instead of the instruction (the instruction stays the step's). */
+  /** The full text the agent receives, used instead of the instruction (the run keeps the instruction). */
   firstMessage?: string
   /**
    * The session this run starts as a native fork of (its history carried into a new session id), so the original's
@@ -976,7 +976,7 @@ export class RunSupervisor {
   /**
    * Starts a run (a session from the board's composer or a thread view): `opts.folder` is required, absolute and
    * existing, checked before anything is written (unless its provider runs nowhere on this Mac, so has none: the dot).
-   * The message's text is the step's instruction; its images (already saved, acceptMessage) go with the first message.
+   * The message's text is the run's instruction; its images (already saved, acceptMessage) go with the first message.
    * Rejects only before that message is recorded: a start that fails after it is recorded on the run.
    */
   async startRun(provider: Provider, message: UserMessage, opts: StartOptions = {}): Promise<Run> {
@@ -995,10 +995,9 @@ export class RunSupervisor {
     assertEffort(model, opts.effort)
     const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? instruction })
     const run = transaction(this.db, () => {
-      const created = createStepAndRun(this.db, {
+      const created = createRun(this.db, {
         instruction,
         untitled: attachmentsTitle(message.images),
-        action: null,
         provider,
         model,
         effort: opts.effort === undefined ? defaultEffort(model) : opts.effort,

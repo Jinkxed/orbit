@@ -75,7 +75,7 @@ describe('launchInOrder', () => {
         handler = async () => {
           await ready
           order.push('ipc answered')
-          return 'goals'
+          return 'sessions'
         }
         return async () => {
           order.push('start')
@@ -118,7 +118,7 @@ describe('launchInOrder', () => {
     await flush()
     expect(order).toEqual(['open', 'linksReady', 'start'])
     finishStart()
-    expect(await answer).toBe('goals')
+    expect(await answer).toBe('sessions')
     await launch
     expect(order).toEqual(['open', 'linksReady', 'start', 'started', 'ipc answered'])
   })

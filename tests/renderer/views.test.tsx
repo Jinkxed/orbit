@@ -13,11 +13,11 @@ describe('views', () => {
     expect(viewFromKey('')).toEqual(BOARD)
   })
 
-  it('a stored key that names no view, such as a goal id saved before goals went, is the board', () => {
-    for (const key of ['g1', 'goal-7f3a', 'pricing-model', 'Board', 'session']) expect(viewFromKey(key)).toEqual(BOARD)
+  it('a stored key that names no view is the board', () => {
+    for (const key of ['g1', 'old-view-7f3a', 'pricing-model', 'Board', 'session']) expect(viewFromKey(key)).toEqual(BOARD)
   })
 
-  it('useOrbit opens the board when the stored view is a former goal id', async () => {
+  it('useOrbit opens the board when the stored view names no view', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'g1' } })
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.ready).toBe(true))

@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,11 +10,10 @@ import { ConnectorsUnavailableError } from '../../src/main/housekeeping/types'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
-import { RUN_TITLE_LENGTH, appendEvent, getRun, lastEventSeq, listLooseRuns, setWaitsOnYou } from '../../src/main/store/runs'
+import { RUN_TITLE_LENGTH, appendEvent, getRun, lastEventSeq, listBoardRuns, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
 import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent } from '../../src/shared/agents'
-import { COMPARISON_ACTIONS } from '../../src/shared/types'
 import { msg } from './helpers'
 
 type Reply = unknown | Error | 'hang'
@@ -81,39 +79,6 @@ function finishTurn(runId: string, text = 'We agreed to cap liability at 12 mont
   claude.emit(runId, { type: 'turn.completed' })
 }
 
-/**
- * A goals row, inserted directly: goals were removed (TOOL-328), but a run kept from one still moves on with the other
- * runs of that goal (RUN_WAITS_ON_YOU_SQL), so the moved-on rule needs one.
- */
-function insertGoalRow(): string {
-  const id = randomUUID()
-  const now = Date.now()
-  db.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    id,
-    'Vendor MSA',
-    id,
-    root,
-    null,
-    now,
-    now,
-  )
-  return id
-}
-
-/**
- * Puts a run and its step in a goal as the TOOL-328 launch migration left them: a main-line run by former_goal_id, a
- * second opinion or review (kept in its goal) by goal_id.
- */
-function keptInGoal(runId: string, goalId: string, column: 'goal_id' | 'former_goal_id' = 'former_goal_id'): void {
-  db.prepare(`UPDATE runs SET ${column} = ? WHERE id = ?`).run(goalId, runId)
-  db.prepare(`UPDATE steps SET ${column} = ? WHERE id = (SELECT step_id FROM runs WHERE id = ?)`).run(goalId, runId)
-}
-
-/** Makes a step a second opinion or review, as one started before goals were removed (nothing starts one now). */
-function asComparison(stepId: string, action: string): void {
-  db.prepare('UPDATE steps SET action = ? WHERE id = ?').run(action, stepId)
-}
-
 const happy = {
   title: { title: 'Redline the vendor MSA' },
   waiting: { waiting: false },
@@ -129,7 +94,7 @@ describe('HousekeeperJobs', () => {
     expect(hk.calls.map((c) => c.task)).toEqual(['title', 'waiting'])
     expect(hk.calls[0]!.input).toBe(LONG)
     expect(hk.calls[1]!.input).toContain('<agent_message>\nWe agreed to cap liability at 12 months of fees.\n</agent_message>')
-    expect(getRun(db, run.id)).toMatchObject({ goalId: null, title: LONG_TITLE, generatedTitle: 'Redline the vendor MSA', waitsOnYou: false })
+    expect(getRun(db, run.id)).toMatchObject({ title: LONG_TITLE, generatedTitle: 'Redline the vendor MSA', waitsOnYou: false })
   })
 
   it("spends no model call on the dot's run: no title, no waiting judgment", async () => {
@@ -291,7 +256,7 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     const r = getRun(db, runId)!
     return !r.waitsOnYou && r.hasOutput && r.outputSeenAt === null
   }
-  const looseOf = (runId: string) => listLooseRuns(db).find((l) => l.run.id === runId)!
+  const boardRunOf = (runId: string) => listBoardRuns(db).find((l) => l.run.id === runId)!
   const flag = (runId: string) => getRun(db, runId)!.waitsOnYou
   /** Resolves once the housekeeper is asked the waiting task: that judgment is then in flight. */
   const askedWaiting = (hk: FakeHousekeeper) =>
@@ -322,13 +287,13 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     const waits = await sup.startRun('claude', msg('Redline it'), { folder: root })
     finishTurn(waits.id, QUESTION)
     await jobs.idle()
-    expect(looseOf(waits.id).waitingReason).toBe('text')
+    expect(boardRunOf(waits.id).waitingReason).toBe('text')
     hk.replies.waiting = { waiting: false }
     const done = await sup.startRun('claude', msg('Redline it'), { folder: root })
     finishTurn(done.id)
     await jobs.idle()
     expect(flag(done.id)).toBe(false)
-    expect(looseOf(done.id).waitingReason).toBeUndefined()
+    expect(boardRunOf(done.id).waitingReason).toBeUndefined()
   })
 
   it('a run judged not waiting stays ready to review', async () => {
@@ -372,15 +337,15 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     finishTurn(run.id, QUESTION)
     await jobs.idle()
     expect(flag(run.id)).toBe(false)
-    setWaitsOnYou(db, run.id, Date.now())
-    expect(looseOf(run.id).waitingReason).toBe('text')
+    setWaitsOnYou(db, run.id, true)
+    expect(boardRunOf(run.id).waitingReason).toBe('text')
     await sup.continueRun(run.id, msg('12 months'))
-    expect(looseOf(run.id)).toMatchObject({ run: { status: 'running', waitsOnYou: true } })
-    expect(looseOf(run.id).waitingReason).toBeUndefined()
+    expect(boardRunOf(run.id)).toMatchObject({ run: { status: 'running', waitsOnYou: true } })
+    expect(boardRunOf(run.id).waitingReason).toBeUndefined()
     finishTurn(run.id, QUESTION)
     expect(flag(run.id)).toBe(false)
     await jobs.idle()
-    expect(looseOf(run.id).waitingReason).toBeUndefined()
+    expect(boardRunOf(run.id).waitingReason).toBeUndefined()
     expect(log).not.toHaveBeenCalled()
   })
 
@@ -491,65 +456,6 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     expect(log).toHaveBeenCalledWith(`[orbit] housekeeping waiting failed for run ${run.id}: malformed`)
     expect(flag(run.id)).toBe(false)
     expect(toReview(run.id)).toBe(true)
-  })
-
-  for (const action of COMPARISON_ACTIONS) {
-    it(`a ${action} run's completed turn queues no job: Chad never replies to one, so its questions wait on no one`, async () => {
-      const hk = new FakeHousekeeper({ ...asking })
-      const { jobs, sup } = setup(hk)
-      const run = await sup.startRun('claude', msg('Weigh in on the redline'), { folder: root })
-      asComparison(run.stepId, action)
-      expect(getRun(db, run.id)!.stepAction).toBe(action)
-      finishTurn(run.id, QUESTION)
-      await jobs.idle()
-      expect(hk.calls).toEqual([])
-      expect(flag(run.id)).toBe(false)
-      expect(jobBroadcasts()).toBe(0)
-    })
-  }
-
-  it('a new step in the goal a run was kept from moves on from what it asked; a second opinion on it does not', async () => {
-    const hk = new FakeHousekeeper({ ...asking })
-    const { jobs, sup } = setup(hk)
-    const goalId = insertGoalRow()
-    const asked = await sup.startRun('claude', msg('Redline it'), { folder: root })
-    keptInGoal(asked.id, goalId)
-    finishTurn(asked.id, QUESTION)
-    await jobs.idle()
-    expect(flag(asked.id)).toBe(true)
-    // A second opinion (kept in the goal itself) weighs in on the asking run: it is still waiting on Chad.
-    const opinion = await sup.startRun('claude', msg('Second opinion'), { folder: root })
-    asComparison(opinion.stepId, 'second_opinion')
-    keptInGoal(opinion.id, goalId, 'goal_id')
-    expect(flag(asked.id)).toBe(true)
-    // A run outside that goal moves nothing on.
-    const next = await sup.startRun('claude', msg('Use 12 months and redline again'), { folder: root })
-    expect(flag(asked.id)).toBe(true)
-    // In the goal, it is Chad answering with a new step: the earlier question no longer waits on him.
-    keptInGoal(next.id, goalId)
-    expect(flag(asked.id)).toBe(false)
-    expect(flag(next.id)).toBe(false)
-  })
-
-  it("a judgment in flight when a new step starts in the run's goal does not count: Chad moved on from that run's question", async () => {
-    let release!: (v: unknown) => void
-    const hk = new FakeHousekeeper({ ...happy, waiting: new Promise((r) => (release = r)) })
-    const asked = askedWaiting(hk)
-    const { jobs, sup } = setup(hk)
-    const goalId = insertGoalRow()
-    const run = await sup.startRun('claude', msg('Redline it'), { folder: root })
-    keptInGoal(run.id, goalId)
-    finishTurn(run.id, QUESTION)
-    await asked
-    const next = await sup.startRun('claude', msg('Something else'), { folder: root })
-    keptInGoal(next.id, goalId)
-    release({ waiting: true })
-    await jobs.idle()
-    // The judgment was stored, dated at the turn's end (before the new step), so the new step moved on from it.
-    const stored = db.prepare('SELECT waits_on_you_at AS at FROM runs WHERE id = ?').get(run.id) as { at: number | null }
-    expect(stored.at).not.toBeNull()
-    expect(stored.at!).toBeLessThanOrEqual(Date.parse(getRun(db, next.id)!.startedAt))
-    expect(flag(run.id)).toBe(false)
   })
 })
 

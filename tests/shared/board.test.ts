@@ -63,8 +63,8 @@ describe("the dot's card", () => {
 
 describe('parseCardKey', () => {
   it('reads each kind of card key', () => {
-    // A goal's key, from before goals were removed, names no card.
-    expect(parseCardKey('goal:g1')).toBeNull()
+    // A key whose prefix is no card kind names no card.
+    expect(parseCardKey('nope:g1')).toBeNull()
     expect(parseCardKey('group:x')).toEqual({ kind: 'group', groupId: 'x' })
     expect(parseCardKey('run:r1')).toEqual({ kind: 'run', runId: 'r1' })
     expect(parseCardKey('codex:019a')).toEqual({ kind: 'session', provider: 'codex', nativeRef: '019a' })
@@ -192,8 +192,8 @@ describe('arrangeBoard', () => {
     expect(cards.find((c) => c.kind === 'session')).toMatchObject({ column: 'needs_you', reason: 'approval' })
   })
 
-  it('flags pinned session and group cards by their keys; a goal pinned before goals were removed makes no card', () => {
-    const cards = arrange([row('a'), row('b'), row('c'), row('d')], grouped(['a', 'b'], { pinned: ['goal:x', 'claude:c', groupCardKey('g')] }))
+  it('flags pinned session and group cards by their keys; a pinned key that names no card makes no card', () => {
+    const cards = arrange([row('a'), row('b'), row('c'), row('d')], grouped(['a', 'b'], { pinned: ['nope:x', 'claude:c', groupCardKey('g')] }))
     expect(Object.fromEntries(cards.map((c) => [c.key, c.pinned]))).toEqual({
       'claude:c': true,
       'claude:d': false,

@@ -21,17 +21,14 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
-import { createStepAndRun, getRun, listLooseRuns } from '../store/runs'
+import { createRun, getRun, listBoardRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
 import { workFolderIn, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
 import type { OpenWays, SessionLinks } from './sources/types'
 
-/** The step action of a filed outside session. */
-export const EXTERNAL_ACTION = 'external'
-
-/** The most of a first message the filing list shows and a filed step keeps, in characters. */
+/** The most of a first message the filing list shows and a filed run keeps, in characters. */
 export const FIRST_MESSAGE_MAX = 500
 
 /**
@@ -59,13 +56,13 @@ export { sessionRefKey }
 /**
  * The board row of each tracked session by its sessionRefKey, in one query of ids and refs only: an outside session
  * awaiting filing (its outside id) and a run (its run id; an outside session continued in Orbit is that run, under
- * the same native ref). A parent dismissed or gone has no row, so its children show on their own. Built once per board read and passed to outsideRows and looseRunRows.
+ * the same native ref). A parent dismissed or gone has no row, so its children show on their own. Built once per board read and passed to outsideRows and runRows.
  */
 export function boardRowsByRef(db: DatabaseSync): Map<string, string> {
   const rows = stmt(
     db,
     `SELECT provider, native_ref AS ref, id FROM external_sessions WHERE state = 'new'
-     UNION ALL SELECT provider, native_ref, id FROM runs WHERE goal_id IS NULL AND native_ref IS NOT NULL`,
+     UNION ALL SELECT provider, native_ref, id FROM runs WHERE native_ref IS NOT NULL`,
   ).all() as { provider: Provider; ref: string; id: string }[]
   return new Map(rows.map((r) => [sessionRefKey(r.provider, r.ref), r.id]))
 }
@@ -210,16 +207,16 @@ export function outsideRows(
 }
 
 /**
- * Board runs (not kept in a goal) as board cards (kind 'run'), newest activity first, placed by sessionPlacement like
+ * Runs as board cards (kind 'run'), newest activity first, placed by sessionPlacement like
  * outside rows. Titled by its session's own name, else the generated title, else the instruction; working while active;
  * needs Chad while a request is open; seen unless its output is new since he looked (a run with no output has nothing
  * to see). It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app;
  * a Claude run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its
  * thread view folds under that card's row while it is on the board (a Codex run that is one of the dot's tasks, under
  * the dot's: parentRowId). While its turn runs it shows that turn's latest step: its record's while Orbit only observes
- * it, else Orbit's own events' (LooseRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
+ * it, else Orbit's own events' (BoardRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
  */
-export function looseRunRows(
+export function runRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
@@ -230,7 +227,7 @@ export function looseRunRows(
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
-  return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
+  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const step = run.outside?.step ?? eventStep(event, turnStartedAt)
@@ -248,8 +245,8 @@ export function looseRunRows(
       id: run.id,
       kind: 'run',
       provider: run.provider,
-      title: looseRunTitle(run, instruction),
-      ...(looseRunUntitled(run) ? { instructionTitle: true as const } : {}),
+      title: boardRunTitle(run, instruction),
+      ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
       firstMessage: firstLine(instruction),
       ...folderFields(run.folder, home, 'background', at),
@@ -276,15 +273,15 @@ export function looseRunRows(
 }
 
 /** A run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
-export const looseRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
+export const boardRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
   runDisplayTitle(run, firstLine(instruction) || run.title)
 
-/** Whether looseRunTitle falls back to the instruction: the run has neither a session title nor a generated one. */
-export const looseRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle'>): boolean => (run.sessionTitle ?? run.generatedTitle ?? null) === null
+/** Whether boardRunTitle falls back to the instruction: the run has neither a session title nor a generated one. */
+export const boardRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle'>): boolean => (run.sessionTitle ?? run.generatedTitle ?? null) === null
 
 /**
  * The board's rows as the board reads them, from one rows-by-ref read: the outside sessions' (outsideRows) and the
- * runs' (looseRunRows), or only one kind (`only`). Its lists and the dot's updates build them here alike.
+ * runs' (runRows), or only one kind (`only`). Its lists and the dot's updates build them here alike.
  */
 export function boardRows(
   db: DatabaseSync,
@@ -292,7 +289,7 @@ export function boardRows(
   { home = homedir(), only, ...opts }: BoardRowOptions & { home?: string; only?: 'outside' | 'runs' } = {},
 ): OutsideRow[] {
   const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db) }
-  return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : looseRunRows(db, home, sources, options))]
+  return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : runRows(db, home, sources, options))]
 }
 
 /**
@@ -309,8 +306,8 @@ export function runActivity(
 }
 
 /**
- * A driven run's newest tool call or assistant message (LooseRun.eventStep) as a step, the call's summary on one line,
- * with when its turn began (LooseRun.turnStartedAt); a step with only that start while the turn shows none yet.
+ * A driven run's newest tool call or assistant message (BoardRun.eventStep) as a step, the call's summary on one line,
+ * with when its turn began (BoardRun.turnStartedAt); a step with only that start while the turn shows none yet.
  */
 function eventStep(json: string | null, startedAt: string | null): SessionStep | undefined {
   const e = parseJsonObject<{ type: string; name: string; summary: string | null; text: string | null }>(json)
@@ -330,7 +327,7 @@ export const gitField = (git: GitProgress | null | undefined): { git?: GitProgre
 /**
  * Files an outside session as a run Orbit drives (Chad replied to it from its thread view), which the board shows as a
  * run card. In one transaction the row is claimed (new
- * to filed) and a step (action 'external') and run (origin 'external', the session's provider, native ref and
+ * to filed) and a run (origin 'external', the session's provider, native ref and
  * folder) are created, so a second call finds it filed and returns the same run. Then the provider's record is read
  * (read only) and its last completed turn imported: the run is idle with output when the last turn completed,
  * running while one is in progress (with output when an earlier turn completed). A failed read leaves it idle without
@@ -342,9 +339,8 @@ export async function fileOutsideSession(db: DatabaseSync, id: string, deps: Fil
     if (!s) throw new Error(`Unknown outside session ${id}`)
     if (s.state === 'filed' && s.runId) return { run: getRun(db, s.runId)!, created: false }
     if (s.state === 'dismissed') throw new Error('That session was dismissed')
-    const run = createStepAndRun(db, {
+    const run = createRun(db, {
       instruction: s.title?.trim() || firstLine(s.firstMessage),
-      action: EXTERNAL_ACTION,
       provider: s.provider,
       model: UNKNOWN_MODEL,
       effort: null,

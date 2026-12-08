@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import {
-  appendEvent, createStepAndRun, getRun, listEventsForRun, openPending, setRunStatus,
+  appendEvent, createRun, getRun, listEventsForRun, openPending, setRunStatus,
   storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
 import type { RunStatus } from '../../../src/shared/types'
@@ -26,8 +26,8 @@ afterEach(() => {
 })
 
 const newRun = () =>
-  createStepAndRun(db, {
-    instruction: 'Do it', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
+  createRun(db, {
+    instruction: 'Do it', provider: 'claude', model: 'claude-opus-5-5', effort: null,
     permissionProfile: 'auto', folder: '/tmp',
   }).id
 const open = (runId: string, id = 'r1') => openPending(db, runId, { providerRequestId: id, kind: 'approval', prompt: {} })

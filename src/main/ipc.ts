@@ -696,7 +696,7 @@ export function registerIpc(
   })
   handle('orbit:sessions:setDone', (_e, runId: unknown, done: unknown) => {
     if (typeof done !== 'boolean') throw new Error('Invalid done')
-    if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('That run is not a session on the board')
+    if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('Unknown run')
     broadcast({ kind: 'sessions' })
     if (done) closeIdleTerminals({ type: 'run', id: runId as string })
   })

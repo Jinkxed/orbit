@@ -371,12 +371,10 @@ describe('scanSessionTickets', () => {
   it('reads only sessions of the providers it has sources for, before the limit', async () => {
     const paths = new Map<string, string>()
     // A newer Codex run would take the only slot were candidates not filtered by provider first.
-    db.exec('PRAGMA foreign_keys = OFF')
-    db.prepare("INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES ('r1', 's', 'codex', 'idle', 'codex-ref', ?, ?)").run(
+    db.prepare("INSERT INTO runs (id, instruction, provider, status, native_ref, started_at, last_event_at) VALUES ('r1', 'Placeholder', 'codex', 'idle', 'codex-ref', ?, ?)").run(
       NOW,
       NOW,
     )
-    db.exec('PRAGMA foreign_keys = ON')
     const s = session()
     add(s, created('INT-21'), paths)
     expect((await scanSessionTickets(db, recordSources(paths), { now: () => NOW, limit: 1 })).tickets).toBe(true)
@@ -385,12 +383,10 @@ describe('scanSessionTickets', () => {
   })
 
   it('never reads a Gemini session for tickets, nor lets one take a slot', async () => {
-    db.exec('PRAGMA foreign_keys = OFF')
-    db.prepare("INSERT INTO runs (id, step_id, provider, status, native_ref, started_at, last_event_at) VALUES ('r1', 's', 'gemini', 'idle', 'gemini-ref', ?, ?)").run(
+    db.prepare("INSERT INTO runs (id, instruction, provider, status, native_ref, started_at, last_event_at) VALUES ('r1', 'Placeholder', 'gemini', 'idle', 'gemini-ref', ?, ?)").run(
       NOW,
       NOW,
     )
-    db.exec('PRAGMA foreign_keys = ON')
     const recordPath = vi.fn(async () => null)
     const paths = new Map<string, string>()
     const s = session()

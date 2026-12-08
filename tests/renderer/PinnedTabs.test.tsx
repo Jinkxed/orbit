@@ -142,8 +142,8 @@ describe('The pinned row in the app', () => {
     expectNavUntouched()
   })
 
-  it('a goal pin stored before goals went shows no tab, while the session and group pins beside it still do', async () => {
-    const bridge = createFixtureBridge(seed(['goal:g2', 'claude:s1', 'goal:vendor', 'group:quiet', 'goal:g3']))
+  it('a stored pin that names no card shows no tab, while the session and group pins beside it still do', async () => {
+    const bridge = createFixtureBridge(seed(['nope:g2', 'claude:s1', 'nope:vendor', 'group:quiet', 'nope:g3']))
     render(<App bridge={bridge} />)
     await findPinTab('Quiet work')
     expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['claude:s1', 'group:quiet'])
@@ -806,11 +806,11 @@ describe('pinnedTabs', () => {
     expect(row).toMatchObject({ title: 'Untitled ask' })
   })
 
-  it('a goal pin stored before goals went names no card, so it has no tab; the session and group pins around it keep theirs', () => {
-    const shown = tabs(outside, layout(['goal:g2', 'claude:s1', 'goal:vendor', 'group:quiet']))
+  it('a stored pin that names no card has no tab; the session and group pins around it keep theirs', () => {
+    const shown = tabs(outside, layout(['nope:g2', 'claude:s1', 'nope:vendor', 'group:quiet']))
     expect(shown.map((t) => t.card.key)).toEqual(['claude:s1', 'group:quiet'])
     expect(shown.map((t) => t.title)).toEqual(['Vendor review', 'Quiet work'])
-    expect(tabs(outside, layout(['goal:g2']))).toEqual([])
+    expect(tabs(outside, layout(['nope:g2']))).toEqual([])
   })
 })
 

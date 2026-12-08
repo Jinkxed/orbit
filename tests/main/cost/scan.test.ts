@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
-import { looseRunRows, outsideRows } from '../../../src/main/outside/file'
+import { runRows, outsideRows } from '../../../src/main/outside/file'
 import { subagentRecords } from '../../../src/main/outside/sources/claude'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { costsBySession } from '../../../src/main/store/costs'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun } from '../../../src/main/store/runs'
+import { createRun } from '../../../src/main/store/runs'
 import { scanCandidates, scansOf } from '../../../src/main/store/scans'
 import { recordSessions, recordSources } from '../outside/fakeSources'
 
@@ -341,23 +341,23 @@ describe('board rows', () => {
     expect(rowOf()?.cost).toEqual(cost)
   })
 
-  it("carry a goal-less run's cost by its session", async () => {
+  it("carry a run's cost by its session", async () => {
     const paths = new Map<string, string>()
     const ref = '00000000-0000-4000-8000-0000000000ff'
-    const run = createStepAndRun(db, { instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const run = createRun(db, { instruction: 'Tidy it', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ?, started_at = ? WHERE id = ?').run(ref, NOW - 1_000, NOW - 1_000, run.id)
     const path = join(root, `${ref}.jsonl`)
     writeFileSync(path, message(1, 1_000, 100))
     paths.set(ref, path)
     await scanSessionUsage(db, recordSources(paths), { now: () => NOW })
-    const row = looseRunRows(db, root, recordSources(paths)).find((r) => r.id === run.id)
+    const row = runRows(db, root, recordSources(paths)).find((r) => r.id === run.id)
     expect(row?.cost).toEqual(costsBySession(db).get(`claude:${ref}`))
     expect(row?.cost?.usd).toBeGreaterThan(0)
   })
 
-  it("give a goal-less run nothing so far while it starts or once it has a session to read, and no cost if it ended with none", () => {
-    const run = createStepAndRun(db, { instruction: 'Tidy it', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
-    const rowOf = () => looseRunRows(db, root, recordSources(new Map())).find((r) => r.id === run.id)
+  it("give a run nothing so far while it starts or once it has a session to read, and no cost if it ended with none", () => {
+    const run = createRun(db, { instruction: 'Tidy it', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const rowOf = () => runRows(db, root, recordSources(new Map())).find((r) => r.id === run.id)
     const status = (to: string) => db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(to, run.id)
     expect(rowOf()).toBeDefined()
     // Still starting, its provider not yet answered: its card waits on it.

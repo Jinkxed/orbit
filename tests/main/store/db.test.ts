@@ -1,10 +1,15 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runRows } from '../../../src/main/outside/file'
+import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
+import { createRun } from '../../../src/main/store/runs'
+import { ensureSessionIndex } from '../../../src/main/store/sessionIndex'
 
 let root: string
 beforeEach(() => {
@@ -16,13 +21,632 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+/** A database file at dbPath() made by hand, as an older Orbit left it, without migrate. */
+function oldDatabase(): DatabaseSync {
+  mkdirSync(dirname(dbPath()), { recursive: true })
+  return new DatabaseSync(dbPath())
+}
+
+const columnsOf = (db: DatabaseSync, table: string) => db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; notnull: number }[]
+const columnNames = (db: DatabaseSync, table: string) => columnsOf(db, table).map((c) => c.name)
+
+/** Each row without the named columns. */
+const without = (rows: Record<string, unknown>[], columns: string[]) =>
+  rows.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !columns.includes(k))))
+
+const HOME = '/Users/placeholder'
+
+/** The goal-era tables (TOOL-341). */
+const GOAL_TABLES = ['goals', 'steps', 'decisions', 'artifacts', 'artifact_versions', 'comparisons', 'handoffs']
+/** The run columns only goals wrote. */
+const GOAL_RUN_COLUMNS = ['step_id', 'goal_id', 'former_goal_id', 'update_line', 'files_truncated', 'artifacts_scanned_at', 'artifacts_scanned_seq']
+const GOAL_SESSION_COLUMNS = ['suggested_goal_id', 'suggestion_source', 'suggestion_tried_at', 'waiting_turn_ended_at']
+/** Every search trigger the schema makes, and no other. */
+const SEARCH_TRIGGERS = [
+  'session_search_fts_del',
+  'session_search_fts_ins',
+  'session_search_outside_del',
+  'session_search_outside_ins',
+  'session_search_outside_upd',
+  'session_search_run_ins',
+  'session_search_run_upd',
+  'session_search_title_ins',
+  'session_search_title_upd',
+]
+
+/**
+ * The tables goals touched, as schema.sql made them before goals were taken out (TOOL-341), comments removed: goals and
+ * steps, runs that point at both, the sessions and tasks that named a goal, the tables keyed to goals, steps and runs,
+ * and session search over goal-less runs, reading each run's instruction through its step. migrate makes the rest.
+ */
+const GOAL_ERA_SCHEMA = `
+CREATE TABLE goals (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  icon TEXT,
+  color TEXT,
+  tab_position INTEGER,
+  tab_open INTEGER NOT NULL DEFAULT 1,
+  home_folder TEXT,
+  done_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE steps (
+  id TEXT PRIMARY KEY,
+  goal_id TEXT REFERENCES goals(id),
+  instruction TEXT NOT NULL,
+  action TEXT,
+  parent_step_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  step_id TEXT NOT NULL REFERENCES steps(id),
+  goal_id TEXT REFERENCES goals(id),
+  provider TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  fast INTEGER NOT NULL DEFAULT 0,
+  permission_profile TEXT,
+  folder TEXT,
+  native_ref TEXT,
+  origin TEXT NOT NULL DEFAULT 'orbit',
+  status TEXT NOT NULL,
+  error TEXT,
+  has_output INTEGER NOT NULL DEFAULT 0,
+  title TEXT,
+  generated_title TEXT,
+  update_line TEXT,
+  files_truncated INTEGER NOT NULL DEFAULT 0,
+  artifacts_scanned_at INTEGER,
+  artifacts_scanned_seq INTEGER NOT NULL DEFAULT 0,
+  recovery_checked_at INTEGER,
+  started_at INTEGER,
+  last_event_at INTEGER,
+  ended_at INTEGER,
+  output_seen_at INTEGER,
+  followups_through TEXT,
+  done_at INTEGER,
+  parent_ref TEXT,
+  waits_on_you_at INTEGER,
+  keeper_state TEXT,
+  keeper_lines TEXT,
+  stopping_at INTEGER,
+  stop_shortfall TEXT
+);
+CREATE TABLE events (
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE pending_requests (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  provider_request_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  prompt TEXT,
+  state TEXT NOT NULL,
+  answer TEXT,
+  created_at INTEGER NOT NULL,
+  answered_at INTEGER,
+  UNIQUE (run_id, provider_request_id)
+);
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+CREATE INDEX idx_steps_goal ON steps(goal_id);
+CREATE INDEX idx_runs_goal ON runs(goal_id);
+CREATE INDEX idx_runs_step ON runs(step_id);
+CREATE INDEX idx_runs_native_ref ON runs(provider, native_ref);
+CREATE TABLE artifacts (
+  id TEXT PRIMARY KEY,
+  goal_id TEXT NOT NULL REFERENCES goals(id),
+  path TEXT NOT NULL,
+  UNIQUE (goal_id, path)
+);
+CREATE TABLE artifact_versions (
+  id TEXT PRIMARY KEY,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  ctime_ms REAL NOT NULL,
+  ino INTEGER NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  recorded_at INTEGER NOT NULL,
+  UNIQUE (artifact_id, sha256)
+);
+CREATE TABLE decisions (
+  id TEXT PRIMARY KEY,
+  goal_id TEXT NOT NULL REFERENCES goals(id),
+  text TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('candidate', 'confirmed', 'dismissed')),
+  made_by TEXT NOT NULL CHECK (made_by IN ('chad', 'generated')),
+  source_run_id TEXT REFERENCES runs(id),
+  evidence TEXT NOT NULL DEFAULT '[]',
+  source TEXT CHECK (source IN ('lookup')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_decisions_goal ON decisions(goal_id);
+CREATE TABLE handoffs (
+  id TEXT PRIMARY KEY,
+  step_id TEXT NOT NULL REFERENCES steps(id),
+  from_run_id TEXT REFERENCES runs(id),
+  packet TEXT NOT NULL,
+  removed TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_handoffs_step ON handoffs(step_id);
+CREATE TABLE comparisons (
+  id TEXT PRIMARY KEY,
+  step_id TEXT NOT NULL UNIQUE REFERENCES steps(id),
+  goal_id TEXT NOT NULL REFERENCES goals(id),
+  kind TEXT NOT NULL CHECK (kind IN ('second_opinion', 'review', 'adopt')),
+  source_run_id TEXT REFERENCES runs(id),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('answer', 'file')),
+  target_run_id TEXT,
+  target_version_id TEXT,
+  target_sha256 TEXT,
+  snapshot_path TEXT,
+  answer_text TEXT,
+  packet TEXT NOT NULL,
+  removed TEXT NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_comparisons_goal ON comparisons(goal_id);
+CREATE TABLE external_sessions (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  folder TEXT,
+  title TEXT,
+  first_message TEXT NOT NULL,
+  last_activity_at INTEGER NOT NULL,
+  suggested_goal_id TEXT REFERENCES goals(id),
+  suggestion_source TEXT CHECK (suggestion_source IN ('folder', 'generated')),
+  state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'filed', 'dismissed')),
+  run_id TEXT REFERENCES runs(id),
+  suggestion_tried_at INTEGER,
+  started_in TEXT,
+  last_turn TEXT,
+  record_activity_at INTEGER,
+  imported_through INTEGER,
+  driven_at INTEGER,
+  record_sig TEXT,
+  session_started_at INTEGER,
+  desktop_session_id TEXT,
+  awaiting_user INTEGER,
+  desktop_awaiting INTEGER,
+  waits_on_you INTEGER,
+  waiting_judged_at INTEGER,
+  waiting_turn_ended_at INTEGER,
+  background_job_list TEXT,
+  session_step TEXT,
+  desktop_running INTEGER,
+  seen_at INTEGER,
+  marked_done_at INTEGER,
+  followups_through TEXT,
+  parent_ref TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (provider, native_ref)
+);
+CREATE INDEX idx_external_sessions_state ON external_sessions(state, last_activity_at);
+CREATE INDEX idx_external_sessions_run ON external_sessions(run_id);
+CREATE TABLE session_titles (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  title TEXT NOT NULL,
+  app_title TEXT,
+  sync TEXT CHECK (sync IN ('queued', 'sending', 'failed')),
+  sync_error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, native_ref)
+);
+CREATE TABLE board_groups (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  dissolved_at INTEGER
+);
+CREATE TABLE task_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  folder TEXT,
+  created_by TEXT NOT NULL CHECK (created_by IN ('chad', 'housekeeping')),
+  created_at INTEGER NOT NULL,
+  board_group_id TEXT REFERENCES board_groups(id),
+  batch_id TEXT,
+  dissolved_batch_id TEXT,
+  deleted_at INTEGER
+);
+CREATE TABLE todos (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  due_on TEXT,
+  goal_id TEXT REFERENCES goals(id),
+  origin TEXT NOT NULL CHECK (origin IN ('manual', 'session')),
+  source_provider TEXT,
+  source_ref TEXT,
+  source_turn TEXT,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'dismissed')),
+  created_by TEXT NOT NULL CHECK (created_by IN ('chad', 'for_you')),
+  created_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  closed_by TEXT CHECK (closed_by IN ('chad', 'for_you')),
+  deleted_at INTEGER,
+  group_id TEXT REFERENCES task_groups(id),
+  run_id TEXT,
+  sent_at INTEGER
+);
+CREATE INDEX idx_todos_state ON todos(state, closed_at);
+CREATE INDEX idx_todos_source ON todos(source_provider, source_ref);
+CREATE TABLE todo_inputs (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  turn_key TEXT NOT NULL,
+  session_title TEXT,
+  folder TEXT,
+  goal_id TEXT REFERENCES goals(id),
+  final_text TEXT NOT NULL,
+  app_summary TEXT,
+  wrap_up TEXT,
+  queued_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  UNIQUE (native_ref, turn_key)
+);
+CREATE INDEX idx_todo_inputs_pending ON todo_inputs(consumed_at, queued_at);
+CREATE TABLE board_cards (
+  card_key TEXT PRIMARY KEY,
+  group_id TEXT REFERENCES board_groups(id),
+  pinned_at INTEGER,
+  pin_position INTEGER
+);
+CREATE INDEX idx_board_cards_group ON board_cards(group_id);
+CREATE INDEX idx_runs_parent ON runs(parent_ref);
+CREATE INDEX idx_external_sessions_parent ON external_sessions(provider, parent_ref);
+CREATE INDEX idx_todos_group ON todos(group_id);
+CREATE INDEX idx_todos_run ON todos(run_id);
+CREATE TABLE session_search_index (
+  id INTEGER PRIMARY KEY,
+  kind TEXT,
+  ref_id TEXT,
+  text TEXT
+);
+CREATE INDEX idx_session_search_ref ON session_search_index(kind, ref_id);
+CREATE VIRTUAL TABLE session_search_fts USING fts5(
+  text, content = 'session_search_index', content_rowid = 'id', tokenize = 'trigram'
+);
+CREATE TRIGGER session_search_fts_ins AFTER INSERT ON session_search_index BEGIN
+  INSERT INTO session_search_fts (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER session_search_fts_del AFTER DELETE ON session_search_index BEGIN
+  INSERT INTO session_search_fts (session_search_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE VIEW session_search_rows (kind, ref_id, text) AS
+  SELECT kind, ref_id,
+    name || char(10)
+    || replace(replace(replace(replace(replace(replace(replace(message,
+         '<command-name>/', ' /'), '<command-name>', ' /'), '</command-name>', ' '),
+         '<command-message>', ' '), '</command-message>', ' '), '<command-args>', ' '), '</command-args>', ' ')
+    || char(10)
+    || CASE WHEN folder = home THEN '~'
+         WHEN substr(folder, 1, length(home) + 1) = home || '/' THEN '~' || substr(folder, length(home) + 1)
+         ELSE coalesce(folder, '') END
+  FROM (
+    SELECT 'outside' AS kind, es.id AS ref_id, coalesce(st.title, es.title, '') AS name,
+        substr(es.first_message, 1, 16000) AS message, es.folder AS folder, h.value AS home
+      FROM external_sessions es
+      LEFT JOIN session_titles st ON st.provider = es.provider AND st.native_ref = es.native_ref
+      LEFT JOIN settings h ON h.key = 'search.home'
+      WHERE es.state = 'new'
+    UNION ALL
+    SELECT 'loose', r.id, coalesce(st.title, r.generated_title, r.title, ''),
+        substr(coalesce(s.instruction, ''), 1, 16000) || char(10)
+        || coalesce((SELECT substr(es.first_message, 1, 16000) FROM external_sessions es
+             WHERE es.run_id = r.id AND r.origin = 'external' ORDER BY es.created_at, es.id LIMIT 1), ''),
+        r.folder, h.value
+      FROM runs r
+      LEFT JOIN steps s ON s.id = r.step_id
+      LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref
+      LEFT JOIN settings h ON h.key = 'search.home'
+      WHERE r.goal_id IS NULL
+  );
+CREATE TRIGGER session_search_outside_ins AFTER INSERT ON external_sessions BEGIN
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
+END;
+CREATE TRIGGER session_search_outside_upd AFTER UPDATE OF title, first_message, folder, state, run_id ON external_sessions
+WHEN old.title IS NOT new.title OR old.first_message IS NOT new.first_message OR old.folder IS NOT new.folder
+  OR old.state IS NOT new.state OR old.run_id IS NOT new.run_id BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'outside' AND ref_id = new.id;
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = new.run_id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.run_id;
+END;
+CREATE TRIGGER session_search_outside_del AFTER DELETE ON external_sessions BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = old.id;
+END;
+CREATE TRIGGER session_search_loose_ins AFTER INSERT ON runs BEGIN
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+END;
+CREATE TRIGGER session_search_loose_upd AFTER UPDATE OF generated_title, goal_id, native_ref ON runs
+WHEN old.generated_title IS NOT new.generated_title OR old.goal_id IS NOT new.goal_id OR old.native_ref IS NOT new.native_ref BEGIN
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id = old.id;
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'loose' AND ref_id = new.id;
+END;
+CREATE TRIGGER session_search_title_ins AFTER INSERT ON session_titles BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+END;
+CREATE TRIGGER session_search_title_upd AFTER UPDATE OF title ON session_titles WHEN old.title IS NOT new.title BEGIN
+  DELETE FROM session_search_index WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'outside' AND ref_id = (SELECT id FROM external_sessions WHERE provider = new.provider AND native_ref = new.native_ref);
+  DELETE FROM session_search_index WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+  INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
+    WHERE kind = 'loose' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
+END;
+`
+
+/** What the TOOL-328 launch added: which goal a run or step was in, and the index on it. */
+const TOOL_328_ADDITIONS = `
+ALTER TABLE runs ADD COLUMN former_goal_id TEXT;
+ALTER TABLE steps ADD COLUMN former_goal_id TEXT;
+CREATE INDEX idx_runs_goal_line ON runs(coalesce(goal_id, former_goal_id));
+`
+
+/** The goal search index a database last opened before TOOL-328 still has, as schema.sql made it then. */
+const GOAL_SEARCH_INDEX = `
+CREATE TABLE search_index (
+  id INTEGER PRIMARY KEY,
+  goal_id TEXT,
+  kind TEXT,
+  ref_id TEXT,
+  text TEXT
+);
+CREATE INDEX idx_search_index_ref ON search_index(kind, ref_id);
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  text, content = 'search_index', content_rowid = 'id', tokenize = 'trigram'
+);
+CREATE TRIGGER search_fts_ins AFTER INSERT ON search_index BEGIN
+  INSERT INTO search_fts (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER search_fts_del AFTER DELETE ON search_index BEGIN
+  INSERT INTO search_fts (search_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE VIEW search_rows (goal_id, kind, ref_id, text) AS
+  SELECT id, 'goal', id, title FROM goals
+  UNION ALL SELECT goal_id, 'decision', id, text FROM decisions WHERE state != 'dismissed'
+  UNION ALL SELECT goal_id, 'file', id, path FROM artifacts
+  UNION ALL SELECT goal_id, 'run', id, title FROM runs WHERE title IS NOT NULL AND title != ''
+  UNION ALL SELECT goal_id, 'run', id, generated_title FROM runs
+    WHERE generated_title IS NOT NULL AND generated_title != '' AND generated_title IS NOT title;
+CREATE TRIGGER search_goal_ins AFTER INSERT ON goals BEGIN
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'goal' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_goal_upd AFTER UPDATE OF title ON goals BEGIN
+  DELETE FROM search_index WHERE kind = 'goal' AND ref_id = old.id;
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'goal' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_goal_del AFTER DELETE ON goals BEGIN
+  DELETE FROM search_index WHERE kind = 'goal' AND ref_id = old.id;
+END;
+CREATE TRIGGER search_decision_ins AFTER INSERT ON decisions BEGIN
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'decision' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_decision_upd AFTER UPDATE OF text, state ON decisions BEGIN
+  DELETE FROM search_index WHERE kind = 'decision' AND ref_id = old.id;
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'decision' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_decision_del AFTER DELETE ON decisions BEGIN
+  DELETE FROM search_index WHERE kind = 'decision' AND ref_id = old.id;
+END;
+CREATE TRIGGER search_artifact_ins AFTER INSERT ON artifacts BEGIN
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'file' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_artifact_upd AFTER UPDATE OF path ON artifacts BEGIN
+  DELETE FROM search_index WHERE kind = 'file' AND ref_id = old.id;
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'file' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_artifact_del AFTER DELETE ON artifacts BEGIN
+  DELETE FROM search_index WHERE kind = 'file' AND ref_id = old.id;
+END;
+CREATE TRIGGER search_run_ins AFTER INSERT ON runs BEGIN
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'run' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_run_upd AFTER UPDATE OF title, generated_title, goal_id ON runs BEGIN
+  DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
+  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'run' AND ref_id = new.id;
+END;
+CREATE TRIGGER search_run_del AFTER DELETE ON runs BEGIN
+  DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
+END;
+`
+
+/**
+ * Rows in every goal-era table: a goal marked done and an open one; a board run, a run in the done goal, and a second
+ * opinion in the open goal (each run with its step); the sessions, tasks, decisions, files, handoffs and comparisons
+ * keyed to them; and a goal's pin beside a session's. The runs' rowids are spaced and out of id order, so a kept rowid
+ * is told from a renumbered one. The session index is filled from the old view, as the launch before left it.
+ */
+function seedGoalEra(db: DatabaseSync): void {
+  db.exec(`
+    INSERT INTO goals (id, title, slug, done_at, created_at, updated_at) VALUES
+      ('g-open', 'Open goal', 'open-goal', NULL, 1, 1), ('g-done', 'Shipped goal', 'shipped-goal', 5000, 1, 1);
+    INSERT INTO steps (id, goal_id, instruction, action, parent_step_id, created_at) VALUES
+      ('s-memo', NULL, 'Draft the quokkafish memo', NULL, NULL, 1),
+      ('s-invoices', 'g-done', 'Reconcile the zebracorn invoices', NULL, NULL, 2),
+      ('s-opinion', 'g-open', 'Second opinion on the pangolinox memo', 'second_opinion', 's-memo', 3);
+    INSERT INTO runs (rowid, id, step_id, goal_id, provider, model, permission_profile, folder, native_ref, origin, status, title,
+        generated_title, update_line, files_truncated, artifacts_scanned_at, artifacts_scanned_seq, started_at, last_event_at, done_at, waits_on_you_at) VALUES
+      (30, 'r-invoices', 's-invoices', 'g-done', 'claude', 'claude-opus-5-5', 'auto', '/opt/work', 'n-invoices', 'orbit', 'completed', 'Reconcile invoices',
+        NULL, 'Reconciled 12 invoices', 1, 40, 7, 2000, 2500, NULL, 2500),
+      (10, 'r-memo', 's-memo', NULL, 'claude', 'claude-opus-5-5', 'auto', '${HOME}/notes', 'n-memo', 'external', 'idle', 'Memo',
+        'Quokkafish memo', NULL, 0, NULL, 0, 1000, 1500, NULL, 1500),
+      (20, 'r-opinion', 's-opinion', 'g-open', 'codex', 'gpt-6.2-sol', 'auto', '/opt/work', NULL, 'orbit', 'completed', 'Second opinion',
+        NULL, NULL, 0, NULL, 0, 3000, 3500, NULL, NULL);
+    INSERT INTO events (run_id, seq, type, payload, at) VALUES
+      ('r-invoices', 1, 'message', '{}', 1), ('r-invoices', 2, 'turn.completed', '{}', 2), ('r-opinion', 1, 'message', '{}', 3);
+    INSERT INTO pending_requests (id, run_id, provider_request_id, kind, state, created_at) VALUES ('p-1', 'r-memo', 'q-1', 'approval', 'open', 4);
+    INSERT INTO external_sessions (id, provider, native_ref, folder, title, first_message, last_activity_at, suggested_goal_id,
+        suggestion_source, state, run_id, suggestion_tried_at, record_activity_at, waits_on_you, created_at) VALUES
+      ('e-memo', 'claude', 'n-memo', '${HOME}/notes', 'Memo session', 'Draft the quokkafish memo', 10, 'g-open', 'folder', 'filed', 'r-memo', 9, 11, 1, 1),
+      ('e-invoices', 'claude', 'n-invoices', '/opt/work', 'Invoices session', 'Reconcile the zebracorn invoices', 12, NULL, NULL, 'filed', 'r-invoices', NULL, 13, 1, 2),
+      ('e-trip', 'codex', 'n-trip', '/opt/trip', NULL, 'Plan the axolotlgnu trip', 20, 'g-open', 'generated', 'new', NULL, 19, 21, NULL, 3);
+    INSERT INTO todos (id, text, due_on, goal_id, origin, source_provider, source_ref, state, created_by, created_at) VALUES
+      ('t-1', 'Send the zebracorn invoices', '2026-12-10', 'g-done', 'session', 'claude', 'n-memo', 'open', 'chad', 1);
+    INSERT INTO todo_inputs (id, provider, native_ref, turn_key, session_title, folder, goal_id, final_text, queued_at) VALUES
+      ('ti-1', 'claude', 'n-memo', 'turn-1', 'Memo', '/opt/work', 'g-open', 'The memo is drafted', 5);
+    INSERT INTO decisions (id, goal_id, text, state, made_by, source_run_id, created_at, updated_at) VALUES
+      ('d-1', 'g-open', 'Cap liability at 12 months', 'confirmed', 'chad', 'r-opinion', 1, 1);
+    INSERT INTO artifacts (id, goal_id, path) VALUES ('a-1', 'g-done', '/opt/work/invoices.csv');
+    INSERT INTO artifact_versions (id, artifact_id, sha256, size, mtime_ms, ctime_ms, ino, run_id, recorded_at) VALUES
+      ('v-1', 'a-1', 'abc', 10, 1, 1, 1, 'r-invoices', 2);
+    INSERT INTO handoffs (id, step_id, from_run_id, packet, removed, created_at) VALUES ('h-1', 's-opinion', 'r-memo', '{}', '[]', 3);
+    INSERT INTO comparisons (id, step_id, goal_id, kind, source_run_id, target_kind, packet, removed, request_id, created_at) VALUES
+      ('c-1', 's-opinion', 'g-open', 'second_opinion', 'r-memo', 'answer', '{}', '[]', 'req-1', 3);
+    INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES ('goal:g-open', 1, 0), ('claude:n-memo', 2, 1);
+  `)
+  ensureSessionIndex(db, HOME)
+}
+
+/** What migrate must keep of a goal-era database: its runs (with each step's instruction), sessions, tasks and more. */
+function keptRows(db: DatabaseSync) {
+  const all = (sql: string) => db.prepare(sql).all() as Record<string, unknown>[]
+  return {
+    runs: all('SELECT r.rowid AS rowid, r.*, s.instruction AS instruction FROM runs r JOIN steps s ON s.id = r.step_id ORDER BY r.rowid'),
+    externalSessions: all('SELECT * FROM external_sessions ORDER BY id'),
+    todos: all('SELECT * FROM todos ORDER BY id'),
+    todoInputs: all('SELECT * FROM todo_inputs ORDER BY id'),
+    events: all('SELECT * FROM events ORDER BY run_id, seq'),
+    pendingRequests: all('SELECT * FROM pending_requests ORDER BY id'),
+  }
+}
+
+/**
+ * Opens a goal-era database (as `prepare` leaves it after the seed) through migrate and checks every goal remnant is
+ * gone and everything else is kept, findable and consistent; then that a second migrate changes nothing.
+ */
+function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
+  const old = oldDatabase()
+  old.exec('PRAGMA foreign_keys = ON')
+  old.exec(GOAL_ERA_SCHEMA)
+  prepare(old)
+  const before = keptRows(old)
+  // As the old view indexed them: board runs only, as 'loose'.
+  expect(old.prepare("SELECT ref_id FROM session_search_index WHERE kind = 'loose' ORDER BY ref_id").all().length).toBeGreaterThan(0)
+  expect(old.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  old.close()
+
+  const db = openDb(dbPath())
+  // The database as it stood is copied to the backups folder first, goal tables and all.
+  const backup = join(dirname(dbPath()), 'backups', 'orbit-before-goal-removal.db')
+  const copy = new DatabaseSync(backup, { readOnly: true })
+  expect(copy.prepare('SELECT id FROM goals ORDER BY id').all()).toEqual([{ id: 'g-done' }, { id: 'g-open' }])
+  expect(copy.prepare('SELECT text FROM decisions').all()).toEqual([{ text: 'Cap liability at 12 months' }])
+  copy.close()
+  const backupMtime = statSync(backup).mtimeMs
+  // Every goal-era table, view, index and trigger is gone.
+  const goalEra = db
+    .prepare(
+      `SELECT type, name FROM sqlite_master WHERE name IN (${[...GOAL_TABLES, 'search_index', 'search_fts', 'search_rows'].map((t) => `'${t}'`).join(', ')})
+         OR name GLOB 'search_*' OR name GLOB 'idx_*goal*' OR name IN ('idx_runs_step', 'idx_handoffs_step') OR name GLOB 'session_search_loose_*'`,
+    )
+    .all()
+  expect(goalEra).toEqual([])
+  for (const column of GOAL_RUN_COLUMNS) expect(columnNames(db, 'runs')).not.toContain(column)
+  expect(columnNames(db, 'todos')).not.toContain('goal_id')
+  expect(columnNames(db, 'todo_inputs')).not.toContain('goal_id')
+  for (const column of GOAL_SESSION_COLUMNS) expect(columnNames(db, 'external_sessions')).not.toContain(column)
+  expect(columnsOf(db, 'runs').find((c) => c.name === 'instruction')).toMatchObject({ notnull: 1 })
+
+  // Every run is kept, with its rowid (run order and cursors read it) and every other column, and its step's
+  // instruction is its own now: the board run, the one in the done goal and the second opinion in the open goal.
+  // On purpose: the done goal's run is done with it, the second opinion (which answered another run) is done, and a
+  // run that was in a goal waits on no one, as Chad may have moved past its question there; the board run still waits.
+  const changed: Record<string, Record<string, unknown>> = {
+    'r-invoices': { done_at: 5000, waits_on_you_at: null },
+    'r-opinion': { done_at: expect.any(Number) },
+  }
+  const runs = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
+  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, ...changed[r['id'] as string] })))
+  expect(runs.find((r) => (r as { id: string }).id === 'r-memo')).toMatchObject({ waits_on_you_at: 1500, done_at: null })
+  expect(runs.map((r) => [(r as { rowid: number }).rowid, (r as { id: string }).id, (r as { instruction: string }).instruction])).toEqual([
+    [10, 'r-memo', 'Draft the quokkafish memo'],
+    [20, 'r-opinion', 'Second opinion on the pangolinox memo'],
+    [30, 'r-invoices', 'Reconcile the zebracorn invoices'],
+  ])
+  // Sessions, tasks and what runs own keep every other column.
+  // The filed session of a run that was in a goal waits on no one either; the board run's session still does.
+  expect(db.prepare('SELECT * FROM external_sessions ORDER BY id').all()).toEqual(
+    without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => (e['id'] === 'e-invoices' ? { ...e, waits_on_you: 0 } : e)),
+  )
+  expect(db.prepare("SELECT waits_on_you FROM external_sessions WHERE id = 'e-memo'").get()).toEqual({ waits_on_you: 1 })
+  expect(db.prepare('SELECT * FROM todos ORDER BY id').all()).toEqual(without(before.todos, ['goal_id']))
+  expect(db.prepare('SELECT * FROM todo_inputs ORDER BY id').all()).toEqual(without(before.todoInputs, ['goal_id']))
+  expect(db.prepare('SELECT * FROM events ORDER BY run_id, seq').all()).toEqual(before.events)
+  expect(db.prepare('SELECT * FROM pending_requests ORDER BY id').all()).toEqual(before.pendingRequests)
+  // A goal's pin names no card and goes; the session's stays.
+  expect(db.prepare('SELECT card_key, pinned_at, pin_position FROM board_cards').all()).toEqual([{ card_key: 'claude:n-memo', pinned_at: 2, pin_position: 1 }])
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1)
+
+  // Search runs on the schema's triggers alone, and the launch refills the index from the new view: every run is a
+  // 'run' row, the ones that were in a goal too, and each is found by its instruction.
+  expect((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '*search*' ORDER BY name").all() as { name: string }[]).map((t) => t.name)).toEqual(
+    SEARCH_TRIGGERS,
+  )
+  ensureSessionIndex(db, HOME)
+  expect(db.prepare('SELECT kind, ref_id FROM session_search_index ORDER BY kind, ref_id').all()).toEqual([
+    { kind: 'outside', ref_id: 'e-trip' },
+    { kind: 'run', ref_id: 'r-invoices' },
+    { kind: 'run', ref_id: 'r-memo' },
+    { kind: 'run', ref_id: 'r-opinion' },
+  ])
+  expect(searchSessions(db, HOME, 'zebracorn').map((h) => h.id)).toEqual(['r-invoices'])
+  expect(searchSessions(db, HOME, 'pangolinox').map((h) => h.id)).toEqual(['r-opinion'])
+  expect(searchSessions(db, HOME, 'quokkafish').map((h) => h.id)).toEqual(['r-memo'])
+  expect(searchSessions(db, HOME, 'axolotlgnu').map((h) => h.id)).toEqual(['e-trip'])
+  // Every run is on the board, the ones that were in a goal too.
+  expect(runRows(db, HOME, []).map((r) => r.id).sort()).toEqual(['r-invoices', 'r-memo', 'r-opinion'])
+  // A run made now is indexed by the run triggers, and renaming it reindexes it.
+  const made = createRun(db, { instruction: 'Audit the capybaraowl ledger', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work' })
+  expect(searchSessions(db, HOME, 'capybaraowl').map((h) => h.id)).toEqual([made.id])
+  db.prepare("UPDATE runs SET generated_title = 'Wombatfern audit' WHERE id = ?").run(made.id)
+  expect(searchSessions(db, HOME, 'wombatfern').map((h) => h.id)).toEqual([made.id])
+  const schemaOf = (d: DatabaseSync) => d.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all()
+  const schemaAfter = schemaOf(db)
+  const runsAfter = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
+  db.close()
+
+  // A second migrate finds no goals and changes nothing, the copy included.
+  const again = openDb(dbPath())
+  expect(statSync(backup).mtimeMs).toBe(backupMtime)
+  expect(schemaOf(again)).toEqual(schemaAfter)
+  expect(again.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()).toEqual(runsAfter)
+  expect(again.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  again.close()
+}
+
 describe('store', () => {
   it('migrate creates all tables', () => {
     const db = openDb(dbPath())
     const names = (
       db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]
     ).map((r) => r.name)
-    for (const t of ['goals', 'steps', 'runs', 'events', 'pending_requests', 'settings']) {
+    for (const t of ['runs', 'events', 'pending_requests', 'settings', 'external_sessions', 'todos', 'board_cards']) {
       expect(names).toContain(t)
     }
     expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1)
@@ -30,37 +654,52 @@ describe('store', () => {
     db.close()
   })
 
+  it('a new database has no goal-era table or column, and runs carry their own instruction', () => {
+    const db = openDb(dbPath())
+    const names = (db.prepare('SELECT name FROM sqlite_master').all() as { name: string }[]).map((r) => r.name)
+    for (const t of [...GOAL_TABLES, 'search_index', 'search_fts', 'search_rows']) expect(names).not.toContain(t)
+    expect(names.filter((n) => n.includes('goal') || n.includes('loose'))).toEqual([])
+    for (const column of GOAL_RUN_COLUMNS) expect(columnNames(db, 'runs')).not.toContain(column)
+    expect(columnsOf(db, 'runs').find((c) => c.name === 'instruction')).toMatchObject({ notnull: 1 })
+    expect(columnNames(db, 'runs')).toContain('done_at')
+    expect(columnNames(db, 'todos')).not.toContain('goal_id')
+    expect(columnNames(db, 'todo_inputs')).not.toContain('goal_id')
+    for (const column of GOAL_SESSION_COLUMNS) expect(columnNames(db, 'external_sessions')).not.toContain(column)
+    expect((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '*search*' ORDER BY name").all() as { name: string }[]).map((t) => t.name)).toEqual(
+      SEARCH_TRIGGERS,
+    )
+    db.close()
+  })
+
+  it('a database from after goals were taken off the board loses every goal table and column, and keeps its runs, sessions and tasks (TOOL-341)', () => {
+    expectGoalEraMigrated((old) => {
+      old.exec(TOOL_328_ADDITIONS)
+      seedGoalEra(old)
+      // As the TOOL-328 launch left them: the run in the done goal back on the board, done, and its step out of the goal;
+      // the second opinion kept in its goal.
+      old.exec("UPDATE runs SET former_goal_id = goal_id, goal_id = NULL, done_at = 5000 WHERE id = 'r-invoices'")
+      old.exec("UPDATE steps SET former_goal_id = goal_id, goal_id = NULL WHERE id = 's-invoices'")
+    })
+  })
+
+  it('a database from before goals were taken off the board, with the goal search index, is migrated the same way', () => {
+    expectGoalEraMigrated((old) => {
+      old.exec(GOAL_SEARCH_INDEX)
+      seedGoalEra(old)
+      // The goal search index was live: it holds the goals, the decision, the file and the runs.
+      expect((old.prepare('SELECT DISTINCT kind FROM search_index ORDER BY kind').all() as { kind: string }[]).map((r) => r.kind)).toEqual([
+        'decision',
+        'file',
+        'goal',
+        'run',
+      ])
+    })
+  })
+
   it('external_sessions is indexed by run_id (observed runs and record signatures look up by run)', () => {
     const db = openDb(dbPath())
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT record_sig FROM external_sessions WHERE run_id = 'r'").all() as { detail: string }[]
     expect(plan.map((p) => p.detail).join('\n')).toContain('idx_external_sessions_run')
-    db.close()
-  })
-
-  it('a database with the goal search index loses it: its tables, view and triggers (TOOL-328)', () => {
-    let db = openDb(dbPath())
-    // As a launch before goals were removed left it.
-    db.exec(`CREATE TABLE search_index (id INTEGER PRIMARY KEY, goal_id TEXT, kind TEXT, ref_id TEXT, text TEXT);
-      CREATE VIRTUAL TABLE search_fts USING fts5(text, content = 'search_index', content_rowid = 'id', tokenize = 'trigram');
-      CREATE VIEW search_rows (goal_id, kind, ref_id, text) AS SELECT goal_id, 'run', id, title FROM runs;
-      CREATE TRIGGER search_run_upd AFTER UPDATE OF title, generated_title, goal_id ON runs BEGIN
-        DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
-      END;
-      CREATE TRIGGER search_fts_ins AFTER INSERT ON search_index BEGIN
-        INSERT INTO search_fts (rowid, text) VALUES (new.id, new.text);
-      END;`)
-    db.close()
-    db = openDb(dbPath())
-    expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'search\\_%' ESCAPE '\\'").all()).toEqual([])
-    db.close()
-  })
-
-  it('runs are indexed by the goal they are or were in (movedOnSinceSql matches on it for every run read)', () => {
-    const db = openDb(dbPath())
-    const plan = db
-      .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM runs later WHERE coalesce(later.goal_id, later.former_goal_id) = 'g'")
-      .all() as { detail: string }[]
-    expect(plan.map((p) => p.detail).join('\n')).toContain('idx_runs_goal_line')
     db.close()
   })
 
@@ -71,9 +710,7 @@ describe('store', () => {
 
   it('pending_requests rejects duplicate provider_request_id per run', () => {
     const db = openDb(dbPath())
-    db.exec("INSERT INTO goals(id,title,slug,created_at,updated_at) VALUES('g','t','t',0,0)")
-    db.exec("INSERT INTO steps(id,goal_id,instruction,created_at) VALUES('s','g','i',0)")
-    db.exec("INSERT INTO runs(id,step_id,goal_id,provider,status) VALUES('r','s','g','claude','working')")
+    db.exec("INSERT INTO runs(id,instruction,provider,status) VALUES('r','i','claude','working')")
     const ins = db.prepare(
       "INSERT INTO pending_requests(id,run_id,provider_request_id,kind,state,created_at) VALUES(?,?,?,?,?,?)",
     )
@@ -82,48 +719,42 @@ describe('store', () => {
     db.close()
   })
 
-  it('migrate adds the housekeeping run columns to a database made before them', async () => {
-    const { DatabaseSync } = await import('node:sqlite')
-    const { mkdirSync } = await import('node:fs')
-    const { dirname } = await import('node:path')
-    mkdirSync(dirname(dbPath()), { recursive: true })
-    const old = new DatabaseSync(dbPath())
-    old.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, step_id TEXT NOT NULL, goal_id TEXT NOT NULL, provider TEXT NOT NULL,
-      model TEXT, effort TEXT, permission_profile TEXT, folder TEXT, native_ref TEXT, origin TEXT NOT NULL DEFAULT 'orbit',
+  it('migrate adds the run columns made since plan 1 to a database made then, and gives each run its step\'s instruction', () => {
+    const old = oldDatabase()
+    // goals, steps and runs as plan 1 made them, goal_id required.
+    old.exec(`CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, icon TEXT, color TEXT,
+      tab_position INTEGER, tab_open INTEGER NOT NULL DEFAULT 1, home_folder TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+    old.exec(`CREATE TABLE steps (id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), instruction TEXT NOT NULL, action TEXT,
+      parent_step_id TEXT, created_at INTEGER NOT NULL)`)
+    old.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, step_id TEXT NOT NULL REFERENCES steps(id), goal_id TEXT NOT NULL REFERENCES goals(id),
+      provider TEXT NOT NULL, model TEXT, effort TEXT, permission_profile TEXT, folder TEXT, native_ref TEXT, origin TEXT NOT NULL DEFAULT 'orbit',
       status TEXT NOT NULL, error TEXT, has_output INTEGER NOT NULL DEFAULT 0, title TEXT, started_at INTEGER,
       last_event_at INTEGER, ended_at INTEGER, output_seen_at INTEGER)`)
-    old.exec("INSERT INTO runs(id, step_id, goal_id, provider, status) VALUES('r', 's', 'g', 'claude', 'idle')")
+    old.exec("INSERT INTO goals(id, title, slug, created_at, updated_at) VALUES('g', 'Goal', 'goal', 0, 0)")
+    old.exec("INSERT INTO steps(id, goal_id, instruction, created_at) VALUES('s', 'g', 'Tidy the release notes', 0)")
+    old.exec("INSERT INTO runs(id, step_id, goal_id, provider, status, title) VALUES('r', 's', 'g', 'claude', 'idle', 'Tidy')")
     old.close()
     const db = openDb(dbPath())
-    const row = db.prepare('SELECT generated_title, update_line, files_truncated, artifacts_scanned_at, artifacts_scanned_seq FROM runs').get()
-    expect(row).toEqual({ generated_title: null, update_line: null, files_truncated: 0, artifacts_scanned_at: null, artifacts_scanned_seq: 0 })
+    expect(db.prepare('SELECT id, instruction, title, generated_title, recovery_checked_at, done_at, parent_ref, fast, keeper_state FROM runs').get()).toEqual({
+      id: 'r',
+      instruction: 'Tidy the release notes',
+      title: 'Tidy',
+      generated_title: null,
+      recovery_checked_at: null,
+      done_at: null,
+      parent_ref: null,
+      fast: 0,
+      keeper_state: null,
+    })
+    for (const column of GOAL_RUN_COLUMNS) expect(columnNames(db, 'runs')).not.toContain(column)
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('goals', 'steps')").all()).toEqual([])
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     db.close()
     openDb(dbPath()).close()
   })
 
-  it('migrate adds runs.parent_ref (null) to a database made before child sessions', async () => {
-    const { DatabaseSync } = await import('node:sqlite')
-    const { mkdirSync } = await import('node:fs')
-    const { dirname } = await import('node:path')
-    mkdirSync(dirname(dbPath()), { recursive: true })
-    const old = new DatabaseSync(dbPath())
-    old.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, step_id TEXT NOT NULL, goal_id TEXT, provider TEXT NOT NULL,
-      model TEXT, effort TEXT, permission_profile TEXT, folder TEXT, native_ref TEXT, origin TEXT NOT NULL DEFAULT 'orbit',
-      status TEXT NOT NULL, error TEXT, has_output INTEGER NOT NULL DEFAULT 0, title TEXT, started_at INTEGER,
-      last_event_at INTEGER, ended_at INTEGER, output_seen_at INTEGER)`)
-    old.exec("INSERT INTO runs(id, step_id, provider, status) VALUES('r', 's', 'claude', 'idle')")
-    old.close()
-    const db = openDb(dbPath())
-    expect(db.prepare('SELECT parent_ref FROM runs').get()).toEqual({ parent_ref: null })
-    db.close()
-  })
-
-  it('migrate adds retired_at to a for_you_session made before it', async () => {
-    const { DatabaseSync } = await import('node:sqlite')
-    const { mkdirSync } = await import('node:fs')
-    const { dirname } = await import('node:path')
-    mkdirSync(dirname(dbPath()), { recursive: true })
-    const old = new DatabaseSync(dbPath())
+  it('migrate adds retired_at to a for_you_session made before it', () => {
+    const old = oldDatabase()
     old.exec('CREATE TABLE for_you_session (provider TEXT NOT NULL, model TEXT NOT NULL, native_ref TEXT NOT NULL, started_at INTEGER NOT NULL)')
     old.exec("INSERT INTO for_you_session VALUES ('claude', 'claude-haiku-5-5', 'ref-1', 1)")
     old.close()
@@ -133,231 +764,22 @@ describe('store', () => {
     openDb(dbPath()).close()
   })
 
-  it('migrate adds group_id, run_id and sent_at to a todos table made before task groups, and the group index', async () => {
-    const { DatabaseSync } = await import('node:sqlite')
-    const { mkdirSync } = await import('node:fs')
-    const { dirname } = await import('node:path')
-    mkdirSync(dirname(dbPath()), { recursive: true })
-    const old = new DatabaseSync(dbPath())
+  it('migrate adds group_id, run_id and sent_at to a todos table made before task groups, and the group index', () => {
+    const old = oldDatabase()
+    // todos shipped while goals were still there, with a goal_id that goes.
+    old.exec('CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
     old.exec(`CREATE TABLE todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, due_on TEXT, goal_id TEXT, origin TEXT NOT NULL,
       source_provider TEXT, source_ref TEXT, source_turn TEXT, state TEXT NOT NULL DEFAULT 'open', created_by TEXT NOT NULL,
       created_at INTEGER NOT NULL, closed_at INTEGER, closed_by TEXT, deleted_at INTEGER)`)
-    old.exec("INSERT INTO todos (id, text, origin, created_by, created_at) VALUES ('t1', 'Old task', 'manual', 'chad', 1)")
+    old.exec("INSERT INTO goals (id, title) VALUES ('g', 'Goal')")
+    old.exec("INSERT INTO todos (id, text, goal_id, origin, created_by, created_at) VALUES ('t1', 'Old task', 'g', 'manual', 'chad', 1)")
     old.close()
     const db = openDb(dbPath())
-    expect(db.prepare('SELECT id, group_id, run_id, sent_at FROM todos').get()).toEqual({ id: 't1', group_id: null, run_id: null, sent_at: null })
+    expect(db.prepare('SELECT id, text, group_id, run_id, sent_at FROM todos').get()).toEqual({ id: 't1', text: 'Old task', group_id: null, run_id: null, sent_at: null })
+    expect(columnNames(db, 'todos')).not.toContain('goal_id')
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todos_group'").get()).toEqual({ name: 'idx_todos_group' })
     db.close()
     openDb(dbPath()).close()
-  })
-
-  it('migrate makes goal_id nullable on an old database, keeping every row, rowid and reference', async () => {
-    const { DatabaseSync } = await import('node:sqlite')
-    const { mkdirSync } = await import('node:fs')
-    const { dirname } = await import('node:path')
-    mkdirSync(dirname(dbPath()), { recursive: true })
-    const old = new DatabaseSync(dbPath())
-    old.exec('PRAGMA foreign_keys = ON')
-    // steps and runs as a database made before goal-less runs has them (runs with its later columns appended).
-    old.exec(`CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, icon TEXT, color TEXT,
-      tab_position INTEGER, tab_open INTEGER NOT NULL DEFAULT 1, home_folder TEXT, done_at INTEGER, created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL)`)
-    old.exec(`CREATE TABLE steps (
-  id TEXT PRIMARY KEY,
-  goal_id TEXT NOT NULL REFERENCES goals(id),
-  instruction TEXT NOT NULL,
-  action TEXT,
-  parent_step_id TEXT,
-  created_at INTEGER NOT NULL
-)`)
-    old.exec(`CREATE TABLE runs (
-  id TEXT PRIMARY KEY,
-  step_id TEXT NOT NULL REFERENCES steps(id),
-  goal_id TEXT NOT NULL REFERENCES goals(id),
-  provider TEXT NOT NULL,
-  model TEXT,
-  effort TEXT,
-  permission_profile TEXT,
-  folder TEXT,
-  native_ref TEXT,
-  origin TEXT NOT NULL DEFAULT 'orbit',
-  status TEXT NOT NULL,
-  error TEXT,
-  has_output INTEGER NOT NULL DEFAULT 0,
-  title TEXT,
-  started_at INTEGER,
-  last_event_at INTEGER,
-  ended_at INTEGER,
-  output_seen_at INTEGER
-, generated_title TEXT, update_line TEXT, files_truncated INTEGER NOT NULL DEFAULT 0, artifacts_scanned_at INTEGER, artifacts_scanned_seq INTEGER NOT NULL DEFAULT 0, recovery_checked_at INTEGER, followups_through TEXT)`)
-    old.exec('CREATE INDEX idx_steps_goal ON steps(goal_id)')
-    old.exec('CREATE INDEX idx_runs_goal ON runs(goal_id)')
-    old.exec('CREATE INDEX idx_runs_step ON runs(step_id)')
-    old.close()
-    // Every other table (events, pending requests, handoffs, comparisons, external sessions, triggers) as the schema
-    // makes them, referencing the old steps and runs.
-    const db0 = openDb(dbPath())
-    db0.exec('PRAGMA foreign_keys = ON')
-    db0.exec("INSERT INTO goals(id,title,slug,created_at,updated_at) VALUES('g','Goal','goal',0,0)")
-    db0.exec("INSERT INTO steps(id,goal_id,instruction,created_at) VALUES('s1','g','first',1),('s2','g','second',2)")
-    db0.exec(`INSERT INTO runs(id,step_id,goal_id,provider,status,title,started_at,generated_title)
-      VALUES('r2','s2','g','codex','idle','Second',2,'Gen two'),('r1','s1','g','claude','completed','First',1,NULL)`)
-    db0.exec(`INSERT INTO events(run_id,seq,type,payload,at) VALUES('r1',1,'message','{}',1),('r1',2,'turn.completed','{}',2),('r2',1,'message','{}',3)`)
-    db0.exec("INSERT INTO pending_requests(id,run_id,provider_request_id,kind,state,created_at) VALUES('p','r2','q','approval','open',3)")
-    db0.exec("INSERT INTO handoffs(id,step_id,from_run_id,packet,removed,created_at) VALUES('h','s2','r1','{}','[]',2)")
-    db0.exec(`INSERT INTO comparisons(id,step_id,goal_id,kind,source_run_id,target_kind,packet,removed,request_id,created_at)
-      VALUES('c','s2','g','review','r1','answer','{}','[]','req',2)`)
-    db0.exec(`INSERT INTO external_sessions(id,provider,native_ref,first_message,last_activity_at,state,run_id,created_at)
-      VALUES('e','claude','n','hi',1,'filed','r1',1)`)
-    const before = (sql: string) => db0.prepare(sql).all()
-    const runsBefore = before('SELECT rowid, * FROM runs ORDER BY id')
-    const stepsBefore = before('SELECT rowid, * FROM steps ORDER BY id')
-    db0.close()
-
-    const db = openDb(dbPath())
-    const notnull = (table: string) =>
-      (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; notnull: number }[]).find((c) => c.name === 'goal_id')!.notnull
-    expect(notnull('runs')).toBe(0)
-    expect(notnull('steps')).toBe(0)
-    // Every row and rowid kept (run order and cursors read rowid); the new column is there, empty. Goals were removed
-    // since (TOOL-328), so the same launch takes the runs and steps out of their goal.
-    const outOfGoal = (r: object) => ({ ...r, goal_id: null, former_goal_id: (r as { goal_id: string }).goal_id })
-    expect(db.prepare('SELECT rowid, * FROM runs ORDER BY id').all().map((r) => ({ ...r, done_at: undefined }))).toEqual(
-      runsBefore.map((r) => ({ ...outOfGoal(r), done_at: undefined })),
-    )
-    expect(db.prepare('SELECT done_at FROM runs').all()).toEqual([{ done_at: null }, { done_at: null }])
-    expect(db.prepare('SELECT rowid, * FROM steps ORDER BY id').all()).toEqual(stepsBefore.map(outOfGoal))
-    expect(db.prepare('SELECT count(*) AS n FROM events').get()).toEqual({ n: 3 })
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-    expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1)
-    // Other tables still reference runs and steps by name, never a temporary table.
-    const sqlOf = (name: string) => (db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(name) as { sql: string }).sql
-    for (const t of ['events', 'pending_requests', 'artifact_versions', 'decisions', 'external_sessions', 'comparisons']) {
-      expect(sqlOf(t)).toMatch(/REFERENCES runs\(id\)/)
-    }
-    expect(sqlOf('handoffs')).toMatch(/REFERENCES steps\(id\)/)
-    expect(sqlOf('runs')).toMatch(/REFERENCES steps\(id\)/)
-    expect(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE sql LIKE '%runs_new%' OR sql LIKE '%steps_new%' OR name LIKE '%_new'").get()).toEqual({ n: 0 })
-    // The indexes on runs and steps are back.
-    const names = (db.prepare("SELECT name FROM sqlite_master WHERE tbl_name IN ('runs', 'steps')").all() as { name: string }[]).map((r) => r.name)
-    expect(names).toEqual(expect.arrayContaining(['idx_steps_goal', 'idx_runs_goal', 'idx_runs_step']))
-    // A goal-less step and run are accepted; references still hold.
-    db.exec("INSERT INTO steps(id,goal_id,instruction,created_at) VALUES('s3',NULL,'loose',3)")
-    db.exec("INSERT INTO runs(id,step_id,goal_id,provider,status,title) VALUES('r3','s3',NULL,'claude','idle','Loose')")
-    expect(() => db.exec("INSERT INTO events(run_id,seq,type,at) VALUES('nope',1,'x',1)")).toThrow(/FOREIGN KEY/)
-    expect(() => db.exec("INSERT INTO runs(id,step_id,goal_id,provider,status) VALUES('r4','nope',NULL,'claude','idle')")).toThrow(/FOREIGN KEY/)
-    db.close()
-
-    // A second migrate finds nothing to rebuild and changes nothing.
-    const again = openDb(dbPath())
-    expect(again.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 3 })
-    expect(again.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-    again.close()
-  })
-
-  it('a launch takes every run and step out of its goal, soft: a done goal\'s runs come back done, and no goal or record is deleted', async () => {
-    const { createStepAndRun, getRun } = await import('../../../src/main/store/runs')
-    const { looseRunRows } = await import('../../../src/main/outside/file')
-    const { searchSessions } = await import('../../../src/main/outside/sessionSearch')
-    const { ensureSessionIndex } = await import('../../../src/main/store/sessionIndex')
-    const HOME = '/Users/placeholder'
-    const db0 = openDb(dbPath())
-    // As the launch before this change left them: the session index filled, and runs filed in two goals.
-    ensureSessionIndex(db0, HOME)
-    const goal = (id: string, title: string, doneAt: number | null) => {
-      db0.prepare('INSERT INTO goals (id, title, slug, home_folder, done_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, id, root, doneAt, 1, 1)
-      return { id }
-    }
-    const done = goal('g-done', 'Shipped goal', 5_000)
-    const open = goal('g-open', 'Open goal', null)
-    /** A run and its step filed in a goal, as goals left them. */
-    const inGoal = <R extends { id: string; stepId: string }>(goalId: string, r: R): R => {
-      db0.prepare('UPDATE runs SET goal_id = ? WHERE id = ?').run(goalId, r.id)
-      db0.prepare('UPDATE steps SET goal_id = ? WHERE id = ?').run(goalId, r.stepId)
-      return r
-    }
-    const run = (goalId: string, instruction: string) =>
-      inGoal(goalId, createStepAndRun(db0, {
-        instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work',
-      }))
-    const finished = run(done.id, 'Reconcile the zebracorn invoices')
-    db0.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(finished.id)
-    // Still running when its goal was marked done: it is not marked done with it.
-    const stillRunning = run(done.id, 'Watch the narwhalbat deploy')
-    db0.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(stillRunning.id)
-    const ongoing = run(open.id, 'Draft the quokkafish memo')
-    // A run in the open goal that ended on a question in text, which Chad moved past by starting the memo run after it.
-    const asked = run(open.id, 'Sketch the walrusbee outline')
-    db0.prepare('UPDATE runs SET started_at = 1000, waits_on_you_at = 2000 WHERE id = ?').run(asked.id)
-    db0.prepare('UPDATE runs SET started_at = 3000 WHERE id = ?').run(ongoing.id)
-    // A second opinion on the memo run, in the same goal.
-    const opinion = inGoal(open.id, createStepAndRun(db0, {
-      instruction: 'Second opinion', action: 'second_opinion', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
-      permissionProfile: 'auto', folder: '/opt/work',
-    }))
-    expect(getRun(db0, asked.id)!.waitsOnYou).toBe(false)
-    // A decision Chad made in the open goal.
-    db0.prepare(`INSERT INTO decisions (id, goal_id, text, state, made_by, source_run_id, evidence, source, created_at, updated_at)
-      VALUES ('d-1', ?, 'Cap liability at 12 months', 'confirmed', 'chad', NULL, '[]', NULL, 1, 1)`).run(open.id)
-    const decision = { id: 'd-1' }
-    // A goal's pin, beside a session's.
-    db0.exec(`INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES ('goal:${open.id}', 1, 0), ('claude:kept', 2, 1)`)
-    expect(looseRunRows(db0, HOME, [])).toEqual([])
-    expect(searchSessions(db0, HOME, 'zebracorn')).toEqual([])
-    db0.close()
-
-    const db = openDb(dbPath())
-    // Every run and step but the second opinion's is out of its goal; that one stays in it, off the board.
-    expect(db.prepare('SELECT id FROM runs WHERE goal_id IS NOT NULL').all()).toEqual([{ id: opinion.id }])
-    expect(db.prepare('SELECT id FROM steps WHERE goal_id IS NOT NULL').all()).toEqual([{ id: opinion.stepId }])
-    // The question Chad moved past stays settled: the run that moved on is matched by the goal both were in.
-    expect(getRun(db, asked.id)!.waitsOnYou).toBe(false)
-    const doneAt = (id: string) => (db.prepare('SELECT done_at FROM runs WHERE id = ?').get(id) as { done_at: number | null }).done_at
-    expect(doneAt(finished.id)).toBe(5_000)
-    expect(doneAt(stillRunning.id)).toBeNull()
-    expect(doneAt(ongoing.id)).toBeNull()
-    // Which goal each was in is kept.
-    const former = (table: string, id: string) =>
-      (db.prepare(`SELECT former_goal_id FROM ${table} WHERE id = ?`).get(id) as { former_goal_id: string }).former_goal_id
-    expect(former('runs', finished.id)).toBe(done.id)
-    expect(former('runs', ongoing.id)).toBe(open.id)
-    expect(former('steps', finished.stepId)).toBe(done.id)
-    // The goal's pin names no card now and goes; the session's stays.
-    expect(db.prepare('SELECT card_key FROM board_cards').all()).toEqual([{ card_key: 'claude:kept' }])
-    // Kept: the goals and what is keyed to them.
-    expect((db.prepare('SELECT title FROM goals ORDER BY title').all() as { title: string }[]).map((g) => g.title)).toEqual(['Open goal', 'Shipped goal'])
-    expect(db.prepare('SELECT goal_id, text FROM decisions WHERE id = ?').get(decision.id)).toEqual({ goal_id: open.id, text: 'Cap liability at 12 months' })
-    // Back on the board as sessions, the done one in Previous work, and found by search.
-    const rows = looseRunRows(db, HOME, [])
-    expect(rows.map((r) => r.id).sort()).toEqual([finished.id, ongoing.id, asked.id, stillRunning.id].sort())
-    expect(rows.find((r) => r.id === asked.id)!.needsYou).toBe(false)
-    expect(rows.find((r) => r.id === finished.id)!.markedDoneAt).toBe(new Date(5_000).toISOString())
-    expect(rows.find((r) => r.id === ongoing.id)!.markedDoneAt).toBeNull()
-    expect(searchSessions(db, HOME, 'zebracorn').map((h) => h.id)).toEqual([finished.id])
-    expect(searchSessions(db, HOME, 'quokkafish').map((h) => h.id)).toEqual([ongoing.id])
-    db.close()
-
-    // Once more changes nothing: the next launch finds nothing in a goal.
-    const again = openDb(dbPath())
-    expect(again.prepare('SELECT id, goal_id, former_goal_id, done_at FROM runs ORDER BY id').all()).toEqual(
-      [
-        { id: finished.id, goal_id: null, former_goal_id: done.id, done_at: 5_000 },
-        { id: ongoing.id, goal_id: null, former_goal_id: open.id, done_at: null },
-        { id: asked.id, goal_id: null, former_goal_id: open.id, done_at: null },
-        { id: stillRunning.id, goal_id: null, former_goal_id: done.id, done_at: null },
-        { id: opinion.id, goal_id: open.id, former_goal_id: null, done_at: null },
-      ].sort((a, b) => a.id.localeCompare(b.id)),
-    )
-    again.close()
-  })
-
-  it('a new database has goal_id nullable and runs.done_at', () => {
-    const db = openDb(dbPath())
-    const cols = (t: string) => db.prepare(`PRAGMA table_info(${t})`).all() as { name: string; notnull: number }[]
-    expect(cols('runs').find((c) => c.name === 'goal_id')!.notnull).toBe(0)
-    expect(cols('steps').find((c) => c.name === 'goal_id')!.notnull).toBe(0)
-    expect(cols('runs').map((c) => c.name)).toContain('done_at')
-    db.close()
   })
 
   it('runs has has_output and title columns', () => {

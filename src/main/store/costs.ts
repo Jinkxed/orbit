@@ -108,8 +108,7 @@ export function costOfSession(db: DatabaseSync, provider: Provider, nativeRef: s
 }
 
 /**
- * A run's cost (rowCost): on its card for a board run, and in its thread for any run, ones kept in a goal included (which
- * have no card that shows it). A run with no native ref yet may still be starting (its provider has not answered), so
+ * A run's cost (rowCost): on its card and in its thread. A run with no native ref yet may still be starting (its provider has not answered), so
  * it waits on it.
  */
 export const runCost = (costs: ReadonlyMap<string, SessionCost>, run: Pick<Run, 'provider' | 'nativeRef' | 'status'>): SessionCost | undefined =>

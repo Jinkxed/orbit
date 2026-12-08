@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { msg } from '../helpers'
-import { looseRunRows } from '../../../src/main/outside/file'
+import { runRows } from '../../../src/main/outside/file'
 import { RELEASE_SLACK_MS } from '../../../src/main/outside/observe'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
@@ -15,7 +15,7 @@ import { STOP_LOOP_TAG, stopLoopText } from '../../../src/main/providers/claude/
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
-import { getRun, listEventsForRun, listLooseRuns, setNativeRef, setWaitsOnYou, TOUCH_EVERY_MS } from '../../../src/main/store/runs'
+import { getRun, listEventsForRun, listBoardRuns, setNativeRef, setWaitsOnYou, TOUCH_EVERY_MS } from '../../../src/main/store/runs'
 import {
   claudeHeldOnly, getExternalSession, jobsText, markDriven, setClaudeRunning, setOwnRecord, setTrackedRecord, upsertExternalSession,
 } from '../../../src/main/store/external'
@@ -108,7 +108,7 @@ async function orbitRun(
 }
 
 const signatureOf = (runId: string): string | null => (db.prepare('SELECT record_sig FROM external_sessions WHERE run_id = ?').get(runId) as { record_sig: string | null }).record_sig
-const loose = (id: string) => looseRunRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === id)!
+const runRow = (id: string) => runRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === id)!
 
 describe('sessions Orbit started, read between its turns', () => {
   it('reads Working when its record shows a turn in progress written by another process after Orbit let it go', async () => {
@@ -150,7 +150,7 @@ describe('sessions Orbit started, read between its turns', () => {
     const texts = listEventsForRun(db, id).flatMap((e) => (e.type === 'message' ? [e.text] : []))
     expect(texts.slice(-2)).toEqual(['Asked in a terminal', 'Answered there'])
     expect(texts.filter((t) => t === 'Placeholder answer')).toHaveLength(1)
-    expect(loose(id).lastActivityAt).toBe(iso(at))
+    expect(runRow(id).lastActivityAt).toBe(iso(at))
 
     // Now working there again: the card moves to Working.
     claude.history.set(run.nativeRef!, {
@@ -160,14 +160,14 @@ describe('sessions Orbit started, read between its turns', () => {
     listed[0] = { ...listed[0]!, lastActivityAt: Date.now() - 1_000 }
     await watcher().scan()
     expect(getRun(db, id)!.status).toBe('running')
-    expect(sessionPlacement(loose(id), Date.now())?.column).toBe('working')
+    expect(sessionPlacement(runRow(id), Date.now())?.column).toBe('working')
     // The registry shows the process that ran it there gone: its open turn never finishes, so it leaves Working.
     setClaudeRunning(db, [run.nativeRef!], false)
-    expect(loose(id).processRunning).toBe(false)
-    expect(sessionPlacement(loose(id), Date.now())?.column).toBe('recent')
+    expect(runRow(id).processRunning).toBe(false)
+    expect(sessionPlacement(runRow(id), Date.now())?.column).toBe('recent')
     // Running there: Working, whatever Orbit's own supervisor says of a run it no longer drives.
     setClaudeRunning(db, [run.nativeRef!], true)
-    expect(sessionPlacement(loose(id), Date.now())?.column).toBe('working')
+    expect(sessionPlacement(runRow(id), Date.now())?.column).toBe('working')
   })
 
   it('reads In background with the names of the agents its record shows still running, while Orbit runs no turn', async () => {
@@ -185,7 +185,7 @@ describe('sessions Orbit started, read between its turns', () => {
   it('a run with agents running sits in Working, in background, on the board', async () => {
     const id = await orbitRun({ turns: [turn()], lastActivityAt: iso(Date.now() - 2 * MIN), jobs: [agent('Review the diff')] })
     await watcher().scan()
-    expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'working', background: 1, jobs: ['Review the diff'] })
+    expect(sessionPlacement(runRow(id), Date.now())).toMatchObject({ column: 'working', background: 1, jobs: ['Review the diff'] })
   })
 
   it("jobs a run's record listed long ago stay gone when Orbit's own event is newer", async () => {
@@ -194,7 +194,7 @@ describe('sessions Orbit started, read between its turns', () => {
     await watcher().scan()
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(Date.now(), id)
     expect(getRun(db, id)!.outside!.jobs.map((j) => j.name)).toEqual(['Review the diff'])
-    expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'recent', background: 0 })
+    expect(sessionPlacement(runRow(id), Date.now())).toMatchObject({ column: 'recent', background: 0 })
   })
 
   it("leaves Orbit's own active turn alone: its record is not read and its state is the supervisor's", async () => {
@@ -214,13 +214,13 @@ describe('sessions Orbit started, read between its turns', () => {
   it("a run's card reads Orbit's live turn, not the record it read before that turn began", async () => {
     const id = await orbitRun({ turns: [turn({ endedAt: iso(Date.now() - RECENT_MS) })], lastActivityAt: iso(Date.now() - RECENT_MS) }, { endedAgo: RECENT_MS })
     // Its record not read yet: no record time, whatever Orbit's events say.
-    expect(loose(id).recordActivityAt).toBeNull()
+    expect(runRow(id).recordActivityAt).toBeNull()
     await watcher().scan()
     // Read between turns: the record's last write is a day old.
-    expect(Date.now() - Date.parse(loose(id).recordActivityAt!)).toBeGreaterThanOrEqual(RECENT_MS)
+    expect(Date.now() - Date.parse(runRow(id).recordActivityAt!)).toBeGreaterThanOrEqual(RECENT_MS)
     claude.emit(id, { type: 'turn.started' })
     claude.emit(id, { type: 'message', role: 'assistant', text: 'Working on it', final: false })
-    expect(sessionPlacement(loose(id), Date.now())).toMatchObject({ column: 'working', background: 0 })
+    expect(sessionPlacement(runRow(id), Date.now())).toMatchObject({ column: 'working', background: 0 })
   })
 
   it("a turn in progress while Orbit's own process holds the session stays Orbit's", async () => {
@@ -364,7 +364,7 @@ describe('sessions Orbit started, read between its turns', () => {
       { releasedAgo: 20 * MIN },
     )
     // Orbit judged its own turn to end on a question.
-    setWaitsOnYou(db, id, Date.now())
+    setWaitsOnYou(db, id, true)
     expect(getRun(db, id)!.waitsOnYou).toBe(true)
     await watcher().scan()
     expect(isObserved(getRun(db, id)!)).toBe(true)
@@ -394,7 +394,7 @@ describe('sessions Orbit started, read between its turns', () => {
     await watcher().scan()
     expect(isObserved(getRun(db, id)!)).toBe(true)
     // The waiting job queued when Orbit's turn ended stores its answer only now.
-    setWaitsOnYou(db, id, Date.now())
+    setWaitsOnYou(db, id, true)
     expect(getRun(db, id)!.waitsOnYou).toBe(false)
   })
 
@@ -486,7 +486,7 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(rows()).toHaveLength(1)
     setNativeRef(db, id, '11111111-2222-4333-8444-555555555555')
     expect(rows()).toEqual([{ native_ref: '11111111-2222-4333-8444-555555555555' }])
-    expect(listLooseRuns(db).filter((r) => r.run.id === id)).toHaveLength(1)
+    expect(listBoardRuns(db).filter((r) => r.run.id === id)).toHaveLength(1)
   })
 
   it("Orbit taking back a session continued elsewhere never continues through its stale idle process", async () => {

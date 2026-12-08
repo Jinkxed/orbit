@@ -14,7 +14,7 @@ import { dbPath } from '../../../src/main/paths'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { createStepAndRun, getRun } from '../../../src/main/store/runs'
+import { createRun, getRun } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { analyzedOnly, combineHooks, type RunHooks } from '../../../src/main/supervisor'
 import { FOR_YOU_ENABLED_AT_KEY, FOR_YOU_MODE_KEY } from '../../../src/shared/foryou'
@@ -347,8 +347,8 @@ describe('observation', () => {
   it('observeFiledRuns queues a filed run', async () => {
     const nativeRef = nextRef()
     const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef, folder, title: null, firstMessage: 'x', lastActivityAt: BASE, startedAt: null })
-    const run = createStepAndRun(db, {
-      instruction: 'Placeholder filed run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+    const run = createRun(db, {
+      instruction: 'Placeholder filed run', provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
     })
     db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
     markFiled(db, id, run.id)
@@ -367,8 +367,8 @@ describe('observation', () => {
 
 describe('Orbit runs', () => {
   const newRun = (nativeRef: string | null): Run => {
-    const run = createStepAndRun(db, {
-      instruction: 'Placeholder run', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
+    const run = createRun(db, {
+      instruction: 'Placeholder run', provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder,
     })
     if (nativeRef) db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
     return getRun(db, run.id)!
@@ -422,7 +422,7 @@ describe('Orbit runs', () => {
     const readHistory = vi.fn(async () => record([turn(61), turn(62)]))
     // As the app wires them: the hooks hear only of runs whose turns Orbit analyzes.
     const hooks = analyzedOnly(forYouRunHooks(db, { readHistory, log: vi.fn() }))
-    const created = createStepAndRun(db, { instruction: 'Placeholder note', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
+    const created = createRun(db, { instruction: 'Placeholder note', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
     db.prepare("UPDATE runs SET native_ref = 'room-1' WHERE id = ?").run(created.id)
     const run = getRun(db, created.id)!
     hooks.onRunStarted!(run)

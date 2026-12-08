@@ -2,9 +2,6 @@
  * Acceptance driver for the Tasks plan's `for-you` step: one batch of fixture turn endings through the Tasks runner on
  * Claude Haiku and on Codex Terra (no app launched). Results land in <ORBIT_HOME>/acceptance.json.
  *
- * Plans 1 to 5's steps and the detached runs plan's step 17 drove goals (a goal tab, its composer, its run log) and
- * went with them (TOOL-328, 2026-12-08); they could not run since the + New Goal menu went (TOOL-60).
- *
  *   pnpm acceptance                 every step, fresh ORBIT_HOME
  *   pnpm acceptance for-you         the Tasks session on both providers
  *

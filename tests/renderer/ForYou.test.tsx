@@ -172,10 +172,9 @@ describe('ForYou', () => {
     await waitFor(() => expect(input).toHaveValue(''))
   })
 
-  it('quick add carries an optional due date, and offers no goal picker', async () => {
+  it('quick add carries an optional due date', async () => {
     const p = props()
     render(<ForYou {...p} />)
-    expect(screen.queryByRole('button', { name: /^Goal:/ })).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-12-03' } })
     const input = screen.getByRole('textbox', { name: 'New todo' })
     fireEvent.change(input, { target: { value: 'Check the Vale dashboard on iOS' } })
