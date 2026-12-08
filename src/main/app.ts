@@ -60,12 +60,13 @@ import { claudeCloudStanding } from './standing/claudeCloud'
 import { claudeDesktopStanding } from './standing/claudeDesktop'
 import { codexAppDbFiles, codexAppStanding } from './standing/codexApp'
 import { codexCloudStanding } from './standing/codexCloud'
-import { chatgptSitesReader } from './sites/chatgptSites'
+import { chatgptSitesReader, parseSavedChatgptSites } from './sites/chatgptSites'
 import { claudeArtifactsReader } from './sites/claudeArtifacts'
 import { sessionOfIn, sitesHub, type SitesHub } from './sites/index'
 import { claudeSession } from './sites/mcp/claude'
 import { codexSession } from './sites/mcp/codex'
-import { siteCollectionsReader } from './sites/mcp/reader'
+import { parseSavedCollections, siteCollectionsReader } from './sites/mcp/reader'
+import { siteStore } from './sites/saved'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub } from './standing/index'
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
@@ -720,11 +721,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The Sites tab's sites: Claude artifacts from what the session scan stored (told when a scan found new ones,
   // onArtifactsChange), and ChatGPT Sites from the last fetch through Codex's Sites connector, made when the tab asks.
   // Site collections (site MCPs) are read the same way, through the CLI that has each server, on that CLI's sign-in.
+  // Both keep their last fetch in the data root, so a launch lists it at once and fetches only when it is stale.
   const sessionOf = sessionOfIn(db)
   const siteHub = sitesHub(
     [
       claudeArtifactsReader(db, sessionOf),
-      chatgptSitesReader({ codexBinary, sessionOf }),
+      chatgptSitesReader({ codexBinary, sessionOf, store: siteStore(join(orbitHome(), 'sites', 'chatgpt.json'), parseSavedChatgptSites) }),
     ],
     {
       onChange: () => broadcast({ kind: 'sites' }),
@@ -738,6 +740,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           return bin ? claudeSession(bin, signal) : null
         },
         onChange: () => broadcast({ kind: 'sites' }),
+        store: siteStore(join(orbitHome(), 'sites', 'collections.json'), parseSavedCollections),
       }),
     },
   )

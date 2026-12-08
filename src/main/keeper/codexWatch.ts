@@ -408,18 +408,27 @@ async function connectWhenUp(): Promise<WsLines> {
   // Whether the recorded server runs is asked of ps at most once a second (the record itself every try): with no time
   // limit, a held start would otherwise cost a ps run every CONNECT_RETRY_MS for as long as it is held.
   let checked: { pid: number; at: number } | null = null
-  return retryWhile(() => connectCodexServer(codexServerSocket()), {
-    retryable: async (err) => {
-      if (err instanceof UntrustedSocketError) return false
-      const record = readCodexServerRecord()
-      if (record === null || record.stopping !== undefined) return false
-      if (checked?.pid === record.pid && Date.now() - checked.at < RUNNING_CHECK_MS) return true
-      if (!(await recordedServerRunning(record))) return false
-      checked = { pid: record.pid, at: Date.now() }
-      return true
-    },
-    everyMs: CONNECT_RETRY_MS,
-  })
+  // Why the waiting ended, named in the error: a watcher that stops waiting says which check ended it.
+  let gaveUp = ''
+  const stop = (why: string) => ((gaveUp = why), false)
+  try {
+    return await retryWhile(() => connectCodexServer(codexServerSocket()), {
+      retryable: async (err) => {
+        if (err instanceof UntrustedSocketError) return false
+        const record = readCodexServerRecord()
+        if (record === null) return stop('no server is recorded')
+        if (record.stopping !== undefined) return stop(`the recorded server (pid ${record.pid}) is being stopped`)
+        if (checked?.pid === record.pid && Date.now() - checked.at < RUNNING_CHECK_MS) return true
+        if (!(await recordedServerRunning(record))) return stop(`the recorded server (pid ${record.pid}) is not running ${pidAlive(record.pid) ? 'as an app-server' : ''}`.trim())
+        checked = { pid: record.pid, at: Date.now() }
+        return true
+      },
+      everyMs: CONNECT_RETRY_MS,
+    })
+  } catch (err) {
+    if (gaveUp && err instanceof Error) err.message = `${err.message}; stopped waiting: ${gaveUp}`
+    throw err
+  }
 }
 
 /** The watcher's config, as it came on stdin: a JSON object with an optional positive pollMs and titles by thread. */

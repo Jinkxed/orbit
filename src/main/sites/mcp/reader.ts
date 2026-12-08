@@ -1,8 +1,8 @@
 /**
  * Site collections, read live through the agent CLIs: every server either CLI has that offers the site contract
  * (contract.ts) is a collection, each called through the CLI that has its server connected (Claude first, Codex when
- * only Codex has it). Kept in memory: refresh() reads them all again, read() answers from the last read. Orbit holds no
- * credential: each CLI signs in itself.
+ * only Codex has it). refresh() reads them all again, read() answers from the last read, or from the saved copy (store)
+ * before a launch's first. Orbit holds no credential: each CLI signs in itself.
  */
 import { errorMessage } from '../../../shared/errors'
 import { type CollectionProblem, type CollectionSite, type McpSite, newestFirst, type SiteCli, type SiteCollection } from '../../../shared/siteCollections'
@@ -10,7 +10,9 @@ import { oneLine } from '../../../shared/text'
 import { safeLine } from '../../../shared/untrusted'
 import { latestFetch } from '../../latestFetch'
 import { type RefreshResult, STOPPED } from '../types'
-import { type Collection, collectionsOf, listAllSites, updateName, updateTitle } from './contract'
+import { isRecord } from '../../../shared/guards'
+import { savedList, type SiteStore } from '../saved'
+import { type Collection, collectionsOf, listAllSites, toSite, updateName, updateTitle } from './contract'
 import { type CallTool, type CliServer, type CliSession, type OpenCli, ToolCallError } from './types'
 
 /** How much of a reason, and of a server's name, Orbit shows. */
@@ -21,8 +23,8 @@ const LABEL_MAX = 80
 const CLIS: SiteCli[] = ['claude', 'codex']
 const CLI_NAME: Record<SiteCli, string> = { claude: 'Claude Code', codex: 'Codex' }
 
-/** What Orbit knows of one collection: where it lives, and its last read. */
-interface Known {
+/** What Orbit knows of one collection: where it lives, and its last read. The saved copy keeps all of it. */
+export interface Known {
   key: string
   /** The server's own name and the prefix: the same collection, whichever CLI has it. */
   identity: string
@@ -36,6 +38,41 @@ interface Known {
   error: string | null
   readAt: string | null
 }
+
+const str = (v: unknown): v is string => typeof v === 'string'
+const strOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+
+/** A collection as the saved copy holds it (all of Known), or null when it is not one. */
+function savedCollection(v: unknown): Known | null {
+  if (!isRecord(v) || !isRecord(v.collection)) return null
+  const c = v.collection
+  const sites = savedList(v.sites, toSite)
+  const cli = CLIS.find((x) => x === v.cli)
+  const strings = [v.key, v.identity, v.label, v.server, c.prefix, c.list].every(str) && [v.error, v.readAt, c.title, c.updateTitle, c.updateName].every(strOrNull)
+  if (!strings || !cli || !sites || typeof v.connector !== 'boolean' || typeof c.nameBreaksLinks !== 'boolean') return null
+  return {
+    key: v.key as string,
+    identity: v.identity as string,
+    label: oneLine(v.label as string, LABEL_MAX),
+    cli,
+    server: v.server as string,
+    connector: v.connector,
+    collection: {
+      prefix: c.prefix as string,
+      title: c.title as string | null,
+      list: c.list as string,
+      updateTitle: c.updateTitle as string | null,
+      updateName: c.updateName as string | null,
+      nameBreaksLinks: c.nameBreaksLinks,
+    },
+    sites,
+    error: v.error === null ? null : safeLine(v.error as string, REASON_MAX),
+    readAt: v.readAt as string | null,
+  }
+}
+
+/** The saved copy's collections (siteStore's parse). */
+export const parseSavedCollections = (raw: unknown): Known[] | null => savedList(raw, savedCollection)
 
 /** A server's name as the page shows it: a claude.ai connector without Claude's `claude.ai ` in front. */
 const shownName = (s: CliServer): string => oneLine(s.connector ? s.name.replace(/^claude\.ai /, '') : s.name, LABEL_MAX)
@@ -93,6 +130,8 @@ export interface SiteCollectionsReader {
   changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
   /** Stops every read and change; settles once each CLI it started is gone. */
   dispose(): Promise<void>
+  /** When the read its saved copy held at launch was made (epoch ms); null with none, or one whose read did not work in full. */
+  readonly savedAt: number | null
 }
 
 /** A CLI started for one job, and its servers: each null when the CLI is not installed or could not say (`error`). */
@@ -102,8 +141,23 @@ interface Started {
   error: string | null
 }
 
-export function siteCollectionsReader({ open, onChange = () => {}, now = () => new Date() }: { open: OpenCli; onChange?: () => void; now?: () => Date }): SiteCollectionsReader {
-  let known: Known[] = []
+export function siteCollectionsReader({
+  open,
+  onChange = () => {},
+  now = () => new Date(),
+  store,
+}: {
+  open: OpenCli
+  onChange?: () => void
+  now?: () => Date
+  /** Where the last read is kept across launches: listed at once, before any read. */
+  store?: SiteStore<Known[]>
+}): SiteCollectionsReader {
+  const saved = store?.load() ?? null
+  let known: Known[] = saved?.value ?? []
+  /** When the read `known` came from was made, for the saved copy: null when it did not work in full. */
+  let readAtMs = saved?.fetchedAt ?? null
+  const save = () => store?.save({ value: known, fetchedAt: readAtMs })
   /** The changes under way, each with its stop: dispose() stops them and waits for their CLIs to exit. */
   const changes = new Map<Promise<unknown>, AbortController>()
   /** The changes that landed since the last read finished: a read running puts the ones after its start over its list. */
@@ -226,6 +280,8 @@ export function siteCollectionsReader({ open, onChange = () => {}, now = () => n
     }
     known = next
     problems = failures
+    readAtMs = failures.length === 0 ? now().getTime() : null
+    save()
     // Every change is now in `known`: the ones before this read began were on the server when it read, the ones during
     // it are put over it above. Only one read finishes at a time (latestFetch; a stopped one returns above).
     changed.length = 0
@@ -271,6 +327,7 @@ export function siteCollectionsReader({ open, onChange = () => {}, now = () => n
     const current = known.find((x) => x.key === collectionKey)
     if (current) current.sites = withSite(current.sites, site)
     changed.push({ key: collectionKey, site })
+    save()
     onChange()
     return { key: `${k.key}:${site.id}`, ...site }
   }
@@ -278,6 +335,7 @@ export function siteCollectionsReader({ open, onChange = () => {}, now = () => n
   return {
     read: () => known.map(view),
     problems: () => problems,
+    savedAt: saved?.fetchedAt ?? null,
     refresh: (force) => fetches.refresh(force),
     changeTitle: (collectionKey, id, title) =>
       change(collectionKey, (call, c) => {

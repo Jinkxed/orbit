@@ -55,12 +55,13 @@ export function sitesHub(
   readers: SiteReader[],
   { onChange, now = Date.now, collections }: { onChange: () => void; now?: () => number; collections?: SiteCollectionsReader },
 ): SitesHub {
-  const fetchedAt = new Map<SiteSourceId | typeof COLLECTIONS, number>()
   // Every fetching source: the network readers, then the collections.
-  const fetchers: { id: SiteSourceId | typeof COLLECTIONS; refresh(force?: boolean): Promise<RefreshResult> }[] = [
-    ...readers.flatMap((r) => (r.refresh ? [{ id: r.id, refresh: (force?: boolean) => r.refresh!(force) }] : [])),
-    ...(collections ? [{ id: COLLECTIONS, refresh: (force?: boolean) => collections.refresh(force) }] : []),
+  const fetchers: { id: SiteSourceId | typeof COLLECTIONS; refresh(force?: boolean): Promise<RefreshResult>; savedAt?: number | null }[] = [
+    ...readers.flatMap((r) => (r.refresh ? [{ id: r.id, refresh: (force?: boolean) => r.refresh!(force), savedAt: r.savedAt }] : [])),
+    ...(collections ? [{ id: COLLECTIONS, refresh: (force?: boolean) => collections.refresh(force), savedAt: collections.savedAt }] : []),
   ]
+  // A saved copy (a past launch's fetch) is as fresh as a fetch this launch made.
+  const fetchedAt = new Map<SiteSourceId | typeof COLLECTIONS, number>(fetchers.flatMap((f) => (f.savedAt != null ? [[f.id, f.savedAt]] : [])))
   // Each listed site's address by key, from the last list: what Open takes, with no read of every source per click.
   let addresses = new Map<string, string>()
   async function list(): Promise<SiteList> {
@@ -80,8 +81,9 @@ export function sitesHub(
     async refresh(force = false) {
       const changed = await Promise.all(
         fetchers.map(async (r) => {
-          const at = fetchedAt.get(r.id)
-          if (!force && at !== undefined && now() - at < SITES_REFRESH_AFTER_MS) return false
+          // A fetch time ahead of now (the clock set back since) is no fresh fetch.
+          const age = now() - (fetchedAt.get(r.id) ?? -Infinity)
+          if (!force && age >= 0 && age < SITES_REFRESH_AFTER_MS) return false
           let result
           try {
             result = await r.refresh(force)

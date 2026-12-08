@@ -308,6 +308,20 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     await ensuring.catch(() => {})
   })
 
+  it('stops waiting for the socket only for a reason it names: no record, a server being stopped, or one not running', async () => {
+    await stopCodexServer()
+    await waitUntil(() => expect(alive(serverPid)).toBe(false))
+    const { deps } = inProcess()
+    await expect(startCodexWatch({ pollMs: 50 }, deps)).rejects.toThrow(/is not there; stopped waiting: no server is recorded$/)
+    const record = { sock: codexServerSocket(), version: '1.0.0', args: ARGS }
+    // This test process runs, but is no app-server; a stop under way is never waited on either.
+    writeFileSync(codexServerRecordPath(), JSON.stringify({ ...record, pid: process.pid }))
+    await expect(startCodexWatch({ pollMs: 50 }, deps)).rejects.toThrow(`stopped waiting: the recorded server (pid ${process.pid}) is not running as an app-server`)
+    writeFileSync(codexServerRecordPath(), JSON.stringify({ ...record, pid: process.pid, stopping: process.pid }))
+    await expect(startCodexWatch({ pollMs: 50 }, deps)).rejects.toThrow(`stopped waiting: the recorded server (pid ${process.pid}) is being stopped`)
+    rmSync(codexServerRecordPath())
+  })
+
   it('a resume refused for any reason but a missing thread is tried again; only a missing thread is forgotten', async () => {
     const fake = await control()
     const ask = { method: 'item/commandExecution/requestApproval', params: { threadId: 't-y', turnId: 'x', itemId: 'exec-y', command: 'touch y' } }

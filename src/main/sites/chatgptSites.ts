@@ -18,6 +18,7 @@ import { latestFetch } from '../latestFetch'
 import { allPages } from '../providers/codex/pages'
 import { openAppServer, type Rpc, type SpawnAppServer, startEphemeralThread } from '../providers/codex/appServer'
 import { resultText } from './mcp/types'
+import { savedList, type SiteStore } from './saved'
 import { type RefreshResult, type SessionOf, type SiteReader, STOPPED } from './types'
 
 const SOURCE: SiteSourceId = 'chatgpt-sites'
@@ -143,6 +144,13 @@ export async function fetchChatgptSites(
   }
 }
 
+/** A Site as the saved copy holds it, read back through the checks a fetched one passes (toSite). */
+const savedSite = (v: unknown): ChatgptSite | null =>
+  isRecord(v) ? toSite({ id: v.id, title: v.title, current_live_url: v.url, updated_at: v.updatedAt, latest_edit_context: { codex_thread_id: v.threadId } }) : null
+
+/** The saved copy's Sites (siteStore's parse). */
+export const parseSavedChatgptSites = (raw: unknown): ChatgptSite[] | null => savedList(raw, savedSite)
+
 /** What the last fetch found: the Sites (none when Codex has no Sites connector), or why there are none. */
 type Fetched = { sites: ChatgptSite[] } | { error: string }
 
@@ -152,17 +160,25 @@ export interface ChatgptSitesDeps {
   /** The Orbit session a Codex thread is, for a row's session link. */
   sessionOf: SessionOf
   fetch?: (bin: string, signal: AbortSignal) => Promise<ChatgptSite[] | null>
+  /** Where the last fetch that worked is kept across launches: listed at once, before any fetch. */
+  store?: SiteStore<ChatgptSite[]>
+  now?: () => number
 }
 
 /**
- * ChatGPT Sites from the last fetch, kept in memory: none before the first fetch or when Codex is not installed, and a
- * problem when the last fetch failed. refresh() fetches (latestFetch: one at a time, a forced one replacing the one
+ * ChatGPT Sites from the last fetch: the saved copy (store) before the first fetch of a launch, none with no saved copy
+ * or when Codex is not installed, and a problem when the last fetch failed (the saved copy keeps the last that worked).
+ * refresh() fetches (latestFetch: one at a time, a forced one replacing the one
  * under way), saying whether what it found differs from the last fetch and whether it worked. dispose() stops every
  * fetch and settles once each child has exited and its folder is gone.
  */
 export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
   const fetchSites = deps.fetch ?? ((bin: string, signal: AbortSignal) => fetchChatgptSites(bin, signal))
-  let last: Fetched | null = null
+  const now = deps.now ?? Date.now
+  const saved = deps.store?.load() ?? null
+  let last: Fetched | null = saved && { sites: saved.value }
+  /** The last Sites a fetch found (or the saved copy's): a failed fetch keeps them saved, with no fetch time. */
+  let good = saved?.value ?? null
 
   async function fetchOnce(signal: AbortSignal): Promise<RefreshResult> {
     const before = JSON.stringify(last)
@@ -179,6 +195,9 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
     // answers, and this one neither writes what it found nor counts as fresh.
     if (signal.aborted) return STOPPED
     last = found
+    // A failed fetch is no fresh one on the next launch either: the last Sites found stay saved, without a time.
+    if ('sites' in found) good = found.sites
+    if (good) deps.store?.save({ value: good, fetchedAt: 'sites' in found ? now() : null })
     return { changed: JSON.stringify(last) !== before, ok: !('error' in last) }
   }
 
@@ -200,6 +219,7 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
         }),
       )
     },
+    savedAt: saved?.fetchedAt ?? null,
     refresh: (force) => fetches.refresh(force),
     dispose: () => fetches.dispose(),
   }

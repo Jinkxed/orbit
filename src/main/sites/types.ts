@@ -17,6 +17,11 @@ export interface SiteReader {
    * runs joins it, unless `force` (Chad's Refresh): then that fetch is stopped and a new one started.
    */
   refresh?(force?: boolean): Promise<RefreshResult>
+  /**
+   * When the fetch its saved copy held at launch was made (epoch ms), so a launch within SITES_REFRESH_AFTER_MS of it
+   * fetches nothing on arrival; null with no saved copy, or one from a fetch that did not work in full.
+   */
+  readonly savedAt?: number | null
   /** Stops whatever it still runs, when Orbit quits; settles once that is gone. Never rejects. */
   dispose?(): Promise<void>
 }
