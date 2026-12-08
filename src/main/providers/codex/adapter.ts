@@ -300,10 +300,11 @@ interface Session {
   activeTurnId: string | null
   /** turn/start calls sent and not answered yet: the thread may have a turn running Orbit does not know of. */
   starting: number
-  /** Turns Orbit started (turn/start answered): their prompts are Orbit's own, stored when sent. */
-  ownTurns: Set<string>
-  /** turn/steer calls sent and not answered yet: a prompt in another client's turn may be Orbit's. */
-  steering: number
+  /**
+   * The prompts Orbit sent the thread (turn/start, turn/steer) and has not seen arrive, by client message id, with their
+   * text: Orbit stores its own messages when it sends them, so a prompt that is none of these is another client's.
+   */
+  sentIds: Map<string, string>
   /** Turns that already finished, so a late turn/start response cannot revive one. */
   finishedTurns: Set<string>
   /** Turns Orbit interrupted; their late events are dropped. */
@@ -708,8 +709,11 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** The TUI joins a thread on Orbit's app-server as a second client: both see every turn and either can answer. */
   readonly terminalShares = true
-  /** Threads the Codex TUI in Orbit's terminal joined: prompts typed there are recorded on the run (startedEvent). */
-  private readonly terminalThreads = new Set<string>()
+  /**
+   * Threads the Codex TUI in Orbit's terminal has joined, with how many of its terminals are open there: prompts typed
+   * there are recorded on the run (startedEvent).
+   */
+  private readonly terminalThreads = new Map<string, number>()
 
   /**
    * The Codex TUI on the run's thread, as a client of Orbit's own app-server (`--remote`), never a server of its own:
@@ -719,8 +723,15 @@ export class CodexAdapter implements ProviderAdapter {
     if (this.opts.spawn) throw new Error('This Codex connection has no app-server for a terminal to join')
     await this.connect()
     const bin = this.opts.binPath ?? codexBinPath(this.env)
-    this.terminalThreads.add(cfg.nativeRef)
+    this.terminalThreads.set(cfg.nativeRef, (this.terminalThreads.get(cfg.nativeRef) ?? 0) + 1)
     return { file: bin, args: ['resume', cfg.nativeRef, '--remote', `unix://${codexServerSocket()}`], env: { ...process.env, ...this.env } }
+  }
+
+  /** A terminal terminalLaunch opened on the thread ended: once none is left, no prompt there is a terminal's. */
+  terminalEnded(nativeRef: string): void {
+    const open = (this.terminalThreads.get(nativeRef) ?? 0) - 1
+    if (open > 0) this.terminalThreads.set(nativeRef, open)
+    else this.terminalThreads.delete(nativeRef)
   }
 
   /**
@@ -945,14 +956,8 @@ export class CodexAdapter implements ProviderAdapter {
       this.assertStillSending(session, signal)
       const turnId = session.activeTurnId
       if (!turnId) return this.landing(session, roots, () => this.startTurn(session, input))
-      const params: TurnSteerParams = { threadId: session.threadId, expectedTurnId: turnId, input }
       try {
-        session.steering++
-        try {
-          await this.landing(session, roots, () => this.call('turn/steer', params))
-        } finally {
-          session.steering--
-        }
+        await this.landing(session, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input }))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -1711,8 +1716,7 @@ export class CodexAdapter implements ProviderAdapter {
       endsWithOrbit: cfg.endsWithOrbit === true,
       activeTurnId: null,
       starting: 0,
-      ownTurns: new Set(),
-      steering: 0,
+      sentIds: new Map(),
       finishedTurns: new Set(),
       interruptedTurns: new Set(),
       realtime: false,
@@ -1741,6 +1745,35 @@ export class CodexAdapter implements ProviderAdapter {
     return true
   }
 
+  /**
+   * Sends a prompt (turn/start, turn/steer) under a fresh client message id, kept in sentIds until its item arrives, so
+   * the prompt is known as Orbit's whichever turn it lands in. A call that failed never lands: its id is dropped, unless
+   * it only timed out (it may still land, landing).
+   */
+  private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams): Promise<T> {
+    const clientUserMessageId = uuidV7()
+    session.sentIds.set(clientUserMessageId, promptText(params.input))
+    try {
+      return await this.call<T>(method, { ...params, clientUserMessageId })
+    } catch (err) {
+      if (!(err instanceof CallTimeoutError)) session.sentIds.delete(clientUserMessageId)
+      throw err
+    }
+  }
+
+  /**
+   * Whether a prompt on the thread is one Orbit sent (and spends its id): by its client message id, else, for a Codex
+   * that sent it under none or another, by its text among those Orbit's still waiting for.
+   */
+  private spentOwn(session: Session, item: Extract<ThreadItem, { type: 'userMessage' }>): boolean {
+    if (item.clientId !== null && session.sentIds.delete(item.clientId)) return true
+    const text = userMessageText(item)
+    for (const [id, sent] of session.sentIds) {
+      if (sent === text) return session.sentIds.delete(id)
+    }
+    return false
+  }
+
   private async startTurn(session: Session, input: UserInput[]): Promise<void> {
     const { nextTier: tier, effort, model } = session
     const params: TurnStartParams = {
@@ -1757,7 +1790,7 @@ export class CodexAdapter implements ProviderAdapter {
     session.starting++
     let turn: TurnStartResponse['turn']
     try {
-      ;({ turn } = await this.call<TurnStartResponse>('turn/start', params))
+      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params))
     } catch (err) {
       // Not sent: the thread keeps its tier, and the change waits for the next turn.
       if (session.tier === tier) session.tier = before
@@ -1767,7 +1800,6 @@ export class CodexAdapter implements ProviderAdapter {
       session.starting--
     }
     if (session.nextTier === tier) session.nextTier = null
-    session.ownTurns.add(turn.id)
     // Notifications can outrun this response; never revive a turn that already ended.
     if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
   }
@@ -1997,9 +2029,9 @@ export class CodexAdapter implements ProviderAdapter {
         const { item } = n.params
         if (item.type === 'fileChange') this.fileChangePaths.set(`${n.params.threadId}:${item.id}`, item.changes.map((c) => c.path))
         this.flushHeldAnswer(s)
-        // On a thread the Codex TUI in Orbit's terminal joined, a prompt in a turn Orbit did not start, with no start or
-        // steer of Orbit's on its way, is one typed there: it is the run's too.
-        const foreign = this.terminalThreads.has(n.params.threadId) && !s.ownTurns.has(n.params.turnId) && s.starting === 0 && s.steering === 0
+        // A prompt of Orbit's spends its id. On a thread the Codex TUI in Orbit's terminal joined, a prompt Orbit did not
+        // send is one typed there, whichever client's turn it lands in: it is the run's too.
+        const foreign = item.type === 'userMessage' && !this.spentOwn(s, item) && this.terminalThreads.has(n.params.threadId)
         const e = startedEvent(item, foreign)
         if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
         else this.heartbeat(s)
@@ -2140,8 +2172,10 @@ function buildResponse(req: OpenRequest, answer: RequestAnswer): unknown {
 }
 
 /** A user message item's text parts without the file lines Orbit sent ahead of the text (textWithoutFileLines): what Chad typed. */
-const userMessageText = (item: Extract<ThreadItem, { type: 'userMessage' }>): string =>
-  textWithoutFileLines(item.content.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text
+const userMessageText = (item: Extract<ThreadItem, { type: 'userMessage' }>): string => promptText(item.content)
+
+/** A prompt's text parts without the file lines Orbit sends ahead of the text: what Chad typed. */
+const promptText = (input: readonly UserInput[]): string => textWithoutFileLines(input.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text
 
 const HISTORY_STATUS: Record<Turn['status'], ProviderHistoryTurn['status']> = {
   completed: 'completed',

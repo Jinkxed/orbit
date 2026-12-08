@@ -19,6 +19,9 @@ const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   ...over,
 })
 
+/** A UUIDv7, the client message id Orbit sends with each prompt and queued message. */
+const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 function fixtureTurnId(name: string): string {
   const started = loadFixture(name).find((l) => l['method'] === 'turn/started')!
   return ((started['params'] as Json)['turn'] as Json)['id'] as string
@@ -167,6 +170,7 @@ describe('CodexAdapter', () => {
       threadId: fixtureThreadId('simple'),
       expectedTurnId: fixtureTurnId('simple'),
       input: [{ type: 'text', text: 'also this', text_elements: [] }],
+      clientUserMessageId: expect.stringMatching(V7),
     })
     expect(server().sent('turn/start')).toHaveLength(1)
 
@@ -177,6 +181,139 @@ describe('CodexAdapter', () => {
     await adapter.send('run-1', msg('next'))
     expect(server().sent('turn/start')).toHaveLength(2)
     expect(server().sent('turn/steer')).toHaveLength(1)
+  })
+
+  describe('prompts typed in the Codex terminal', () => {
+    /** A running turn of Orbit's on a thread the Codex TUI in Orbit's terminal joined, and a way to post a prompt into it. */
+    async function joinedTurn(joined = true, extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) {
+      const t = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, extra)
+      await t.adapter.start(cfg(), msg('hi'))
+      await t.waitFor(() => t.types().includes('turn.started'))
+      const threadId = fixtureThreadId('simple')
+      const turnId = fixtureTurnId('simple')
+      // terminalLaunch needs a real app-server; a stand-in's thread is marked joined as it would mark it.
+      if (joined) (t.adapter as unknown as { terminalThreads: Map<string, number> }).terminalThreads.set(threadId, 1)
+      let n = 0
+      const prompt = (text: string, clientId: string | null, turn = turnId) =>
+        t.server().emitLine({
+          method: 'item/started',
+          params: { threadId, turnId: turn, item: { type: 'userMessage', id: `u${++n}`, clientId, content: [{ type: 'text', text, text_elements: [] }] } },
+        })
+      const userTexts = () => t.events.flatMap((x) => (x.e.type === 'message' && x.e.role === 'user' ? [x.e.text] : []))
+      const sentIds = () => (t.adapter as unknown as { sessions: Map<string, { sentIds: Map<string, string> }> }).sessions.get('run-1')!.sentIds
+      /** The client message id of Orbit's first call of `method`. */
+      const idSent = (method: string) => (t.server().sent(method)[0]!['params'] as Json)['clientUserMessageId'] as string
+      return { ...t, threadId, turnId, prompt, userTexts, sentIds, idSent }
+    }
+
+    it("logs a prompt typed into Orbit's own running turn, and none of Orbit's own prompts", async () => {
+      const { adapter, server, prompt, userTexts, sentIds, idSent, waitFor } = await joinedTurn()
+      const startId = idSent('turn/start')
+      expect(startId).toMatch(V7)
+      server().handlers.set('turn/steer', (p) => ({ turnId: p['expectedTurnId'] }))
+      await adapter.send('run-1', msg('also this'))
+      const steerId = idSent('turn/steer')
+      expect(steerId).toMatch(V7)
+      expect(steerId).not.toBe(startId)
+
+      // Codex sends each prompt's item after answering its call (seen live on codex 0.173): Orbit's two carry its ids.
+      prompt('hi', startId)
+      prompt('also this', steerId)
+      prompt('typed in the terminal', null)
+      prompt('typed again', 'tui-own-id')
+      await waitFor(() => userTexts().length === 2)
+      expect(userTexts()).toEqual(['typed in the terminal', 'typed again'])
+      // Each of Orbit's ids is spent once its prompt arrives.
+      expect(sentIds().size).toBe(0)
+      server().release()
+    })
+
+    it('logs a prompt typed in a turn the terminal started, even while a steer of Orbit is on its way', async () => {
+      const { adapter, server, prompt, userTexts, waitFor } = await joinedTurn()
+      let answer!: () => void
+      server().handlers.set('turn/steer', (p, id) => {
+        answer = () => server().emitLine({ id, result: { turnId: p['expectedTurnId'] } })
+        return HOLD
+      })
+      const steering = adapter.send('run-1', msg('from orbit'))
+      await waitFor(() => server().sent('turn/steer').length === 1)
+      prompt('typed meanwhile', null, 'turn-of-the-tui')
+      await waitFor(() => userTexts().length === 1)
+      expect(userTexts()).toEqual(['typed meanwhile'])
+      answer()
+      await steering
+      server().release()
+    })
+
+    it('a prompt Codex refused leaves no id behind', async () => {
+      const { adapter, server, sentIds, idSent } = await joinedTurn()
+      server().handlers.set('turn/steer', () => new Reject('no active turn to steer'))
+      await expect(adapter.send('run-1', msg('refused'))).rejects.toThrow()
+      // Only the start's id waits for its prompt; the refused steer's is gone.
+      expect([...sentIds().keys()]).toEqual([idSent('turn/start')])
+      server().release()
+    })
+
+    it('a steer that timed out keeps its id: when it lands late, it is still known as Orbit’s', async () => {
+      const { adapter, server, prompt, userTexts, sentIds, idSent, waitFor } = await joinedTurn(true, { callTimeoutMs: 50, landingTimeoutMs: 50 })
+      server().handlers.set('turn/steer', () => HOLD)
+      await expect(adapter.send('run-1', msg('slow'))).rejects.toThrow()
+      const steerId = idSent('turn/steer')
+      expect(sentIds().has(steerId)).toBe(true)
+      prompt('slow', steerId)
+      prompt('typed in the terminal', null)
+      await waitFor(() => userTexts().length === 1)
+      expect(userTexts()).toEqual(['typed in the terminal'])
+      expect(sentIds().has(steerId)).toBe(false)
+      server().release()
+    })
+
+    it('a Codex that echoes no id: Orbit’s prompts are known by their text, a different prompt is still the terminal’s', async () => {
+      const { adapter, server, prompt, userTexts, sentIds, waitFor } = await joinedTurn()
+      server().handlers.set('turn/steer', (p) => ({ turnId: p['expectedTurnId'] }))
+      await adapter.send('run-1', msg('also this'))
+      prompt('hi', null)
+      prompt('also this', 'an-id-orbit-never-sent')
+      prompt('typed in the terminal', null)
+      await waitFor(() => userTexts().length === 1)
+      expect(userTexts()).toEqual(['typed in the terminal'])
+      expect(sentIds().size).toBe(0)
+      server().release()
+    })
+
+    it('once the last terminal on the thread ends, a prompt Orbit did not send is no longer logged as typed there', async () => {
+      const { adapter, prompt, userTexts, server, types, threadId, turnId, waitFor } = await joinedTurn()
+      // A second terminal on the thread (one opened again before the first one's end arrived).
+      ;(adapter as unknown as { terminalThreads: Map<string, number> }).terminalThreads.set(threadId, 2)
+      adapter.terminalEnded(threadId)
+      prompt('first', null)
+      await waitFor(() => userTexts().length === 1)
+      adapter.terminalEnded(threadId)
+      prompt('second', null)
+      server().emitLine({
+        method: 'item/started',
+        params: { threadId, turnId, item: { type: 'fileChange', id: 'fc1', changes: [], status: 'inProgress' } },
+      })
+      await waitFor(() => types().includes('tool.started'))
+      expect(userTexts()).toEqual(['first'])
+      server().release()
+    })
+
+    it('a thread no terminal joined logs no prompt it did not send, and still spends the ids of its own', async () => {
+      const { server, prompt, userTexts, sentIds, idSent, threadId, turnId, types, waitFor } = await joinedTurn(false)
+      prompt('hi', idSent('turn/start'))
+      prompt('from another client', null)
+      prompt('also', 'someone-else')
+      // A tool item after them, which is emitted: lines are handled in order, so the prompts were handled first.
+      server().emitLine({
+        method: 'item/started',
+        params: { threadId, turnId, item: { type: 'fileChange', id: 'fc1', changes: [], status: 'inProgress' } },
+      })
+      await waitFor(() => types().includes('tool.started'))
+      expect(userTexts()).toEqual([])
+      expect(sentIds().size).toBe(0)
+      server().release()
+    })
   })
 
   it('send for an unknown run rejects instead of starting a process', async () => {
@@ -351,7 +488,7 @@ describe('CodexAdapter', () => {
     const clientId = await adapter.queueMessage(id, msg('Also the tests'))
     const params = server().sent('thread/queue/add')[0]!['params'] as Json
     expect(params).toEqual({ threadId: id, input: [{ type: 'text', text: 'Also the tests', text_elements: [] }], clientUserMessageId: clientId })
-    expect(clientId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(clientId).toMatch(V7)
     // Nothing resumed or started a turn beside the holder.
     expect(server().sent('thread/resume')).toHaveLength(0)
     expect(server().sent('turn/start')).toHaveLength(0)

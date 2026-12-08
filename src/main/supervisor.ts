@@ -955,11 +955,11 @@ export class RunSupervisor {
    * (continueBlock): the TUI was the only writer and has ended.
    */
   async releaseTerminal(runId: string): Promise<void> {
+    const run = getRun(this.db, runId)
+    if (run?.nativeRef) this.adapters[run.provider].terminalEnded?.(run.nativeRef)
     if (!this.terminalHeld.delete(runId)) return
     // A quit ends every terminal: the session stays as the TUI left it, read again at the next launch.
-    if (this.quitting) return
-    const run = getRun(this.db, runId)
-    if (!run) return
+    if (this.quitting || !run) return
     try {
       if (isObserved(run)) await this.takeOver(run, { quietWait: false })
     } catch (err) {

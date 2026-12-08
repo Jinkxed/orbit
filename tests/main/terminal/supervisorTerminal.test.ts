@@ -159,6 +159,18 @@ describe('RunSupervisor terminals', () => {
     expect(codex.callsOf('resume').slice(before).map((c) => c.cfg.nativeRef)).toEqual([run.nativeRef])
   })
 
+  it('tells the adapter each time a terminal on its session ends, held or shared', async () => {
+    const ended: string[] = []
+    for (const adapter of [codex, claude]) (adapter as { terminalEnded?: (ref: string) => void }).terminalEnded = (ref) => void ended.push(ref)
+    const shared = await idleRun(codex)
+    await sup.openTerminal(shared.id)
+    await sup.releaseTerminal(shared.id)
+    const held = await idleRun(claude)
+    await sup.openTerminal(held.id)
+    await sup.releaseTerminal(held.id)
+    expect(ended).toEqual([shared.nativeRef, held.nativeRef])
+  })
+
   it('refuses a Codex thread the Codex app holds: its own server would write it beside Orbit’s', async () => {
     const run = await idleRun(codex)
     codex.sendError = new WriterHeldError('thread already has an active writer')

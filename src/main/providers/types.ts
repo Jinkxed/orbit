@@ -280,6 +280,8 @@ export interface ProviderAdapter {
    * drives, live. False or absent: only one writes at a time, so the TUI takes the session while it runs (stepAside).
    */
   readonly terminalShares?: boolean
+  /** A terminal terminalLaunch opened on the session ended (each launch is ended once). */
+  terminalEnded?(nativeRef: string): void
   /**
    * Orbit's terminal takes the run's session: resolves once no process of the adapter's writes it, its idle process
    * stopped (after the background jobs it started end) and gone. Refuses when one runs out of reach. Absent: nothing of
