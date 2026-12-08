@@ -61,7 +61,7 @@ describe('UpdateBadge', () => {
 
   it('in the top strip it sits at the end, in the row with Settings and before it, apart from the tabs', async () => {
     const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'top', 'ui.navLabels': 'text' } })} />)
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'top', 'ui.topLabels': 'text' } })} />)
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
     expect(screen.queryByRole('navigation', { name: 'Goal navigation' })).toBeNull()
     const tabs = screen.getByRole('tablist', { name: 'Goals' })
@@ -75,7 +75,7 @@ describe('UpdateBadge', () => {
 
   it.each(['text', 'icons'] as const)('in the rail (%s labels) it heads the foot, after the tabs, so appearing pushes no tab down', async (labels) => {
     const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'left', 'ui.navLabels': labels } })} />)
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'left', 'ui.railLabels': labels } })} />)
     const rail = await screen.findByRole('navigation', { name: 'Goal navigation' })
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
     const tabs = within(rail).getByRole('tablist')

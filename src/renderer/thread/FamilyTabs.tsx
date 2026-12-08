@@ -1,4 +1,4 @@
-import { Text, TooltipButton, VisuallyHidden } from '@orbit/design-system'
+import { TooltipButton, VisuallyHidden } from '@orbit/design-system'
 import { useRef } from 'react'
 import { familyMembers, rowTitle } from '../../shared/outside'
 import type { Placement, SessionFamily } from '../../shared/outside'
@@ -6,6 +6,7 @@ import type { OutsideRow } from '../../shared/types'
 import { CardIcon } from '../board/status'
 import { TicketMark } from '../board/TicketChip'
 import { placementLook } from '../goal/look'
+import { TabTitle } from '../tabs/TabTitle'
 import { rovingFocus } from '../tabs/rovingFocus'
 import styles from './FamilyTabs.module.css'
 
@@ -19,6 +20,8 @@ export interface FamilyTabsProps {
    * member, when its own tab takes the same place.
    */
   pending?: { id: string; title: string } | null
+  /** Only the tabs' icons show, as the top tabs' labels say; each title is still its tab's name and tooltip. */
+  iconOnly?: boolean
 }
 
 /** A pending tab reads as working: the session has just started. */
@@ -37,7 +40,7 @@ export const familyPanelProps = (activeId: string) => ({ id: PANEL_ID, role: 'ta
  * the strip does not reorder as sessions work; a new side session joins at the end. Arrow keys, Home and End move
  * focus between tabs; Enter or a click opens one.
  */
-export function FamilyTabs({ family, activeId, onSelect, pending = null }: FamilyTabsProps) {
+export function FamilyTabs({ family, activeId, onSelect, pending = null, iconOnly = false }: FamilyTabsProps) {
   // The top session's tab shows its own status, not the one a side session lifts the card to.
   const members: { row: Pick<OutsideRow, 'id' | 'title' | 'firstMessage'> & Partial<OutsideRow>; placement: Placement }[] = familyMembers(family)
   if (pending && !members.some((m) => m.row.id === pending.id)) {
@@ -74,10 +77,8 @@ export function FamilyTabs({ family, activeId, onSelect, pending = null }: Famil
           >
             <CardIcon column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
             {/* The tab is a button already: its tickets show read only, as on a pinned tab. A pending tab has none. */}
-            <TicketMark tickets={(row as Partial<OutsideRow>).tickets} />
-            <Text variant={active ? 'body-emphasis-sm' : 'body-sm'} as="span" tone="inherit" className={styles.title}>
-              {title}
-            </Text>
+            <TicketMark tickets={(row as Partial<OutsideRow>).tickets} iconOnly={iconOnly} />
+            <TabTitle title={title} emphasis={active} iconOnly={iconOnly} />
             {spoken && <VisuallyHidden>{`, ${spoken}`}</VisuallyHidden>}
           </TooltipButton>
         )

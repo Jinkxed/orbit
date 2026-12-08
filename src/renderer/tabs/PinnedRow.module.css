@@ -25,7 +25,7 @@
   scrollbar-width: none;
 }
 
-/* One tablist in the row: the pinned tabs, or the card's sessions (FamilyTabs composes this, .tab and .title). */
+/* One tablist in the row: the pinned tabs, or the card's sessions (FamilyTabs composes this and .tab; titles are TabTitle's). */
 .list {
   display: flex;
   align-items: stretch;
@@ -48,10 +48,6 @@
 
 .tab > svg {
   flex-shrink: 0;
-}
-
-.title {
-  composes: title from './GoalTabs.module.css';
 }
 
 .groupMark {

@@ -323,10 +323,14 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </>
   )
 
-  // An action's error (a tab that would not close) shows on whichever page is in front, Settings included.
-  const errorLine = orbit.error && (
+  // An action's error (a tab that would not close) shows on whichever page is in front, Settings included, as does a
+  // rail fold or width that could not be saved (the rail is back as it was) or read, while the rail shows or Settings
+  // (with its Left nav row) does.
+  const railError = layout === 'left' || settingsOpen ? (orbit.railLabelsError ?? orbit.railWidthError) : null
+  const shellError = orbit.error ?? railError
+  const errorLine = shellError && (
     <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.error}>
-      {orbit.error}
+      {shellError}
     </Text>
   )
 
@@ -349,7 +353,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               forYouCount={forYouCount}
               layout={layout}
-              labels={orbit.navLabels}
+              labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
+              railWidth={orbit.railWidth}
+              onRailWidth={orbit.setRailWidth}
+              onRailLabels={orbit.setRailLabels}
               onSelect={(next) => {
                 setSettingsOpen(false)
                 void orbit.select(next)
@@ -382,6 +389,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             <div className={styles.strip} {...inertWhen(asking)}>
               <PinnedRow
                 pins={pins}
+                labels={orbit.topLabels}
                 selected={settingsOpen ? null : pinnedSelected}
                 onOpen={openPinned}
                 onMove={(key, beforeKey) => void orbit.movePin(key, beforeKey)}
@@ -618,9 +626,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     layout={layout}
                     layoutError={orbit.layoutError}
                     onLayout={orbit.setLayout}
-                    navLabels={orbit.navLabels}
-                    navLabelsError={orbit.navLabelsError}
-                    onNavLabels={orbit.setNavLabels}
+                    topLabels={orbit.topLabels}
+                    topLabelsError={orbit.topLabelsError}
+                    onTopLabels={orbit.setTopLabels}
+                    railLabels={orbit.railLabels}
+                    onRailLabels={orbit.setRailLabels}
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}

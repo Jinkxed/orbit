@@ -40,12 +40,13 @@
   cursor: pointer;
 }
 
-/* Home, Tasks, Agents and Sites are short and never shrink; icon-only tabs are as wide as their icon. */
+/* Home, Tasks, Agents and Sites are short and never shrink; icon-only tabs (the strip's, and the pinned row's and a
+   card's sessions', which compose .tab) are as wide as their icon. */
 .tab[data-value='board'],
 .tab[data-value='for-you'],
 .tab[data-value='agents'],
 .tab[data-value='sites'],
-.strip[data-labels='icons'] .tab {
+[data-labels='icons'] .tab {
   flex: none;
   min-width: 0;
 }
@@ -140,14 +141,14 @@
   margin-right: var(--gap-sm);
 }
 
-/* Left rail: a column the width of the design system's navigation, ruled off from the content. Icon only, it is a
-   fixed narrow column: room for a tab's icon and its status dot or count. */
+/* Left rail: a column ruled off from the content. Its width is its style (railSize.ts): as wide as Chad dragged it, or
+   folded to icons, a narrow column with room for a tab's icon and its status dot or count. */
 .rail {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--padding-md);
   box-sizing: border-box;
-  width: 248px;
   flex: none;
   height: 100%;
   padding: var(--padding-4xl) var(--padding-md) var(--padding-lg);
@@ -155,8 +156,56 @@
   -webkit-app-region: drag;
 }
 
-.rail[data-labels='icons'] {
-  width: calc(var(--padding-6xl) + var(--padding-sm));
+/* The fold button. Named, the rail's top right, level with the window's traffic lights; folded, centered under them. */
+.fold {
+  -webkit-app-region: no-drag;
+  flex: none;
+}
+
+.rail[data-labels='text'] .fold {
+  position: absolute;
+  top: var(--padding-md);
+  right: var(--padding-md);
+}
+
+.rail[data-labels='icons'] .fold {
+  align-self: center;
+}
+
+/* The right edge's drag target, over the rule; it shows a line while hovered, dragged or focused. It starts under the
+   window's top band, which stays the window's to drag. */
+.edge {
+  position: absolute;
+  top: var(--padding-4xl);
+  bottom: 0;
+  right: calc(-1 * var(--padding-xs));
+  z-index: 2;
+  width: var(--padding-sm);
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.edge::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: var(--border-width-thick);
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.edge:hover::after,
+.edge:active::after,
+.edge:focus-visible::after {
+  background: var(--border-input-controls-primary-focus);
+}
+
+.edge:focus-visible {
+  outline: none;
 }
 
 .vertical,

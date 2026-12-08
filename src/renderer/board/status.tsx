@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { Check, PanelLeftOpen, Pin } from 'lucide-react'
+import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
 import type { ReactNode } from 'react'
 import type { BoardColumn, Placement } from '../../shared/outside'
@@ -119,6 +119,39 @@ export function DoneCheck({
         className={[done ? styles.marked : accent && ACCENT_ICON, className].filter(Boolean).join(' ') || undefined}
         disabled={disabled}
         onClick={onToggle}
+      />
+    </HoverTooltip>
+  )
+}
+
+/**
+ * A fold control (Previous work's, the left nav's): folds what it heads, or unfolds it. Its label is its tooltip.
+ */
+export function FoldButton({
+  label,
+  folded = false,
+  autoFocus,
+  className,
+  onClick,
+}: {
+  label: string
+  folded?: boolean
+  autoFocus?: boolean
+  className?: string
+  onClick(): void
+}) {
+  return (
+    // `className` places the wrapper, so the tooltip opens where the button sits.
+    <HoverTooltip content={label} focusable={false} className={className}>
+      <Button
+        hierarchy="ghost"
+        size="xs"
+        iconOnly
+        startIcon={folded ? <PanelLeftOpen /> : <PanelLeftClose />}
+        aria-label={label}
+        aria-expanded={!folded}
+        autoFocus={autoFocus}
+        onClick={onClick}
       />
     </HoverTooltip>
   )

@@ -16,13 +16,26 @@ import { sessionFromKey } from '../../shared/thread'
 import { BOARD, goalView, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
+import { clampRailWidth, RAIL_DEFAULT } from '../tabs/railSize'
 
 export const LAYOUT_KEY = 'ui.layout'
 /** The stored layout; anything but 'left' is the top strip. */
 const readLayout = async (settings: OrbitBridge['settings']): Promise<Layout> => ((await settings.get(LAYOUT_KEY)) === 'left' ? 'left' : 'top')
-export const NAV_LABELS_KEY = 'ui.navLabels'
-/** The stored tab labels; anything but 'icons' is text. */
-const readNavLabels = async (settings: OrbitBridge['settings']): Promise<NavLabels> => ((await settings.get(NAV_LABELS_KEY)) === 'icons' ? 'icons' : 'text')
+export const TOP_LABELS_KEY = 'ui.topLabels'
+export const RAIL_LABELS_KEY = 'ui.railLabels'
+export const RAIL_WIDTH_KEY = 'ui.railWidth'
+/** The one labels choice both navs shared before each had its own: it stands for either until that one is picked. */
+const SHARED_LABELS_KEY = 'ui.navLabels'
+/** A stored labels choice; anything but 'icons' is text. */
+const labelsReader = (key: string) => async (settings: OrbitBridge['settings']): Promise<NavLabels> =>
+  ((await settings.get(key)) ?? (await settings.get(SHARED_LABELS_KEY))) === 'icons' ? 'icons' : 'text'
+const readTopLabels = labelsReader(TOP_LABELS_KEY)
+const readRailLabels = labelsReader(RAIL_LABELS_KEY)
+/** The stored rail width, kept within its range; none, or anything unreadable, is the default. */
+const readRailWidth = async (settings: OrbitBridge['settings']): Promise<number> => {
+  const stored = await settings.get(RAIL_WIDTH_KEY)
+  return stored ? clampRailWidth(Number(stored)) : RAIL_DEFAULT
+}
 export const SELECTED_KEY = 'ui.selected'
 /** Ages and placements move with time (a silent Codex turn leaves Working), so the view refreshes even when nothing broadcasts. */
 const REFRESH_EVERY_MS = 60_000
@@ -104,7 +117,9 @@ export function useOrbit(bridge: OrbitBridge) {
   const [opening, setOpening] = useState<string | null>(null)
   const [goals, setGoals] = useState<Goal[]>([])
   const layout = useSettingsChoice<Layout>(bridge.settings, 'top', readLayout)
-  const navLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readNavLabels)
+  const topLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readTopLabels)
+  const railLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readRailLabels)
+  const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
   /** The stored view key ('board', 'for-you' or a goal id); see views.ts. */
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
@@ -587,8 +602,8 @@ export function useOrbit(bridge: OrbitBridge) {
   const shownDetail = detail && selected && detail.goalId === selected.id ? detail : null
 
   return {
-    // Ready once the stored layout and tab labels are applied too, so the shell never shows its defaults first.
-    ready: ready && layout.ready && navLabels.ready,
+    // Ready once the stored layout, labels and rail width are applied too, so the shell never shows its defaults first.
+    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready,
     /** Main's launch has finished; until then a goal's runs and a session's thread are not read. */
     launched,
     /**
@@ -610,9 +625,17 @@ export function useOrbit(bridge: OrbitBridge) {
     /** Top strip or left rail; a pick shows at once, and a failed save puts the stored choice back with `layoutError`. */
     layout: layout.value,
     layoutError: layout.error,
-    /** The tabs' labels; a pick shows at once, and a failed save puts the stored choice back with `navLabelsError`. */
-    navLabels: navLabels.value,
-    navLabelsError: navLabels.error,
+    /**
+     * The top tabs' labels (the strip's and the pinned row's) and the left rail's: names, or only icons (the rail
+     * folded). A pick shows at once, and a failed save puts the stored choice back with its error.
+     */
+    topLabels: topLabels.value,
+    topLabelsError: topLabels.error,
+    railLabels: railLabels.value,
+    railLabelsError: railLabels.error,
+    /** The left rail's width with its names showing; a failed save puts the stored width back with its error. */
+    railWidth: railWidth.value,
+    railWidthError: railWidth.error,
     selected,
     /** What the content area shows: the board, Tasks, or the selected goal (only while its tab is open). */
     view,
@@ -632,7 +655,9 @@ export function useOrbit(bridge: OrbitBridge) {
     },
     clearFocus,
     setLayout: (next: Layout) => layout.write(next, [[LAYOUT_KEY, next]]),
-    setNavLabels: (next: NavLabels) => navLabels.write(next, [[NAV_LABELS_KEY, next]]),
+    setTopLabels: (next: NavLabels) => topLabels.write(next, [[TOP_LABELS_KEY, next]]),
+    setRailLabels: (next: NavLabels) => railLabels.write(next, [[RAIL_LABELS_KEY, next]]),
+    setRailWidth: (next: number) => railWidth.write(next, [[RAIL_WIDTH_KEY, String(next)]]),
     close: (id: string) =>
       act(async () => {
         await bridge.goals.setTabOpen(id, false)

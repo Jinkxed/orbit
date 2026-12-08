@@ -1,4 +1,4 @@
-import { HoverTooltip, Text, useDropdown } from '@orbit/design-system'
+import { HoverTooltip, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { Circle, CircleCheck, CircleDashed, CircleX, Contrast, Layers } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useContext } from 'react'
@@ -54,14 +54,21 @@ function faceOf(tickets: LinearTicket[]): { Icon: LucideIcon; color: string; str
   return { Icon: Layers, color: aggregateColor(tickets), struck: false, text: `${doneCount(tickets)}/${tickets.length}` }
 }
 
-/** The chip's face: a mark and its text, in the face's color (set on the chip as --ticket-color). */
-function Face({ face }: { face: ReturnType<typeof faceOf> }) {
+/**
+ * The chip's face: a mark and its text, in the face's color (set on the chip as --ticket-color). Icon only (a tab showing
+ * only icons), the text is kept for screen readers alone.
+ */
+function Face({ face, iconOnly = false }: { face: ReturnType<typeof faceOf>; iconOnly?: boolean }) {
   return (
     <>
       <face.Icon size={12} aria-hidden />
-      <Text variant="body-xs" as="span" tone="inherit" className={face.struck ? `${styles.id} ${styles.struck}` : styles.id}>
-        {face.text}
-      </Text>
+      {iconOnly ? (
+        <VisuallyHidden>{face.text}</VisuallyHidden>
+      ) : (
+        <Text variant="body-xs" as="span" tone="inherit" className={face.struck ? `${styles.id} ${styles.struck}` : styles.id}>
+          {face.text}
+        </Text>
+      )}
     </>
   )
 }
@@ -69,13 +76,16 @@ function Face({ face }: { face: ReturnType<typeof faceOf> }) {
 /** The face's color as the chip's custom property. */
 const colorStyle = (face: ReturnType<typeof faceOf>): CSSProperties => ({ '--ticket-color': face.color }) as CSSProperties
 
-/** The chip's face, read only: for a place that is a button of its own (a pinned tab). No tickets, nothing. */
-export function TicketMark({ tickets, className }: { tickets?: LinearTicket[]; className?: string }) {
+/**
+ * The chip's face, read only: for a place that is a button of its own (a pinned tab). No tickets, nothing. `iconOnly`,
+ * as the tab around it shows: only the mark shows.
+ */
+export function TicketMark({ tickets, className, iconOnly }: { tickets?: LinearTicket[]; className?: string; iconOnly?: boolean }) {
   if (!tickets?.length) return null
   const face = faceOf(tickets)
   return (
     <span className={className ? `${styles.chip} ${className}` : styles.chip} style={colorStyle(face)}>
-      <Face face={face} />
+      <Face face={face} iconOnly={iconOnly} />
     </span>
   )
 }

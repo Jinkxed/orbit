@@ -11,6 +11,10 @@ import styles from './GoalTabs.module.css'
 import { AGENTS, BOARD, FOR_YOU, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { moveTo } from './moveTo'
+import { FoldButton } from '../board/status'
+import { RailEdge } from './RailEdge'
+import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
+import { TabTitle } from './TabTitle'
 import { TabMenu } from './TabMenu'
 
 export interface GoalTabsProps {
@@ -18,8 +22,17 @@ export interface GoalTabsProps {
   /** What is showing: the board, Tasks or a goal; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
-  /** Names on the tabs, or only their icons; the name is still each tab's accessible name and tooltip. */
+  /**
+   * Names on the tabs of this layout's navigation (the strip, or the rail), or only their icons; the name is still each
+   * tab's accessible name and tooltip. Icons only, the rail is folded.
+   */
   labels?: NavLabels
+  /** The rail's width with its names showing (railSize.ts). */
+  railWidth?: number
+  /** Saves the rail's width once a drag of its edge ends; without it the rail keeps its width and has no edge to drag. */
+  onRailWidth?(width: number): void
+  /** Folds the rail to its icons, or unfolds it; without it the rail has no fold button. */
+  onRailLabels?(labels: NavLabels): void
   onSelect(view: View): void
   /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
@@ -67,6 +80,9 @@ export function GoalTabs({
   view,
   layout,
   labels = 'text',
+  railWidth = RAIL_DEFAULT,
+  onRailWidth,
+  onRailLabels,
   onSelect,
   forYouCount = 0,
   onReorder,
@@ -129,7 +145,11 @@ export function GoalTabs({
   const [earlier, later] = layout === 'top' ? ['Move left', 'Move right'] : ['Move up', 'Move down']
 
   const current = view ? viewKey(view) : ''
-  const iconOnly = labels === 'icons'
+  // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
+  const [dragFolded, setDragFolded] = useState<boolean | null>(null)
+  const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
+  const iconOnly = shownLabels === 'icons'
+  const fold = onRailLabels && ((folded: boolean) => onRailLabels(folded ? 'icons' : 'text'))
   /** A tab's tooltip: its name, needed only when the name does not show. */
   const tip = (name: string) => (iconOnly ? name : undefined)
   return (
@@ -158,7 +178,21 @@ export function GoalTabs({
           </div>
         </div>
       ) : (
-        <nav className={styles.rail} aria-label="Goal navigation" data-labels={labels}>
+        <nav
+          className={styles.rail}
+          aria-label="Goal navigation"
+          data-labels={shownLabels}
+          style={{ width: iconOnly ? RAIL_ICONS : railWidth }}
+        >
+          {/* As Previous work's: named, at the rail's top right beside the window's traffic lights; folded, under them. */}
+          {fold && (
+            <FoldButton
+              label={iconOnly ? 'Expand left nav' : 'Collapse left nav'}
+              folded={iconOnly}
+              className={styles.fold}
+              onClick={() => fold(!iconOnly)}
+            />
+          )}
           <VerticalTabs
             aria-label="Goals"
             className={styles.vertical}
@@ -195,6 +229,9 @@ export function GoalTabs({
             {notice}
             {controls}
           </div>
+          {onRailWidth && fold && (
+            <RailEdge folded={labels === 'icons'} width={railWidth} onPreview={setDragFolded} onWidth={onRailWidth} onFold={fold} />
+          )}
         </nav>
       )}
 
@@ -367,13 +404,7 @@ export function GoalContent({
   return (
     <>
       <GoalGlyph icon={goal.icon} color={goal.color} />
-      {iconOnly ? (
-        <VisuallyHidden>{goal.title}</VisuallyHidden>
-      ) : (
-        <Text variant={emphasis ? 'body-emphasis-sm' : 'body-sm'} tone="inherit" as="span" className={styles.title}>
-          {goal.title}
-        </Text>
-      )}
+      <TabTitle title={goal.title} emphasis={emphasis} iconOnly={iconOnly} />
       {shortStatus(goal.status) && <StatusDot status={goal.status} hover={dotTooltip} />}
     </>
   )

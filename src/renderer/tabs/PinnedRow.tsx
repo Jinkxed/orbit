@@ -1,4 +1,4 @@
-import { Text, TooltipButton, VisuallyHidden } from '@orbit/design-system'
+import { TooltipButton, VisuallyHidden } from '@orbit/design-system'
 import { Layers } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent, MouseEvent, ReactNode } from 'react'
@@ -10,6 +10,8 @@ import type { FamilyTabsProps } from '../thread/FamilyTabs'
 import { GoalContent, goalTip } from './GoalTabs'
 import { moveTo } from './moveTo'
 import type { PinnedTab } from './pinnedTabs'
+import type { NavLabels } from '../views'
+import { TabTitle } from './TabTitle'
 import styles from './PinnedRow.module.css'
 import { rovingFocus } from './rovingFocus'
 import { TabMenu } from './TabMenu'
@@ -29,6 +31,8 @@ export interface PinnedRowProps {
   card?: FamilyTabsProps
   /** At the row's far right, outside the tabs' scroller: what sits beside search, then search last. */
   end?: ReactNode
+  /** The top tabs' labels: names, or only icons (each tab's name still its accessible name and tooltip). */
+  labels?: NavLabels
 }
 
 const keyAt = (target: EventTarget): string | null =>
@@ -42,7 +46,8 @@ const keyAt = (target: EventTarget): string | null =>
  * when they do not fit. A tab opens what its card would; dragging a tab or its menu's Move left and Move right reorders
  * the pins, and Unpin removes one. Arrow keys, Home and End move focus between the pinned tabs.
  */
-export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, card, end }: PinnedRowProps) {
+export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, card, end, labels = 'text' }: PinnedRowProps) {
+  const iconOnly = labels === 'icons'
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
   const dragging = useRef<string | null>(null)
@@ -97,7 +102,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
   const menuIndex = menuPin ? pins.indexOf(menuPin) : -1
 
   return (
-    <div className={styles.bar}>
+    <div className={styles.bar} data-labels={labels}>
       <div className={styles.row}>
         {pins.length > 0 && (
           <div role="tablist" aria-label="Pinned" aria-orientation="horizontal" className={styles.list} onKeyDown={rovingFocus} {...handlers}>
@@ -117,7 +122,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
                   tooltip={p.card.kind === 'goal' ? goalTip(p.card.goal) : p.title}
                   onClick={() => onOpen(key)}
                 >
-                  <PinnedFace tab={p} active={active} />
+                  <PinnedFace tab={p} active={active} iconOnly={iconOnly} />
                 </TooltipButton>
               )
             })}
@@ -125,7 +130,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
         )}
         {pins.length > 0 && card && <span aria-hidden className={styles.divider} />}
         {/* A tab keeps its place while Chad moves within one card's sessions; another card starts afresh. */}
-        {card && <FamilyTabs key={card.family.row.id} {...card} />}
+        {card && <FamilyTabs key={card.family.row.id} {...card} iconOnly={iconOnly} />}
       </div>
       {end}
       {menu && menuPin && (
@@ -148,10 +153,11 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
 /**
  * A pinned tab's face: a goal as its top tab shows it (glyph, title, status dot); a session its status icon and title;
  * a group its status icon, the group mark and its label. A session's or group's status is read out after its title.
+ * Icon only, the title is kept for the tab's accessible name but not shown.
  */
-function PinnedFace({ tab, active }: { tab: PinnedTab; active: boolean }) {
+function PinnedFace({ tab, active, iconOnly }: { tab: PinnedTab; active: boolean; iconOnly: boolean }) {
   const { card } = tab
-  if (card.kind === 'goal') return <GoalContent goal={card.goal} emphasis={active} />
+  if (card.kind === 'goal') return <GoalContent goal={card.goal} emphasis={active} iconOnly={iconOnly} />
   // CardIcon reads out new output itself.
   const { spoken } = placementLook(card)
   return (
@@ -159,10 +165,8 @@ function PinnedFace({ tab, active }: { tab: PinnedTab; active: boolean }) {
       <CardIcon column={card.column} unseen={card.unseen} background={card.background} jobs={card.jobs} />
       {card.kind === 'group' && <Layers size={14} aria-hidden className={styles.groupMark} />}
       {/* Read only: the tab is the button. */}
-      {card.kind === 'session' && <TicketMark tickets={card.family.row.tickets} />}
-      <Text variant={active ? 'body-emphasis-sm' : 'body-sm'} as="span" tone="inherit" className={styles.title}>
-        {tab.title}
-      </Text>
+      {card.kind === 'session' && <TicketMark tickets={card.family.row.tickets} iconOnly={iconOnly} />}
+      <TabTitle title={tab.title} emphasis={active} iconOnly={iconOnly} />
       {spoken && <VisuallyHidden>{`, ${spoken}`}</VisuallyHidden>}
     </>
   )

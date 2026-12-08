@@ -62,9 +62,11 @@ export function SettingsPage({
   layout,
   layoutError,
   onLayout,
-  navLabels,
-  navLabelsError,
-  onNavLabels,
+  topLabels,
+  topLabelsError,
+  onTopLabels,
+  railLabels,
+  onRailLabels,
   settings,
   approvalHook,
   chrome,
@@ -79,10 +81,15 @@ export function SettingsPage({
   /** Why the last Layout pick was not saved, until the next pick. */
   layoutError?: string | null
   onLayout(layout: Layout): void
-  navLabels: NavLabels
-  /** Why the last Tab labels pick was not saved, until the next pick. */
-  navLabelsError?: string | null
-  onNavLabels(labels: NavLabels): void
+  /** The top strip's and the pinned row's labels. */
+  topLabels: NavLabels
+  /** Why the last Top nav pick was not saved, until the next pick. */
+  topLabelsError?: string | null
+  onTopLabels(labels: NavLabels): void
+  /** The left rail's labels: icons only is the rail folded. A failed save shows on the shell's error line, as a fold from
+   * the rail's own button does. */
+  railLabels: NavLabels
+  onRailLabels(labels: NavLabels): void
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
@@ -132,16 +139,27 @@ export function SettingsPage({
             {layoutError && <SettingsError error={layoutError} />}
             <div className={styles.row}>
               <Text variant="body-sm" tone="secondary">
-                Tab labels
+                Top nav
               </Text>
               <ToggleGroup
-                aria-label="Tab labels"
+                aria-label="Top nav labels"
                 items={NAV_LABELS}
-                value={navLabels}
-                onValueChange={(v) => onNavLabels(v as NavLabels)}
+                value={topLabels}
+                onValueChange={(v) => onTopLabels(v as NavLabels)}
               />
             </div>
-            {navLabelsError && <SettingsError error={navLabelsError} />}
+            {topLabelsError && <SettingsError error={topLabelsError} />}
+            <div className={styles.row}>
+              <Text variant="body-sm" tone="secondary">
+                Left nav
+              </Text>
+              <ToggleGroup
+                aria-label="Left nav labels"
+                items={NAV_LABELS}
+                value={railLabels}
+                onValueChange={(v) => onRailLabels(v as NavLabels)}
+              />
+            </div>
             <OpenStartedPicker settings={settings} />
             <HousekeepingPicker settings={settings} />
             <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />

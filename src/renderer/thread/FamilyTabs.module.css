@@ -6,7 +6,3 @@
 .tab {
   composes: tab from '../tabs/PinnedRow.module.css';
 }
-
-.title {
-  composes: title from '../tabs/PinnedRow.module.css';
-}

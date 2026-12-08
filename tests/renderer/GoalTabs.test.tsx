@@ -217,14 +217,16 @@ describe('GoalTabs', () => {
     expect(tabNames().slice(0, 4)).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
   })
 
-  it('the Tab labels setting switches to icons, persists, and survives a restart', async () => {
+  it('the Top nav setting switches the strip to icons, persists, and survives a restart', async () => {
     const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
     await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('radio', { name: 'Icons' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Top nav labels' })).getByRole('radio', { name: 'Icons' }))
     await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBe('Home'))
-    await waitFor(async () => expect(await bridge.settings.get('ui.navLabels')).toBe('icons'))
+    await waitFor(async () => expect(await bridge.settings.get('ui.topLabels')).toBe('icons'))
+    // The left nav's own setting is untouched.
+    expect(await bridge.settings.get('ui.railLabels')).toBeNull()
 
     first.unmount()
     render(<App bridge={bridge} />)
@@ -232,18 +234,35 @@ describe('GoalTabs', () => {
     expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true')
   })
 
+  it('in the left layout, Top nav and Left nav are set apart: one changes only its own nav', async () => {
+    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'left', 'ui.topLabels': 'icons' } })
+    render(<App bridge={bridge} />)
+    // Top nav icons does not fold the rail: its tabs keep their names.
+    const rail = await screen.findByRole('navigation', { name: 'Goal navigation' })
+    expect(rail).toHaveAttribute('data-labels', 'text')
+    expect(tooltipOf(within(rail).getByRole('tab', { name: 'Home' }))).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Left nav labels' })).getByRole('radio', { name: 'Icons' }))
+    await waitFor(() => expect(rail).toHaveAttribute('data-labels', 'icons'))
+    expect(tooltipOf(within(rail).getByRole('tab', { name: 'Home' }))).toBe('Home')
+    await waitFor(async () => expect(await bridge.settings.get('ui.railLabels')).toBe('icons'))
+    expect(await bridge.settings.get('ui.topLabels')).toBe('icons')
+  })
+
   it.each([
-    ['Layout', 'ui.layout', 'Left', 'Top', 'top'],
-    ['Tab labels', 'ui.navLabels', 'Icons', 'Text', null],
-  ])('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, pick, kept, stored) => {
+    ['Layout', 'ui.layout', 'Tab layout', 'Left', 'Top', 'top'],
+    ['Top nav', 'ui.topLabels', 'Top nav labels', 'Icons', 'Text', null],
+  ])('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, group, pick, kept, stored) => {
     const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === key ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
     const panel = within(await openSettingsSection('General'))
-    fireEvent.click(panel.getByRole('radio', { name: pick }))
+    const toggles = within(panel.getByRole('radiogroup', { name: group }))
+    fireEvent.click(toggles.getByRole('radio', { name: pick }))
     expect(await panel.findByText('Not saved: disk full')).toBeInTheDocument()
-    expect(panel.getByRole('radio', { name: kept })).toHaveAttribute('aria-checked', 'true')
+    expect(toggles.getByRole('radio', { name: kept })).toHaveAttribute('aria-checked', 'true')
     // The shell is as it was: the top strip, with text labels.
     expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'horizontal')
     expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()

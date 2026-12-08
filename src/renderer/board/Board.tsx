@@ -1,5 +1,4 @@
-import { Button, HoverTooltip, Text } from '@orbit/design-system'
-import { PanelLeftClose } from 'lucide-react'
+import { Text } from '@orbit/design-system'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
@@ -20,7 +19,7 @@ import { folderName } from './folders'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { SessionCard } from './SessionCard'
-import { CardIcon, ColumnHead, ColumnIcon, DoneCheck, FoldedColumn, PinButton, ReasonTag } from './status'
+import { CardIcon, ColumnHead, ColumnIcon, DoneCheck, FoldButton, FoldedColumn, PinButton, ReasonTag } from './status'
 import { useCardDrag } from './useCardDrag'
 
 export interface BoardProps {
@@ -241,9 +240,7 @@ export function Board({
                 action={
                   fold &&
                   col.column === 'previous' && (
-                    <HoverTooltip content={collapse} focusable={false}>
-                      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelLeftClose />} aria-label={collapse} aria-expanded autoFocus={refocus} onClick={() => setFolded(true)} />
-                    </HoverTooltip>
+                    <FoldButton label={collapse} autoFocus={refocus} onClick={() => setFolded(true)} />
                   )
                 }
               />
