@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { type ChildProcess, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { commandLineMatches, spawnDetached, stopPid } from '../../src/main/detached'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { commandLineMatches, isProcess, processesMatching, processInfo, spawnDetached, stopPid } from '../../src/main/detached'
+import { executable } from '../fixtures/nodeLauncher'
 import { alive, killAll, waitUntil } from '../processes'
 
 let dir: string
@@ -62,6 +63,55 @@ describe('commandLineMatches and stopPid', () => {
     expect(await commandLineMatches(pid, ['tag-match', 'setInterval'])).toBe(true)
     expect(await commandLineMatches(pid, ['tag-match', 'not-there'])).toBe(false)
     expect(await commandLineMatches(99_999_999, 'tag-match')).toBe(false)
+  })
+
+  describe('while ps cannot read the command line, as while an exec replaces the process', () => {
+    afterEach(() => vi.unstubAllEnvs())
+
+    /** A `ps` first on PATH whose answer about a pid (its last argument) starts with `body`; see UNREADABLE_COMMAND. */
+    function stubPs(body: string): void {
+      const ps = executable('ps', `#!/bin/sh\nfor pid; do :; done\n${body}\necho 'Tue Dec  8 08:57:30 2026     (bash)'\n`)
+      vi.stubEnv('PATH', `${dirname(ps)}:${process.env['PATH']}`)
+    }
+
+    /** Unreadable at the first read, marked in the file it returns; the real ps answers after. */
+    function unreadableOnce(): string {
+      const mark = join(dir, 'ps-unreadable')
+      vi.stubEnv('FAKE_PS_MARK', mark)
+      stubPs('[ -e "$FAKE_PS_MARK" ] && exec /bin/ps "$@"\n: > "$FAKE_PS_MARK"')
+      return mark
+    }
+
+    it('reads it again until it can, so a live process mid-exec is never taken for another', async () => {
+      const pid = sleeper('tag-exec').pid!
+      const mark = unreadableOnce()
+      expect(await commandLineMatches(pid, 'tag-exec')).toBe(true)
+      expect(existsSync(mark)).toBe(true)
+    })
+
+    it('takes a recorded process mid-exec for itself, start time and exact command line alike', async () => {
+      const pid = sleeper('tag-record').pid!
+      const info = (await processInfo(pid))!
+      const mark = unreadableOnce()
+      expect(await isProcess(pid, info.startedAt, info.command)).toBe(true)
+      expect(existsSync(mark)).toBe(true)
+    })
+
+    it('finds a process mid-exec among this user’s by its command line once it reads', async () => {
+      const pid = sleeper('tag-list').pid!
+      // The listing has it as its name only; asked about by pid, the real ps answers.
+      vi.stubEnv('FAKE_PS_PID', String(pid))
+      stubPs('case " $* " in *" -U "*) echo "  $FAKE_PS_PID (bash)"; exit 0 ;; esac\nexec /bin/ps "$@"')
+      expect(await processesMatching((c) => c.includes('tag-list'))).toEqual([pid])
+    })
+
+    it('stops reading once the process is gone, which then matches nothing', async () => {
+      const pid = sleeper('tag-exit').pid!
+      // Never readable, and the process exits at the first read, as one that ends during its exec.
+      stubPs('kill -9 "$pid"')
+      expect(await commandLineMatches(pid, 'tag-exit')).toBe(false)
+      expect(alive(pid)).toBe(false)
+    })
   })
 
   it('stops a process whose command line matches, and leaves one that does not', async () => {

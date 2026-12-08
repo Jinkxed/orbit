@@ -73,7 +73,10 @@ const LSTART_WIDTH = 24
  */
 const START_SLACK_MS = 5000
 
-/** The start time and full command line of `pid`, or null when it does not run (or `ps` cannot say). */
+/**
+ * The start time and full command line of `pid`, or null when it does not run (or `ps` fails). A command line `ps`
+ * cannot read yet, while an exec replaces the process, is waited for (readPs).
+ */
 export function processInfo(pid: number): Promise<ProcessInfo | null> {
   return pidAlive(pid) ? readPs(pid) : Promise.resolve(null)
 }
@@ -88,8 +91,33 @@ export async function ownProcessInfo(who: string): Promise<ProcessInfo> {
   return info
 }
 
-/** What `ps` says of `pid`, or null when it says nothing (the process is gone, or `ps` failed). */
-function readPs(pid: number): Promise<ProcessInfo | null> {
+/**
+ * What macOS's `ps` prints for a command line it cannot read: the process's name in parentheses. It does so while an
+ * exec replaces the process (measured 2026-12-08: `(bash)` for a /bin/sh stand-in exec'ing node, in 2 starts of 40 at
+ * idle; longer under load, as the exec waits on the endpoint-security agent). At rest no process shows it: this user's,
+ * root's and other users' command lines all read, and a zombie shows `<defunct>`.
+ */
+const UNREADABLE_COMMAND = /^\(.*\)$/
+
+/** The longest wait between reads of a command line `ps` cannot read yet. */
+const UNREADABLE_POLL_MAX_MS = 1000
+
+/**
+ * What `ps` says of `pid`, or null when it says nothing (the process is gone, or `ps` failed). A command line `ps`
+ * cannot read yet is read again, less often each time, for as long as the process runs: its exec ends, or the process
+ * does. No time limit, as an exec can wait many seconds on the endpoint-security agent; only a process of this user's
+ * that names itself `(name)` with no arguments reads so for longer, and such a process could stop Orbit anyway.
+ */
+async function readPs(pid: number): Promise<ProcessInfo | null> {
+  for (let wait = POLL_MS; ; wait = Math.min(wait * 2, UNREADABLE_POLL_MAX_MS)) {
+    const info = await readPsOnce(pid)
+    if (!info || !UNREADABLE_COMMAND.test(info.command)) return info
+    if (!pidAlive(pid)) return null
+    await sleep(wait)
+  }
+}
+
+function readPsOnce(pid: number): Promise<ProcessInfo | null> {
   return new Promise((resolve) =>
     execFile(
       'ps',
@@ -141,11 +169,17 @@ function lsofNames(pid: number, select: string[], opts: { lsof?: string; timeout
 export async function processesMatching(match: (command: string) => boolean): Promise<number[] | null> {
   const out = await ps(['-ww', '-U', String(currentUid()), '-o', 'pid=,command='])
   if (out === null) return null
-  return out.split('\n').flatMap((line) => {
-    const m = /^\s*(\d+)\s(.*)$/.exec(line)
-    const pid = Number(m?.[1])
-    return m && pid !== process.pid && match(m[2]!) ? [pid] : []
-  })
+  const found = await Promise.all(
+    out.split('\n').map(async (line) => {
+      const m = /^\s*(\d+)\s(.*)$/.exec(line)
+      const pid = Number(m?.[1])
+      if (!m || pid === process.pid) return []
+      // One an exec is replacing reads as its name in parentheses here too: read on until it can (readPs).
+      const command = UNREADABLE_COMMAND.test(m[2]!) ? (await readPs(pid))?.command : m[2]!
+      return command !== undefined && match(command) ? [pid] : []
+    }),
+  )
+  return found.flat()
 }
 
 /** Whether `info` is the process started at `at` (epoch ms) with exactly the command line `command`, when given. */
@@ -155,7 +189,8 @@ export function sameProcess(info: ProcessInfo, at: number, command?: string): bo
 
 /**
  * Whether `pid` runs now as the process started at `startedAt` (epoch ms), with exactly the command line `command` when
- * given (sameProcess): false when it does not run or is another process, null when it runs and `ps` cannot say.
+ * given (sameProcess): false when it does not run or is another process, null when it runs and `ps` fails. A command
+ * line `ps` cannot read yet is waited for (readPs).
  */
 export async function isProcess(pid: number, startedAt: number, command?: string): Promise<boolean | null> {
   if (!pidAlive(pid)) return false
