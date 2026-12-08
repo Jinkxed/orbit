@@ -2146,7 +2146,7 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
   if (name !== 'groups') return seed
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
   const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
-  const source = (nativeRef: string, title: string): Todo['source'] => ({ provider: 'claude', nativeRef, title, opens: true })
+  const source = (nativeRef: string, title: string): Todo['source'] => ({ provider: 'claude', nativeRef, title, runId: null, opens: true })
   const task = (id: string, text: string, over: Partial<Todo>): Todo => ({
     id, text, dueOn: null, goalId: null, origin: 'session', source: null, state: 'open', createdBy: 'for_you', createdAt: ago(240),
     closedAt: null, closedBy: null, lastEvent: null, groupId: null, sent: null, screen: null, ...over,
@@ -2655,7 +2655,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       },
       {
         id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: 'pricing', origin: 'session',
-        source: { provider: 'claude', nativeRef: 'fixture-session-1', title: 'Retry logic for the pricing sync', opens: true },
+        source: { provider: 'claude', nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
         state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },

@@ -228,7 +228,7 @@ describe('the fixture bridge task groups', () => {
   /** A seeded open todo: Auto when it has a source title, Manual otherwise. */
   const seeded = (id: string, text: string, source: string | null = null): Todo => ({
     id, text, dueOn: null, goalId: null, origin: source ? 'session' : 'manual',
-    source: source ? { provider: 'claude', nativeRef: `fixture-${id}`, title: source, opens: true } : null,
+    source: source ? { provider: 'claude', nativeRef: `fixture-${id}`, title: source, runId: null, opens: true } : null,
     state: 'open', createdBy: source ? 'for_you' : 'chad', createdAt: at, closedAt: null, closedBy: null,
     lastEvent: { id: `${id}-added`, by: source ? 'for_you' : 'chad', kind: 'added' }, groupId: null, sent: null, screen: null,
   })

@@ -189,7 +189,11 @@ describe('UsageCorner in the shell', () => {
     const main = screen.getByRole('main')
     const frame = async () => (await within(main).findByRole('group', { name: 'Usage' })).parentElement!
     expect((await frame()).className).toMatch(/frame/)
-    for (const tab of [/Tasks/, 'Agents', 'Sites']) {
+    // Tasks keeps a prompt box like Home's: the figures float beside it.
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    await pollUntil(async () => expect((await frame()).className).toMatch(/frame/))
+    for (const tab of ['Agents', 'Sites']) {
       fireEvent.click(screen.getByRole('tab', { name: tab }))
       await pollUntil(async () => expect((await frame()).className).toMatch(/footer/))
       // The row comes after the view's scroller, so the view ends above it rather than under it.

@@ -57,22 +57,32 @@ describe('terminal host (real ptys)', () => {
 
   it('runs a shell in the folder, passes input and output through, keeps it for replay, and reports its exit', async () => {
     setUp()
-    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 })
-    manager.input(t.id, 'pwd; echo "o""k"; exit 3\r')
+    // The output is read before the shell is told to exit: what it writes in the instant before its exit can be lost on
+    // macOS (see 'resizes the pty'; `pwd; echo ok; exit 3` on one line missed it in repeated runs).
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended)
+    manager.input(t.id, 'pwd; echo "o""k"\r')
+    await waitUntil(() => {
+      expect(output.get(t.id)).toContain(cwd)
+      expect(output.get(t.id)).toContain('ok')
+    }, exited)
+    manager.input(t.id, 'exit 3\r')
     await waitUntil(() => expect(info('s1').running).toBe(false))
-    expect(output.get(t.id)).toContain(cwd)
-    expect(output.get(t.id)).toContain('ok')
     expect(info('s1')).toMatchObject({ exitCode: 3, signal: null, error: null, busy: false })
     expect(manager.replay(t.id)).toBe(output.get(t.id))
   })
 
   it('resizes the pty', async () => {
     setUp()
-    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 })
+    // The size is read while the shell runs on: what a program writes in the instant before its terminal's last program
+    // exits can be lost on macOS (`stty size; exit` missed it in 74 of 200 runs, 2026-12-08), which is not what this tests.
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('s1', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended)
     manager.resize(t.id, { cols: 132, rows: 43 })
-    manager.input(t.id, 'stty size; exit\r')
-    await waitUntil(() => expect(info('s1').running).toBe(false))
-    expect(output.get(t.id)).toContain('43 132')
+    manager.input(t.id, 'stty size\r')
+    await waitUntil(() => expect(output.get(t.id)).toContain('43 132'), exited)
   })
 
   it('reads busy while a program other than the shell runs in its foreground, and idle once it ends', async () => {

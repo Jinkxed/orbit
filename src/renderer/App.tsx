@@ -12,7 +12,7 @@ import { CommandList, FileList } from './composer/useSlashMenu'
 import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode, Ref } from 'react'
 import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
 import { familyOf, rowTitle, sessionFamilies, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
@@ -38,7 +38,9 @@ import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
 import { newSessionChoice } from './composer/send'
 import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
-import { newDraft, useDrafts } from './composer/drafts'
+import type { ComposerMode } from './composer/SessionComposer'
+import { newDraft, updateDraft, useDrafts } from './composer/drafts'
+import type { Draft } from './composer/drafts'
 import { familyPanelProps } from './thread/FamilyTabs'
 import { SideSessionsLink } from './thread/SideSessionsLink'
 import { ThreadView } from './thread/ThreadView'
@@ -96,6 +98,35 @@ const HIDDEN: CSSProperties = { visibility: 'hidden' }
 /** A covered layer: still mounted and laid out, but unseen and inert. */
 const coverProps = (on: boolean) => (on ? { style: HIDDEN, ...inertWhen(true) } : {})
 
+/**
+ * A page that scrolls over a prompt box on its bottom edge, which starts a new session (Home's and Tasks'), each box with
+ * its own draft. `dockRef` is the box's dock, for a page that puts text in it and focuses it.
+ */
+function StartDock({
+  mode,
+  draft,
+  voice,
+  dockRef,
+  children,
+}: {
+  mode: ComposerMode
+  draft: Draft
+  voice: OrbitBridge
+  dockRef?: Ref<HTMLDivElement>
+  children: ReactNode
+}) {
+  return (
+    <div className={styles.boardView}>
+      <div className={styles.boardScroll}>{children}</div>
+      <div ref={dockRef} className={styles.dock}>
+        <div className={styles.measure}>
+          <SessionComposer mode={mode} placeholder="Ask Claude, Codex or Gemini to do anything" draft={draft} voice={voice} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Shell({ bridge }: { bridge: OrbitBridge }) {
   const orbit = useOrbit(bridge)
   // Setup covers the content area until a preferred agent is chosen or one is installed; the tab strip waits under it.
@@ -121,6 +152,25 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
+  // The Tasks tab's prompt box's, likewise; a task's play button puts its text here.
+  const [tasksDraft] = useState(newDraft)
+  const tasksDock = useRef<HTMLDivElement>(null)
+  // A task's play button: its text into the Tasks prompt box (after what is there, as a paragraph of its own, unless one
+  // of the box's paragraphs already is it), then the box takes focus with the caret at the end, ready to send or add to.
+  const startTask = useCallback(
+    (text: string) => {
+      const before = tasksDraft.text
+      const held = before.split(/\n\s*\n/).some((paragraph) => paragraph.trim() === text.trim())
+      if (!held) updateDraft(tasksDraft, { text: before.trim() ? `${before.trimEnd()}\n\n${text}` : text })
+      requestAnimationFrame(() => {
+        const box = tasksDock.current?.querySelector('textarea')
+        if (!box) return
+        box.focus()
+        box.setSelectionRange(box.value.length, box.value.length)
+      })
+    },
+    [tasksDraft],
+  )
   // Each session's unsent reply, likewise, for a return from another session, card or page.
   const threadDrafts = useDrafts()
   // The board's host filter, kept here so it sits beside search instead of in a row of its own above the columns.
@@ -131,6 +181,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const searchRef = useRef<HTMLInputElement>(null)
   // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
   const today = useToday()
+  // What Home's and Tasks' prompt boxes send with: each starts a new session.
+  const startMode: ComposerMode = {
+    kind: 'start',
+    onStart: orbit.startSession,
+    folders: bridge.sessions.folders,
+    chooseFolder: bridge.sessions.chooseFolder,
+    checkFolder: bridge.sessions.checkFolder,
+    settings: bridge.settings,
+  }
   const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
   // The board tracks outside sessions and goal-less runs side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
@@ -369,48 +428,51 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       </Text>
                     )
                   ) : view.kind === 'for-you' ? (
-                    <ForYou
-                      todos={orbit.todos}
-                      suggestions={orbit.suggestions}
-                      goals={orbit.goals}
-                      today={today}
-                      onCreate={orbit.createTodo}
-                      onUpdate={orbit.updateTodo}
-                      onClose={(id) => orbit.closeTodo(id)}
-                      onReopen={orbit.reopenTodo}
-                      onUndo={orbit.undoTodo}
-                      onOpenSource={orbit.openTodoSource}
-                      onAccept={orbit.acceptSuggestion}
-                      onDismiss={orbit.dismissSuggestion}
-                      onDismissTodo={(id) => orbit.closeTodo(id, 'dismissed')}
-                      onDeleteTodo={orbit.removeTodo}
-                      paused={orbit.forYouPaused}
-                      onTell={orbit.tellForYou}
-                      onResume={orbit.resumeForYou}
-                      taskGroups={orbit.taskGroups}
-                      passRate={orbit.passRate}
-                      onCreateGroup={orbit.createTaskGroup}
-                      onRenameGroup={orbit.renameTaskGroup}
-                      onSetGroupFolder={orbit.setTaskGroupFolder}
-                      onDissolveGroup={orbit.dissolveTaskGroup}
-                      onMove={orbit.moveTodo}
-                      onGroupSimilar={orbit.groupSimilar}
-                      onUndoBatch={orbit.undoTaskBatch}
-                      onScreen={orbit.screenTaskGroup}
-                      onPreviewSend={orbit.previewTaskSend}
-                      onSend={orbit.sendTaskGroup}
-                      sendChoice={newSessionChoice(agents.preferred)}
-                      readPermission={readSendPermission}
-                      readFolder={readSendFolder}
-                      folders={bridge.sessions.folders}
-                      chooseFolder={bridge.sessions.chooseFolder}
-                      runTitle={runTitle}
-                      onOpenRun={(runId) => void orbit.viewSession({ type: 'run', id: runId })}
-                      onOpenOnHome={(boardGroupId) => {
-                        setBoardFocus({ cardKey: groupCardKey(boardGroupId) })
-                        void orbit.select(BOARD)
-                      }}
-                    />
+                    <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
+                      <ForYou
+                        todos={orbit.todos}
+                        suggestions={orbit.suggestions}
+                        goals={orbit.goals}
+                        today={today}
+                        onCreate={orbit.createTodo}
+                        onUpdate={orbit.updateTodo}
+                        onClose={(id) => orbit.closeTodo(id)}
+                        onReopen={orbit.reopenTodo}
+                        onUndo={orbit.undoTodo}
+                        onOpenSource={orbit.openTodoSource}
+                        onAccept={orbit.acceptSuggestion}
+                        onDismiss={orbit.dismissSuggestion}
+                        onDismissTodo={(id) => orbit.closeTodo(id, 'dismissed')}
+                        onDeleteTodo={orbit.removeTodo}
+                        paused={orbit.forYouPaused}
+                        onTell={orbit.tellForYou}
+                        onResume={orbit.resumeForYou}
+                        taskGroups={orbit.taskGroups}
+                        passRate={orbit.passRate}
+                        onCreateGroup={orbit.createTaskGroup}
+                        onRenameGroup={orbit.renameTaskGroup}
+                        onSetGroupFolder={orbit.setTaskGroupFolder}
+                        onDissolveGroup={orbit.dissolveTaskGroup}
+                        onMove={orbit.moveTodo}
+                        onGroupSimilar={orbit.groupSimilar}
+                        onUndoBatch={orbit.undoTaskBatch}
+                        onScreen={orbit.screenTaskGroup}
+                        onPreviewSend={orbit.previewTaskSend}
+                        onSend={orbit.sendTaskGroup}
+                        sendChoice={newSessionChoice(agents.preferred)}
+                        readPermission={readSendPermission}
+                        readFolder={readSendFolder}
+                        folders={bridge.sessions.folders}
+                        chooseFolder={bridge.sessions.chooseFolder}
+                        runTitle={runTitle}
+                        onOpenRun={(runId) => void orbit.viewSession({ type: 'run', id: runId })}
+                        onStartTask={startTask}
+                        onOpenOnHome={(boardGroupId) => {
+                          setBoardFocus({ cardKey: groupCardKey(boardGroupId) })
+                          void orbit.select(BOARD)
+                        }}
+                      />
+                    </StartDock>
                   ) : view.kind === 'agents' ? (
                     <Agents
                       standing={orbit.standing}
@@ -519,48 +581,29 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       </div>
                     </div>
                   ) : (
-                    <div className={styles.boardView}>
-                      <div className={styles.boardScroll}>
-                        <Board
-                          goals={orbit.goals}
-                          onOpen={(id) => void orbit.select(goalView(id))}
-                          onMarkDone={(id) => void orbit.markDone(id)}
-                          onReopen={(id) => void orbit.reopen(id)}
-                          families={families}
-                          now={now}
-                          onFileRow={orbit.fileRow}
-                          onCreateGoalForOutside={orbit.createGoalForOutside}
-                          onOpenOutside={orbit.openOutside}
-                          onSetRowDone={orbit.setRowDone}
-                          onRenameRow={orbit.renameRow}
-                          onViewSession={viewRow}
-                          fold={previousFold}
-                          order={boardOrder}
-                          layout={orbit.boardLayout}
-                          board={orbit.board}
-                          focus={boardFocus}
-                          onFocused={() => setBoardFocus(null)}
-                          hostFilter={hostFilter}
-                        />
-                      </div>
-                      <div className={styles.dock}>
-                        <div className={styles.measure}>
-                          <SessionComposer
-                            mode={{
-                              kind: 'start',
-                              onStart: orbit.startSession,
-                              folders: bridge.sessions.folders,
-                              chooseFolder: bridge.sessions.chooseFolder,
-                              checkFolder: bridge.sessions.checkFolder,
-                              settings: bridge.settings,
-                            }}
-                            placeholder="Ask Claude, Codex or Gemini to do anything"
-                            draft={homeDraft}
-                            voice={bridge}
-                          />
-                        </div>
-                      </div>
-                    </div>
+                    <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
+                      <Board
+                        goals={orbit.goals}
+                        onOpen={(id) => void orbit.select(goalView(id))}
+                        onMarkDone={(id) => void orbit.markDone(id)}
+                        onReopen={(id) => void orbit.reopen(id)}
+                        families={families}
+                        now={now}
+                        onFileRow={orbit.fileRow}
+                        onCreateGoalForOutside={orbit.createGoalForOutside}
+                        onOpenOutside={orbit.openOutside}
+                        onSetRowDone={orbit.setRowDone}
+                        onRenameRow={orbit.renameRow}
+                        onViewSession={viewRow}
+                        fold={previousFold}
+                        order={boardOrder}
+                        layout={orbit.boardLayout}
+                        board={orbit.board}
+                        focus={boardFocus}
+                        onFocused={() => setBoardFocus(null)}
+                        hostFilter={hostFilter}
+                      />
+                    </StartDock>
                   )}
                 </div>
               </Covered.Provider>

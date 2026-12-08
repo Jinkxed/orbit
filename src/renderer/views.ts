@@ -26,7 +26,7 @@ export const HAS_COMPOSER: Record<View['kind'], boolean> = {
   board: true,
   goal: true,
   session: true,
-  'for-you': false,
+  'for-you': true,
   agents: false,
   sites: false,
 }

@@ -272,10 +272,10 @@ describe('todos store', () => {
     const byText = (s: typeof sources) => Object.fromEntries(listTodos(db, Date.now(), s).todos.map((x) => [x.text, x]))
     const todos = byText(sources)
     expect(todos['Check the Vale dashboard on iOS']).toMatchObject({
-      id: t.id, origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: ref, title: 'Vale dashboard', opens: true },
+      id: t.id, origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: ref, title: 'Vale dashboard', runId: null, opens: true },
     })
-    expect(todos['From a terminal']!.source).toEqual({ provider: 'claude', nativeRef: terminalRef, title: null, opens: false })
-    expect(todos['From an unlisted thread']!.source).toEqual({ provider: 'codex', nativeRef: 'unlisted', title: null, opens: true })
+    expect(todos['From a terminal']!.source).toEqual({ provider: 'claude', nativeRef: terminalRef, title: null, runId: null, opens: false })
+    expect(todos['From an unlisted thread']!.source).toEqual({ provider: 'codex', nativeRef: 'unlisted', title: null, runId: null, opens: true })
     // With no sources registered nothing opens.
     expect(byText([])['Check the Vale dashboard on iOS']!.source!.opens).toBe(false)
   })
@@ -289,6 +289,24 @@ describe('todos store', () => {
     db.prepare('UPDATE external_sessions SET run_id = ? WHERE id = ?').run('rn', id)
     createTodo(db, { text: 'T', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref } })
     expect(listTodos(db, Date.now(), []).todos[0]!.source!.title).toBe('Filed run title')
+    // Filed into a goal's run, it is no session of Orbit's own: nothing to open in Orbit.
+    expect(listTodos(db, Date.now(), []).todos[0]!.source!.runId).toBeNull()
+  })
+
+  it('a todo from a session Orbit ran carries the newest goal-less run on that session, on that provider only', () => {
+    const goal = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    db.prepare("INSERT INTO steps (id, goal_id, instruction, created_at) VALUES ('st', ?, 'x', 1)").run(goal.id)
+    const run = db.prepare("INSERT INTO runs (id, step_id, goal_id, provider, native_ref, status, started_at) VALUES (?, 'st', ?, ?, ?, 'idle', 1)")
+    run.run('older', null, 'codex', 'thread-1')
+    run.run('newer', null, 'codex', 'thread-1')
+    // A goal's run on the same session, newer still, and a goal-less run on another provider's thread of that id.
+    run.run('goal-step', goal.id, 'codex', 'thread-1')
+    run.run('elsewhere', null, 'claude', 'thread-1')
+    createTodo(db, { text: 'From Orbit', by: 'for_you', origin: 'session', source: { provider: 'codex', nativeRef: 'thread-1' } })
+    createTodo(db, { text: 'From nowhere Orbit ran', by: 'for_you', origin: 'session', source: { provider: 'codex', nativeRef: 'thread-2' } })
+    const byText = Object.fromEntries(listTodos(db, Date.now(), sources).todos.map((x) => [x.text, x]))
+    expect(byText['From Orbit']!.source).toMatchObject({ provider: 'codex', nativeRef: 'thread-1', runId: 'newer' })
+    expect(byText['From nowhere Orbit ran']!.source!.runId).toBeNull()
   })
 
   it('lists pending suggestions only', () => {

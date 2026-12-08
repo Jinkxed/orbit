@@ -34,6 +34,7 @@ interface TodoRow {
 interface SourcedRow extends TodoRow {
   source_title: string | null
   source_desktop_id: string | null
+  source_run_id: string | null
   live_group_id: string | null
   screen_id: string | null
   screen_verdict: ScreenVerdict | null
@@ -69,12 +70,15 @@ const snapshotOf = (r: TodoRow): Snapshot => ({
 })
 
 /**
- * The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. The
- * group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
+ * The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. Its
+ * Orbit run: the newest goal-less run on that session, the kind Orbit opens as a session of its own (a goal's runs show
+ * in the goal). The group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
  * latest one that judged the todo's current text, so an edited task reads as not screened. The status of the run it was
  * sent to tells a failed send.
  */
 const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id,
+  (SELECT o.id FROM runs o WHERE o.provider = t.source_provider AND o.native_ref = t.source_ref AND o.goal_id IS NULL
+    ORDER BY o.rowid DESC LIMIT 1) AS source_run_id,
   g.id AS live_group_id, sc.id AS screen_id, sc.verdict AS screen_verdict, sc.reason AS screen_reason,
   sc.rewrite AS screen_rewrite, sc.at AS screen_at, sr.status AS sent_status`
 const SOURCED_FROM = `
@@ -99,6 +103,7 @@ function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | n
             provider: r.source_provider,
             nativeRef: r.source_ref,
             title: r.source_title,
+            runId: r.source_run_id,
             opens: openWays(sources, { provider: r.source_provider, nativeRef: r.source_ref, desktopSessionId: r.source_desktop_id }).url !== null,
           }
         : null,

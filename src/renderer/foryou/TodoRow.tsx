@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
-import { CalendarPlus, Circle, CircleCheck, MoreHorizontal, X } from 'lucide-react'
+import { CalendarPlus, Circle, CircleCheck, MoreHorizontal, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
@@ -40,8 +40,10 @@ export interface TodoRowProps {
   onNewGroup(id: string, name: string): Promise<unknown>
   /** The title of the session it was sent to, while Orbit still lists it; null otherwise. */
   runTitle(runId: string): string | null
-  /** Opens the thread of the session it was sent to. */
+  /** Opens a session's thread in Orbit: the one it was sent to, or the one it came from. */
   onOpenRun(runId: string): void
+  /** Puts its text in the tab's prompt box, to start a session on it; no play button without it. */
+  onStart?(text: string): void
   /** In a group card: its tags take a line of their own under the text, and its source is left out for room. */
   compact?: boolean
 }
@@ -50,7 +52,8 @@ export interface TodoRowProps {
  * One follow-up on one line: a check that closes it (or reopens it from Done this week), on an open Auto task an X beside
  * it that dismisses it (ignored, not done), its text (click to edit in place: Enter or leaving the field saves, Escape
  * cancels), then its due day (click to set, change or clear it), where it
- * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, and
+ * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, on an
+ * open task a play button that puts its text in the prompt box (shown on the row's hover or focus, like More), and
  * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
  * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
  * follow the text: Auto or Manual, an Auto task's current screen verdict, and Sent with the session it went to.
@@ -71,6 +74,7 @@ export function TodoRow({
   onNewGroup,
   runTitle,
   onOpenRun,
+  onStart,
   compact = false,
 }: TodoRowProps) {
   const { run, busy, error } = useAction()
@@ -170,7 +174,7 @@ export function TodoRow({
               </Text>
             )
           )}
-          {!compact && <Source todo={todo} onOpen={() => void run(() => onOpenSource(todo.id))} />}
+          {!compact && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
           {goal && (
             <span role="img" aria-label={`Goal: ${goal.title}`} title={goal.title} className={styles.goal}>
               <GoalGlyph icon={goal.icon} color={goal.color} size={14} />
@@ -184,6 +188,21 @@ export function TodoRow({
               <Button hierarchy="ghost" size="xs" onClick={() => void run(() => onUndo(todo.lastEvent!.id))}>
                 Undo
               </Button>
+            </span>
+          )}
+          {open && onStart && (
+            <span className={styles.more}>
+              <HoverTooltip content="Start a session" focusable={false}>
+                <Button
+                  hierarchy="ghost"
+                  size="xs"
+                  iconOnly
+                  startIcon={<Play />}
+                  className={styles.moreButton}
+                  aria-label={`Start a session on ${todo.text}`}
+                  onClick={() => onStart(todo.text)}
+                />
+              </HoverTooltip>
             </span>
           )}
           <MoreMenu text={todo.text} label={menuLabel} items={actions} dropdown={more} className={styles.more} />
@@ -318,14 +337,25 @@ function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; o
 }
 
 /**
- * Where a follow-up came from when a session left it: the session's host mark and title, which opens the session in
- * its app when it has one and is plain text when it does not (a terminal session). One Chad added names no source; its
- * due date takes the slot.
+ * Where a follow-up came from when a session left it: the session's host mark and title. A session Orbit ran (while
+ * Orbit lists it) opens its thread in Orbit, titled as Orbit shows it; else it opens in its app when it has one, and is
+ * plain text when it does not (a terminal session). One Chad added names no source; its due date takes the slot.
  */
-function Source({ todo, onOpen }: { todo: Todo; onOpen(): void }) {
+function Source({
+  todo,
+  runTitle,
+  onOpenRun,
+  onOpen,
+}: {
+  todo: Todo
+  runTitle(runId: string): string | null
+  onOpenRun(runId: string): void
+  onOpen(): void
+}) {
   const { source } = todo
   if (!source) return null
-  const title = source.title ?? `${PROVIDER_LABEL[source.provider]} session`
+  const inOrbit = source.runId !== null ? runTitle(source.runId) : null
+  const title = inOrbit ?? source.title ?? `${PROVIDER_LABEL[source.provider]} session`
   const body = (
     <>
       <HostBadge provider={source.provider} size={12} />
@@ -334,10 +364,14 @@ function Source({ todo, onOpen }: { todo: Todo; onOpen(): void }) {
       </Text>
     </>
   )
-  return source.opens ? (
-    <button type="button" className={`${styles.source} ${styles.sourceLink}`} aria-label={`Open ${title}`} title={`Open ${title} in its app`} onClick={onOpen}>
-      {body}
-    </button>
+  const { runId } = source
+  const open = runId !== null && inOrbit !== null ? { hint: 'Open session', go: () => onOpenRun(runId) } : source.opens ? { hint: 'Open in its app', go: onOpen } : null
+  return open ? (
+    <HoverTooltip content={open.hint} focusable={false}>
+      <button type="button" className={`${styles.source} ${styles.sourceLink}`} aria-label={`Open ${title}`} onClick={open.go}>
+        {body}
+      </button>
+    </HoverTooltip>
   ) : (
     <span className={styles.source} title={title}>
       {body}

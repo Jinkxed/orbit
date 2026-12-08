@@ -391,6 +391,39 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
+  it("Tasks has its own prompt box; a task's play button puts its text there, after what is typed, and focuses it", async () => {
+    await renderHome()
+    fireEvent.change(homeBox(), { target: { value: 'Home draft' } })
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    const box = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
+    // Its own draft: Home's text is not here.
+    expect(box()).toHaveValue('')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
+    expect(box()).toHaveValue('Follow up with Elvex')
+    await waitFor(() => expect(box()).toHaveFocus())
+    // A second task goes after the first on a line of its own; the same task again adds nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Separate PR for the retry logic' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
+    expect(box()).toHaveValue('Follow up with Elvex\n\nSeparate PR for the retry logic')
+
+    // Text that only contains a task's text is not that task: it is added. What was typed keeps its leading indent.
+    fireEvent.change(box(), { target: { value: '  Follow up with Elvex on pricing' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
+    expect(box()).toHaveValue('  Follow up with Elvex on pricing\n\nFollow up with Elvex')
+    fireEvent.change(box(), { target: { value: 'Follow up with Elvex\n\nSeparate PR for the retry logic' } })
+
+    // Each box keeps its own draft across pages, in a box of its own: Tasks' is never Home's carried over.
+    const tasksBox = box()
+    await backHome()
+    expect(homeBox()).not.toBe(tasksBox)
+    expect(homeBox()).toHaveValue('Home draft')
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    expect(box()).toHaveValue('Follow up with Elvex\n\nSeparate PR for the retry logic')
+  })
+
   it('opening Tasks and typing at once starts a todo with that character', async () => {
     render(<App bridge={homeBridge()} />)
     await screen.findByRole('region', { name: 'Needs you' })

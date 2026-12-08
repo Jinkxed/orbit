@@ -84,6 +84,8 @@ export interface ForYouProps {
   runTitle(runId: string): string | null
   /** Opens a run's thread. */
   onOpenRun(runId: string): void
+  /** Puts a task's text in the tab's prompt box, to start a session on it. */
+  onStartTask(text: string): void
   /** Switches to Home with this Home group's card in view. */
   onOpenOnHome(boardGroupId: string): void
 }
@@ -134,6 +136,7 @@ export function ForYou({
   chooseFolder,
   runTitle,
   onOpenRun,
+  onStartTask,
   onOpenOnHome,
 }: ForYouProps) {
   const [doneOpen, setDoneOpen] = useState(false)
@@ -202,6 +205,7 @@ export function ForYou({
       onNewGroup={(id, name) => onCreateGroup(name, [id])}
       runTitle={runTitle}
       onOpenRun={onOpenRun}
+      onStart={onStartTask}
       goal={t.goalId ? goalsById.get(t.goalId) : undefined}
       today={today}
       onUpdate={onUpdate}

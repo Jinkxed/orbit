@@ -79,6 +79,7 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     chooseFolder: vi.fn(async () => null),
     runTitle: vi.fn(() => null),
     onOpenRun: vi.fn(),
+    onStartTask: vi.fn(),
     onOpenOnHome: vi.fn(),
     ...over,
   }
@@ -254,7 +255,7 @@ describe('ForYou', () => {
       id: 's',
       text: 'Check the Vale dashboard on iOS',
       origin: 'session',
-      source: { provider: 'claude', nativeRef: 'abc', title: 'Vale development', opens: true },
+      source: { provider: 'claude', nativeRef: 'abc', title: 'Vale development', runId: null, opens: true },
     })
     const p = props({ todos: [fromSession] })
     render(<ForYou {...p} />)
@@ -266,12 +267,54 @@ describe('ForYou', () => {
     expect(p.onOpenSource).toHaveBeenCalledWith('s')
   })
 
+  it('a source session Orbit ran (and still lists) opens its thread in Orbit, titled as Orbit shows it', () => {
+    const fromRun = todo({
+      id: 'o',
+      text: 'Bring backlog tickets to the 1:1',
+      origin: 'session',
+      source: { provider: 'codex', nativeRef: 'thread-1', title: null, runId: 'run-7', opens: true },
+    })
+    const p = props({ todos: [fromRun], runTitle: vi.fn((id: string) => (id === 'run-7' ? 'Review leadership 3Ps' : null)) })
+    render(<ForYou {...p} />)
+    const row = within(screen.getByRole('listitem', { name: 'Bring backlog tickets to the 1:1' }))
+    const open = row.getByRole('button', { name: 'Open Review leadership 3Ps' })
+    expect(tooltipOf(open)).toBe('Open session')
+    expect(row.queryByText('Codex session')).not.toBeInTheDocument()
+    fireEvent.click(open)
+    expect(p.onOpenRun).toHaveBeenCalledWith('run-7')
+    expect(p.onOpenSource).not.toHaveBeenCalled()
+  })
+
+  it('a source run Orbit no longer lists falls back to opening the session in its app', () => {
+    const fromGoneRun = todo({
+      id: 'g',
+      text: 'Check the deploy',
+      origin: 'session',
+      source: { provider: 'codex', nativeRef: 'thread-2', title: null, runId: 'run-gone', opens: true },
+    })
+    const p = props({ todos: [fromGoneRun] })
+    render(<ForYou {...p} />)
+    const open = within(screen.getByRole('listitem', { name: 'Check the deploy' })).getByRole('button', { name: 'Open Codex session' })
+    expect(tooltipOf(open)).toBe('Open in its app')
+    fireEvent.click(open)
+    expect(p.onOpenSource).toHaveBeenCalledWith('g')
+    expect(p.onOpenRun).not.toHaveBeenCalled()
+  })
+
+  it("an open task's play button hands its text to the prompt box; a closed task has none", () => {
+    const p = props({ todos: [openOne, doneOne] })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Separate PR for the retry logic' }))
+    expect(p.onStartTask).toHaveBeenCalledWith('Separate PR for the retry logic')
+    expect(screen.queryByRole('button', { name: 'Start a session on Send the board deck' })).not.toBeInTheDocument()
+  })
+
   it('a source with no open target shows plain text', () => {
     const terminal = todo({
       id: 't',
       text: 'Rerun the migration',
       origin: 'session',
-      source: { provider: 'codex', nativeRef: 'r', title: 'Terminal session', opens: false },
+      source: { provider: 'codex', nativeRef: 'r', title: 'Terminal session', runId: null, opens: false },
     })
     const manual = todo({ id: 'm', text: 'Call the vendor' })
     render(<ForYou {...props({ todos: [terminal, manual] })} />)
@@ -644,7 +687,7 @@ describe('ForYou task groups', () => {
     text: 'Check the flaky watcher test',
     origin: 'session',
     createdBy: 'for_you',
-    source: { provider: 'claude', nativeRef: 'n1', title: 'Watcher work', opens: true },
+    source: { provider: 'claude', nativeRef: 'n1', title: 'Watcher work', runId: null, opens: true },
   })
   const manual = todo({ id: 'm1', text: 'Ask Jack about the queue' })
   const cards = () => within(screen.getByRole('list', { name: 'Task groups' }))

@@ -153,8 +153,11 @@ export interface Todo {
   dueOn: string | null
   goalId: string | null
   origin: 'manual' | 'session'
-  /** The session it came from, with its title and whether it opens in its app; null for a manual todo. */
-  source: { provider: Provider; nativeRef: string; title: string | null; opens: boolean } | null
+  /**
+   * The session it came from, with its title, the goal-less Orbit run on it (opened in Orbit while Orbit lists it; null
+   * when Orbit never ran it as a session of its own), and whether it opens in its app; null for a manual todo.
+   */
+  source: { provider: Provider; nativeRef: string; title: string | null; runId: string | null; opens: boolean } | null
   state: 'open' | 'done' | 'dismissed'
   createdBy: TodoActor
   createdAt: string

@@ -21,7 +21,7 @@ const group: TaskGroup = {
   sentCount: 0,
 }
 const auto = (id: string, text: string): Todo =>
-  todo({ id, text, groupId: 'g1', origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: `n-${id}`, title: 'Retry work', opens: true } })
+  todo({ id, text, groupId: 'g1', origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: `n-${id}`, title: 'Retry work', runId: null, opens: true } })
 const screenOf = (verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id: `s-${verdict}`, verdict, reason, rewrite, at: '2026-11-30T10:00:00.000Z' })
 
 const ready = auto('a1', 'Separate PR for the retry logic')
