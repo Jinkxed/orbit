@@ -36,3 +36,20 @@ export function useFocusFlash<T>(
   // The flash belongs to the view; leaving it ends the flash.
   useEffect(() => clear, [])
 }
+
+/** A row to land on in a tab (a search result picked): its key there. A new object lands again. */
+export interface LandOn {
+  key: string
+}
+
+/** The row a landing finds: the element under the tab's root marked `data-land-key` with its key. */
+const landSelector = (focus: LandOn) => `[data-land-key="${CSS.escape(focus.key)}"]`
+
+/**
+ * Lands on the row `focus` names: scrolls to it and flashes it (useFocusFlash) once the tab's list is `ready` (read),
+ * so it waits on a first read; a row the read does not list is let go. A tab reveals what hides the row (a folded
+ * section, a filter) in the render that draws it, so it is there to find.
+ */
+export function useLandOn(root: RefObject<HTMLElement | null>, focus: LandOn | null | undefined, ready: boolean, onFocused?: () => void) {
+  useFocusFlash(root, landSelector, ready ? focus : null, onFocused)
+}

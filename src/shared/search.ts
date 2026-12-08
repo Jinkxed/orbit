@@ -1,0 +1,109 @@
+/**
+ * Search beyond sessions: the tasks the Tasks tab lists, the sites the Sites tab last read and the standing agents the
+ * Agents tab last read, each matched in main from what it already holds (nothing is fetched for a search).
+ */
+import type { SiteList } from './sites'
+import { SITE_SOURCES } from './sites'
+import { STANDING_SOURCES } from './standing'
+import type { StandingList } from './standing'
+import { searchTerms } from './text'
+import { sectionTodos } from './todos'
+import type { Provider, Todo } from './types'
+
+/** The most results of each kind a search answers with, as for sessions (SESSION_HITS_MAX). */
+export const LIST_HITS_MAX = 20
+
+/** Each section of the results shows this many until its Show more row is chosen, so one long section never hides the rest. */
+export const SECTION_SHOWN = 5
+
+/** A task matching a search: what its result line shows, and the id its row on the Tasks tab is found by. */
+export interface TaskHit {
+  id: string
+  text: string
+  state: Todo['state']
+  /** The day it is due, YYYY-MM-DD; null when it has none. */
+  dueOn: string | null
+}
+
+/** A site matching a search, from a source or a site collection; `key` finds its row on the Sites tab. */
+export interface SiteHit {
+  key: string
+  title: string
+  /** Its address; null when a collection's site has none now. */
+  url: string | null
+  /** The provider whose mark it carries: a source's provider, or the CLI a collection signs in with. */
+  provider: Provider
+  /** Where the Sites tab lists it: the source's name or the collection's label. */
+  where: string
+  /** ISO time it was last published or changed; null when unknown. */
+  updatedAt: string | null
+}
+
+/** A standing agent matching a search; `key` finds its row on the Agents tab. */
+export interface AgentHit {
+  key: string
+  name: string
+  provider: Provider
+  /** Where the Agents tab's source is named: Claude scheduled tasks, Codex Cloud and so on. */
+  where: string
+  /** ISO time of its latest run; null when it has not run. */
+  lastRunAt: string | null
+}
+
+/** What the lists hold to search, each as its tab reads it; a list not read (no hub) is null and finds nothing. */
+export interface SearchLists {
+  /** As todos.list answers; only the ones the Tasks tab shows on `today` are searched. */
+  todos: Todo[]
+  /** Today, YYYY-MM-DD, local. */
+  today: string
+  sites: SiteList | null
+  standing: StandingList | null
+}
+
+/** The tasks, sites and agents matching a query, each best first and at most LIST_HITS_MAX. */
+export interface ListHits {
+  tasks: TaskHit[]
+  sites: SiteHit[]
+  agents: AgentHit[]
+}
+
+/**
+ * The items whose fields hold every word of the query, each as a case-insensitive substring of one of its fields;
+ * those whose first field (the name it shows) holds every word come first, each group in the list's own order.
+ */
+function matching<T>(items: T[], terms: string[], fields: (item: T) => (string | null)[]): T[] {
+  if (terms.length === 0) return []
+  const words = terms.map((t) => t.toLocaleLowerCase())
+  const named: T[] = []
+  const rest: T[] = []
+  for (const item of items) {
+    const [name = '', ...others] = fields(item).map((f) => (f ?? '').toLocaleLowerCase())
+    if (words.every((w) => name.includes(w))) named.push(item)
+    else if (words.every((w) => name.includes(w) || others.some((f) => f.includes(w)))) rest.push(item)
+  }
+  return [...named, ...rest].slice(0, LIST_HITS_MAX)
+}
+
+/** Searches the tasks, sites and agents for `query` (searchTerms: words split on whitespace). */
+export function searchLists(query: string, { todos, today, sites, standing }: SearchLists): ListHits {
+  const terms = searchTerms(query)
+  // Only what the tab shows (todos.list sends a day more of closed ones than Done this week keeps), so a picked task
+  // is always there to land on; open ones before closed ones, in todos.list's order.
+  const { due, open, done } = sectionTodos(todos, today)
+  const shown = new Set([...due, ...open, ...done])
+  const tasks = matching(todos.filter((t) => shown.has(t)), terms, (t) => [t.text, t.source?.title ?? null]).map(
+    (t): TaskHit => ({ id: t.id, text: t.text, state: t.state, dueOn: t.dueOn }),
+  )
+  const siteItems: SiteHit[] = [
+    ...(sites?.collections ?? []).flatMap((c) =>
+      c.sites.map((s): SiteHit => ({ key: s.key, title: s.title, url: s.url, provider: c.via, where: c.label, updatedAt: s.updatedAt })),
+    ),
+    ...(sites?.sites ?? []).map(
+      (s): SiteHit => ({ key: s.key, title: s.title, url: s.url, provider: s.provider, where: SITE_SOURCES[s.source].name, updatedAt: s.updatedAt }),
+    ),
+  ]
+  const agents = matching(standing?.agents ?? [], terms, (a) => [a.name]).map(
+    (a): AgentHit => ({ key: a.key, name: a.name, provider: a.provider, where: STANDING_SOURCES[a.source].name, lastRunAt: a.lastRun?.at ?? null }),
+  )
+  return { tasks, sites: matching(siteItems, terms, (s) => [s.title, s.url]), agents }
+}

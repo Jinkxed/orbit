@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Input, Text, ToggleGroup, useDropdown } from '@orbit/design-system'
 import { Globe, LoaderCircle, MoreHorizontal } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { type CollectionSite, type SiteCollection, shownAddress, titleEditable } from '../../shared/siteCollections'
 import { formatWhen } from '../../shared/status'
 import { agoWords } from '../agents/words'
@@ -24,6 +24,8 @@ export interface CollectionSectionProps {
   onChangeTitle(collectionKey: string, id: string, title: string): Promise<unknown>
   /** Changes a site's address; `confirmed` is the explicit confirm of a change that breaks the old link. */
   onChangeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<unknown>
+  /** A site being landed on (a search result picked): when Mine hides it, the section switches to Everyone. */
+  reveal?: string | null
 }
 
 const WHOSE = [
@@ -47,8 +49,14 @@ function headNote(c: SiteCollection, now: number): string {
  * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, newest first. A collection
  * that could not be read says why in its rows' place, above the list it kept. Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress }: CollectionSectionProps) {
-  const [whose, setWhose] = useState<'mine' | 'everyone'>('mine')
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null }: CollectionSectionProps) {
+  const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
+  // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
+  const revealsOther = c.hasMine && chosen === 'mine' && c.sites.some((s) => s.key === reveal && s.mine !== true)
+  useEffect(() => {
+    if (revealsOther) setChosen('everyone')
+  }, [revealsOther])
+  const whose = revealsOther ? 'everyone' : chosen
   const [addressOf, setAddressOf] = useState<CollectionSite | null>(null)
   const sectionRef = useRef<HTMLElement>(null)
   const rows = c.hasMine && whose === 'mine' ? c.sites.filter((s) => s.mine === true) : c.sites
@@ -65,7 +73,7 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
         note={headNote(c, now)}
         action={
           c.hasMine ? (
-            <ToggleGroup aria-label={`Whose sites in ${c.label}`} items={WHOSE} value={whose} onValueChange={(v) => setWhose(v as 'mine' | 'everyone')} />
+            <ToggleGroup aria-label={`Whose sites in ${c.label}`} items={WHOSE} value={whose} onValueChange={(v) => setChosen(v as 'mine' | 'everyone')} />
           ) : undefined
         }
       />
@@ -148,7 +156,7 @@ function CollectionRow({
   ]
   const owner = site.mine === false && site.owner ? site.owner : ''
   return (
-    <li className={styles.row} aria-label={site.title}>
+    <li className={styles.row} aria-label={site.title} data-land-key={site.key}>
       <div className={styles.line}>
         <span className={styles.name}>
           <span className={styles.mark}>

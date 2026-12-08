@@ -153,4 +153,62 @@ describe('sitesHub', () => {
     const hub = sitesHub([], { onChange: () => {} })
     await expect(hub.changeTitle('mcp:claude:acme:', 's1', 'x')).rejects.toThrow('No site collection is listed.')
   })
+
+  it('search reads the last list, read again only when none is held or a change let it go', async () => {
+    let titles = ['first']
+    const read = vi.fn(async () => titles.map((t) => site(t, null)))
+    const refresh = vi.fn(async () => ({ changed: true, ok: true }))
+    const hub = sitesHub([{ id: 'claude-artifacts', read }, { id: 'chatgpt-sites', read: async () => [], refresh }], { onChange: () => {} })
+    const shown = async () => (await hub.lastList()).sites.map((s) => s.title)
+    expect(await shown()).toEqual(['first'])
+    titles = ['second']
+    // Held: no read per search.
+    expect(await shown()).toEqual(['first'])
+    expect(read).toHaveBeenCalledTimes(1)
+    // The tab's own read is what search holds next.
+    await hub.list()
+    expect(await shown()).toEqual(['second'])
+    expect(read).toHaveBeenCalledTimes(2)
+    // A session that published, and a fetch that found something, each let it go.
+    titles = ['third']
+    hub.changed()
+    expect(await shown()).toEqual(['third'])
+    titles = ['fourth']
+    await hub.refresh(true)
+    expect(await shown()).toEqual(['fourth'])
+    expect(read).toHaveBeenCalledTimes(4)
+  })
+
+  it('a list where a source could not be read is not held, so search reads again until every source reads', async () => {
+    let broken = true
+    const read = vi.fn(async () => {
+      if (broken) throw new Error('database is locked')
+      return [site('back', null)]
+    })
+    const hub = sitesHub([{ id: 'claude-artifacts', read }], { onChange: () => {} })
+    expect((await hub.lastList()).problems).toEqual([{ source: 'claude-artifacts', message: 'database is locked' }])
+    broken = false
+    expect((await hub.lastList()).sites.map((s) => s.title)).toEqual(['back'])
+    expect((await hub.lastList()).sites.map((s) => s.title)).toEqual(['back'])
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('a failed read is not held, so the next search reads again', async () => {
+    // A reader that throws is only a problem in the list; the list itself fails when the collections cannot be read.
+    let unreadable = true
+    const collections = {
+      read: () => {
+        if (unreadable) throw new Error('collections unreadable')
+        return []
+      },
+      problems: () => [],
+    }
+    const hub = sitesHub([{ id: 'claude-artifacts', read: async () => [site('back', null)] }], {
+      onChange: () => {},
+      collections: collections as unknown as Parameters<typeof sitesHub>[1]['collections'],
+    })
+    await expect(hub.lastList()).rejects.toThrow('collections unreadable')
+    unreadable = false
+    expect((await hub.lastList()).sites.map((s) => s.title)).toEqual(['back'])
+  })
 })

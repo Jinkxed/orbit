@@ -1,3 +1,4 @@
+import type { ListHits } from './search'
 import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind } from './terminal'
 import type { FileListing } from './files'
@@ -488,11 +489,14 @@ export interface SessionHit {
   activityAt: string
 }
 
-/** A search's answer: the sessions matching, best first and at most 20, and the goal index's hits. */
-export interface SearchResults {
+/**
+ * A search's answer: the sessions matching, best first and at most 20, the goal index's hits, and the tasks, sites and
+ * agents matching (ListHits).
+ */
+export interface SearchResults extends ListHits {
   sessions: SessionHit[]
   hits: SearchHit[]
-  /** When one of the two could not be searched: which, and why. The other's results are still here. */
+  /** When a kind could not be searched: which, and why. The others' results are still here. */
   error?: string
 }
 

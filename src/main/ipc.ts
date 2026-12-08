@@ -41,7 +41,9 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, fileOutsideSession, openWays, runOpenWays } from './outside/file'
-import { searchAll } from './outside/sessionSearch'
+import { searchSessions } from './outside/sessionSearch'
+import { search as searchGoalIndex } from './store/search'
+import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
@@ -965,7 +967,13 @@ export function registerIpc(
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
     const text = query.trim().slice(0, MAX_QUERY)
-    return searchAll(db, homedir(), text)
+    return searchEverything(text, {
+      sessions: () => searchSessions(db, homedir(), text),
+      hits: () => searchGoalIndex(db, text),
+      todos: () => listTodos(db, Date.now(), outside.sources).todos,
+      sites: () => sites()?.lastList(),
+      standing: () => standing()?.list(),
+    })
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))
   handle('orbit:openLink', (_e, href: unknown, folder: unknown) =>

@@ -1,12 +1,14 @@
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowUpRight, RefreshCw } from 'lucide-react'
-import { useContext } from 'react'
+import { useContext, useRef } from 'react'
 import type { SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { SITE_SOURCES } from '../../shared/sites'
 import type { Provider } from '../../shared/types'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
 import { ColumnHead } from '../board/status'
 import { OpenExternal } from '../openExternal'
+import { useLandOn } from '../state/useFocusFlash'
+import type { LandOn } from '../state/useFocusFlash'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { CollectionSection, type CollectionSectionProps } from './CollectionSection'
 import { SiteRow } from './SiteRow'
@@ -32,6 +34,10 @@ export interface SitesProps {
   onChangeTitle: CollectionSectionProps['onChangeTitle']
   /** Changes a collection site's address; `confirmed` confirms a change that breaks the old link. */
   onChangeAddress: CollectionSectionProps['onChangeAddress']
+  /** A site to land on (a search result picked, by its key): it flashes once the tab lists it. */
+  focus?: LandOn | null
+  /** The landing was handled, so a later return to the tab does not repeat it. */
+  onFocused?(): void
 }
 
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
@@ -44,8 +50,9 @@ const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
  * quiet line. Source sections manage nothing (each links to the provider's
  * own gallery); a collection changes a site's title or address when its server offers it.
  */
-export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo, onChangeTitle, onChangeAddress }: SitesProps) {
+export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo, onChangeTitle, onChangeAddress, focus = null, onFocused }: SitesProps) {
   const openExternal = useContext(OpenExternal)
+  const pageRef = useRef<HTMLDivElement>(null)
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
   const sections = SOURCE_IDS.map((id) => {
@@ -61,9 +68,11 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
   // The site MCPs' collections, before the sources: each its own section, narrowed by the CLI whose sign-in it uses.
   const collections = (sites?.collections ?? []).filter((c) => host === null || c.via === host)
   const collectionProblems = (sites?.collectionProblems ?? []).filter((p) => host === null || p.via === host)
+  // A collection that hides it under Mine reveals it (`reveal`); App clears a host filter that hides it.
+  useLandOn(pageRef, focus, sites !== null, onFocused)
 
   return (
-    <div className={styles.page}>
+    <div ref={pageRef} className={styles.page}>
       <div className={styles.head}>
         <Text variant="heading-h3" as="h1">
           Sites
@@ -91,7 +100,15 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
         </Text>
       )}
       {collections.map((c) => (
-        <CollectionSection key={c.key} collection={c} now={now} onOpen={onOpen} onChangeTitle={onChangeTitle} onChangeAddress={onChangeAddress} />
+        <CollectionSection
+          key={c.key}
+          collection={c}
+          now={now}
+          onOpen={onOpen}
+          onChangeTitle={onChangeTitle}
+          onChangeAddress={onChangeAddress}
+          reveal={focus?.key}
+        />
       ))}
       {/* An agent CLI that could not be checked may hold collections the page cannot show: it says so. */}
       {collectionProblems.map((p) => (

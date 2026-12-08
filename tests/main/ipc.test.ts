@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
-import type { ForYouOp, RenameReach } from '../../src/shared/types'
+import type { ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
@@ -820,6 +820,9 @@ describe('outside session channels', () => {
   })
 })
 
+/** A search's answer with no tasks, sites or agents (tests/main/search.test.ts covers those). */
+const NO_LISTS = { tasks: [], sites: [], agents: [] }
+
 describe('orbit:search', () => {
   it('answers with the sessions and the goal index hits matching the query, and refuses a query that is not text', async () => {
     const { homedir } = await import('node:os')
@@ -842,7 +845,7 @@ describe('orbit:search', () => {
       permissionProfile: 'auto', folder: '/opt/fixture/loose',
     })
 
-    const found = (await call('orbit:search', '  zebracorn  ')) as { sessions: unknown[]; hits: unknown[] }
+    const found = (await call('orbit:search', '  zebracorn  ')) as SearchResults
     expect(found.hits).toEqual([{ goalId, kind: 'goal', refId: goalId, text: 'Zebracorn launch' }])
     // Both title matches, the run (just started) newer than the listed session.
     expect(found.sessions).toEqual([
@@ -854,10 +857,10 @@ describe('orbit:search', () => {
     expect(((await call('orbit:sessions:list')) as { id: string }[]).map((r) => r.id)).toEqual([loose.id])
 
     // By first message and by folder as shown; a session is no goal hit.
-    expect(await call('orbit:search', 'quokkafish')).toEqual({ sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
-    expect(await call('orbit:search', '~/fixture/outside')).toEqual({ sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
-    expect(await call('orbit:search', 'nothing-holds-this')).toEqual({ sessions: [], hits: [] })
-    expect(await call('orbit:search', '   ')).toEqual({ sessions: [], hits: [] })
+    expect(await call('orbit:search', 'quokkafish')).toEqual({ ...NO_LISTS, sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
+    expect(await call('orbit:search', '~/fixture/outside')).toEqual({ ...NO_LISTS, sessions: [expect.objectContaining({ id: outsideId })], hits: [] })
+    expect(await call('orbit:search', 'nothing-holds-this')).toEqual({ ...NO_LISTS, sessions: [], hits: [] })
+    expect(await call('orbit:search', '   ')).toEqual({ ...NO_LISTS, sessions: [], hits: [] })
     await expect(call('orbit:search', 42)).rejects.toThrow('Invalid query')
     await expect(call('orbit:search')).rejects.toThrow('Invalid query')
   })
@@ -876,29 +879,38 @@ describe('orbit:search', () => {
     })
     const goalHits = [{ goalId, kind: 'goal', refId: goalId, text: 'Zebracorn launch' }]
     const sessions = [expect.objectContaining({ id, kind: 'outside', title: 'Zebracorn session' })]
-    expect(await call('orbit:search', 'zebracorn')).toEqual({ sessions, hits: goalHits })
+    expect(await call('orbit:search', 'zebracorn')).toEqual({ ...NO_LISTS, sessions, hits: goalHits })
 
     // The goal index's text table is gone: sessions are still found, and the answer says the goal half failed.
     db.exec('ALTER TABLE search_fts RENAME TO search_fts_away')
     expect(await call('orbit:search', 'zebracorn')).toEqual({
+      ...NO_LISTS,
       sessions,
       hits: [],
       error: expect.stringMatching(/^Goals, decisions, files and runs could not be searched: .*no such table: search_fts/),
     })
     db.exec('ALTER TABLE search_fts_away RENAME TO search_fts')
-    expect(await call('orbit:search', 'zebracorn')).toEqual({ sessions, hits: goalHits })
+    expect(await call('orbit:search', 'zebracorn')).toEqual({ ...NO_LISTS, sessions, hits: goalHits })
 
     // The other way round: goal hits still come, and the answer says the session half failed.
     db.exec('ALTER TABLE session_search_fts RENAME TO session_search_fts_away')
     expect(await call('orbit:search', 'zebracorn')).toEqual({
+      ...NO_LISTS,
       sessions: [],
       hits: goalHits,
       error: expect.stringMatching(/^Sessions could not be searched: .*no such table: session_search_fts/),
     })
 
-    // Neither: nothing to answer with, so the call fails and the search bar shows why.
+    // Neither: each is named with why, and the tasks, sites and agents still answer.
     db.exec('ALTER TABLE search_fts RENAME TO search_fts_away')
-    await expect(call('orbit:search', 'zebracorn')).rejects.toThrow(/no such table/)
+    expect(await call('orbit:search', 'zebracorn')).toEqual({
+      ...NO_LISTS,
+      sessions: [],
+      hits: [],
+      error: expect.stringMatching(
+        /^Sessions could not be searched: .*no such table: session_search_fts.* Goals, decisions, files and runs could not be searched: .*no such table: search_fts/,
+      ),
+    })
   })
 })
 

@@ -7,11 +7,15 @@ import {
   Tag,
   Text,
 } from '@orbit/design-system'
+import { Circle, CircleCheck } from 'lucide-react'
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { dueLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
+import { SECTION_SHOWN } from '../../shared/search'
+import type { AgentHit, SiteHit, TaskHit } from '../../shared/search'
 import { formatAgo } from '../../shared/status'
-import type { Goal, SearchHit, SearchResults, SessionHit } from '../../shared/types'
+import type { Goal, Provider, SearchHit, SearchResults, SessionHit } from '../../shared/types'
 import { HostBadge } from '../board/brands'
 import { folderName } from '../board/folders'
 import { relativeTo } from '../goal/Files'
@@ -29,15 +33,27 @@ const KIND_LABEL: Record<SearchHit['kind'], string> = {
   run: 'Run',
 }
 
+/** A task, site or agent result picked: the tab it lives on, and its row's key there (a task's id, a site's or agent's key). */
+export interface SearchTarget {
+  view: 'for-you' | 'sites' | 'agents'
+  key: string
+  /** A site's provider, by which the host filter shows or hides it. */
+  provider?: Provider
+}
+
 export interface SearchBarProps {
-  /** Every tracked session (on the board or gone quiet off it) and the goal index, searched in main. */
+  /** Every tracked session (on the board or gone quiet off it), task, site, agent and the goal index, searched in main. */
   search(query: string): Promise<SearchResults>
+  /** Today, YYYY-MM-DD, for a task's due date. */
+  today: string
   /** Goals as listed, for each result group's icon and color. */
   goals: Goal[]
   /** A goal, decision, file or run result was picked. */
   onSelect(hit: SearchHit): void
   /** A session result was picked. */
   onOpenSession(session: SessionHit): void
+  /** A task, site or agent result was picked. */
+  onLand(target: SearchTarget): void
 }
 
 interface HitGroup {
@@ -45,8 +61,29 @@ interface HitGroup {
   hits: SearchHit[]
 }
 
-/** One result in screen order: a session, or a hit from the goal index. */
-type Item = { kind: 'session'; session: SessionHit } | { kind: 'hit'; hit: SearchHit }
+/** The sections, in screen order, before the goal index's groups. */
+type SectionId = 'sessions' | 'tasks' | 'sites' | 'agents'
+
+/**
+ * One result in screen order: a session, task, site or agent, a section's Show more row (`hidden` results under it),
+ * or a hit from the goal index.
+ */
+type Item =
+  | { kind: 'session'; session: SessionHit }
+  | { kind: 'task'; task: TaskHit; target: SearchTarget }
+  | { kind: 'site'; site: SiteHit; target: SearchTarget }
+  | { kind: 'agent'; agent: AgentHit; target: SearchTarget }
+  | { kind: 'more'; section: SectionId; hidden: number }
+  | { kind: 'hit'; hit: SearchHit }
+
+interface Section {
+  id: SectionId
+  label: string
+  /** Every result the section has, as its items. */
+  all: Item[]
+  /** What it shows now: all of them once expanded, else the first SECTION_SHOWN and a Show more row. */
+  shown: Item[]
+}
 
 /**
  * The search's answer for a query, and which asking it answers (a refocus asks again). On a failure, no results and
@@ -57,7 +94,28 @@ interface Answer extends SearchResults {
   asked: number
 }
 
-const NO_RESULTS: SearchResults = { sessions: [], hits: [] }
+const NO_RESULTS: SearchResults = { sessions: [], hits: [], tasks: [], sites: [], agents: [] }
+
+/** Each section's results as items, in screen order; a section with none is left out. */
+function sectionsOf(results: SearchResults, expanded: ReadonlySet<SectionId>): Section[] {
+  const kinds: { id: SectionId; label: string; all: Item[] }[] = [
+    { id: 'sessions', label: 'Sessions', all: results.sessions.map((session) => ({ kind: 'session', session })) },
+    { id: 'tasks', label: 'Tasks', all: results.tasks.map((task) => ({ kind: 'task', task, target: { view: 'for-you', key: task.id } })) },
+    {
+      id: 'sites',
+      label: 'Sites',
+      all: results.sites.map((site) => ({ kind: 'site', site, target: { view: 'sites', key: site.key, provider: site.provider } })),
+    },
+    { id: 'agents', label: 'Agents', all: results.agents.map((agent) => ({ kind: 'agent', agent, target: { view: 'agents', key: agent.key } })) },
+  ]
+  return kinds
+    .filter((k) => k.all.length > 0)
+    .map((k) => {
+      const hidden = expanded.has(k.id) ? 0 : Math.max(0, k.all.length - SECTION_SHOWN)
+      const shown = hidden > 0 ? [...k.all.slice(0, SECTION_SHOWN), { kind: 'more' as const, section: k.id, hidden }] : k.all
+      return { ...k, shown }
+    })
+}
 
 /** The hits grouped by goal, groups in the order their best hit ranked; a hit whose goal is not listed is left out. */
 function groupByGoal(hits: SearchHit[], goals: ReadonlyMap<string, Goal>): HitGroup[] {
@@ -79,29 +137,73 @@ function splitPath(absolute: string, home: string): { name: string; folder: stri
   return at < 0 ? { name: path, folder: '' } : { name: path.slice(at + 1), folder: path.slice(0, at) }
 }
 
+/** A result's first line: its mark (a host, or a task's state) in the fixed box, then its name as stored. */
+const named = (mark: ReactNode, name: string) => (
+  <span className={styles.labelRow}>
+    <span className={styles.mark}>{mark}</span>
+    <span className={styles.verbatim} title={name}>
+      {name}
+    </span>
+  </span>
+)
+
+/** A result's second line, under its name: `text`, with `title` on hover. */
+const under = (text: string, title?: string) => (
+  <span className={`${styles.under} ${styles.verbatim}`} title={title}>
+    {text}
+  </span>
+)
+
+const host = (provider: Provider) => <HostBadge provider={provider} size={12} />
+
+const TASK_STATE: Record<Exclude<TaskHit['state'], 'open'>, string> = { done: 'Done', dismissed: 'Dismissed' }
+
 /** A result row's face: what it is called, a second line when it has one, and what sits at its end. */
-function face(item: Item, goal: Goal | undefined, now: number): { label: ReactNode; description?: ReactNode; count: ReactNode } {
-  if (item.kind === 'session') {
-    const { session } = item
-    return {
-      label: (
-        <span className={styles.labelRow}>
-          <span className={styles.mark}>
-            <HostBadge provider={session.provider} size={12} />
-          </span>
-          <span className={styles.verbatim} title={session.title}>
-            {session.title}
-          </span>
-        </span>
-      ),
-      // The folder's name, as the session's card shows it; the whole path on hover.
-      description: session.folder ? (
-        <span className={`${styles.under} ${styles.verbatim}`} title={session.folder}>
-          {folderName(session.folder)}
-        </span>
-      ) : undefined,
-      count: formatAgo(session.activityAt, now),
+function face(
+  item: Item,
+  goal: Goal | undefined,
+  now: number,
+  today: string,
+): { label: ReactNode; description?: ReactNode; count: ReactNode } {
+  switch (item.kind) {
+    case 'session': {
+      const { session } = item
+      return {
+        label: named(host(session.provider), session.title),
+        // The folder's name, as the session's card shows it; the whole path on hover.
+        description: session.folder ? under(folderName(session.folder), session.folder) : undefined,
+        count: formatAgo(session.activityAt, now),
+      }
     }
+    case 'task': {
+      const { task } = item
+      const open = task.state === 'open'
+      return {
+        // The Tasks tab's marks: an open circle for an open task, a checked one for a closed task.
+        label: named(open ? <Circle size={12} aria-hidden /> : <CircleCheck size={12} aria-hidden />, task.text),
+        count: task.state === 'open' ? (task.dueOn ? dueLabel(task.dueOn, today) : '') : TASK_STATE[task.state],
+      }
+    }
+    case 'site': {
+      const { site } = item
+      return {
+        label: named(host(site.provider), site.title),
+        description: under(site.where, site.url ?? undefined),
+        count: site.updatedAt ? formatAgo(site.updatedAt, now) : '',
+      }
+    }
+    case 'agent': {
+      const { agent } = item
+      return {
+        label: named(host(agent.provider), agent.name),
+        description: under(agent.where),
+        count: agent.lastRunAt ? formatAgo(agent.lastRunAt, now) : '',
+      }
+    }
+    case 'more':
+      return { label: <span className={styles.under}>Show {item.hidden} more</span>, count: '' }
+    case 'hit':
+      break
   }
   const { hit } = item
   const file = hit.kind === 'file' && goal ? splitPath(hit.text, goal.homeFolder) : null
@@ -123,16 +225,32 @@ function face(item: Item, goal: Goal | undefined, now: number): { label: ReactNo
   }
 }
 
-const itemKey = (item: Item): string => (item.kind === 'session' ? `session:${item.session.id}` : `${item.hit.kind}:${item.hit.refId}`)
+function itemKey(item: Item): string {
+  switch (item.kind) {
+    case 'session':
+      return `session:${item.session.kind}:${item.session.id}`
+    case 'task':
+      return `task:${item.task.id}`
+    case 'site':
+      return `site:${item.site.key}`
+    case 'agent':
+      return `agent:${item.agent.key}`
+    case 'more':
+      return `more:${item.section}`
+    case 'hit':
+      return `${item.hit.kind}:${item.hit.refId}`
+  }
+}
 
 /**
- * Search across every session and every goal, open or closed, done or not: a field at the end of the tab row with
- * results dropping down under it, sessions first, then results grouped by goal. Arrow keys move through the results;
+ * Search across every session, task, site, agent and goal, open or closed, done or not: a field at the end of the tab
+ * row with results dropping down under it in sections (Sessions, Tasks, Sites, Agents, each showing its first
+ * SECTION_SHOWN until its Show more row is chosen), then results grouped by goal. Arrow keys move through the results;
  * Enter or a click opens one. Escape clears the field, then hands focus back to where it was. All text renders as text. The ref is the input,
  * which Command K focuses.
  */
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, goals, onSelect, onOpenSession },
+  { search, today, goals, onSelect, onOpenSession, onLand },
   ref,
 ) {
   const [query, setQuery] = useState('')
@@ -143,6 +261,8 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const [asked, setAsked] = useState(0)
   // The highlighted result by its key, so a list that comes back re-sorted (sessions worked) keeps the same one lit.
   const [activeKey, setActiveKey] = useState<string | null>(null)
+  // The sections whose Show more was chosen, for the text in the field; new text folds them again.
+  const [expanded, setExpanded] = useState<ReadonlySet<SectionId>>(new Set())
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   useImperativeHandle(ref, () => inputRef.current!, [])
@@ -176,18 +296,16 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const answered = answer?.query === text && answer.asked === asked ? answer : null
   const live = answered !== null
   const lookOf = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals])
-  const { sessions, hits } = answer ?? NO_RESULTS
-  const groups = useMemo(() => groupByGoal(hits, lookOf), [hits, lookOf])
-  // The order on screen: sessions, then each goal's hits under it, so the keys follow this, not the index.
+  const results = answer ?? NO_RESULTS
+  const sections = useMemo(() => sectionsOf(results, expanded), [results, expanded])
+  const groups = useMemo(() => groupByGoal(results.hits, lookOf), [results.hits, lookOf])
+  // The order on screen: each section's shown rows, then each goal's hits under it, so the keys follow this, not the index.
   const items = useMemo<Item[]>(
-    () =>
-      live
-        ? [...sessions.map((session) => ({ kind: 'session' as const, session })), ...groups.flatMap((g) => g.hits.map((hit) => ({ kind: 'hit' as const, hit })))]
-        : [],
-    [sessions, groups, live],
+    () => (live ? [...sections.flatMap((s) => s.shown), ...groups.flatMap((g) => g.hits.map((hit) => ({ kind: 'hit' as const, hit })))] : []),
+    [sections, groups, live],
   )
   const optionId = (i: number) => `${listId}-${i}`
-  const drawn = sessions.length > 0 || groups.length > 0
+  const drawn = sections.length > 0 || groups.length > 0
   // The list shows only while the field has focus and text, and has something to show: results, or the answer for
   // the text (a failure, or No matches) once it has come.
   const open = focused && text !== '' && (drawn || live)
@@ -203,10 +321,19 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   }, [activeId, live])
 
   const choose = (item: Item) => {
+    if (item.kind === 'more') {
+      // The section opens in place, the field keeps focus, and the first result it was hiding is the active one.
+      const all = sections.find((s) => s.id === item.section)?.all ?? []
+      setExpanded((old) => new Set(old).add(item.section))
+      const next = all[SECTION_SHOWN]
+      if (next) setActiveKey(itemKey(next))
+      return
+    }
     setQuery('')
     inputRef.current?.blur()
     if (item.kind === 'session') onOpenSession(item.session)
-    else onSelect(item.hit)
+    else if (item.kind === 'hit') onSelect(item.hit)
+    else onLand(item.target)
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -239,7 +366,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   let shown = -1
   const option = (item: Item, goal?: Goal) => {
     // An older text's result: drawn in place, but no option to choose until the new answer comes.
-    if (!live) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, goal, now)} />
+    if (!live) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, goal, now, today)} />
     const i = ++shown
     return (
       <MenuOption
@@ -249,7 +376,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         // The highlighted result is the selected option, as the combobox's active descendant.
         active={i === at}
         selected={i === at}
-        {...face(item, goal, now)}
+        {...face(item, goal, now, today)}
         // By key, so pointing at the first result holds it there too when the list re-sorts.
         onMouseMove={() => itemKey(item) !== activeKey && setActiveKey(itemKey(item))}
         onClick={() => choose(item)}
@@ -270,15 +397,16 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         aria-autocomplete="list"
         aria-activedescendant={activeId ?? undefined}
         placeholder="Search  ⌘K"
-        title="Search sessions, goals, decisions, files and runs (Command K)"
+        title="Search sessions, tasks, sites, agents, goals, decisions, files and runs (Command K)"
         autoComplete="off"
         spellCheck={false}
         value={query}
         className={styles.field}
         onChange={(e) => {
           setQuery(e.target.value)
-          // New text starts again from the first result.
+          // New text starts again from the first result, every section folded.
           setActiveKey(null)
+          setExpanded(new Set())
         }}
         onFocus={(e) => {
           returnTo.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
@@ -293,14 +421,14 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         // the keyboard still drives it after a click.
         <DropdownMenu className={styles.menu} onMouseDown={(e) => e.preventDefault()}>
           <DropdownMenuList id={listId} role="listbox" aria-label="Results" hidden={!drawn}>
-            {sessions.length > 0 && (
-              <div role="group" aria-label="Sessions" className={styles.group}>
+            {sections.map((section) => (
+              <div key={section.id} role="group" aria-label={section.label} className={styles.group}>
                 <Text variant="body-emphasis-sm" as="div" className={styles.groupHead} aria-hidden>
-                  Sessions
+                  {section.label}
                 </Text>
-                {sessions.map((session) => option({ kind: 'session', session }))}
+                {section.shown.map((item) => option(item))}
               </div>
-            )}
+            ))}
             {groups.map(({ goal, hits }) => {
               const done = goal.doneAt !== null
               return (

@@ -29,7 +29,7 @@ export function SiteRow({
   const { copied, copy } = useCopy(site.url)
   const { session } = site
   return (
-    <li className={styles.row} aria-label={site.title}>
+    <li className={styles.row} aria-label={site.title} data-land-key={site.key}>
       <div className={styles.line}>
         <span className={styles.name}>
           <span className={styles.mark} title={HOST[site.provider]}>

@@ -23,6 +23,7 @@ import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { GoalView } from './goal/GoalView'
 import { SearchBar } from './search/Search'
+import type { SearchTarget } from './search/Search'
 import { SettingsPage } from './SettingsPage'
 import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
@@ -49,7 +50,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
-import { BOARD, goalView, HAS_COMPOSER, sessionView, viewKey } from './views'
+import { BOARD, goalView, HAS_COMPOSER, sessionView, viewFromKey, viewKey } from './views'
 import { inertWhen } from './inert'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import styles from './App.module.css'
@@ -272,6 +273,25 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     [orbit.sessionRows],
   )
   const runTitle = useCallback((runId: string) => runTitles.get(runId) ?? null, [runTitles])
+  // A task, site or agent picked in search: its tab shows, and that tab lands on its row (a new object lands again).
+  const [landing, setLanding] = useState<SearchTarget | null>(null)
+  // Whether the landing's tab has shown since it was picked: leaving the tab after that lets a landing it never made go,
+  // so a later visit does not jump to it (its list still unread, or never read).
+  const landingReached = useRef(false)
+  const landOn = (target: SearchTarget) => {
+    setSettingsOpen(false)
+    // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
+    if (target.provider && host !== null && target.provider !== host) setHost(null)
+    landingReached.current = false
+    setLanding(target)
+    void orbit.select(viewFromKey(target.view))
+  }
+  useEffect(() => {
+    if (!landing) return
+    if (view.kind === landing.view) landingReached.current = true
+    else if (landingReached.current) setLanding(null)
+  }, [view.kind, landing])
+  const landingOn = (target: SearchTarget['view']) => (landing?.view === target ? landing : null)
   // A session a row points at (an agent's job, a site's publisher): its run under its goal, else its thread.
   const goToSession = ({ ref, goalId }: Pick<SiteSession, 'ref' | 'goalId'>) =>
     void (goalId ? orbit.viewGoalRun(goalId, ref.id) : orbit.viewSession(ref))
@@ -400,6 +420,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <SearchBar
                       ref={searchRef}
                       search={bridge.search}
+                      today={today}
                       goals={orbit.goals}
                       onSelect={(hit) => {
                         setSettingsOpen(false)
@@ -409,6 +430,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         setSettingsOpen(false)
                         void orbit.viewSession({ type: session.kind, id: session.id })
                       }}
+                      onLand={landOn}
                     />
                   </>
                 }
@@ -479,6 +501,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                           setBoardFocus({ cardKey: groupCardKey(boardGroupId) })
                           void orbit.select(BOARD)
                         }}
+                        focus={landingOn('for-you')}
+                        onFocused={() => setLanding(null)}
                       />
                     </StartDock>
                   ) : view.kind === 'agents' ? (
@@ -490,6 +514,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onRefresh={orbit.refreshStanding}
                       onOpen={orbit.openStanding}
                       onGoTo={goToSession}
+                      focus={landingOn('agents')}
+                      onFocused={() => setLanding(null)}
                     />
                   ) : view.kind === 'sites' ? (
                     <Sites
@@ -503,6 +529,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onGoTo={goToSession}
                       onChangeTitle={orbit.changeSiteTitle}
                       onChangeAddress={orbit.changeSiteAddress}
+                      focus={landingOn('sites')}
+                      onFocused={() => setLanding(null)}
                     />
                   ) : selected ? (
                     <GoalView

@@ -10,6 +10,19 @@ import type { BackgroundJob, Provider } from './types'
 /** Where a standing agent was read from: a provider's store, or (`dot`) the ChatGPT dot Orbit keeps connected. */
 export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' | 'codex-cloud' | 'dot'
 
+/**
+ * Each source: what it is called where it could not be read, and whether its rows and its problem show In the cloud (a
+ * source of cloud runs) rather than under Scheduled. By source, not by schedule: a one-time scheduled task has none.
+ */
+export const STANDING_SOURCES: Record<StandingSourceId, { name: string; cloud: boolean }> = {
+  'claude-desktop': { name: 'Claude scheduled tasks', cloud: false },
+  'claude-cloud': { name: 'Claude routines', cloud: false },
+  'codex-app': { name: 'Codex automations', cloud: false },
+  'codex-cloud': { name: 'Codex Cloud', cloud: true },
+  // Always on in ChatGPT's cloud, with no schedule.
+  dot: { name: 'your ChatGPT dot', cloud: true },
+}
+
 /** How one run of a standing agent ended, or that it still runs or waits on Chad. */
 export type AgentRunResult = 'running' | 'needs-you' | 'ok' | 'failed' | 'skipped'
 

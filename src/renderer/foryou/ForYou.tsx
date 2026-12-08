@@ -23,6 +23,8 @@ import type {
 } from '../../shared/types'
 import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
+import { useLandOn } from '../state/useFocusFlash'
+import type { LandOn } from '../state/useFocusFlash'
 import { isTextField } from '../textField'
 import styles from './ForYou.module.css'
 import { TaskGroupCard } from './GroupCard'
@@ -88,6 +90,10 @@ export interface ForYouProps {
   onStartTask(text: string): void
   /** Switches to Home with this Home group's card in view. */
   onOpenOnHome(boardGroupId: string): void
+  /** A task to land on (a search result picked, by its id): Done this week opens when it is there, then it flashes. */
+  focus?: LandOn | null
+  /** The landing was handled, so a later return to the tab does not repeat it. */
+  onFocused?(): void
 }
 
 /**
@@ -138,6 +144,8 @@ export function ForYou({
   onOpenRun,
   onStartTask,
   onOpenOnHome,
+  focus = null,
+  onFocused,
 }: ForYouProps) {
   const [doneOpen, setDoneOpen] = useState(false)
   // A group with no open task is out of sight: no card, and not offered by Move to.
@@ -153,12 +161,20 @@ export function ForYou({
     () => liveGroups.map((group) => ({ group, open: todos.filter((t) => t.groupId === group.id && t.state === 'open') })),
     [liveGroups, todos],
   )
+  // A task landed on in Done this week opens it, drawn open at once (so the landing finds the row) and kept open after.
+  const landsInDone = focus !== null && done.some((t) => t.id === focus.key)
+  useEffect(() => {
+    if (landsInDone) setDoneOpen(true)
+  }, [landsInDone])
+  const showDone = doneOpen || landsInDone
   const [sending, setSending] = useState<string | null>(null)
   const sendingGroup = taskGroups.find((g) => g.id === sending)
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals])
   const waiting = suggestions.filter((s) => s.state === 'pending')
   const quickRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
+  // The tasks are read at launch: a landing never waits on them.
+  useLandOn(pageRef, focus, true, onFocused)
   const [notice, setNotice] = useState<Notice | null>(null)
   const noticeKey = useRef(0)
   const say = (text: string, onUndo?: () => Promise<unknown>) => setNotice({ key: ++noticeKey.current, text, onUndo })
@@ -304,17 +320,17 @@ export function ForYou({
           <ColumnHead
             icon={
               <>
-                <ChevronRight size={14} aria-hidden className={doneOpen ? styles.chevronOpen : styles.chevron} />
+                <ChevronRight size={14} aria-hidden className={showDone ? styles.chevronOpen : styles.chevron} />
                 <CircleCheck size={14} aria-hidden className={styles.doneIcon} />
               </>
             }
             label="Done this week"
             count={done.length}
-            expanded={doneOpen}
-            onToggle={() => setDoneOpen(!doneOpen)}
+            expanded={showDone}
+            onToggle={() => setDoneOpen(!showDone)}
             className={styles.disclosure}
           />
-          {doneOpen && <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
+          {showDone && <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
         </section>
       )}
       <TellBox onTell={onTell} />

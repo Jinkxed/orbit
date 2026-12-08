@@ -27,6 +27,11 @@ export interface SitesHub {
   /** Every reader's sites now, newest first, with each failing reader's problem. Never fetches. */
   list(): Promise<SiteList>
   /**
+   * The last list read, for search: read again (list) only when none is held, or a change since (a fetch that found
+   * something, a session that published, a title or address changed) let it go.
+   */
+  lastList(): Promise<SiteList>
+  /**
    * Fetches the network sources again, each only when `force` or its last fetch is older than SITES_REFRESH_AFTER_MS;
    * tells the windows once (onChange) when a fetch found something different. A failed fetch is a problem its read
    * shows, and counts as stale, so the next arrival fetches again.
@@ -64,6 +69,11 @@ export function sitesHub(
   const fetchedAt = new Map<SiteSourceId | typeof COLLECTIONS, number>(fetchers.flatMap((f) => (f.savedAt != null ? [[f.id, f.savedAt]] : [])))
   // Each listed site's address by key, from the last list: what Open takes, with no read of every source per click.
   let addresses = new Map<string, string>()
+  let last: Promise<SiteList> | null = null
+  const changed = () => {
+    last = null
+    onChange()
+  }
   async function list(): Promise<SiteList> {
     const sites: Site[] = []
     const problems: SiteProblem[] = []
@@ -76,10 +86,29 @@ export function sitesHub(
     addresses = new Map([...sites.map((s): [string, string] => [s.key, s.url]), ...listed.flatMap((c) => c.sites.flatMap((s): [string, string][] => (s.url ? [[s.key, s.url]] : [])))])
     return { sites: sites.sort(compareSites), problems, collections: listed, collectionProblems: collections?.problems() ?? [] }
   }
+  const read = (): Promise<SiteList> => {
+    const reading = list()
+    last = reading
+    // A read that failed, or where a source or collection could not be read, is not held: the next search reads again.
+    reading.then(
+      (l) => last === reading && (l.problems.length > 0 || l.collectionProblems.length > 0 || l.collections.some((c) => c.error)) && (last = null),
+      () => last === reading && (last = null),
+    )
+    return reading
+  }
+  // A change through a collection lets the held list go once it has landed, so no search holds the list from before it.
+  const thenForget = async <T>(change: Promise<T>): Promise<T> => {
+    try {
+      return await change
+    } finally {
+      last = null
+    }
+  }
   return {
-    list,
+    list: read,
+    lastList: () => last ?? read(),
     async refresh(force = false) {
-      const changed = await Promise.all(
+      const results = await Promise.all(
         fetchers.map(async (r) => {
           // A fetch time ahead of now (the clock set back since) is no fresh fetch.
           const age = now() - (fetchedAt.get(r.id) ?? -Infinity)
@@ -92,17 +121,17 @@ export function sitesHub(
             console.warn(`[sites] ${r.id} refresh failed: ${errorMessage(err)}`)
             result = { changed: false, ok: false }
           }
-          const { changed, ok } = result
+          const { changed: found, ok } = result
           // A fetch that failed is not fresh: the next arrival fetches again. One that was stopped leaves it to the
           // fetch that replaced it.
           if (ok === true) fetchedAt.set(r.id, now())
           else if (ok === false) fetchedAt.delete(r.id)
-          return changed
+          return found
         }),
       )
-      if (changed.some(Boolean)) onChange()
+      if (results.some(Boolean)) changed()
     },
-    changed: onChange,
+    changed,
     async link(key) {
       if (typeof key !== 'string' || !key || key.length > KEY_MAX) throw new Error('Invalid site key')
       // A key the last list did not have (a site listed since in another window) reads the sources again.
@@ -112,11 +141,11 @@ export function sitesHub(
     },
     async changeTitle(collectionKey, id, title) {
       if (!collections) throw new Error('No site collection is listed.')
-      return collections.changeTitle(collectionKey, id, title)
+      return thenForget(collections.changeTitle(collectionKey, id, title))
     },
     async changeAddress(collectionKey, id, name, confirmed) {
       if (!collections) throw new Error('No site collection is listed.')
-      return collections.changeAddress(collectionKey, id, name, confirmed)
+      return thenForget(collections.changeAddress(collectionKey, id, name, confirmed))
     },
     async dispose() {
       await Promise.all([...readers.map((r) => r.dispose?.()), collections?.dispose()])

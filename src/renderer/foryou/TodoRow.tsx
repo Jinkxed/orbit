@@ -121,7 +121,7 @@ export function TodoRow({
   }
 
   return (
-    <li className={styles.row} aria-label={todo.text} data-state={todo.state} onContextMenu={onContextMenu}>
+    <li className={styles.row} aria-label={todo.text} data-state={todo.state} data-land-key={todo.id} onContextMenu={onContextMenu}>
       <div className={styles.line}>
         <span className={styles.checks}>
           <DoneCheck

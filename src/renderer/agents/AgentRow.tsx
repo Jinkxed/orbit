@@ -137,7 +137,7 @@ export function AgentRow({
     </>
   )
   return (
-    <li className={styles.row} aria-label={agent.name} data-state={agent.state}>
+    <li className={styles.row} aria-label={agent.name} data-state={agent.state} data-land-key={agent.key}>
       <div className={styles.line}>
         {folds ? (
           <button type="button" className={styles.toggle} aria-expanded={open} aria-label={`Runs of ${agent.name}`} onClick={() => setOpen(!open)}>

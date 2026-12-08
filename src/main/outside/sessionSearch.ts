@@ -2,13 +2,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import { activityAt, homeRelative, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import type { SessionLine } from '../../shared/outside'
 import { searchTerms } from '../../shared/text'
-import type { SearchResults, SessionHit } from '../../shared/types'
+import type { SessionHit } from '../../shared/types'
 import { iso } from '../store/db'
 import { liveJobs, recordRead } from '../store/external'
 import { matchSessions } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
-import { errorMessage } from '../../shared/errors'
-import { search } from '../store/search'
 import { FIRST_LINE_READ, firstLine, looseRunTitle, runActivity } from './file'
 
 /**
@@ -68,29 +66,4 @@ export function searchSessions(db: DatabaseSync, home: string, query: string, li
   // The id only settles a tie, so the same query always lists the same way.
   ranked.sort((a, b) => Number(b.titled) - Number(a.titled) || b.at - a.at || a.row.id.localeCompare(b.row.id))
   return ranked.slice(0, limit).map((r) => sessionHit(r.row))
-}
-
-/**
- * A search's whole answer: the sessions and the goal index's hits, each looked up on its own. They are two indexes,
- * so when one cannot be read the other's results still come back, with which half failed and why; when neither can,
- * the search fails.
- */
-export function searchAll(db: DatabaseSync, home: string, query: string): SearchResults {
-  const half = <T>(read: () => T[]): { found: T[]; failed?: unknown } => {
-    try {
-      return { found: read() }
-    } catch (err) {
-      return { found: [], failed: err }
-    }
-  }
-  const sessions = half(() => searchSessions(db, home, query))
-  const hits = half(() => search(db, query))
-  if (sessions.failed !== undefined && hits.failed !== undefined) throw hits.failed
-  const error =
-    sessions.failed !== undefined
-      ? `Sessions could not be searched: ${errorMessage(sessions.failed)}`
-      : hits.failed !== undefined
-        ? `Goals, decisions, files and runs could not be searched: ${errorMessage(hits.failed)}`
-        : undefined
-  return { sessions: sessions.found, hits: hits.found, ...(error ? { error } : {}) }
 }

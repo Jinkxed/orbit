@@ -22,6 +22,7 @@ import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, Threa
 import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
+import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
@@ -392,6 +393,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   }
   /** A todo as main lists it: its send reads failed while the run it went to has failed. */
   const listedTodo = (t: Todo): Todo => (t.sent ? { ...t, sent: { ...t.sent, failed: runs.find((r) => r.id === t.sent!.runId)?.status === 'failed' } } : t)
+  /**
+   * Like main's todos.list: the same window (a superset the renderer narrows to the last 7 local days), open ones first
+   * (newest first), then the recently closed (newest closed first).
+   */
+  const listedTodos = (): Todo[] => {
+    const cutoff = Date.now() - CLOSED_LIST_MS
+    return todos
+      .filter((t) => !removedTodos.has(t.id) && (t.state === 'open' || Date.parse(t.closedAt ?? '') >= cutoff))
+      .sort((a, b) => Number(a.state !== 'open') - Number(b.state !== 'open') || (b.closedAt ?? b.createdAt).localeCompare(a.closedAt ?? a.createdAt))
+      .map(listedTodo)
+  }
   /**
    * A task group as tasks.groups lists it, like main's listTaskGroups: its Home group only while that is live, its open
    * tasks counted, and its tasks ever sent (open or closed, not removed) less those whose session failed.
@@ -986,15 +998,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       }),
     },
     todos: {
-      list: async () => {
-        // Like main: the same window (a superset the renderer narrows to the last 7 local days), open ones first
-        // (newest first), then the recently closed (newest closed first).
-        const cutoff = Date.now() - CLOSED_LIST_MS
-        const shown = todos
-          .filter((t) => !removedTodos.has(t.id) && (t.state === 'open' || Date.parse(t.closedAt ?? '') >= cutoff))
-          .sort((a, b) => Number(a.state !== 'open') - Number(b.state !== 'open') || (b.closedAt ?? b.createdAt).localeCompare(a.closedAt ?? a.createdAt))
-        return clone({ todos: shown.map(listedTodo), suggestions: suggestions.filter((s) => s.state === 'pending') })
-      },
+      list: async () => clone({ todos: listedTodos(), suggestions: suggestions.filter((s) => s.state === 'pending') }),
       create: async (input) => {
         const t: Todo = {
           id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? goal(input.goalId).id : null, origin: 'manual', source: null,
@@ -1251,7 +1255,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     search: async (query) => {
       const terms = searchTerms(query.toLowerCase())
-      if (terms.length === 0) return { sessions: [], hits: [] }
+      if (terms.length === 0) return { sessions: [], hits: [], tasks: [], sites: [], agents: [] }
       const holds = (text: string) => terms.every((t) => text.toLowerCase().includes(t))
       // Like main: one result per card, by title, first message and folder, title matches first, then the newest.
       const sessions = oneRowPerCard([...outside, ...runs.filter((r) => r.goalId === null).map(runRow)])
@@ -1268,7 +1272,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // Like main, a goal-less run is no goal's search hit.
         ...runs.flatMap((r) => (r.goalId ? [{ goalId: r.goalId, kind: 'run' as const, refId: r.id, text: r.title }] : [])),
       ]
-      return { sessions, hits: rows.filter((r) => goals.some((x) => x.id === r.goalId) && holds(r.text)) }
+      return {
+        sessions,
+        hits: rows.filter((r) => goals.some((x) => x.id === r.goalId) && holds(r.text)),
+        ...searchLists(query, { todos: listedTodos(), today: todayLocal(), sites, standing }),
+      }
     },
     goals: {
       list: async () => clone([...goals].sort((a, b) => a.tabPosition - b.tabPosition).map(withStatus)),

@@ -44,8 +44,11 @@ const seed = (): FixtureSeed => ({
   artifacts: [brief],
 })
 
+/** A search's answer with no tasks, sites or agents (SearchSections.test.tsx covers those). */
+const noLists = { tasks: [], sites: [], agents: [] }
+
 /** A search's answer with goal hits only. */
-const goalHits = (hits: SearchHit[]): SearchResults => ({ sessions: [], hits })
+const goalHits = (hits: SearchHit[]): SearchResults => ({ ...noLists, sessions: [], hits })
 
 /** With `hits`, the goal index answers those whatever the query; sessions still come from the bridge's own search. */
 function setup(hits?: SearchHit[], edit?: (s: FixtureSeed) => void) {
@@ -53,7 +56,7 @@ function setup(hits?: SearchHit[], edit?: (s: FixtureSeed) => void) {
   edit?.(s)
   const bridge = createFixtureBridge(s)
   const real = bridge.search
-  const search = vi.fn(hits ? async (query: string): Promise<SearchResults> => ({ sessions: (await real(query)).sessions, hits }) : real)
+  const search = vi.fn(hits ? async (query: string): Promise<SearchResults> => ({ ...noLists, sessions: (await real(query)).sessions, hits }) : real)
   bridge.search = search
   const setTabOpen = vi.spyOn(bridge.goals, 'setTabOpen')
   render(<App bridge={bridge} />)
@@ -229,6 +232,7 @@ describe('Search', () => {
     fireEvent.change(input, { target: { value: 'cap' } })
     await waitFor(() => expect(answers.has('cap')).toBe(true))
     answers.get('cap')!({
+      ...noLists,
       sessions: [sessionHit(capSession)],
       hits: [
         { goalId: 'closed', kind: 'decision', refId: 'd-cap', text: capDecision.text },
@@ -331,6 +335,7 @@ describe('Search: sessions', () => {
     const { search } = withSessions()
     // As main ranks them: both titled matches (the untitled one names itself by its first message) before the folder-only match.
     search.mockResolvedValue({
+      ...noLists,
       sessions: [untitled!, login!, old!].map(sessionHit),
       hits: [{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }],
     })
@@ -401,6 +406,7 @@ describe('Search: sessions', () => {
   it('when only the goal index fails, the sessions found still show and open, with what failed', async () => {
     const { search } = withSessions()
     search.mockResolvedValue({
+      ...noLists,
       sessions: [sessionHit(sessions()[0]!)],
       hits: [],
       error: 'Goals, decisions, files and runs could not be searched: Search index is busy',
@@ -418,6 +424,7 @@ describe('Search: sessions', () => {
   it('when only the session index fails, the goal results still show, with what failed', async () => {
     const { search } = withSessions()
     search.mockResolvedValue({
+      ...noLists,
       sessions: [],
       hits: [{ goalId: 'open', kind: 'goal', refId: 'open', text: 'Pricing model' }],
       error: 'Sessions could not be searched: Search index is busy',
@@ -450,7 +457,7 @@ describe('Search: sessions', () => {
     expect(input).toHaveValue('login bug')
     expect(document.querySelector('[data-strip-title]')).toBeNull()
     // Asked again, the search no longer has it.
-    answer({ sessions: [], hits: [] })
+    answer({ ...noLists, sessions: [], hits: [] })
     expect(await screen.findByText('No matches')).toBeInTheDocument()
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
   })
@@ -488,7 +495,7 @@ describe('Search: sessions', () => {
     expect(shownResults()).not.toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(input).toHaveValue('login bug')
-    answer({ sessions: [sessionHit(sessions()[0]!)], hits: [] })
+    answer({ ...noLists, sessions: [sessionHit(sessions()[0]!)], hits: [] })
     expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Fix the login bug'))
@@ -558,12 +565,12 @@ describe('SearchBar', () => {
   const now = Date.now()
   const hit = (id: string, title: string, minutes: number): SessionHit =>
     sessionHit(outsideRow({ id, title, firstMessage: title, folder: '~/code', lastActivityAt: new Date(now - minutes * 60_000).toISOString() }))
-  const none = async (): Promise<SearchResults> => ({ sessions: [], hits: [] })
+  const none = async (): Promise<SearchResults> => ({ ...noLists, sessions: [], hits: [] })
 
   it('the highlighted session stays highlighted, and is what Enter opens, when the list comes back re-sorted', async () => {
     const onOpenSession = vi.fn()
-    const search = vi.fn(async (): Promise<SearchResults> => ({ sessions: [hit('a', 'alpha task', 1), hit('b', 'beta task', 2)], hits: [] }))
-    render(<SearchBar search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
+    const search = vi.fn(async (): Promise<SearchResults> => ({ ...noLists, sessions: [hit('a', 'alpha task', 1), hit('b', 'beta task', 2)], hits: [] }))
+    render(<SearchBar today="2026-12-08" onLand={vi.fn()} search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'task' } })
@@ -571,7 +578,7 @@ describe('SearchBar', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(screen.getByRole('option', { name: /beta task/ })).toHaveAttribute('aria-selected', 'true')
     // Beta works on and becomes the newest: asked again (the field was left and come back to), it is first, and stays the highlighted one.
-    search.mockResolvedValue({ sessions: [hit('b', 'beta task', 0), hit('a', 'alpha task', 1)], hits: [] })
+    search.mockResolvedValue({ ...noLists, sessions: [hit('b', 'beta task', 0), hit('a', 'alpha task', 1)], hits: [] })
     fireEvent.blur(input)
     fireEvent.focus(input)
     await waitFor(() => expect(screen.getAllByRole('option')[0]).toHaveTextContent('beta task'))
@@ -583,8 +590,8 @@ describe('SearchBar', () => {
   it('a session result is drawn and opened from the search call alone: no board row, no first message', async () => {
     const onOpenSession = vi.fn()
     const found: SessionHit = { id: 'r-9', kind: 'run', provider: 'codex', title: 'Reconcile the ledger', folder: '~/work/ledger', activityAt: new Date(now - 5 * 60_000).toISOString() }
-    const search = vi.fn(async (): Promise<SearchResults> => ({ sessions: [found], hits: [] }))
-    render(<SearchBar search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
+    const search = vi.fn(async (): Promise<SearchResults> => ({ ...noLists, sessions: [found], hits: [] }))
+    render(<SearchBar today="2026-12-08" onLand={vi.fn()} search={search} goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'ledger' } })
@@ -602,7 +609,7 @@ describe('SearchBar', () => {
     render(
       <>
         <textarea aria-label="Composer" />
-        <SearchBar search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />
+        <SearchBar today="2026-12-08" onLand={vi.fn()} search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />
       </>,
     )
     const composer = screen.getByRole('textbox', { name: 'Composer' })
@@ -617,7 +624,7 @@ describe('SearchBar', () => {
   })
 
   it('an Escape that belongs to an input method composition leaves the text alone', () => {
-    render(<SearchBar search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />)
+    render(<SearchBar today="2026-12-08" onLand={vi.fn()} search={none} goals={[]} onSelect={vi.fn()} onOpenSession={vi.fn()} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     fireEvent.change(input, { target: { value: 'half typed' } })
     fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
