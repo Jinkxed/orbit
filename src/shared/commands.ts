@@ -39,6 +39,8 @@ export const EVERY_FOLDER_SCOPES: ReadonlySet<string> = new Set(['user', 'claude
 
 /** A target's commands, and whether another app holds it live (then none, Orbit's own included, are offered). */
 export interface CommandListing {
+  /** The open menu can ask again with refreshPlugins to pick up marketplace installs. */
+  canRefreshPlugins?: true
   commands: SlashCommand[]
   heldElsewhere: boolean
 }

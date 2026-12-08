@@ -344,6 +344,8 @@ export interface ProviderAdapter {
   archive?(nativeRef: string): Promise<void>
   /** The live process's own command list for the run; null when the adapter holds no live process for it. Absent: not reported. */
   commands?(runId: string): Promise<ReportedCommand[] | null>
+  /** Updates the provider's installed plugins before a second menu listing. */
+  refreshPlugins?(): Promise<void>
   /** A command list without a live session (Codex only). Absent: only a live process reports commands. */
   folderCommands?(folder: string): Promise<ReportedCommand[]>
 }

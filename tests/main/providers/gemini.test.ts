@@ -13,6 +13,9 @@ import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { answerMcp, INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
+import { useTempOrbitHome } from '../../processes'
+
+useTempOrbitHome()
 
 type Json = Record<string, unknown>
 

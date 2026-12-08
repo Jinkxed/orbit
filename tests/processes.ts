@@ -1,6 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { expect, onTestFailed, onTestFinished } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { afterAll, beforeAll, expect, onTestFailed, onTestFinished } from 'vitest'
 import { pidAlive } from '../src/main/outside/liveness'
 
 /** Whether a process with this pid exists now. */
@@ -11,9 +10,22 @@ export const alive = pidAlive
  * app-server's) must stay under macOS's 104-byte path limit, which a tmpdir() path would break.
  */
 export function shortOrbitHome(): string {
-  const home = `/tmp/ob-${randomBytes(4).toString('hex')}`
-  mkdirSync(home, { recursive: true })
-  return home
+  return mkdtempSync('/tmp/ob-')
+}
+
+/** Gives a provider test suite its own data root for relay paths and session state. */
+export function useTempOrbitHome(): void {
+  let home: string
+  const previous = process.env['ORBIT_HOME']
+  beforeAll(() => {
+    home = shortOrbitHome()
+    process.env['ORBIT_HOME'] = home
+  })
+  afterAll(() => {
+    if (previous === undefined) delete process.env['ORBIT_HOME']
+    else process.env['ORBIT_HOME'] = previous
+    rmSync(home, { recursive: true, force: true })
+  })
 }
 
 /** SIGKILLs every process of `pids` still running, then waits (up to `timeoutMs`) until they are all gone. */

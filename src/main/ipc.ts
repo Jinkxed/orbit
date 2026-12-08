@@ -739,10 +739,10 @@ export function registerIpc(
     }
   }))
   // The `/` menu's commands for a run, a session, or a new session's provider and folder.
-  handle('orbit:commands:list', (_e, target: unknown) => {
+  handle('orbit:commands:list', (_e, target: unknown, refreshPlugins: unknown) => {
     const parsed = parseCommandTarget(target)
     if (!commands) throw new Error('Slash commands are not available')
-    return oneDiscoveryPerAction(() => commands.list(parsed))
+    return oneDiscoveryPerAction(() => commands.list(parsed, refreshPlugins === true))
   })
   // The `@` menu's files, from the folder the same targets work in. A new Scratch session's folder is made only when it
   // starts, so it has no files yet (the scratch root holds other sessions' folders); an outside session whose folder is

@@ -12,6 +12,7 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { GeminiAdapterOptions } from '../../../src/main/providers/gemini/adapter'
 import type { InjectSkills } from '../../../src/main/providers/types'
 import { CommandCatalog, parseCommandTarget, skillInjector, type ResolvedTarget } from '../../../src/main/skills/catalog'
+import { deferred } from '../../deferred'
 import { oneDiscoveryPerAction } from '../../../src/main/skills/discover'
 import { refreshInjection } from '../../../src/main/skills/inject'
 import { resolveCommandTarget } from '../../../src/main/sessions'
@@ -73,6 +74,38 @@ afterEach(async () => {
 })
 
 describe('CommandCatalog', () => {
+  it('refreshes Codex plugins for the open menu and skips the marketplace when sending a command', async () => {
+    resolved.provider = 'codex'
+    const target = { runId: 'run-1' }
+    const plugin = { name: 'linear-workflow:linear-check', description: 'Check Linear' }
+    const commands = [...CODEX_COMMANDS]
+    adapters.codex.commands = async () => commands
+    const refreshPlugins = vi.fn(async () => { commands.push(plugin) })
+    Object.assign(adapters.codex, { refreshPlugins })
+    expect(await catalog.list(target)).toMatchObject({ canRefreshPlugins: true })
+    expect(refreshPlugins).not.toHaveBeenCalled()
+    expect((await catalog.list(target, true)).commands).toContainEqual(expect.objectContaining(plugin))
+    expect(await catalog.call(target, '/' + plugin.name)).toEqual({ name: plugin.name, args: '' })
+    expect(refreshPlugins).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds the refreshed menu if another app takes the session during plugin sync', async () => {
+    resolved.provider = 'codex'
+    const started = deferred()
+    const finish = deferred()
+    Object.assign(adapters.codex, {
+      refreshPlugins: () => {
+        started.resolve()
+        return finish.promise
+      },
+    })
+    const menu = catalog.list({ runId: 'run-1' }, true)
+    await started.promise
+    resolved.heldElsewhere = true
+    finish.resolve()
+    expect(await menu).toEqual({ commands: [], heldElsewhere: true })
+  })
+
   it('labels a live list by where each skill lives', async () => {
     adapters.claude.commands = async () => [
       { name: 'probe-alpha', description: 'Alpha, as Claude reports it' },

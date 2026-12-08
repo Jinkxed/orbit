@@ -2166,11 +2166,11 @@ describe('command channel', () => {
 
     expect(await call('orbit:commands:list', { runId: 'run-1', extra: true })).toEqual({ commands: [compact], heldElsewhere: false })
     await call('orbit:commands:list', { session: { type: 'outside', id: 'o-1' } })
-    await call('orbit:commands:list', { provider: 'codex', folder: root })
+    await call('orbit:commands:list', { provider: 'codex', folder: root }, true)
     expect(list.mock.calls).toEqual([
-      [{ runId: 'run-1' }],
-      [{ session: { type: 'outside', id: 'o-1' } }],
-      [{ provider: 'codex', folder: root }],
+      [{ runId: 'run-1' }, false],
+      [{ session: { type: 'outside', id: 'o-1' } }, false],
+      [{ provider: 'codex', folder: root }, true],
     ])
   })
 })

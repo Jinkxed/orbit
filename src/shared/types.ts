@@ -453,7 +453,7 @@ export interface SearchResults extends ListHits {
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
   commands: {
-    list(target: CommandTarget): Promise<CommandListing>
+    list(target: CommandTarget, refreshPlugins?: boolean): Promise<CommandListing>
   }
   /** The `@` menu's files: the target's working folder, relative paths (none when its folder is not known). */
   files: {

@@ -25,8 +25,10 @@ const TICKETS_STDOUT = [
 let home: string
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'orbit-housekeeping-index-'))
+  vi.stubEnv('ORBIT_HOME', home)
 })
 afterAll(() => {
+  vi.unstubAllEnvs()
   rmSync(home, { recursive: true, force: true })
 })
 

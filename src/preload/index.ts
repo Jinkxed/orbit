@@ -7,7 +7,7 @@ import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
   commands: {
-    list: (target) => ipcRenderer.invoke('orbit:commands:list', target),
+    list: (target, refreshPlugins) => ipcRenderer.invoke('orbit:commands:list', target, refreshPlugins),
   },
   files: {
     list: (target) => ipcRenderer.invoke('orbit:files:list', target),

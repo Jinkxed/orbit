@@ -124,6 +124,7 @@ describe('keeper mode', () => {
   })
 
   it('a keeper command line readies Electron for a keeper first, then runs only the keeper: the app never starts', () => {
+    vi.stubEnv('ORBIT_HOME', '/h')
     const switches = 'in-process-gpu disable-gpu enable-features=NetworkServiceInProcess2 disable-software-rasterizer disable-gpu-shader-disk-cache'
     const packaged = dispatch([KEEPER, ...keeperArgs(orbitKeeperLaunch({ execPath: ORBIT, packaged: true, appPath: '' }), 'claude', '/h/keepers/r/g')])
     expect(packaged).toEqual({ took: 'keeper', calls: [`prepareKeeper /h/keepers/r/g/chromium ${switches}`, 'runKeeper'], keeper: { mode: 'claude', folder: '/h/keepers/r/g' } })

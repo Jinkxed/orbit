@@ -64,8 +64,13 @@ export class CommandCatalog {
 
   constructor(private readonly deps: CatalogDeps) {}
 
-  async list(target: CommandTarget): Promise<CommandListing> {
-    return (await this.listing(target, false)).listing
+  async list(target: CommandTarget, refreshPlugins = false): Promise<CommandListing> {
+    if (refreshPlugins) {
+      const { provider, folder, heldElsewhere } = await this.deps.resolve(target)
+      if (folder && !heldElsewhere) await this.deps.adapters[provider].refreshPlugins?.()
+    }
+    // Ownership and the working folder can change while the marketplace request is out.
+    return (await this.listing(target, false, !refreshPlugins)).listing
   }
 
   /**
@@ -73,7 +78,7 @@ export class CommandCatalog {
    * message sent (`settle` true: stale verdicts are refreshed first, in the send's user action, so its session start
    * shares that refresh, and judged again: a skill added since is a command the moment the session would load it).
    */
-  private async listing(target: CommandTarget, settle: boolean): Promise<{ listing: CommandListing; stale: boolean }> {
+  private async listing(target: CommandTarget, settle: boolean, offerPluginRefresh = false): Promise<{ listing: CommandListing; stale: boolean }> {
     const { provider, folder, runId, heldElsewhere } = await this.deps.resolve(target)
     if (heldElsewhere) return { listing: { commands: [], heldElsewhere: true }, stale: false }
     // A provider that takes no slash commands or skills (the dot): a message to it is text.
@@ -118,7 +123,12 @@ export class CommandCatalog {
       commands.push(...kept.map((c) => labeled(provider, c, 'builtin')))
     }
     const seen = new Set<string>()
-    return { listing: { commands: commands.filter((c) => !terminal.has(c.name) && !seen.has(c.name) && seen.add(c.name)), heldElsewhere: false }, stale }
+    const listing: CommandListing = {
+      commands: commands.filter((c) => !terminal.has(c.name) && !seen.has(c.name) && seen.add(c.name)),
+      heldElsewhere: false,
+    }
+    if (offerPluginRefresh && folder && adapter.refreshPlugins) listing.canRefreshPlugins = true
+    return { listing, stale }
   }
 
   /**

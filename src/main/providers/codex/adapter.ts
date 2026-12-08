@@ -34,7 +34,7 @@ import {
 import { startTerminalRelay, type RelayAnswer, type RelayGate, type TerminalRelay } from './terminalRelay'
 import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './watcher'
 import type { WsLines } from './wsLines'
-import { serialByKey } from '../../serial'
+import { joinInFlight, serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
@@ -46,6 +46,7 @@ import { delegationInput, unwrapDelegation } from './delegation'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsParams } from './protocol/v2/GetAccountRateLimitsParams'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
+import type { PluginReconcileParams } from './protocol/v2/PluginReconcileParams'
 import type { Model } from './protocol/v2/Model'
 import type { ModelListParams } from './protocol/v2/ModelListParams'
 import type { ModelListResponse } from './protocol/v2/ModelListResponse'
@@ -234,6 +235,7 @@ const TIMED_METHODS = new Set([
   'turn/steer',
   'skills/extraRoots/set',
   'skills/list',
+  'plugin/reconcile',
   'thread/goal/set',
   'thread/goal/clear',
   'thread/goal/get',
@@ -1290,6 +1292,17 @@ export class CodexAdapter implements ProviderAdapter {
   folderCommands(folder: string): Promise<ReportedCommand[]> {
     return this.listCommands(folder, folder || null)
   }
+
+  /** A skills rescan only sees plugins the server already knows. Reconcile outside the roots lock so
+   * that a marketplace request never holds up another folder's turn. Concurrent menus share the request. */
+  readonly refreshPlugins = joinInFlight(async () => {
+    try {
+      await this.call('plugin/reconcile', { reason: 'command_list' } satisfies PluginReconcileParams)
+    } catch (err) {
+      // An older or offline server can still list the skills it already has.
+      if (!(err instanceof JsonRpcError && isMissingMethod(err))) console.warn(`[orbit] Could not refresh Codex plugins: ${errorMessage(err)}`)
+    }
+  })
 
   /**
    * The folder's skills (under `roots`' extra roots) then CODEX_COMMANDS, which win a name both have, as send does.
