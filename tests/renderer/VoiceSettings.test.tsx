@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import type { SpeechVoice } from '../../src/renderer/voice/deps'
 import { speakingVoices, VoiceSettings } from '../../src/renderer/VoiceSettings'

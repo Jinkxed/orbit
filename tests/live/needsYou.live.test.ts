@@ -6,16 +6,15 @@ import { shortOrbitHome } from '../processes'
 
 // Real Claude turns through Orbit's supervisor, judged by real Haiku housekeeping, in a temp ORBIT_HOME (kept and
 // printed, so the built app can be opened on it). A run whose turn ends asking two questions in plain text puts its
-// goal in Needs you; a run that ends with finished work stays out.
+// card in Needs you; a run that ends with finished work stays out.
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question written as text (live)', () => {
-  it('a goal run that asks in text needs you; a finished goal-less run does not', async () => {
+  it('a run that asks in text needs you; a finished run does not', async () => {
     // Short, for the keeper sockets under it.
     const home = shortOrbitHome()
     process.env['ORBIT_HOME'] = home
     const { openDb } = await import('../../src/main/store/db')
     const { dbPath } = await import('../../src/main/paths')
     const { setSetting } = await import('../../src/main/store/settings')
-    const { createGoal, listGoals } = await import('../../src/main/store/goals')
     const { getRun, listLooseRuns } = await import('../../src/main/store/runs')
     const { HousekeeperJobs, housekeeperFromSettings } = await import('../../src/main/housekeeper-jobs')
     const { isActive } = await import('../../src/shared/status')
@@ -29,11 +28,10 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     const jobs = new HousekeeperJobs(db, housekeeperFromSettings(db, () => null), () => {})
     const claude = new ClaudeAdapter({ injectSkills: skillInjector(db, 'claude') })
     const sup = new RunSupervisor(db, { claude, codex: new CodexAdapter({ injectSkills: skillInjector(db, 'codex') }) }, () => {}, jobs)
-    const goal = createGoal(db, { title: 'Quarterly report', icon: 'target', color: 'fg-data-blue' })
     const folder = mkdtempSync(join(tmpdir(), 'orbit-needsyou-work-'))
     const opts = { folder, model: 'claude-haiku-5-5' }
     const ask = await sup.startRun(
-      goal.id,
+      null,
       'claude',
       {
         text:
@@ -56,12 +54,13 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('Needs you for a question wri
     expect([await settled(ask.id), await settled(done.id)]).toEqual(['idle', 'idle'])
     await jobs.idle()
 
-    const g = listGoals(db).find((x) => x.id === goal.id)!
-    const loose = listLooseRuns(db).find((l) => l.run.id === done.id)!
-    console.log(`live needs-you (ORBIT_HOME ${home}):`, JSON.stringify({ goal: [g.status, g.summary], done: loose.waitingReason ?? null }))
+    const loose = listLooseRuns(db)
+    const asked = loose.find((l) => l.run.id === ask.id)!
+    const finished = loose.find((l) => l.run.id === done.id)!
+    console.log(`live needs-you (ORBIT_HOME ${home}):`, JSON.stringify({ ask: asked.waitingReason ?? null, done: finished.waitingReason ?? null }))
     expect(getRun(db, ask.id)!.waitsOnYou).toBe(true)
-    expect(g.status).toBe('needs_you')
-    expect(loose.waitingReason).toBeUndefined()
+    expect(asked.waitingReason).toBe('text')
+    expect(finished.waitingReason).toBeUndefined()
     jobs.dispose()
     await claude.dispose()
   }, 240_000)

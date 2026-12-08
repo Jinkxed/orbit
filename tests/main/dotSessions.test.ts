@@ -15,7 +15,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { DOT_NO_PARENT, RecordedReplyError, replyToSession, sessionFolder, sessionThread, SHELL_NOT_HERE, startSession, type SessionsDeps } from '../../src/main/sessions'
 import { boardLayout } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { createGoal } from '../../src/main/store/goals'
+import { insertGoal } from './goalRow'
 import { getPending, getRun, listEventsForRun, listOpenPendingForRun } from '../../src/main/store/runs'
 import { isRecorded, NotSentError, RunSupervisor } from '../../src/main/supervisor'
 import { DOT_NOT_IN_GOALS } from '../../src/shared/providerTraits'
@@ -475,7 +475,7 @@ describe('a session with the dot', () => {
   })
 
   it("never runs a goal's step", async () => {
-    const goal = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const goal = insertGoal(db, { title: 'G' })
     await expect(sup.startRun(goal.id, 'dot', { text: 'x', images: [] }, { model: 'dot' })).rejects.toThrow(DOT_NOT_IN_GOALS)
     expect(runCount()).toBe(0)
     expect(sends).toEqual([])

@@ -10,12 +10,9 @@ import { iso, sqlList, stmt, transaction } from './db'
 import type { SyncState } from './sessionTitles'
 
 export type ExternalState = 'new' | 'filed' | 'dismissed'
-export type SuggestionSource = 'folder' | 'generated'
 
 export interface ExternalSession extends Omit<OutsideSession, 'startedIn'> {
   id: string
-  suggestedGoalId: string | null
-  suggestionSource: SuggestionSource | null
   state: ExternalState
   runId: string | null
   createdAt: number
@@ -64,8 +61,6 @@ interface Row {
   title: string | null
   first_message: string
   last_activity_at: number
-  suggested_goal_id: string | null
-  suggestion_source: SuggestionSource | null
   state: ExternalState
   run_id: string | null
   session_started_at: number | null
@@ -129,8 +124,6 @@ const fromRow = (r: Row): ExternalSession => ({
   title: r.title,
   firstMessage: r.first_message,
   lastActivityAt: r.last_activity_at,
-  suggestedGoalId: r.suggested_goal_id,
-  suggestionSource: r.suggestion_source,
   state: r.state,
   runId: r.run_id,
   startedAt: r.session_started_at,
@@ -202,15 +195,6 @@ export function externalSessionOfRun(db: DatabaseSync, runId: string): ExternalS
 export function listExternalSessions(db: DatabaseSync, state: ExternalState = 'new'): ExternalSession[] {
   const rows = stmt(db, `${SESSION_SELECT} WHERE es.state = ? ORDER BY es.last_activity_at DESC, es.id`).all(state) as unknown as Row[]
   return rows.map(fromRow)
-}
-
-/** Records the goal suggested for a session and where the suggestion came from; null clears it. Never files. */
-export function setSuggestion(db: DatabaseSync, id: string, suggestion: { goalId: string; source: SuggestionSource } | null): void {
-  stmt(db, 'UPDATE external_sessions SET suggested_goal_id = ?, suggestion_source = ? WHERE id = ?').run(
-    suggestion?.goalId ?? null,
-    suggestion?.source ?? null,
-    id,
-  )
 }
 
 /** A tracked session the watcher reads the record of. */
@@ -634,7 +618,7 @@ export const RUN_SESSION_JOIN = 'es.id = (SELECT es1.id FROM external_sessions e
  * driver), or driven by Orbit with no turn running in Orbit. recordReadSql is the same rule in SQL.
  */
 export const recordRead = (drivenAt: number | null, status: RunStatus): boolean => drivenAt === null || !isActive(status)
-export const recordReadSql = (es: string, r: string): string =>
+const recordReadSql = (es: string, r: string): string =>
   `(${es}.driven_at IS NULL OR ${r}.status NOT IN (${sqlList(ACTIVE_STATUSES)}))`
 
 /** A session Orbit drives and runs no turn on now, whose record the watcher reads (observeOwnRuns). */

@@ -1,14 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { outsideRow } from './helpers'
 
 const row = outsideRow({ id: 't', firstMessage: 'Tree ask' })
 
 /** The app on the fixture bridge with one session, showing `selected` at launch, and a spy on thread loads. */
 function launch(selected: string) {
-  const bridge = createFixtureBridge({ goals: [], settings: { 'ui.selected': selected }, outside: [row] })
+  const bridge = createFixtureBridge({ settings: { 'ui.selected': selected }, outside: [row] })
   const thread = vi.spyOn(bridge.sessions, 'thread')
   render(<App bridge={bridge} />)
   /** Each load's `opened`, in order: only Chad opening the view may check a guarded folder (and prompt). */

@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
-import { launching, pasteFiles, slowDetail, todo } from './helpers'
+import { launching, pasteFiles, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -161,7 +161,7 @@ describe('App', () => {
       vi.restoreAllMocks()
     })
 
-    it('stay in the strip while a card, a goal or Tasks is open', async () => {
+    it('stay in the strip while a card, Agents or Tasks is open', async () => {
       await renderHome()
       fireEvent.change(homeBox(), { target: { value: ASK } })
       await attach(shot(), report())
@@ -173,8 +173,8 @@ describe('App', () => {
       await backHome()
       expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
 
-      fireEvent.click(screen.getByRole('tab', { name: /Vendor contract review/ }))
-      await screen.findByRole('heading', { name: 'Vendor contract review' })
+      fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+      await screen.findByRole('heading', { name: 'Agents' })
       await backHome()
       expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
 
@@ -306,29 +306,26 @@ describe('App', () => {
     render(<App bridge={bridge} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     expect(within(screen.getByRole('main')).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: /Vendor contract review/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Agents' })).toBeInTheDocument()
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('a goal open at launch says it is checking runs from last time until the launch finishes; the board shows meanwhile', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
-    const launch = launching(bridge)
-    render(<App bridge={bridge} />)
-    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
-    // Its tab is there (the goals list answers at once); its runs are not read until the launch has checked them.
-    expect(screen.getByRole('tab', { name: /Vendor contract review/ })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+  it('the board shows no goal cards and the strip no goal tabs: a former goal id stored as the view opens the board, under Home, Tasks, Agents and Sites', async () => {
+    // 'vendor' was the sample's Vendor contract review goal; its runs are now sessions of their own on the board.
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
-    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /Vendor contract review/ }))
-    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
-
-    await act(async () => launch.finish())
-    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
-    expect(await screen.findAllByRole('group', { name: 'Needs you' })).toHaveLength(3)
-    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
+    const nav = screen.getByRole('tablist', { name: 'Navigation' })
+    expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), 'Agents', 'Sites'])
+    expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tablist', { name: 'Goals' })).not.toBeInTheDocument()
+    const main = within(screen.getByRole('main'))
+    for (const title of ['Vendor contract review', 'Pricing model refresh', 'Q4 board deck', 'Hiring plan', 'Launch notes', 'Customer interviews']) {
+      expect(screen.queryByRole('tab', { name: new RegExp(title) })).not.toBeInTheDocument()
+      expect(main.queryByRole('listitem', { name: title })).not.toBeInTheDocument()
+      expect(main.queryByRole('heading', { name: title })).not.toBeInTheDocument()
+    }
+    // A former goal's run is a session card like any other.
+    expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()
   })
 
   it("a session open at launch says it is checking runs from last time until the launch finishes, then shows its thread", async () => {
@@ -345,44 +342,27 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('a goal open at launch keeps the checking line until its runs are in: no empty goal after the launch finishes', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
-    const launch = launching(bridge)
-    const detail = slowDetail(bridge)
-    render(<App bridge={bridge} />)
-    expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
-    await act(async () => launch.finish())
-    await act(async () => new Promise<void>((r) => setTimeout(r, 20)))
-    // Main has answered the launch; the goal's runs have not landed yet.
-    expect(screen.getByText('Checking runs from last time')).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
-    await act(async () => detail.arrive())
-    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
-    expect(await screen.findAllByRole('group', { name: 'Needs you' })).toHaveLength(3)
-    expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
-  })
-
   it('a launch that fails says why over the board, whatever view was stored: nothing is being checked any more', async () => {
-    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'session:run:l1' } })
     const launch = launching(bridge)
     render(<App bridge={bridge} />)
     expect(await screen.findByText('Checking runs from last time')).toBeInTheDocument()
     await act(async () => launch.fail('Orbit could not check the runs from last time'))
     expect(await screen.findByRole('alert')).toHaveTextContent('Orbit could not check the runs from last time')
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
-    // The board's lists did load, so the board shows under the error; not the goal, whose runs were never read.
+    // The board's lists did load, so the board shows under the error; not the session, whose thread was never read.
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     expect(within(screen.getByRole('main')).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Rename the billing webhook handlers' })).not.toBeInTheDocument()
     expect(screen.getByRole('main').querySelector('[class*="checking"]')).toBeNull()
   })
 
-  it('says nothing, with no empty line, in the moment before the first lists are in', async () => {
+  it('says nothing, with no empty line, in the moment before the stored view is read', async () => {
     const bridge = homeBridge()
-    const list = bridge.goals.list
+    const get = bridge.settings.get.bind(bridge.settings)
     let arrive!: () => void
     const gate = new Promise<void>((r) => (arrive = r))
-    bridge.goals.list = () => gate.then(list)
+    bridge.settings.get = (key) => (key === 'ui.selected' ? gate.then(() => get(key)) : get(key))
     render(<App bridge={bridge} />)
     await act(async () => new Promise<void>((r) => setTimeout(r, 20)))
     expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument()
@@ -485,20 +465,5 @@ describe('App', () => {
   it('says so when the bridge is missing instead of crashing', () => {
     render(<App bridge={undefined} />)
     expect(screen.getByText('The Orbit bridge did not load. Restart the app.')).toBeInTheDocument()
-  })
-
-  it('opens the selected goal with its pending cards, run log labeled by provider and model, and composer', async () => {
-    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
-    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
-    const needsYou = await screen.findAllByRole('group', { name: 'Needs you' })
-    // The sample holds a Claude edit approval, a Codex command approval and a Claude question.
-    expect(needsYou).toHaveLength(3)
-    expect(
-      screen.getByText('For this session: Edit(//Users/me/Library/Application Support/Orbit/Data/projects/vendor/notes/redline-summary.md)'),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Claude · Opus 5.5 · High' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Codex · GPT-6.2 Sol' })).toBeInTheDocument()
-    // The newest run is last, so Continue goes to Codex.
-    expect(screen.getByRole('button', { name: 'Continue with Codex' })).toBeInTheDocument()
   })
 })

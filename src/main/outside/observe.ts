@@ -385,8 +385,8 @@ function continuedElsewhere(db: DatabaseSync, run: Run, history: ProviderHistory
  * turn running in Orbit is left alone: the supervisor's own state wins. A record continued by another process
  * (continuedElsewhere) makes the run observed (markContinuedElsewhere, Orbit's own turns not imported again) and is
  * applied as an observed record (applyRecord): Working while its turn runs, new turns imported. Otherwise only what it
- * shows is stored: its last turn, newest write and the background jobs still running, which the board, goal status and
- * thread view read as In background. A record older than the one last read, or none, changes nothing. Says which it was.
+ * shows is stored: its last turn, newest write and the background jobs still running, which the board and thread view
+ * read as In background. A record older than the one last read, or none, changes nothing. Says which it was.
  */
 export function applyOwnRecord(db: DatabaseSync, runId: string, history: ProviderHistory | null, hold: OrbitHold): OwnOutcome {
   return transaction(db, () => {

@@ -28,7 +28,7 @@ export interface RunAgent {
   onModel(model: string): Promise<unknown>
 }
 
-/** What changes a run's settings mid-session: the bridge's, or the goal view's props passing them on. */
+/** What changes a run's settings mid-session: the bridge's run calls. */
 export type RunSettingChanges = Pick<OrbitBridge['runs'], 'setFast' | 'setEffort' | 'setModel'>
 
 /**
@@ -72,8 +72,8 @@ function fastHint(fast: boolean, blocked: { needs: string; has: string } | null,
  * speed with it (main's choiceForModel: a level or Fast the new model lacks resets). Every change goes to main, which
  * applies a run's model and effort changes one at a time in the order picked (and skips one already in force), so a
  * pick made while another is on its way is never dropped. Only the latest change's failure is said beside them, and a
- * send is never refused for one. The thread view's reply box and a goal's composer, continuing a run, both show it.
- * Its names, levels and speed follow the catalog (useModels).
+ * send is never refused for one. The thread view's reply box shows it. Its names, levels and speed follow the catalog
+ * (useModels).
  */
 export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: boolean }) {
   useModels()

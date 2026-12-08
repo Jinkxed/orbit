@@ -30,5 +30,5 @@ export const TEXT_LINE_MAX = 120
 /** Text as a short line: oneLine within TEXT_LINE_MAX characters; null when it is not text or is empty. */
 export const textLine = (text: unknown): string | null => (typeof text === 'string' && oneLine(text, TEXT_LINE_MAX)) || null
 
-/** A search query as its words: every one must match, anywhere, for a result. The goal index and session search share it. */
+/** A search query as its words: every one must match, anywhere, for a result (session search). */
 export const searchTerms = (query: string): string[] => query.split(/\s+/).filter(Boolean)

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { comparisonByRequest, getComparison, listComparisons, saveComparison } from '../../../src/main/store/comparisons'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { recordVersions } from '../../../src/main/store/artifacts'
 import { writeFileSync } from 'node:fs'
 import { appendEvent, createStepAndRun, finalAnswer } from '../../../src/main/store/runs'
@@ -44,7 +44,7 @@ const row = (goalId: string, run: { stepId: string }, source: string, requestId:
 
 describe('finalAnswer', () => {
   it('returns the latest final assistant message', () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const run = newRun(g.id)
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'go', final: true })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'draft', final: false })
@@ -56,7 +56,7 @@ describe('finalAnswer', () => {
   })
 
   it('is null without one', () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const run = newRun(g.id)
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'go', final: true })
     appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'partial', final: false })
@@ -66,7 +66,7 @@ describe('finalAnswer', () => {
 
 describe('comparisons', () => {
   it('saves a row and reads it back by request id with its run', () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const src = newRun(g.id)
     const cmp = newRun(g.id)
     const saved = saveComparison(db, row(g.id, cmp, src.id, 'req-1'))
@@ -76,14 +76,14 @@ describe('comparisons', () => {
   })
 
   it('round-trips a file target', () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const cmp = newRun(g.id)
     const saved = saveComparison(db, { ...row(g.id, cmp, '', 'req-f'), kind: 'review', sourceRunId: null, target: { kind: 'file', versionId: 'v1' }, targetSha256: 'abc', snapshotPath: '/s/abc/doc.md', answerText: null })
     expect(saved).toMatchObject({ kind: 'review', sourceRunId: null, target: { kind: 'file', versionId: 'v1' }, targetSha256: 'abc', snapshotPath: '/s/abc/doc.md', answerText: null })
   })
 
   it('rejects a duplicate request_id', () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const src = newRun(g.id)
     const a = newRun(g.id)
     const b = newRun(g.id)
@@ -92,8 +92,8 @@ describe('comparisons', () => {
   })
 
   it("listComparisons returns only the goal's rows, oldest first", () => {
-    const g1 = createGoal(db, { title: 'G1', icon: 'rocket', color: 'blue' })
-    const g2 = createGoal(db, { title: 'G2', icon: 'rocket', color: 'blue' })
+    const g1 = insertGoal(db, { title: 'G1' })
+    const g2 = insertGoal(db, { title: 'G2' })
     const s1 = newRun(g1.id)
     const s2 = newRun(g2.id)
     const a = newRun(g1.id)
@@ -107,7 +107,7 @@ describe('comparisons', () => {
   })
 
   it('carries the reviewed file path and reads back by id', async () => {
-    const g = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const g = insertGoal(db, { title: 'G' })
     const writer = newRun(g.id)
     const file = join(root, 'pricing.md')
     writeFileSync(file, 'Basic 10')

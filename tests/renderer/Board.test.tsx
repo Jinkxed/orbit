@@ -5,20 +5,12 @@ import { App } from '../../src/renderer/App'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { EMPTY_LAYOUT, keptOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
 import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
-import { goal, memorySettings, outsideRow } from './helpers'
+import { memorySettings, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
-
-const goals = [
-  goal({ id: 'a', title: 'Vendor contract', status: 'needs_you', summary: 'Draft review needs you' }),
-  goal({ id: 'b', title: 'Data migration', status: 'working', summary: 'Backfill running' }),
-  goal({ id: 'c', title: 'Launch notes', status: 'done', doneAt: '2026-11-24T10:00:00.000Z', lastActivityAt: '2026-11-24T09:00:00.000Z' }),
-  goal({ id: 'e', title: 'Hiring plan', status: 'ready_to_review', lastActivityAt: new Date(Date.now() - 3_600_000).toISOString() }),
-  goal({ id: 'f', title: 'Pricing archive', status: 'ready', lastActivityAt: new Date(Date.now() - 5 * 86_400_000).toISOString() }),
-]
 
 type BoardOfProps = Omit<BoardProps, 'families'> & { outside?: OutsideRow[] }
 
@@ -35,57 +27,8 @@ function BoardOf({ outside = [], ...props }: BoardOfProps) {
 
 describe('Board', () => {
   it('shows the four columns in order, oldest work first', () => {
-    render(<BoardOf goals={goals} onOpen={vi.fn()} />)
+    render(<BoardOf />)
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Previous work', 'Recent · Idle', 'Working', 'Needs you'])
-  })
-
-  it('places goals by status and time: recent or previous by activity, done goals in previous work, new output marked', () => {
-    render(<BoardOf goals={goals} onOpen={vi.fn()} />)
-    const col = (name: string) => within(screen.getByRole('region', { name }))
-    expect(col('Working').getByText('Data migration')).toBeInTheDocument()
-    const hiring = col('Recent · Idle').getByRole('button', { name: 'Open Hiring plan' })
-    expect(within(hiring).getByText('New output')).toBeInTheDocument()
-    const archive = col('Previous work').getByRole('button', { name: 'Open Pricing archive' })
-    expect(within(archive).queryByText('New output')).not.toBeInTheDocument()
-    // A done goal stays on the board, in Previous work, its check lit.
-    expect(col('Previous work').getByRole('button', { name: 'Mark Launch notes done' })).toHaveAttribute('aria-pressed', 'true')
-  })
-
-  it('board places goal in Needs you column when status needs_you', () => {
-    render(<BoardOf goals={goals} onOpen={vi.fn()} />)
-    const needsYou = screen.getByRole('region', { name: 'Needs you' })
-    expect(within(needsYou).getByText('Vendor contract')).toBeInTheDocument()
-    expect(within(needsYou).getByText('Draft review needs you')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Working' })).queryByText('Vendor contract')).not.toBeInTheDocument()
-  })
-
-  it('the check marks a goal done or reopens it', () => {
-    const onMarkDone = vi.fn()
-    const onReopen = vi.fn()
-    render(<BoardOf goals={goals} onOpen={vi.fn()} onMarkDone={onMarkDone} onReopen={onReopen} />)
-    const working = within(screen.getByRole('region', { name: 'Working' }))
-    const check = working.getByRole('button', { name: 'Mark Data migration done' })
-    fireEvent.mouseEnter(check.parentElement!)
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Mark done')
-    fireEvent.click(check)
-    expect(onMarkDone).toHaveBeenCalledWith('b')
-    fireEvent.click(within(screen.getByRole('region', { name: 'Previous work' })).getByRole('button', { name: 'Mark Launch notes done' }))
-    expect(onReopen).toHaveBeenCalledWith('c')
-  })
-
-  it('clicking a card selects its tab, re-opening a closed tab', async () => {
-    const bridge = createFixtureBridge({
-      goals: [goal({ id: 'a', title: 'Vendor contract', tabOpen: false }), goal({ id: 'b', title: 'Data migration', tabPosition: 1 })],
-      settings: { 'ui.selected': 'board' },
-    })
-    render(<App bridge={bridge} />)
-    await screen.findByRole('region', { name: 'Recent · Idle' })
-    expect(screen.queryByRole('tab', { name: /Vendor contract/ })).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: /Open Vendor contract/ }))
-    await waitFor(() => expect(screen.getByRole('tab', { name: /Vendor contract/ })).toHaveAttribute('aria-selected', 'true'))
-    expect(screen.getByRole('heading', { name: 'Vendor contract' })).toBeInTheDocument()
-    expect(await bridge.settings.get('ui.selected')).toBe('a')
   })
 })
 
@@ -115,12 +58,11 @@ describe('Board tracks outside sessions', () => {
   ]
   const setup = (over: Partial<BoardOfProps> = {}) => {
     const props = {
-      onFileRow: vi.fn(async () => {}),
       onSetRowDone: vi.fn(async () => {}),
-      onCreateGoalForOutside: vi.fn(async (input: { title: string }) => goal({ id: 'made', title: input.title })),
+      onRenameRow: vi.fn(async () => {}),
       ...over,
     }
-    render(<BoardOf goals={goals} onOpen={vi.fn()} outside={outside} now={NOW} {...props} />)
+    render(<BoardOf outside={outside} now={NOW} {...props} />)
     const col = (name: string) => within(screen.getByRole('region', { name }))
     return { ...props, col }
   }
@@ -141,8 +83,8 @@ describe('Board tracks outside sessions', () => {
     expect(col('Previous work').getByRole('listitem', { name: 'Old ask' })).toBeInTheDocument()
     // Quiet past 30 days: off the board.
     expect(screen.queryByRole('listitem', { name: 'Ancient ask' })).not.toBeInTheDocument()
-    // Column counts include tracked sessions: Working has goal b and two sessions.
-    expect(screen.getByRole('region', { name: 'Working' })).toHaveTextContent(/Working\s*3/)
+    // Column counts include tracked sessions: Working has two.
+    expect(screen.getByRole('region', { name: 'Working' })).toHaveTextContent(/Working\s*2/)
   })
 
   it('each session shows where it is hosted at the right of its title bar, with a one-line title', () => {
@@ -285,9 +227,6 @@ describe('Board tracks outside sessions', () => {
     cleanup()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
-       
         now={NOW}
         outside={[session({ id: 'in', firstMessage: 'Inside the hour', recordActivityAt: at(59) }), session({ id: 'out', firstMessage: 'Past the hour', recordActivityAt: at(61) })]}
       />,
@@ -299,8 +238,6 @@ describe('Board tracks outside sessions', () => {
   it('a session whose turn ended with background jobs running is Working, labelled just Working', () => {
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'bg', firstMessage: 'Codex review running', jobs: fakeJobs(2) }),
@@ -318,7 +255,7 @@ describe('Board tracks outside sessions', () => {
   it("the Working column's icon spins only while a card in it is working, not when empty or only in background", () => {
     const headIcon = () => screen.getByRole('heading', { name: 'Working' }).parentElement!.querySelector('svg')!
     const spins = () => /spin/.test(headIcon().getAttribute('class') ?? '')
-    const board = (outside: OutsideRow[]) => <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={outside} />
+    const board = (outside: OutsideRow[]) => <BoardOf now={NOW} outside={outside} />
     const { rerender } = render(board([]))
     expect(spins()).toBe(false)
     rerender(board([session({ id: 'bg', firstMessage: 'Codex review running', jobs: fakeJobs(2) })]))
@@ -331,7 +268,7 @@ describe('Board tracks outside sessions', () => {
   it("a card in background says only Working on its line and names its jobs (its side sessions' too) on hover", () => {
     const job = (id: string, name: string) => ({ id, kind: 'agent' as const, name, startedAt: null, activity: null })
     const { rerender } = render(
-      <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session({ id: 'one', firstMessage: 'One job', jobs: [job('a1', 'Build approval box')] })]} />,
+      <BoardOf now={NOW} outside={[session({ id: 'one', firstMessage: 'One job', jobs: [job('a1', 'Build approval box')] })]} />,
     )
     let card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'One job' })
     expect(card).toHaveTextContent('vale · Working · 2m ago')
@@ -339,8 +276,6 @@ describe('Board tracks outside sessions', () => {
     expect(within(card).getByTitle('Working in background: Build approval box')).toBeInTheDocument()
     rerender(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'two', firstMessage: 'Two jobs', jobs: [job('a1', 'Build approval box')] }),
@@ -362,7 +297,7 @@ describe('Board tracks outside sessions', () => {
       session({ id: 'cx', provider: 'codex', firstMessage: 'In Codex', opensIn: 'codex' }),
       session({ id: 'term', firstMessage: 'In a terminal', opensIn: null, resumeCommand: 'claude --resume 1234' }),
     ]
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} onOpenOutside={onOpenOutside} onViewSession={onViewSession} outside={rows} />)
+    render(<BoardOf now={NOW} onOpenOutside={onOpenOutside} onViewSession={onViewSession} outside={rows} />)
     fireEvent.click(screen.getByRole('button', { name: 'Open In Claude desktop' }))
     fireEvent.click(screen.getByRole('button', { name: 'Open In a terminal' }))
     expect(onViewSession.mock.calls.map(([row]) => row.id)).toEqual(['app', 'term'])
@@ -389,8 +324,6 @@ describe('Board tracks outside sessions', () => {
     clockAt(NOW)
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress', step: { tool: { name: 'Edit', summary: '/Users/c/work/vale/src/collector.ts' }, text: null, startedAt: begun(72) } }),
@@ -446,8 +379,6 @@ describe('Board tracks outside sessions', () => {
     clockAt(NOW)
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'p', title: 'Build the feature', lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null, startedAt: begun(50 * 60) } }),
@@ -464,8 +395,6 @@ describe('Board tracks outside sessions', () => {
     clockAt(NOW)
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'p', title: 'Build the feature' }),
@@ -486,8 +415,6 @@ describe('Board tracks outside sessions', () => {
     clockAt(NOW)
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'b', title: 'Blank step', lastTurn: 'in_progress', step: { tool: null, text: '  ' } }),
@@ -508,8 +435,6 @@ describe('Board tracks outside sessions', () => {
     clockAt(NOW)
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[session({ id: 'bg', title: 'Codex review running', jobs: fakeJobs(2), step: { tool: { name: 'Bash', summary: 'codex review' }, text: null, startedAt: begun(60) } })]}
       />,
@@ -525,8 +450,6 @@ describe('Board tracks outside sessions', () => {
     const onViewSession = vi.fn()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         onOpenOutside={onOpenOutside}
         onViewSession={onViewSession}
@@ -566,8 +489,6 @@ describe('Board tracks outside sessions', () => {
   it('a side session waiting on Chad brings its parent into Needs you, naming the child', () => {
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[session({ id: 'p', title: 'Build the feature' }), session({ id: 'c', title: 'Approve the schema', parentId: 'p', needsYou: true })]}
       />,
@@ -580,8 +501,6 @@ describe('Board tracks outside sessions', () => {
     // Marked done itself: the lifted card's check still reads done (so no fresh band), and its age is its newest side session's.
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session({ id: 'p', title: 'Build the feature', markedDoneAt: at(0), lastActivityAt: at(180), recordActivityAt: at(180) }),
@@ -594,14 +513,74 @@ describe('Board tracks outside sessions', () => {
     expect(lifted).toHaveTextContent('1m ago')
   })
 
-  it('add to goal files the session under the goal picked', async () => {
-    const { col, onFileRow } = setup()
-    const card = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
-    fireEvent.click(within(card).getByRole('button', { name: 'Add Finished ask to a goal' }))
-    // Open goals only, then a new one.
-    expect(within(card).getAllByRole('menuitem').map((o) => o.textContent)).toEqual(['Vendor contract', 'Data migration', 'Hiring plan', 'Pricing archive', 'New goal…'])
-    fireEvent.click(within(card).getByRole('menuitem', { name: 'Data migration' }))
-    await waitFor(() => expect(onFileRow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r' }), 'b'))
+  it('every session card, an outside session and a run alike, offers Rename and no Add to goal', () => {
+    const { col } = setup({
+      outside: [...outside, session({ id: 'run1', kind: 'run', firstMessage: 'Run ask', cardKey: 'run:run1' })],
+    })
+    const cards = [
+      col('Working').getByRole('listitem', { name: 'Vale development' }),
+      col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' }),
+      col('Recent · Idle').getByRole('listitem', { name: 'Run ask' }),
+      col('Previous work').getByRole('listitem', { name: 'Old ask' }),
+    ]
+    for (const card of cards) {
+      const name = card.getAttribute('aria-label')!
+      expect(within(card).getByRole('button', { name: `Rename ${name}` })).toBeInTheDocument()
+      expect(within(card).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
+      expect(within(card).queryByRole('menu')).not.toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
+  })
+
+  it("Rename turns a card's title into a field; Enter saves the new title through onRenameRow, for an outside session and a run", async () => {
+    const { col, onRenameRow } = setup({
+      outside: [...outside, session({ id: 'run1', kind: 'run', firstMessage: 'Run ask', cardKey: 'run:run1' })],
+    })
+    const rename = async (name: string, next: string) => {
+      const card = col('Recent · Idle').getByRole('listitem', { name })
+      fireEvent.click(within(card).getByRole('button', { name: `Rename ${name}` }))
+      const field = within(card).getByRole('textbox', { name: 'Session name' })
+      expect(field).toHaveValue(name)
+      expect(field).toHaveFocus()
+      // While its title is a field, the title opens nothing.
+      expect(within(card).queryByRole('button', { name: `Open ${name}` })).not.toBeInTheDocument()
+      fireEvent.change(field, { target: { value: next } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      expect(within(card).queryByRole('textbox')).not.toBeInTheDocument()
+    }
+    await rename('Finished ask', 'Legal research')
+    await waitFor(() => expect(onRenameRow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r', kind: 'outside' }), 'Legal research'))
+    await rename('Run ask', 'Release run')
+    await waitFor(() => expect(onRenameRow).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'run1', kind: 'run' }), 'Release run'))
+    expect(onRenameRow).toHaveBeenCalledTimes(2)
+  })
+
+  it('Escape leaves the title as it was, a blur saves a changed one, and an unchanged or empty one saves nothing', async () => {
+    const { col, onRenameRow } = setup()
+    const card = () => col('Recent · Idle').getByRole('listitem', { name: /^(Finished ask|Legal research)$/ })
+    const open = () => {
+      fireEvent.click(within(card()).getByRole('button', { name: /^Rename / }))
+      return within(card()).getByRole('textbox', { name: 'Session name' })
+    }
+    let field = open()
+    fireEvent.change(field, { target: { value: 'Something else' } })
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(within(card()).getByRole('button', { name: 'Open Finished ask' })).toBeInTheDocument()
+    field = open()
+    fireEvent.blur(field)
+    field = open()
+    fireEvent.change(field, { target: { value: '   ' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(onRenameRow).not.toHaveBeenCalled()
+    field = open()
+    fireEvent.change(field, { target: { value: 'Legal research' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(onRenameRow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r' }), 'Legal research'))
+  })
+
+  it('a board given no onRenameRow offers no Rename', () => {
+    render(<BoardOf outside={outside} now={NOW} />)
+    expect(screen.queryByRole('button', { name: /^Rename / })).not.toBeInTheDocument()
   })
 
   it('the check marks a session done, moving it to previous work, and marks it not done again', async () => {
@@ -617,8 +596,6 @@ describe('Board tracks outside sessions', () => {
     cleanup()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         onSetRowDone={onSetRowDone}
         outside={[session({ id: 'm', firstMessage: 'Marked ask', markedDoneAt: at(1) })]}
@@ -635,53 +612,17 @@ describe('Board tracks outside sessions', () => {
     await waitFor(() => expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm' }), false))
   })
 
-  it('the add to goal button says what it does on hover', () => {
+  it('the rename button says what it does on hover', () => {
     const { col } = setup()
-    const trigger = within(col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })).getByRole('button', { name: 'Add Finished ask to a goal' })
+    const trigger = within(col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })).getByRole('button', { name: 'Rename Finished ask' })
     fireEvent.mouseEnter(trigger.parentElement!)
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Add to goal')
-  })
-
-  it('the add to goal menu takes focus and works from the keyboard', async () => {
-    const { col, onFileRow } = setup()
-    const card = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
-    const trigger = within(card).getByRole('button', { name: 'Add Finished ask to a goal' })
-    fireEvent.click(trigger)
-    const menu = within(card).getByRole('menu', { name: 'Add to goal' })
-    expect(menu).toHaveFocus()
-    // Escape closes and gives focus back to the icon.
-    fireEvent.keyDown(menu, { key: 'Escape' })
-    expect(within(card).queryByRole('menu')).not.toBeInTheDocument()
-    expect(trigger).toHaveFocus()
-    // Arrow down to the second goal, Enter files there.
-    fireEvent.click(trigger)
-    const again = within(card).getByRole('menu', { name: 'Add to goal' })
-    fireEvent.keyDown(again, { key: 'ArrowDown' })
-    fireEvent.keyDown(again, { key: 'Enter' })
-    await waitFor(() => expect(onFileRow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r' }), 'b'))
-  })
-
-  it('new goal starts from the folder name, files the session, and a retry never makes a second goal', async () => {
-    const onFileRow = vi.fn().mockRejectedValueOnce(new Error('Placeholder failure')).mockResolvedValue(undefined)
-    const { col, onCreateGoalForOutside } = setup({ onFileRow })
-    const card = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
-    fireEvent.click(within(card).getByRole('button', { name: 'Add Finished ask to a goal' }))
-    fireEvent.click(within(card).getByRole('menuitem', { name: 'New goal…' }))
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('textbox', { name: 'Title' })).toHaveValue('legal')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create goal' }))
-    expect(await within(dialog).findByText('Placeholder failure')).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create goal' }))
-    await waitFor(() => expect(onFileRow).toHaveBeenCalledTimes(2))
-    expect(vi.mocked(onCreateGoalForOutside)).toHaveBeenCalledTimes(1)
-    expect(onFileRow).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r' }), 'made')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Rename')
   })
 })
 
 describe('Board on the fixture bridge', () => {
   it('shows tracked sessions in their columns, with no way to hide them', async () => {
     const bridge = createFixtureBridge({
-      goals: [],
       settings: { 'ui.selected': 'board' },
       outside: [
         outsideRow({ id: 's1', title: 'Vale development', firstMessage: 'Placeholder', folder: '~/work/vale', lastTurn: 'in_progress' }),
@@ -691,36 +632,6 @@ describe('Board on the fixture bridge', () => {
     const working = await screen.findByRole('region', { name: 'Working' })
     expect(await within(working).findByRole('listitem', { name: 'Vale development' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Hide / })).not.toBeInTheDocument()
-  })
-
-  it('a goal working in background shows the hourglass and its jobs on its card and in its view', async () => {
-    const bg = goal({ id: 'gbg', title: 'Collector branch', status: 'working', background: 2, summary: 'Review gate working in background' })
-    const bridge = createFixtureBridge({ goals: [bg], settings: { 'ui.selected': 'board' } })
-    render(<App bridge={bridge} />)
-    const working = await screen.findByRole('region', { name: 'Working' })
-    const open = await within(working).findByRole('button', { name: 'Open Collector branch' })
-    expect(within(open).getByTitle('Working in background: 2 jobs')).toBeInTheDocument()
-    expect(open).toHaveTextContent('Review gate working in background')
-    fireEvent.click(open)
-    const header = await screen.findByRole('heading', { name: 'Collector branch', level: 1 })
-    const status = within(header.closest('header')!).getByTitle('Working in background: 2 jobs')
-    expect(status).toHaveTextContent('Working')
-  })
-
-  it('a goal working in background names its jobs on hover only, never on its card line', async () => {
-    const bg = goal({ id: 'gnamed', title: 'Collector branch', status: 'working', background: 2, jobs: ['Build approval box', 'codex review'], summary: 'Review gate working in background' })
-    render(<App bridge={createFixtureBridge({ goals: [bg], settings: { 'ui.selected': 'board' } })} />)
-    const working = await screen.findByRole('region', { name: 'Working' })
-    const open = await within(working).findByRole('button', { name: 'Open Collector branch' })
-    expect(within(open).getByTitle('Working in background: 2 jobs: Build approval box, codex review')).toBeInTheDocument()
-    expect(open).not.toHaveTextContent('Build approval box')
-    fireEvent.click(open)
-    const header = await screen.findByRole('heading', { name: 'Collector branch', level: 1 })
-    const status = within(header.closest('header')!).getByTitle('Working in background: 2 jobs: Build approval box, codex review')
-    expect(status).toHaveTextContent('Working')
-    // A screen reader hears the count, never the names: the titled label is hidden from it.
-    expect(status).toHaveAttribute('aria-hidden', 'true')
-    expect(within(header.closest('header')!).getByText('Working in background: 2 jobs')).toBeInTheDocument()
   })
 
   it('the sample shows a card working in background with a side session also in it', async () => {
@@ -796,14 +707,16 @@ describe('Board card tools on the fixture bridge', () => {
     expect(after.groups.map((x) => x.id)).not.toContain(g.id)
     expect(after.groupOf['claude:fixture-o2']).toBeUndefined()
     expect(after.pinned).toEqual(['codex:fixture-o5'])
-    await bridge.board.pin('goal:vendor', true)
+    // A goal's key names no card any more: pinning one is refused.
+    await expect(bridge.board.pin('goal:vendor', true)).rejects.toThrow()
+    await bridge.board.pin('claude:fixture-o2', true)
     // A key, or a key to move before, that is not pinned is refused.
     await expect(bridge.board.movePin('claude:fixture-o1', null)).rejects.toThrow()
-    await expect(bridge.board.movePin('goal:vendor', 'claude:fixture-o1')).rejects.toThrow()
-    await bridge.board.movePin('goal:vendor', 'codex:fixture-o5')
-    expect((await bridge.board.layout()).pinned).toEqual(['goal:vendor', 'codex:fixture-o5'])
-    await bridge.board.movePin('goal:vendor', null)
-    expect((await bridge.board.layout()).pinned).toEqual(['codex:fixture-o5', 'goal:vendor'])
+    await expect(bridge.board.movePin('claude:fixture-o2', 'claude:fixture-o1')).rejects.toThrow()
+    await bridge.board.movePin('claude:fixture-o2', 'codex:fixture-o5')
+    expect((await bridge.board.layout()).pinned).toEqual(['claude:fixture-o2', 'codex:fixture-o5'])
+    await bridge.board.movePin('claude:fixture-o2', null)
+    expect((await bridge.board.layout()).pinned).toEqual(['codex:fixture-o5', 'claude:fixture-o2'])
     await expect(bridge.board.group(['claude:fixture-o1'], 'Solo')).rejects.toThrow()
     await expect(bridge.board.rename('group-orbit', '   ')).rejects.toThrow()
     // One broadcast per write that went through: group, pin, leave, pin, and the two moves.
@@ -814,38 +727,39 @@ describe('Board card tools on the fixture bridge', () => {
 describe('Board host filter', () => {
   const NOW = Date.parse('2026-11-30T12:00:00Z')
   const recent = new Date(NOW - 60_000).toISOString()
-  const filterGoals = [
-    goal({ id: 'cl', title: 'Claude goal', providers: ['claude'], lastActivityAt: recent }),
-    goal({ id: 'cx', title: 'Codex goal', providers: ['codex'], lastActivityAt: recent }),
-    goal({ id: 'both', title: 'Mixed goal', providers: ['claude', 'codex'], lastActivityAt: recent }),
-    goal({ id: 'none', title: 'Unstarted goal', providers: [], lastActivityAt: recent }),
-  ]
   const row = (id: string, provider: OutsideRow['provider'], title: string): OutsideRow =>
     outsideRow({ id, provider, title, folder: '~/work', lastActivityAt: recent, opensIn: provider })
-  const sessions = [row('s1', 'claude', 'Claude session'), row('s2', 'codex', 'Codex session')]
-  const show = () => render(<BoardOf goals={filterGoals} onOpen={vi.fn()} outside={sessions} now={NOW} />)
+  const sessions = [
+    row('s1', 'claude', 'Claude session'),
+    row('s2', 'codex', 'Codex session'),
+    row('s5', 'claude', 'Second Claude session'),
+    row('s6', 'codex', 'Second Codex session'),
+    row('s7', 'codex', 'Third Codex session'),
+  ]
+  const show = () => render(<BoardOf outside={sessions} now={NOW} />)
   const titles = () => within(screen.getByRole('region', { name: 'Recent · Idle' })).getAllByRole('listitem').map((li) => li.textContent ?? '')
   const shown = (name: string) => titles().some((t) => t.includes(name))
 
-  it('shows everything until a host is picked; a host shows only its sessions and the goals whose runs used it', () => {
+  it('shows everything until a host is picked; a host shows only its sessions', () => {
     show()
-    expect(titles()).toHaveLength(6)
+    expect(titles()).toHaveLength(5)
     const openai = screen.getByRole('button', { name: 'OpenAI only' })
     fireEvent.mouseEnter(openai.parentElement!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Show only OpenAI')
     fireEvent.click(openai)
     expect(openai).toHaveAttribute('aria-pressed', 'true')
-    expect(['Codex goal', 'Mixed goal', 'Codex session'].every(shown)).toBe(true)
-    expect(['Claude goal', 'Unstarted goal', 'Claude session'].some(shown)).toBe(false)
+    expect(['Codex session', 'Second Codex session', 'Third Codex session'].every(shown)).toBe(true)
+    expect(['Claude session', 'Second Claude session'].some(shown)).toBe(false)
     expect(within(screen.getByRole('region', { name: 'Recent · Idle' })).getByText('3')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
     expect(openai).toHaveAttribute('aria-pressed', 'false')
-    expect(['Claude goal', 'Mixed goal', 'Claude session'].every(shown)).toBe(true)
+    expect(['Claude session', 'Second Claude session'].every(shown)).toBe(true)
     expect(shown('Codex session')).toBe(false)
+    expect(within(screen.getByRole('region', { name: 'Recent · Idle' })).getByText('2')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
-    expect(titles()).toHaveLength(6)
+    expect(titles()).toHaveLength(5)
   })
 
   it('remembers the host across a restart, and starts unfiltered when storage fails', () => {
@@ -864,7 +778,7 @@ describe('Board host filter', () => {
       throw new Error('storage blocked')
     })
     show()
-    expect(titles()).toHaveLength(6)
+    expect(titles()).toHaveLength(5)
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
     expect(shown('Claude session')).toBe(false)
     get.mockRestore()
@@ -873,7 +787,7 @@ describe('Board host filter', () => {
 
   it('lists every provider, Gemini as Google: a pick shows only Gemini work, and is remembered across a restart', () => {
     const withGemini = [...sessions, row('s3', 'gemini', 'Gemini session')]
-    const showAll = () => render(<BoardOf goals={filterGoals} onOpen={vi.fn()} outside={withGemini} now={NOW} />)
+    const showAll = () => render(<BoardOf outside={withGemini} now={NOW} />)
     showAll()
     const hosts = within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button')
     expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only'])
@@ -888,22 +802,21 @@ describe('Board host filter', () => {
     expect(shown('Claude session') || shown('Codex session')).toBe(false)
   })
 
-  it('the ChatGPT dot has no mark of its own: its session and the goals it ran in show under OpenAI, not Anthropic', () => {
+  it('the ChatGPT dot has no mark of its own: its session shows under OpenAI, not Anthropic', () => {
     const withDot = [...sessions, row('s4', 'dot', 'Pip')]
-    const dotGoals = [...filterGoals, goal({ id: 'pip', title: 'Dot goal', providers: ['dot'], lastActivityAt: recent })]
-    render(<BoardOf goals={dotGoals} onOpen={vi.fn()} outside={withDot} now={NOW} />)
+    render(<BoardOf outside={withDot} now={NOW} />)
     const hosts = within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button')
     expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only'])
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
-    expect(['Pip', 'Dot goal', 'Codex session'].every(shown)).toBe(true)
+    expect(['Pip', 'Codex session'].every(shown)).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
-    expect(shown('Pip') || shown('Dot goal')).toBe(false)
+    expect(shown('Pip')).toBe(false)
   })
 
   it('a host the filter no longer offers (the dot, stored by a build that had it) starts unfiltered', () => {
     localStorage.setItem('orbit.board.host', 'dot')
     show()
-    expect(titles()).toHaveLength(6)
+    expect(titles()).toHaveLength(5)
     expect(within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button').every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true)
   })
 })
@@ -921,13 +834,20 @@ describe('matchesHost', () => {
 
 describe('Board folds Previous work away', () => {
   const previous = () => screen.getByRole('region', { name: 'Previous work' })
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+  // Two sessions in Previous work (one quiet for days, one marked done) and one working.
+  const rows = [
+    outsideRow({ id: 'pa', title: 'Pricing archive', lastActivityAt: ago(5 * 24), recordActivityAt: ago(5 * 24) }),
+    outsideRow({ id: 'ln', title: 'Launch notes', lastActivityAt: ago(30), recordActivityAt: ago(30), markedDoneAt: ago(26) }),
+    outsideRow({ id: 'dm', title: 'Data migration', lastTurn: 'in_progress', processRunning: true }),
+  ]
   // The shell holds the fold (usePreviousFold) and hands it to the board; this stands in for the shell.
   function Folding({ settings }: { settings: ReturnType<typeof memorySettings> }) {
-    return <BoardOf goals={goals} onOpen={vi.fn()} fold={usePreviousFold(settings)} />
+    return <BoardOf outside={rows} fold={usePreviousFold(settings)} />
   }
 
   it('a board without a fold has no collapse control', () => {
-    render(<BoardOf goals={goals} onOpen={vi.fn()} />)
+    render(<BoardOf outside={rows} />)
     expect(within(previous()).queryByRole('button', { name: 'Collapse Previous work' })).not.toBeInTheDocument()
   })
 
@@ -966,21 +886,21 @@ describe('Board folds Previous work away', () => {
     expect(settings.set).toHaveBeenCalledWith('ui.board.previousCollapsed', '0')
   })
 
-  it('the fold holds while a goal is open and the board comes back', async () => {
-    const bridge = createFixtureBridge({ goals: [goal({ id: 'a', title: 'Vendor contract' }), ...goals.slice(2)], settings: { 'ui.selected': 'board' } })
+  it("the fold holds while a session's thread is open and the board comes back", async () => {
+    const bridge = createFixtureBridge({ outside: rows, settings: { 'ui.selected': 'board' } })
     render(<App bridge={bridge} />)
     fireEvent.click(await within(await screen.findByRole('region', { name: 'Previous work' })).findByRole('button', { name: 'Collapse Previous work' }))
-    fireEvent.click(screen.getByRole('button', { name: /Open Vendor contract/ }))
-    await screen.findByRole('heading', { name: 'Vendor contract' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open Data migration' }))
+    await screen.findByRole('heading', { name: 'Data migration' })
     const get = vi.spyOn(bridge.settings, 'get')
-    fireEvent.click(screen.getByText('Home'))
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
     // Folded on the first frame back, with no fresh read.
     expect(within(await screen.findByRole('region', { name: 'Previous work' })).getByRole('button', { name: 'Expand Previous work' })).toBeInTheDocument()
     expect(get).not.toHaveBeenCalledWith('ui.board.previousCollapsed')
   })
 
   it('a collapse survives a restart: the app reopens the board with Previous work folded', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.selected': 'board' } })
+    const bridge = createFixtureBridge({ outside: rows, settings: { 'ui.selected': 'board' } })
     const first = render(<App bridge={bridge} />)
     fireEvent.click(await within(await screen.findByRole('region', { name: 'Previous work' })).findByRole('button', { name: 'Collapse Previous work' }))
     await waitFor(async () => expect(await bridge.settings.get('ui.board.previousCollapsed')).toBe('1'))
@@ -1056,32 +976,30 @@ describe('Board card tools: pin and group', () => {
 
   it('a pinned card sits first in its column, its pin lit, newest first among the rest', () => {
     const rows = [session('new', 'Newest ask', { recordActivityAt: at(1) }), session('mid', 'Middle ask', { recordActivityAt: at(5) }), session('old', 'Pinned ask', { recordActivityAt: at(60) })]
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} layout={{ ...EMPTY_LAYOUT, pinned: ['claude:old'] }} />)
+    render(<BoardOf now={NOW} outside={rows} layout={{ ...EMPTY_LAYOUT, pinned: ['claude:old'] }} />)
     const cards = within(col('Recent · Idle')).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))
     expect(cards).toEqual(['Pinned ask', 'Newest ask', 'Middle ask'])
     expect(screen.getByRole('button', { name: 'Unpin Pinned ask' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Pin Newest ask' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it('the pin calls pin with the card key: a goal, a session, and a pinned group to unpin', async () => {
+  it('the pin calls pin with the card key: a session, a run, and a pinned group to unpin', async () => {
     const a = actions()
     render(
       <BoardOf
-        goals={[goal({ id: 'x', title: 'Vendor contract', lastActivityAt: at(3) })]}
-        onOpen={vi.fn()}
         now={NOW}
-        outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]}
+        outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma'), session('r', 'Run card', { kind: 'run', cardKey: 'run:r' })]}
         layout={{ ...ops, pinned: ['group:g'] }}
         {...a}
       />,
     )
-    const pin = screen.getByRole('button', { name: 'Pin Vendor contract' })
+    const pin = screen.getByRole('button', { name: 'Pin Gamma' })
     fireEvent.mouseEnter(pin.parentElement!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Pin to top')
     fireEvent.click(pin)
-    await waitFor(() => expect(a.board.pin).toHaveBeenCalledWith('goal:x', true))
-    fireEvent.click(screen.getByRole('button', { name: 'Pin Gamma' }))
     await waitFor(() => expect(a.board.pin).toHaveBeenCalledWith('claude:c', true))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Run card' }))
+    await waitFor(() => expect(a.board.pin).toHaveBeenCalledWith('run:r', true))
     fireEvent.click(screen.getByRole('button', { name: 'Unpin Ops' }))
     await waitFor(() => expect(a.board.pin).toHaveBeenCalledWith('group:g', false))
     // Members carry no pin: the group's covers them.
@@ -1091,8 +1009,6 @@ describe('Board card tools: pin and group', () => {
   it('a group card shows its label, members and count in its most pressing member\'s column, rows folding away', () => {
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[session('a', 'Alpha', { lastTurn: 'in_progress' }), session('b', 'Beta'), session('c', 'Gamma')]}
         layout={ops}
@@ -1114,11 +1030,11 @@ describe('Board card tools: pin and group', () => {
   it('dropping a session on another groups the two under their shared folder, and the new label opens to type over', async () => {
     const a = actions()
     const rows = [session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma', { folder: '~/work/other' })]
-    const { rerender } = render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} {...a} />)
+    const { rerender } = render(<BoardOf now={NOW} outside={rows} {...a} />)
     dragOnto(screen.getByRole('listitem', { name: 'Alpha' }), screen.getByRole('listitem', { name: 'Beta' }))
     await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:a', 'claude:b'], 'vale'))
     // The group arrives with the layout's broadcast; its label field is open and focused.
-    rerender(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} layout={{ groups: [{ id: 'g2', label: 'vale' }], groupOf: { 'claude:a': 'g2', 'claude:b': 'g2' }, pinned: [] }} {...a} />)
+    rerender(<BoardOf now={NOW} outside={rows} layout={{ groups: [{ id: 'g2', label: 'vale' }], groupOf: { 'claude:a': 'g2', 'claude:b': 'g2' }, pinned: [] }} {...a} />)
     const field = await screen.findByRole('textbox', { name: 'Group name' })
     expect(field).toHaveValue('vale')
     expect(field).toHaveFocus()
@@ -1131,13 +1047,13 @@ describe('Board card tools: pin and group', () => {
     dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), screen.getByRole('listitem', { name: 'vale' }))
     await waitFor(() => expect(a.board.join).toHaveBeenCalledWith('claude:c', 'g2'))
     cleanup()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} {...a} />)
+    render(<BoardOf now={NOW} outside={rows} {...a} />)
     dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), screen.getByRole('listitem', { name: 'Alpha' }))
     await waitFor(() => expect(a.board.group).toHaveBeenLastCalledWith(['claude:c', 'claude:a'], 'New group'))
   })
 
   it('a session held over another lights it as the drop target; never itself', () => {
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} />)
     const alpha = screen.getByRole('listitem', { name: 'Alpha' })
     const beta = screen.getByRole('listitem', { name: 'Beta' })
     const dataTransfer = dt()
@@ -1152,7 +1068,7 @@ describe('Board card tools: pin and group', () => {
 
   it('a member dropped on a column\'s empty space leaves its group; on its own group or itself, nothing happens', async () => {
     const a = actions()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]} layout={ops} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]} layout={ops} {...a} />)
     const card = screen.getByRole('listitem', { name: 'Ops' })
     const alpha = within(card).getByRole('listitem', { name: 'Alpha' })
     dragOnto(memberRow(alpha), card)
@@ -1174,7 +1090,7 @@ describe('Board card tools: pin and group', () => {
     clockAt(NOW)
     const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 75_000).toISOString() }
     const { rerender } = render(
-      <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha', { lastTurn: 'in_progress', step }), session('b', 'Beta')]} layout={ops} {...actions()} />,
+      <BoardOf now={NOW} outside={[session('a', 'Alpha', { lastTurn: 'in_progress', step }), session('b', 'Beta')]} layout={ops} {...actions()} />,
     )
     const group = screen.getByRole('listitem', { name: 'Ops' })
     // The group's line and Alpha's row each time it; Beta's row keeps its age.
@@ -1182,7 +1098,7 @@ describe('Board card tools: pin and group', () => {
     expect(group).toHaveTextContent('Working 1m 15s, Bash pnpm test')
     expect(within(group).getByRole('listitem', { name: 'Beta' })).toHaveTextContent('2m ago')
     // Once the turn ends, the group goes back to its age.
-    rerender(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha', { step }), session('b', 'Beta')]} layout={ops} {...actions()} />)
+    rerender(<BoardOf now={NOW} outside={[session('a', 'Alpha', { step }), session('b', 'Beta')]} layout={ops} {...actions()} />)
     expect(screen.getByRole('listitem', { name: 'Ops' })).not.toHaveTextContent('Working')
   })
 
@@ -1191,8 +1107,6 @@ describe('Board card tools: pin and group', () => {
     const begun = (secsAgo: number) => new Date(NOW - secsAgo * 1000).toISOString()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session('a', 'Alpha', { lastTurn: 'in_progress', recordActivityAt: at(45), step: { tool: { name: 'Read', summary: 'a.ts' }, text: null, startedAt: begun(50 * 60) } }),
@@ -1213,7 +1127,7 @@ describe('Board card tools: pin and group', () => {
   it('a failed drop says why over the columns', async () => {
     const a = actions()
     a.board.join.mockRejectedValueOnce(new Error('Placeholder failure'))
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]} layout={ops} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]} layout={ops} {...a} />)
     dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), screen.getByRole('listitem', { name: 'Ops' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Placeholder failure')
   })
@@ -1221,41 +1135,18 @@ describe('Board card tools: pin and group', () => {
   it('a member dropped on another group\'s card joins that group', async () => {
     const a = actions()
     const two: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }, { id: 'h', label: 'Docs' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g', 'claude:c': 'h', 'claude:d': 'h' }, pinned: [] }
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={['a', 'b', 'c', 'd'].map((id) => session(id, id.toUpperCase()))} layout={two} {...a} />)
+    render(<BoardOf now={NOW} outside={['a', 'b', 'c', 'd'].map((id) => session(id, id.toUpperCase()))} layout={two} {...a} />)
     dragOnto(memberRow(within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('listitem', { name: 'A' })), screen.getByRole('listitem', { name: 'Docs' }))
     await waitFor(() => expect(a.board.join).toHaveBeenCalledWith('claude:a', 'h'))
     expect(a.board.leave).not.toHaveBeenCalled()
     expect(a.board.group).not.toHaveBeenCalled()
   })
 
-  it('a session or a member dropped on a goal card does nothing', async () => {
-    const a = actions()
-    render(
-      <BoardOf
-        goals={[goal({ id: 'x', title: 'Vendor contract', lastActivityAt: at(3) })]}
-        onOpen={vi.fn()}
-        now={NOW}
-        outside={[session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma')]}
-        layout={ops}
-        {...a}
-      />,
-    )
-    const goalCard = screen.getByRole('button', { name: 'Open Vendor contract' }).closest('li')!
-    dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), goalCard)
-    dragOnto(within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('listitem', { name: 'Alpha' }), goalCard)
-    // A drop that was going to act would have run by now.
-    await new Promise((r) => setTimeout(r, 0))
-    expect(goalCard.className).not.toMatch(/dropTarget/)
-    expect(a.board.group).not.toHaveBeenCalled()
-    expect(a.board.join).not.toHaveBeenCalled()
-    expect(a.board.leave).not.toHaveBeenCalled()
-  })
-
   describe('a working column keeps its order as its sessions make tool calls', () => {
     const working = (id: string, title: string, minsAgo: number, over: Partial<OutsideRow> = {}) =>
       session(id, title, { lastTurn: 'in_progress', recordActivityAt: at(minsAgo), lastActivityAt: at(minsAgo), ...over })
     const titles = () => within(col('Working')).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))
-    const board = (outside: OutsideRow[], order?: BoardOrder) => <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={outside} order={order} />
+    const board = (outside: OutsideRow[], order?: BoardOrder) => <BoardOf now={NOW} outside={outside} order={order} />
     // Alpha has the newest activity, then Beta, then Gamma; a tool call makes a session's activity newest.
     const start = [working('a', 'Alpha', 1), working('b', 'Beta', 2), working('c', 'Gamma', 3)]
     const gammaCalled = [working('a', 'Alpha', 1), working('b', 'Beta', 2), working('c', 'Gamma', 0)]
@@ -1281,7 +1172,7 @@ describe('Board card tools: pin and group', () => {
         within(screen.getByRole('list', { name: 'Sessions in Ops' }))
           .getAllByRole('listitem')
           .map((li) => li.getAttribute('aria-label'))
-      const grouped = (outside: OutsideRow[]) => <BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={outside} layout={ops} />
+      const grouped = (outside: OutsideRow[]) => <BoardOf now={NOW} outside={outside} layout={ops} />
       const { rerender } = render(grouped(start))
       expect(rows()).toEqual(['Alpha', 'Beta', 'Gamma'])
       // Gamma makes a tool call: newest activity alone would put it first.
@@ -1335,11 +1226,11 @@ describe('Board card tools: pin and group', () => {
   it('a card that changes column mid-drag leaves nothing behind for a later drag that is not a card', async () => {
     const a = actions()
     const rows = [session('a', 'Alpha'), session('b', 'Beta')]
-    const { rerender } = render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} {...a} />)
+    const { rerender } = render(<BoardOf now={NOW} outside={rows} {...a} />)
     const alpha = screen.getByRole('listitem', { name: 'Alpha' })
     fireEvent.dragStart(alpha, { dataTransfer: dt() })
     // Alpha starts working mid-drag: its card remounts in Working, and its own dragend fires on the old, detached node.
-    rerender(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha', { lastTurn: 'in_progress' }), rows[1]!]} {...a} />)
+    rerender(<BoardOf now={NOW} outside={[session('a', 'Alpha', { lastTurn: 'in_progress' }), rows[1]!]} {...a} />)
     expect(within(col('Working')).getByRole('listitem', { name: 'Alpha' })).not.toBe(alpha)
     fireEvent.dragEnd(alpha, { dataTransfer: dt() })
     // A file from Finder is then dropped on Beta.
@@ -1354,7 +1245,7 @@ describe('Board card tools: pin and group', () => {
 
   it('a drop acts on the dragged card when React commits between native listeners, as the browser does', async () => {
     const a = actions()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} {...a} />)
     const alpha = screen.getByRole('listitem', { name: 'Alpha' })
     const beta = screen.getByRole('listitem', { name: 'Beta' })
     const dataTransfer = dt()
@@ -1375,7 +1266,7 @@ describe('Board card tools: pin and group', () => {
 
   it('a drag that ends anywhere in the window lets go of the card', async () => {
     const a = actions()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} {...a} />)
     const dataTransfer = dt()
     fireEvent.dragStart(screen.getByRole('listitem', { name: 'Alpha' }), { dataTransfer })
     const beta = screen.getByRole('listitem', { name: 'Beta' })
@@ -1401,7 +1292,7 @@ describe('Board card tools: pin and group', () => {
     const a = actions()
     const onOpenOutside = vi.fn(async () => {})
     const rows = [session('a', 'Alpha'), session('b', 'Beta'), session('s', 'Alpha side', { parentId: 'a', opensIn: 'claude' })]
-    const { rerender } = render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} layout={ops} onOpenOutside={onOpenOutside} {...a} />)
+    const { rerender } = render(<BoardOf now={NOW} outside={rows} layout={ops} onOpenOutside={onOpenOutside} {...a} />)
     const alpha = within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('listitem', { name: 'Alpha' })
     expect(screen.queryByRole('listitem', { name: 'Alpha side' })).not.toBeInTheDocument()
     fireEvent.click(within(alpha).getByRole('button', { name: '+1 side session' }))
@@ -1415,7 +1306,7 @@ describe('Board card tools: pin and group', () => {
     expect(within(alpha).queryByRole('list', { name: 'Side sessions of Alpha' })).not.toBeInTheDocument()
     // Unfolded when its last side session leaves the board: no toggle and no empty list are left behind.
     fireEvent.click(within(alpha).getByRole('button', { name: '+1 side session' }))
-    rerender(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows.slice(0, 2)} layout={ops} onOpenOutside={onOpenOutside} {...a} />)
+    rerender(<BoardOf now={NOW} outside={rows.slice(0, 2)} layout={ops} onOpenOutside={onOpenOutside} {...a} />)
     const after = within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('listitem', { name: 'Alpha' })
     expect(within(after).queryByRole('button', { name: /side session/ })).not.toBeInTheDocument()
     expect(within(after).queryByRole('list', { name: 'Side sessions of Alpha' })).not.toBeInTheDocument()
@@ -1423,7 +1314,7 @@ describe('Board card tools: pin and group', () => {
 
   it('clicking the label renames the group; ungroup and remove from group call their actions', async () => {
     const a = actions()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} {...a} />)
     fireEvent.click(screen.getByRole('button', { name: 'Rename Ops' }))
     const field = screen.getByRole('textbox', { name: 'Group name' })
     expect(field).toHaveValue('Ops')
@@ -1442,7 +1333,7 @@ describe('Board card tools: pin and group', () => {
 
   it('leaving the label field saves a changed label', async () => {
     const a = actions()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} {...a} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} {...a} />)
     fireEvent.click(screen.getByRole('button', { name: 'Rename Ops' }))
     const field = screen.getByRole('textbox', { name: 'Group name' })
     fireEvent.change(field, { target: { value: 'Ops weekly' } })
@@ -1455,8 +1346,6 @@ describe('Board card tools: pin and group', () => {
     const a = actions()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[session('a', 'Alpha'), session('a1', 'Approve the plan', { parentId: 'a', needsYou: true }), session('b', 'Beta')]}
         layout={ops}
@@ -1470,7 +1359,7 @@ describe('Board card tools: pin and group', () => {
 
   it('the host filter lists only a group\'s matching members, and hides a group with none', () => {
     const rows = [session('a', 'Alpha'), session('b', 'Beta', { provider: 'codex', opensIn: 'codex' }), session('c', 'Gamma', { provider: 'codex', opensIn: 'codex', cardKey: 'codex:c' })]
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={rows} layout={ops} />)
+    render(<BoardOf now={NOW} outside={rows} layout={ops} />)
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
     const members = within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('list', { name: 'Sessions in Ops' })
     expect(within(members).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['Alpha'])
@@ -1478,7 +1367,7 @@ describe('Board card tools: pin and group', () => {
     expect(within(screen.getByRole('listitem', { name: 'Ops' })).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['Beta'])
     cleanup()
     localStorage.clear()
-    render(<BoardOf goals={[]} onOpen={vi.fn()} now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} />)
+    render(<BoardOf now={NOW} outside={[session('a', 'Alpha'), session('b', 'Beta')]} layout={ops} />)
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
     expect(screen.queryByRole('listitem', { name: 'Ops' })).not.toBeInTheDocument()
     // Showing every host again brings the group back.
@@ -1490,8 +1379,6 @@ describe('Board card tools: pin and group', () => {
     const a = actions()
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session('p', 'Build the feature'),
@@ -1519,17 +1406,16 @@ describe('Board card tools: pin and group', () => {
 describe('Board card rename on the fixture bridge', () => {
   const TITLE = 'Pull the public pricing pages into a table'
 
-  /** Opens the card's menu and picks Rename; returns the card and the field its title turned into. */
+  /** Clicks the card's Rename; returns the card and the field its title turned into. */
   const renameFrom = async () => {
     const card = await screen.findByRole('listitem', { name: TITLE })
-    fireEvent.click(within(card).getByRole('button', { name: `Add ${TITLE} to a goal` }))
-    // Rename follows the goals and New goal… in the card's menu.
-    expect(within(card).getAllByRole('menuitem').map((o) => o.textContent).slice(-2)).toEqual(['New goal…', 'Rename'])
-    fireEvent.click(within(card).getByRole('menuitem', { name: 'Rename' }))
+    // Rename is the card's own button: no menu opens on the way.
+    fireEvent.click(within(card).getByRole('button', { name: `Rename ${TITLE}` }))
+    expect(within(card).queryByRole('menu')).toBeNull()
     return { card, field: within(card).getByRole('textbox', { name: 'Session name' }) as HTMLInputElement }
   }
 
-  it("the card menu's Rename opens its title as a field, selected; Enter renames the session and the card shows the name", async () => {
+  it("the card's Rename opens its title as a field, selected; Enter renames the session and the card shows the name", async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const rename = vi.spyOn(bridge.sessions, 'rename')
     render(<App bridge={bridge} />)
@@ -1587,8 +1473,6 @@ describe('Board names why a Needs you card waits', () => {
   it('each session card in Needs you carries its one reason; a card in another column, or with no known reason, none', () => {
     render(
       <BoardOf
-        goals={[]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[
           session('ap', 'Approve the push', { needsYou: true, waitingReason: 'approval' }),
@@ -1610,22 +1494,15 @@ describe('Board names why a Needs you card waits', () => {
     expect(chips(within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Still working' }))).toEqual([])
   })
 
-  it("a goal card in Needs you shows its reason; a group card shows its waiting member's, through a side session too", () => {
+  it("a group card shows its waiting member's reason, through a side session too", () => {
     const layout: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' }, pinned: [] }
     render(
       <BoardOf
-        goals={[
-          goal({ id: 'v', title: 'Vendor contract', status: 'needs_you', waitingReason: 'question', summary: 'Draft review needs you' }),
-          goal({ id: 'm', title: 'Data migration', status: 'working', summary: 'Backfill running' }),
-        ]}
-        onOpen={vi.fn()}
         now={NOW}
         outside={[session('a', 'Alpha'), session('a1', 'Approve the plan', { parentId: 'a', needsYou: true, waitingReason: 'approval' }), session('b', 'Beta')]}
         layout={layout}
       />,
     )
-    expect(chips(needsYou().getByRole('button', { name: 'Open Vendor contract' }).closest('li')!)).toEqual(['Question'])
-    expect(chips(screen.getByRole('button', { name: 'Open Data migration' }).closest('li')!)).toEqual([])
     const group = needsYou().getByRole('listitem', { name: 'Ops' })
     expect(group).toHaveTextContent('Waiting on you in Approve the plan')
     expect(chips(group)).toEqual(['Approval'])

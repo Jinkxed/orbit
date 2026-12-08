@@ -7,7 +7,7 @@ import { todayLocal } from '../../src/shared/dates'
 import { newSessionChoice } from '../../src/renderer/composer/send'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
-import { goal, todo } from './helpers'
+import { todo } from './helpers'
 import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
 import { tooltipOf } from './tooltip'
 
@@ -38,13 +38,10 @@ const taskGroup = (over: Partial<TaskGroup> & Pick<TaskGroup, 'id' | 'name'>): T
   ...over,
 })
 
-const goals = [goal({ id: 'vale', title: 'Vale development', icon: 'chart-line' })]
-
 function props(over: Partial<ForYouProps> = {}): ForYouProps {
   return {
     todos: [],
     suggestions: [],
-    goals,
     // The shell passes useToday(); here the local day of the faked clock and zone.
     today: todayLocal(),
     onCreate: vi.fn(async () => undefined),
@@ -171,22 +168,21 @@ describe('ForYou', () => {
     const input = screen.getByRole('textbox', { name: 'New todo' })
     fireEvent.change(input, { target: { value: '  Follow up with Elvex ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Follow up with Elvex', dueOn: null, goalId: null })
+    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Follow up with Elvex', dueOn: null })
     await waitFor(() => expect(input).toHaveValue(''))
   })
 
-  it('quick add carries an optional due date and goal', async () => {
+  it('quick add carries an optional due date, and offers no goal picker', async () => {
     const p = props()
     render(<ForYou {...p} />)
+    expect(screen.queryByRole('button', { name: /^Goal:/ })).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-12-03' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Goal: none' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Vale development' }))
     const input = screen.getByRole('textbox', { name: 'New todo' })
     fireEvent.change(input, { target: { value: 'Check the Vale dashboard on iOS' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Check the Vale dashboard on iOS', dueOn: '2026-12-03', goalId: 'vale' })
-    // Saved: the date and goal reset for the next one.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal: none' })).toBeInTheDocument())
+    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Check the Vale dashboard on iOS', dueOn: '2026-12-03' })
+    // Saved: the date resets for the next one.
+    await waitFor(() => expect(input).toHaveValue(''))
     expect(screen.getByLabelText('Due date')).toHaveValue('')
   })
 
@@ -327,11 +323,6 @@ describe('ForYou', () => {
     expect(manualRow.getByRole('button', { name: 'Add a due date to Call the vendor' })).toBeInTheDocument()
   })
 
-  it('a todo linked to a goal shows its glyph, named', () => {
-    render(<ForYou {...props({ todos: [todo({ id: 'g', text: 'Ship it', goalId: 'vale' })] })} />)
-    expect(within(screen.getByRole('listitem', { name: 'Ship it' })).getByLabelText('Goal: Vale development')).toBeInTheDocument()
-  })
-
   it('a Tasks change shows "by Tasks" and undo calls onUndo(eventId)', () => {
     const byForYou = todo({ id: 'f', text: 'Separate PR for the retry logic', createdBy: 'for_you', lastEvent: { id: 'ev-7', by: 'for_you', kind: 'added' } })
     const mine = todo({ id: 'c', text: 'Mine', lastEvent: { id: 'ev-8', by: 'chad', kind: 'added' } })
@@ -436,7 +427,6 @@ describe('ForYou', () => {
     expect(input).toBeEnabled()
     expect(input).toHaveFocus()
     expect(screen.getByLabelText('Due date')).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Goal: none' })).toBeEnabled()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(p.onCreate).toHaveBeenCalledTimes(1)
     await act(async () => settle())

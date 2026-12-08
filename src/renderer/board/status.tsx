@@ -3,23 +3,23 @@ import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
 import type { ReactNode } from 'react'
 import type { BoardColumn, Placement } from '../../shared/outside'
-import type { GoalStatus, NeedsYouReason } from '../../shared/types'
-import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from '../goal/look'
+import type { StatusKind, NeedsYouReason } from '../../shared/types'
+import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from './look'
 import styles from './Board.module.css'
 
 /** A status's icon in its color; Working's spins unless the system asks for reduced motion. Decorative. */
-function StatusIcon({ status, size = 14 }: { status: GoalStatus; size?: number }) {
+function StatusIcon({ status, size = 14 }: { status: StatusKind; size?: number }) {
   const { Icon, color } = STATUS_LOOK[status]
   return <Icon size={size} color={color} aria-hidden className={status === 'working' ? styles.spin : styles.statusIcon} />
 }
 
 /**
- * A status named in its color beside its icon, wherever a goal or request states one (the board's own language).
+ * A status named in its color beside its icon, wherever a request in a thread states one (the board's own language).
  * Working only in background (`background` jobs) reads "Working" with the card's still hourglass, and names its jobs
  * (`jobs`, when known; else their count) on hover. A screen reader hears only their count: the hover's title is hidden
  * from it, as a description would read a loop's whole prompt aloud.
  */
-export function StatusLabel({ status, background = 0, jobs }: { status: GoalStatus; background?: number; jobs?: string[] }) {
+export function StatusLabel({ status, background = 0, jobs }: { status: StatusKind; background?: number; jobs?: string[] }) {
   const look = status === 'working' && background ? placementLook({ column: 'working', unseen: false, background, jobs }) : null
   return (
     <>
@@ -67,10 +67,10 @@ const REASON_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', que
  * Why a card in Needs you waits (an approval, a question, or a question asked in text), as a chip in the column's amber;
  * nothing when no reason is known (only a Needs you placement carries one). Its words are its name.
  */
-export function ReasonTag({ reason, className }: Pick<Placement, 'reason'> & { className?: string }) {
+export function ReasonTag({ reason }: Pick<Placement, 'reason'>) {
   if (!reason) return null
   return (
-    <Tag color="warning" className={[styles.reason, className].filter(Boolean).join(' ')}>
+    <Tag color="warning" className={styles.reason}>
       {REASON_LABEL[reason]}
     </Tag>
   )

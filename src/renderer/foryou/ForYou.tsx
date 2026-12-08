@@ -7,7 +7,6 @@ import { plural } from '../../shared/text'
 import { sectionTodos, unsentInGroup } from '../../shared/todos'
 import type {
   AgentChoice,
-  Goal,
   GroupSimilarResult,
   NewTodo,
   PermissionProfile,
@@ -37,7 +36,6 @@ export interface ForYouProps {
   /** Open follow-ups and those closed lately, as todos.list returns them. */
   todos: Todo[]
   suggestions: TodoSuggestion[]
-  goals: Goal[]
   /** The local day (YYYY-MM-DD), from the shell's useToday, so the sections turn at midnight. */
   today: string
   onCreate(input: NewTodo): Promise<unknown>
@@ -108,7 +106,6 @@ export interface ForYouProps {
 export function ForYou({
   todos,
   suggestions,
-  goals,
   today,
   onCreate,
   onUpdate,
@@ -169,7 +166,6 @@ export function ForYou({
   const showDone = doneOpen || landsInDone
   const [sending, setSending] = useState<string | null>(null)
   const sendingGroup = taskGroups.find((g) => g.id === sending)
-  const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals])
   const waiting = suggestions.filter((s) => s.state === 'pending')
   const quickRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
@@ -222,7 +218,6 @@ export function ForYou({
       runTitle={runTitle}
       onOpenRun={onOpenRun}
       onStart={onStartTask}
-      goal={t.goalId ? goalsById.get(t.goalId) : undefined}
       today={today}
       onUpdate={onUpdate}
       onClose={onClose}
@@ -256,7 +251,7 @@ export function ForYou({
         />
       </div>
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
-      <QuickAdd goals={goals} onCreate={onCreate} inputRef={quickRef} />
+      <QuickAdd onCreate={onCreate} inputRef={quickRef} />
       {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
       {cards.length > 0 && (
         <ul className={styles.groups} aria-label="Task groups">

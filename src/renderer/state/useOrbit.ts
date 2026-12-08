@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  ArtifactVersion, BoardLayout, CompareRequest, CompareTarget, Comparison, Decision, Goal, GoalPatch, NewGoal, NewTodo, OrbitBridge,
-  OutsideRow, PendingRequest, RequestAnswer, Run, RunEvent, SearchHit, SendRequest, TaskGroup, TaskPassRate, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
+  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
-import type { GoalRunJobs, StandingList } from '../../shared/standing'
+import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
 import { sessionPlacement } from '../../shared/outside'
-import type { Attachment } from '../../shared/attachments'
 import { errorMessage } from '../../shared/errors'
-import { opensStarted, sendMessage } from '../composer/send'
-import type { SendAction } from '../composer/send'
+import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
-import { BOARD, goalView, sessionView, viewFromKey, viewKey } from '../views'
+import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
 import { clampRailWidth, RAIL_DEFAULT } from '../tabs/railSize'
@@ -37,30 +34,8 @@ const readRailWidth = async (settings: OrbitBridge['settings']): Promise<number>
   return stored ? clampRailWidth(Number(stored)) : RAIL_DEFAULT
 }
 export const SELECTED_KEY = 'ui.selected'
-/** Ages and placements move with time (a silent Codex turn leaves Working), so the view refreshes even when nothing broadcasts. */
-const REFRESH_EVERY_MS = 60_000
-/** How long after the last session change (a 'goals' or 'outside' broadcast) the Sites tab reads its list again. */
+/** How long after the last session change (a 'sessions' or 'outside' broadcast) the Sites tab reads its list again. */
 export const SITES_SESSION_READ_MS = 1_000
-
-export interface GoalDetail {
-  goalId: string
-  runs: Run[]
-  events: RunEvent[]
-  pending: PendingRequest[]
-  decisions: Decision[]
-  files: ArtifactVersion[]
-  /** The goal's second opinions, reviews and adopted findings, oldest first. */
-  comparisons: Comparison[]
-  /** The highest event cursor held; the next load asks only for events after it. */
-  lastCursor: number
-}
-
-/** A search hit inside a goal that the goal view scrolls to and highlights once its rows load. */
-export interface SearchFocus {
-  goalId: string
-  kind: 'decision' | 'file' | 'run'
-  refId: string
-}
 
 /** The value already held when the new one is the same, so an unchanged array or object keeps its identity. */
 export function keep<T>(old: T | undefined, next: T): T {
@@ -100,41 +75,30 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
   now.uncommitted > shown.uncommitted || now.unsaved > shown.unsaved || now.running > shown.running
 
 /**
- * The app's state, read through the bridge: goals, layout, selection and the selected goal's runs, events and
- * requests. Main's change broadcasts trigger a refresh; overlapping refreshes collapse into one more pass.
+ * The app's state, read through the bridge: the board's sessions, Tasks, layout and selection. Main's change broadcasts
+ * reload the lists they touch.
  */
 export function useOrbit(bridge: OrbitBridge) {
   const [ready, setReady] = useState(false)
-  /** Main's launch has finished (bridge.launched): from then on a goal's runs and a session's thread can be read. */
+  /** Main's launch has finished (bridge.launched): from then on a session's thread can be read. */
   const [launched, setLaunched] = useState(false)
-  /**
-   * The selection on screen was made before main's launch had finished: restored when the page opened, or picked on
-   * the early board. A goal picked then stays behind the checking line until its detail is in, so it never paints
-   * empty; one picked later shows at once, as ever.
-   */
-  const [pickedEarly, setPickedEarly] = useState(true)
-  /** The goal whose closed tab a pick is opening, until main's goals say it is open too, or the write fails. */
-  const [opening, setOpening] = useState<string | null>(null)
-  const [goals, setGoals] = useState<Goal[]>([])
   const layout = useSettingsChoice<Layout>(bridge.settings, 'top', readLayout)
   const topLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readTopLabels)
   const railLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readRailLabels)
   const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
-  /** The stored view key ('board', 'for-you' or a goal id); see views.ts. */
+  /** The stored view key ('board', 'for-you', a session's); see views.ts. */
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
   const [intent, setIntent] = useState<{ key: string; intent: ViewIntent } | null>(null)
   /** The view key Chad last navigated to himself (select); null for the view restored at launch. */
   const [openedKey, setOpenedKey] = useState<string | null>(null)
-  const [detail, setDetail] = useState<GoalDetail | null>(null)
   // Kept apart: a successful refresh clears its own error, never an action's.
   const [actionError, setActionError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Why main's launch failed. Kept apart too: the board's lists still answer then, and their refresh must not clear it.
   const [launchError, setLaunchError] = useState<string | null>(null)
-  const [focus, setFocus] = useState<SearchFocus | null>(null)
   const [outside, setOutside] = useState<OutsideRow[]>([])
-  /** Goal-less runs as board rows (kind 'run'). */
+  /** Runs Orbit drives as board rows (kind 'run'). */
   const [sessionRows, setSessionRows] = useState<OutsideRow[]>([])
   const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
   /** The live task groups and this week's screen pass rate. */
@@ -157,12 +121,6 @@ export function useOrbit(bridge: OrbitBridge) {
   const [standingRefreshError, setStandingRefreshError] = useState<string | null>(null)
   /** The latest refresh asked for: only its outcome sets standingRefreshError (a replaced one's answer is dropped). */
   const standingRefreshes = useRef(0)
-  /** Asks for a coalesced goalJobs read while the Agents tab shows (Refresh uses it); does nothing elsewhere. */
-  const readGoalJobs = useRef<() => void>(() => {})
-  /** Sessions filed under goals with background jobs that may still run, for the Agents tab's Running now; read while it shows. */
-  const [goalJobs, setGoalJobs] = useState<GoalRunJobs[]>([])
-  /** Why the last read of goalJobs failed; clears on the next that succeeds. Shown with the standing errors. */
-  const [goalJobsError, setGoalJobsError] = useState<string | null>(null)
   /** Published sites and the sources that could not be read, for the Sites tab; null until first read there. */
   const [sites, setSites] = useState<SiteList | null>(null)
   /** Why the last sites read failed, and why the latest refresh failed, kept apart as the standing ones are. */
@@ -173,128 +131,27 @@ export function useOrbit(bridge: OrbitBridge) {
   /** A sites refresh runs (arriving on the tab or its Refresh): the tab spins, and says it has nothing only after. */
   const [sitesFetching, setSitesFetching] = useState(false)
 
-  // The selection only counts while its goal exists and its tab is open; otherwise the board shows. Tasks and a
-  // session's thread are their own values in the setting and never a goal, so they leave `selected` null and show
-  // through `view`.
-  // The tab a pick is opening shows open over the goals as read, not written into them: a read made while the write
-  // still waits (before main's launch has finished, for seconds) would close it again and drop the view to the board.
-  const shownGoals = useMemo(
-    () => (opening ? goals.map((g) => (g.id === opening && !g.tabOpen ? { ...g, tabOpen: true } : g)) : goals),
-    [goals, opening],
-  )
-  useEffect(() => {
-    if (opening && goals.some((g) => g.id === opening && g.tabOpen)) setOpening(null)
-  }, [goals, opening])
   // After a launch that failed only the board's lists can be read, so the board shows whatever was stored or picked.
-  const stored = launchError !== null ? BOARD : viewFromKey(selectedSetting)
-  const selected = (stored.kind === 'goal' && shownGoals.find((g) => g.id === stored.id && g.tabOpen)) || null
-  const shownKey =
-    stored.kind === 'for-you' || stored.kind === 'agents' || stored.kind === 'sites' || stored.kind === 'session'
-      ? viewKey(stored)
-      : selected
-        ? selected.id
-        : 'board'
-  const view = useMemo<View>(() => (selected ? goalView(selected.id) : viewFromKey(shownKey)), [shownKey, selected?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const view = useMemo<View>(() => (launchError !== null ? BOARD : viewFromKey(selectedSetting)), [launchError, selectedSetting])
   /** When each card was marked done here (by card key), until reopened: the rows may not show it yet. */
   const doneAt = useRef(new Map<string, string>())
   /** Worktrees a cleanup is running for, by path: a second done in the same worktree waits for none and starts none. */
   const cleaning = useRef(new Set<string>())
-  const selectedRef = useRef<string | null>(null)
-  selectedRef.current = selected?.id ?? selectedSetting
-  const detailRef = useRef<GoalDetail | null>(null)
-
-  const running = useRef(false)
-  /** The refresh still owed: whether it must reload the selected goal's detail. */
-  const queued = useRef<{ detail: boolean } | null>(null)
-
-  /**
-   * Reloads goals and, when asked, the selected goal's runs, requests and new events. Events load incrementally:
-   * after the first load only events past the highest cursor held are fetched and appended. Requests that arrive
-   * while one runs fold into a single further pass.
-   */
-  const refresh = useCallback(
-    async (opts: { detail: boolean; goals?: Goal[] } = { detail: true }) => {
-      queued.current = { detail: (queued.current?.detail ?? false) || opts.detail }
-      if (running.current) return
-      running.current = true
-      // A goals list the caller has just read stands in for this run's first read of it.
-      let inHand = opts.goals
-      try {
-        while (queued.current) {
-          const wantDetail = queued.current.detail
-          queued.current = null
-          const list = inHand ?? (await bridge.goals.list())
-          inHand = undefined
-          setGoals(list)
-          const id = selectedRef.current
-          const goal = id ? list.find((g) => g.id === id) : undefined
-          if (!goal) {
-            detailRef.current = null
-            setDetail(null)
-            continue
-          }
-          const loaded = detailRef.current?.goalId === goal.id ? detailRef.current : null
-          if (loaded && !wantDetail) continue
-          const after = loaded?.lastCursor ?? 0
-          // Files are read on every detail load: main rereads only those whose stat moved since recorded.
-          const [runs, fresh, pending, decisions, files, comparisons] = await Promise.all([
-            bridge.runs.listForGoal(goal.id),
-            bridge.runs.events(goal.id, after),
-            bridge.pending.list(goal.id),
-            bridge.decisions.list(goal.id),
-            bridge.artifacts.current(goal.id),
-            bridge.comparisons.list(goal.id),
-          ])
-          // The selection moved while this loaded: drop it and load the new goal instead.
-          if (selectedRef.current !== goal.id) {
-            queued.current = { detail: true }
-            continue
-          }
-          const next: GoalDetail = {
-            goalId: goal.id,
-            runs: keep(loaded?.runs, runs),
-            pending: keep(loaded?.pending, pending),
-            decisions: keep(loaded?.decisions, decisions),
-            files: keep(loaded?.files, files),
-            comparisons: keep(loaded?.comparisons, comparisons),
-            events: loaded && fresh.length > 0 ? loaded.events.concat(fresh) : (loaded?.events ?? fresh),
-            lastCursor: fresh.reduce((max, e) => Math.max(max, e.cursor), after),
-          }
-          // Nothing new: keep the state as it is, so nothing re-renders.
-          const same = (k: 'runs' | 'pending' | 'decisions' | 'files' | 'comparisons') => next[k] === loaded?.[k]
-          const unchanged = same('runs') && same('pending') && same('decisions') && same('files') && same('comparisons')
-          if (loaded && fresh.length === 0 && unchanged) continue
-          detailRef.current = next
-          setDetail(next)
-        }
-        setRefreshError(null)
-      } catch (err) {
-        setRefreshError(errorMessage(err))
-      } finally {
-        running.current = false
-      }
-    },
-    [bridge],
-  )
-
   useEffect(() => {
     let live = true
-    void bridge.settings.get(SELECTED_KEY).then(async (s) => {
-      if (!live) return
-      const key = viewKey(viewFromKey(s))
-      setSelectedSetting(key)
-      selectedRef.current = key
-      // The goals first, with the lists below: the shell shows on them, while a restored goal's detail, read after,
-      // waits for main's launch. A first read that failed still opens the shell, with its error.
-      const list = await bridge.goals.list().catch((err: unknown) => {
-        if (live) setRefreshError(errorMessage(err))
-        return undefined
-      })
-      if (!live) return
-      if (list) setGoals(list)
-      setReady(true)
-      await refresh({ detail: true, goals: list })
-    })
+    // The stored view first: the shell shows once it is in, beside the lists below. A read that failed opens the board.
+    void bridge.settings.get(SELECTED_KEY).then(
+      (s) => {
+        if (!live) return
+        setSelectedSetting(viewKey(viewFromKey(s)))
+        setReady(true)
+      },
+      (err: unknown) => {
+        if (!live) return
+        setRefreshError(errorMessage(err))
+        setReady(true)
+      },
+    )
     // Outside sessions tracked on the board: loaded now and again whenever main lists, reads, files or updates one.
     const loadOutside = () =>
       bridge.outside.list().then(
@@ -302,7 +159,7 @@ export function useOrbit(bridge: OrbitBridge) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadOutside()
-    // Goal-less runs on the board: loaded now and again whenever one starts, changes state, is filed or marked done.
+    // Runs on the board: loaded now and again whenever one starts, changes state, is filed or marked done.
     const loadSessions = () =>
       bridge.sessions.list().then(
         (rows) => live && setSessionRows((old) => keep(old, rows)),
@@ -344,11 +201,9 @@ export function useOrbit(bridge: OrbitBridge) {
       () => live && setLaunched(true),
       (err: unknown) => live && setLaunchError(errorMessage(err)),
     )
-    // A run change for another goal only moves the board and tabs; the open goal's detail stays as loaded.
     const off = bridge.onChange((e) => {
-      if (e.kind === 'goals') void refresh({ detail: !e.goalId || e.goalId === selectedRef.current })
       if (e.kind === 'outside') void loadOutside()
-      // Replying to an outside session files it as a goal-less run, so outside changes can move rows between the two.
+      // Replying to an outside session files it as a run, so outside changes can move rows between the two.
       if (e.kind === 'sessions' || e.kind === 'outside') void loadSessions()
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
       if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
@@ -357,16 +212,11 @@ export function useOrbit(bridge: OrbitBridge) {
       if (e.kind === 'foryou') void loadForYou()
       if (e.kind === 'board') void loadBoard()
     })
-    // Only the goals' summaries carry times; a hidden window has nobody to show them to.
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh({ detail: false })
-    }, REFRESH_EVERY_MS)
     return () => {
       live = false
       off()
-      clearInterval(timer)
     }
-  }, [bridge, refresh])
+  }, [bridge])
 
   // Standing agents are read only while the Agents tab shows: once on arriving there, then on every 'standing'
   // broadcast until it is left. Arriving also asks main to fetch the cloud sources when its last fetch is stale (Codex
@@ -407,54 +257,9 @@ export function useOrbit(bridge: OrbitBridge) {
     void refreshStanding(false)
     return off
   }, [bridge, agentsShown, readStanding, refreshStanding])
-  // Running now also lists the background jobs of sessions filed under goals, whatever the goal's status (one marked
-  // done keeps its jobs running): one read on arriving, again on each 'goals' broadcast (every run change, its jobs
-  // included) and each 'outside' one (a host process exiting changes what the jobs show), and on Refresh. A streaming
-  // run broadcasts many times a second, so reads never overlap: one runs, and any number of asks meanwhile queue a
-  // single read after it.
-  useEffect(() => {
-    if (!agentsShown) return
-    let live = true
-    let reading = false
-    let queued = false
-    const read = (): void => {
-      if (reading) {
-        queued = true
-        return
-      }
-      reading = true
-      void bridge.standing
-        .goalJobs()
-        .then(
-          (next) => {
-            if (!live) return
-            setGoalJobs((old) => keep(old, next))
-            setGoalJobsError(null)
-          },
-          (err: unknown) => live && setGoalJobsError(errorMessage(err)),
-        )
-        .finally(() => {
-          reading = false
-          if (queued && live) {
-            queued = false
-            read()
-          }
-        })
-    }
-    const off = bridge.onChange((e) => {
-      if (e.kind === 'goals' || e.kind === 'outside') read()
-    })
-    readGoalJobs.current = read
-    read()
-    return () => {
-      live = false
-      readGoalJobs.current = () => {}
-      off()
-    }
-  }, [bridge, agentsShown])
   const standingErrors = useMemo(
-    () => [...new Set([standingRefreshError, standingReadError, goalJobsError].filter((e): e is string => e !== null))],
-    [standingRefreshError, standingReadError, goalJobsError],
+    () => [...new Set([standingRefreshError, standingReadError].filter((e): e is string => e !== null))],
+    [standingRefreshError, standingReadError],
   )
 
   // Published sites follow the standing agents' rules: read only while the Sites tab shows, once on arriving (with a
@@ -496,13 +301,13 @@ export function useOrbit(bridge: OrbitBridge) {
   sitesShownRef.current = sitesShown
   useEffect(() => {
     if (!sitesShown) return
-    // Listening first, so the refresh's own broadcast is heard. A session filed, renamed or moved ('goals', 'outside')
-    // changes the session a row links to, which main names at each read; a running goal broadcasts many times a
+    // Listening first, so the refresh's own broadcast is heard. A session filed, renamed or moved ('sessions', 'outside')
+    // changes the session a row links to, which main names at each read; a running session broadcasts many times a
     // second, so those read at most once per SITES_SESSION_READ_MS, never put off for longer by later broadcasts.
     let pending: ReturnType<typeof setTimeout> | undefined
     const off = bridge.onChange((e) => {
       if (e.kind === 'sites') void readSites()
-      else if ((e.kind === 'goals' || e.kind === 'outside') && pending === undefined) {
+      else if ((e.kind === 'sessions' || e.kind === 'outside') && pending === undefined) {
         pending = setTimeout(() => {
           pending = undefined
           void readSites()
@@ -522,7 +327,7 @@ export function useOrbit(bridge: OrbitBridge) {
   )
 
   /**
-   * Shows a view: the board, Tasks, or a goal (opening its tab if it was closed). Persists the choice. An intent
+   * Shows a view: the board, Tasks, Agents, Sites or a session's thread. Persists the choice. An intent
    * rides along once (a voice-started session's words); a navigation without one clears any not yet consumed. The view changes
    * here at once and the writes follow: before main's launch has finished they wait for it, and a click on the early
    * board must not look dead meanwhile.
@@ -532,26 +337,10 @@ export function useOrbit(bridge: OrbitBridge) {
       const key = viewKey(next)
       setSelectedSetting(key)
       setOpenedKey(key)
-      setPickedEarly(!launched)
       setIntent(withIntent ? { key, intent: withIntent } : null)
-      selectedRef.current = key
-      if (detailRef.current?.goalId !== key) {
-        detailRef.current = null
-        setDetail(null)
-      }
-      const goal = next.kind === 'goal' ? goals.find((g) => g.id === next.id) : undefined
-      if (goal && !goal.tabOpen) {
-        // Its tab shows open at once (shownGoals); a write that fails shows the real tabs again.
-        setOpening(goal.id)
-        await bridge.goals.setTabOpen(goal.id, true).catch((err: unknown) => {
-          setOpening((id) => (id === goal.id ? null : id))
-          throw err
-        })
-      }
       await bridge.settings.set(SELECTED_KEY, key)
-      await refresh()
     },
-    [bridge, goals, refresh, launched],
+    [bridge],
   )
 
 
@@ -570,7 +359,7 @@ export function useOrbit(bridge: OrbitBridge) {
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
-  // selectLatest keeps that to one take per load rather than one per goals change.
+  // selectLatest keeps that to one take per load rather than one per selection change.
   const selectLatest = useRef(select)
   selectLatest.current = select
   useEffect(() => {
@@ -588,32 +377,19 @@ export function useOrbit(bridge: OrbitBridge) {
     return off
   }, [ready, bridge, act])
 
-  const clearFocus = useCallback(() => setFocus(null), [])
   const consumeIntent = useCallback(() => setIntent(null), [])
-
-  /** Calls fn with the selected goal's id; rejects when no goal is selected. */
-  const withGoal = <T,>(fn: (goalId: string) => Promise<T>): Promise<T> =>
-    selected ? fn(selected.id) : Promise.reject(new Error('No goal selected'))
 
   /** Whether another card open on the board, as it stands now, works in `row`'s worktree. */
   const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
 
-  /** The selected goal's detail, once it is the one loaded. */
-  const shownDetail = detail && selected && detail.goalId === selected.id ? detail : null
-
   return {
     // Ready once the stored layout, labels and rail width are applied too, so the shell never shows its defaults first.
     ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready,
-    /** Main's launch has finished; until then a goal's runs and a session's thread are not read. */
+    /** Main's launch has finished; until then a session's thread is not read. */
     launched,
-    /**
-     * The view on screen still waits on main's launch, behind the checking line: a session until the launch has
-     * finished, and a goal until its detail is in when it was restored or picked before then.
-     */
-    awaitsLaunch:
-      view.kind === 'session' ? !launched : selected !== null && shownDetail === null && (!launched || pickedEarly),
+    /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
+    awaitsLaunch: view.kind === 'session' && !launched,
     error: actionError ?? launchError ?? refreshError,
-    goals: shownGoals,
     outside,
     sessionRows,
     todos: followUps.todos,
@@ -636,53 +412,22 @@ export function useOrbit(bridge: OrbitBridge) {
     /** The left rail's width with its names showing; a failed save puts the stored width back with its error. */
     railWidth: railWidth.value,
     railWidthError: railWidth.error,
-    selected,
-    /** What the content area shows: the board, Tasks, or the selected goal (only while its tab is open). */
+    /** What the content area shows. */
     view,
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
     intent: intent && intent.key === viewKey(view) ? intent.intent : null,
     consumeIntent,
     /** Whether Chad navigated to the view on screen himself (a click, a link), not the view restored at launch. */
     opened: openedKey !== null && openedKey === viewKey(view),
-    detail: shownDetail,
     select,
-    /** The hit the open goal should scroll to, while it has not yet. */
-    focus: focus && selected?.id === focus.goalId ? focus : null,
-    /** Opens a search hit's goal (reopening a closed tab) and, for anything but the goal itself, marks the hit. */
-    openHit: (hit: SearchHit) => {
-      setFocus(hit.kind === 'goal' ? null : { goalId: hit.goalId, kind: hit.kind, refId: hit.refId })
-      return act(() => select({ kind: 'goal', id: hit.goalId }))
-    },
-    clearFocus,
     setLayout: (next: Layout) => layout.write(next, [[LAYOUT_KEY, next]]),
     setTopLabels: (next: NavLabels) => topLabels.write(next, [[TOP_LABELS_KEY, next]]),
     setRailLabels: (next: NavLabels) => railLabels.write(next, [[RAIL_LABELS_KEY, next]]),
     setRailWidth: (next: number) => railWidth.write(next, [[RAIL_WIDTH_KEY, String(next)]]),
-    close: (id: string) =>
-      act(async () => {
-        await bridge.goals.setTabOpen(id, false)
-        if (selectedRef.current === id) await select(BOARD)
-      }),
-    reorder: (ids: string[]) => {
-      // Show the new order at once; main's broadcast confirms it, and a failure reloads the real order.
-      setGoals((list) => list.map((g) => (ids.includes(g.id) ? { ...g, tabPosition: ids.indexOf(g.id) } : g)))
-      return act(() =>
-        bridge.goals.reorder(ids).catch((err: unknown) => {
-          void refresh({ detail: false })
-          throw err
-        }),
-      )
-    },
-    update: (id: string, patch: GoalPatch) => bridge.goals.update(id, patch),
     /** Opening resolves or rejects to the card, which shows its own error. */
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
-    /** Opens a goal's page at one of its runs, as a search hit on the run does (reopening a closed tab). */
-    viewGoalRun: (goalId: string, runId: string) => {
-      setFocus({ goalId, kind: 'run', refId: runId })
-      return act(() => select(goalView(goalId)))
-    },
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
     installUpdate: () => act(() => bridge.updates.install()),
     /**
@@ -694,8 +439,6 @@ export function useOrbit(bridge: OrbitBridge) {
       const run = await bridge.sessions.start(input)
       if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
     },
-    /** Files a board session (an outside session or a goal-less run) under a goal; resolves or rejects to its card. */
-    fileRow: (row: OutsideRow, goalId: string) => (row.kind === 'run' ? bridge.sessions.file(row.id, goalId) : bridge.outside.file(row.id, goalId)),
     /**
      * Marks a board session done, or not done; resolves or rejects to its card. Done also cleans up the worktree the
      * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):
@@ -770,8 +513,6 @@ export function useOrbit(bridge: OrbitBridge) {
     movePin: (cardKey: string, beforeKey: string | null) => act(() => bridge.board.movePin(cardKey, beforeKey)),
     /** Unpins a card from its pinned tab; a failure shows as the app's error. */
     unpin: (cardKey: string) => act(() => bridge.board.pin(cardKey, false)),
-    /** A new goal for a folder of outside sessions; stays on the board to keep sorting. */
-    createGoalForOutside: (input: NewGoal) => bridge.goals.create(input),
     /** Follow-up actions resolve or reject to the tab, which shows its own error beside the row; main's broadcast refreshes the list. */
     createTodo: (input: NewTodo) => bridge.todos.create(input),
     updateTodo: (id: string, patch: TodoPatch) => bridge.todos.update(id, patch),
@@ -797,19 +538,14 @@ export function useOrbit(bridge: OrbitBridge) {
     forYouPaused,
     /** Standing agents for the Agents tab, read while it shows; null until the first read there. */
     standing,
-    /** Why the last standing read, the latest refresh and the last goalJobs read failed, each until its own next success. */
+    /** Why the last standing read and the latest refresh failed, each until its own next success. */
     standingErrors,
-    /** Sessions filed under goals with background jobs that may still run, for Running now; read while the Agents tab shows. */
-    goalJobs,
     /**
-     * Fetches the cloud sources again, whatever their age, replacing a refresh still running, then reads the list again,
-     * and reads the goals' jobs again: main broadcasts only a change, so a read that failed would otherwise stay on
-     * screen. Never rejects: a failure shows in standingErrors.
+     * Fetches the cloud sources again, whatever their age, replacing a refresh still running, then reads the list again:
+     * main broadcasts only a change, so a read that failed would otherwise stay on screen. Never rejects: a failure
+     * shows in standingErrors.
      */
-    refreshStanding: () => {
-      readGoalJobs.current()
-      return refreshStanding(true).then(() => readStanding())
-    },
+    refreshStanding: () => refreshStanding(true).then(() => readStanding()),
     /** Opens a standing agent (or one of its runs) in its app or on the web; rejects to the row, which shows why. */
     openStanding: (key: string, runId?: string) => bridge.standing.open(key, runId),
     /** Published sites for the Sites tab, read while it shows; null until the first read there. */
@@ -830,43 +566,7 @@ export function useOrbit(bridge: OrbitBridge) {
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string) => bridge.foryou.tell(text),
     resumeForYou: () => bridge.foryou.resume(),
-    markDone: (id: string) => act(() => bridge.goals.markDone(id)),
-    reopen: (id: string) => act(() => bridge.goals.reopen(id)),
-    answer: (pendingId: string, answer: RequestAnswer) => bridge.pending.answer(pendingId, answer),
-    send: async (action: SendAction, text: string, images: Attachment[], command?: string) => {
-      if (!selected) throw new Error('No goal selected')
-      await sendMessage(bridge.runs, selected, action, text, images, command)
-    },
-    /** Resolves or rejects to the composer, which shows its own error. */
-    previewHandoff: (fromRunId: string) => withGoal((goalId) => bridge.runs.previewHandoff(goalId, fromRunId)),
-    /** Comparison previews and starts resolve or reject to the caller, which shows its own error. */
-    previewOpinion: (runId: string) => withGoal((goalId) => bridge.comparisons.previewOpinion(goalId, runId)),
-    previewReview: (target: CompareTarget) => withGoal((goalId) => bridge.comparisons.previewReview(goalId, target)),
-    startComparison: (req: CompareRequest) =>
-      withGoal(async (goalId) => {
-        await bridge.comparisons.start(goalId, req)
-      }),
-    /** Adopting findings resolves or rejects to the panel, which shows its own error. */
-    adopt: async (reviewRunId: string, findingIds: string[], requestId: string) => {
-      await bridge.comparisons.adopt(reviewRunId, findingIds, requestId)
-    },
-    snapshotText: bridge.comparisons.snapshotText,
-    revealSnapshot: (comparisonId: string) => act(() => bridge.comparisons.revealSnapshot(comparisonId)),
-    stop: (runId: string) => act(() => bridge.runs.interrupt(runId)),
-    // Each rejects with why, which the run's model and effort menus and Fast toggle show beside themselves.
-    setFast: (runId: string, fast: boolean) => bridge.runs.setFast(runId, fast),
-    setEffort: (runId: string, effort: string) => bridge.runs.setEffort(runId, effort),
-    setModel: (runId: string, model: string) => bridge.runs.setModel(runId, model),
-    /** Resolves or rejects to the run log, which locks its buttons and shows its own error. */
-    resolveDelivery: bridge.runs.resolveDelivery,
-    /** Decision actions resolve or reject to the caller, which shows its own error beside the decision. */
-    recordDecision: (text: string) => withGoal((goalId) => bridge.decisions.addOwn(goalId, text)),
-    confirmDecision: (id: string, text?: string) => bridge.decisions.confirm(id, text),
-    dismissDecision: (id: string) => bridge.decisions.dismiss(id),
     openExternal: (url: string) => act(() => bridge.openExternal(url)),
     openLink: (href: string, folder: string | null) => act(() => bridge.openLink(href, folder)),
-    /** Records that the run's final output was seen; a failure shows like any action error. */
-    markSeen: (runId: string) =>
-      bridge.runs.markSeen(runId).catch((err: unknown) => setActionError(errorMessage(err))),
   }
 }

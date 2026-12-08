@@ -10,7 +10,7 @@ import { dbPath } from '../../../src/main/paths'
 import { recordVersions } from '../../../src/main/store/artifacts'
 import { addCandidate, addOwn, confirm, dismiss } from '../../../src/main/store/decisions'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { saveHandoff } from '../../../src/main/store/handoffs'
 import { createStepAndRun, openPending } from '../../../src/main/store/runs'
 
@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 function setup(title: string, instruction: string) {
-  const goalId = createGoal(db, { title, icon: 'rocket', color: 'blue' }).id
+  const goalId = insertGoal(db, { title }).id
   const run = createStepAndRun(db, {
     goalId, instruction, action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root,
   })

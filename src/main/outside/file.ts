@@ -21,7 +21,6 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
-import { getGoalMeta } from '../store/goals'
 import { createStepAndRun, getRun, listLooseRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
 import { workFolderIn, workFoldersByRef } from '../store/workFolders'
@@ -59,9 +58,8 @@ export { sessionRefKey }
 
 /**
  * The board row of each tracked session by its sessionRefKey, in one query of ids and refs only: an outside session
- * awaiting filing (its outside id) and a goal-less run (its run id; an outside session filed without a goal is that
- * run, under the same native ref). A parent filed under a goal, dismissed or gone has no row, so its children show on
- * their own. Built once per board read and passed to outsideRows and looseRunRows.
+ * awaiting filing (its outside id) and a run (its run id; an outside session continued in Orbit is that run, under
+ * the same native ref). A parent dismissed or gone has no row, so its children show on their own. Built once per board read and passed to outsideRows and looseRunRows.
  */
 export function boardRowsByRef(db: DatabaseSync): Map<string, string> {
   const rows = stmt(
@@ -191,7 +189,6 @@ export function outsideRows(
       firstMessage: firstLine(s.firstMessage),
       ...folderFields(s.folder, home, 'background', at),
       lastActivityAt: new Date(s.lastActivityAt).toISOString(),
-      suggestion: s.suggestedGoalId && s.suggestionSource ? { goalId: s.suggestedGoalId, source: s.suggestionSource } : null,
       lastTurn: (s.lastTurn as OutsideRow['lastTurn']) ?? null,
       recordActivityAt: iso(s.recordActivityAt),
       processRunning: s.processRunning,
@@ -257,7 +254,6 @@ export function looseRunRows(
       firstMessage: firstLine(instruction),
       ...folderFields(run.folder, home, 'background', at),
       lastActivityAt,
-      suggestion: null,
       lastTurn: LAST_TURN[run.status],
       recordActivityAt,
       // Observed, by the process registry; driven, Orbit's supervisor knows its own process.
@@ -279,7 +275,7 @@ export function looseRunRows(
   })
 }
 
-/** A goal-less run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
+/** A run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
 export const looseRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
   runDisplayTitle(run, firstLine(instruction) || run.title)
 
@@ -288,7 +284,7 @@ export const looseRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle
 
 /**
  * The board's rows as the board reads them, from one rows-by-ref read: the outside sessions' (outsideRows) and the
- * goal-less runs' (looseRunRows), or only one kind (`only`). Its lists and the dot's updates build them here alike.
+ * runs' (looseRunRows), or only one kind (`only`). Its lists and the dot's updates build them here alike.
  */
 export function boardRows(
   db: DatabaseSync,
@@ -300,7 +296,7 @@ export function boardRows(
 }
 
 /**
- * A goal-less run's activity as its row carries it. The record is not read while Orbit runs a turn, so Orbit's own
+ * A run's activity as its row carries it. The record is not read while Orbit runs a turn, so Orbit's own
  * later event stands in for it then. Jobs the record lists count from the record's own write, never from Orbit's event.
  */
 export function runActivity(
@@ -332,41 +328,38 @@ export const costField = (cost: SessionCost | undefined): { cost?: SessionCost }
 export const gitField = (git: GitProgress | null | undefined): { git?: GitProgress } => (git ? { git } : {})
 
 /**
- * Files an outside session under goalId, the only way one reaches a goal; with goalId null it becomes a goal-less run
- * (Chad replied to it from its thread view) that the board shows as a run card. In one transaction the row is claimed (new
+ * Files an outside session as a run Orbit drives (Chad replied to it from its thread view), which the board shows as a
+ * run card. In one transaction the row is claimed (new
  * to filed) and a step (action 'external') and run (origin 'external', the session's provider, native ref and
  * folder) are created, so a second call finds it filed and returns the same run. Then the provider's record is read
  * (read only) and its last completed turn imported: the run is idle with output when the last turn completed,
  * running while one is in progress (with output when an earlier turn completed). A failed read leaves it idle without
  * output. No CLI is started or driven.
  */
-export async function fileOutsideSession(db: DatabaseSync, id: string, goalId: string | null, deps: FileDeps): Promise<Run> {
+export async function fileOutsideSession(db: DatabaseSync, id: string, deps: FileDeps): Promise<Run> {
   const claimed = transaction(db, () => {
     const s = getExternalSession(db, id)
     if (!s) throw new Error(`Unknown outside session ${id}`)
     if (s.state === 'filed' && s.runId) return { run: getRun(db, s.runId)!, created: false }
     if (s.state === 'dismissed') throw new Error('That session was dismissed')
-    const goal = goalId === null ? null : getGoalMeta(db, goalId)
-    if (goalId !== null && !goal) throw new Error(`Unknown goal ${goalId}`)
     const run = createStepAndRun(db, {
-      goalId,
+      goalId: null,
       instruction: s.title?.trim() || firstLine(s.firstMessage),
       action: EXTERNAL_ACTION,
       provider: s.provider,
       model: UNKNOWN_MODEL,
       effort: null,
       permissionProfile: 'auto',
-      folder: s.folder ?? goal?.homeFolder ?? '',
+      folder: s.folder ?? '',
       origin: 'external',
       nativeRef: s.nativeRef,
       status: 'idle',
       // A side session continued in Orbit stays under the session that started it.
       // A dot's local task keeps the dot marker as it is (the board resolves it to the dot's row).
-      parentRef: goalId === null && s.parentRef ? parentKeyOf(s.provider, s.parentRef) : null,
+      parentRef: s.parentRef ? parentKeyOf(s.provider, s.parentRef) : null,
     })
+    // As a run it keeps its card, group and pin.
     if (!markFiled(db, id, run.id)) throw new Error(`Outside session ${id} changed while filing`)
-    // Under a goal it leaves the board; as a goal-less run it keeps its card, group and pin.
-    if (goalId !== null) dropCard(db, sessionCardKey(s.provider, s.nativeRef))
     return { run, created: true }
   })
   deps.onClaimed?.()

@@ -13,7 +13,7 @@ import { appTitlesKey, cursorKey, SessionWatcher, type WatcherDeps } from '../..
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun, setNativeRef } from '../../../src/main/store/runs'
 import { renameInOrbit, setSync, tellTitleChanges, titleOf } from '../../../src/main/store/sessionTitles'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
@@ -108,7 +108,7 @@ const codexSession = (nativeRef: string): OutsideSession => ({
 })
 
 function run(provider: Provider, nativeRef: string): string {
-  const g = createGoal(db, { title: 'Placeholder goal', icon: 'circle', color: 'blue' })
+  const g = insertGoal(db, { title: 'Placeholder goal' })
   const r = createStepAndRun(db, {
     goalId: g.id,
     instruction: 'Placeholder instruction',

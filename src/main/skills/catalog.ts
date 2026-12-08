@@ -271,7 +271,6 @@ export function parseCommandTarget(v: unknown): CommandTarget {
   const text = (x: unknown): x is string => typeof x === 'string' && x !== ''
   if ('session' in t) return { session: parseSessionRef(t['session']) }
   if (text(t['runId'])) return { runId: t['runId'] }
-  if (text(t['goalId']) && isProvider(t['provider'])) return { goalId: t['goalId'], provider: t['provider'] }
   if (isProvider(t['provider']) && text(t['folder']) && (isAbsolute(t['folder']) || t['folder'] === SCRATCH)) return { provider: t['provider'], folder: t['folder'] }
   throw new Error('Invalid command target')
 }

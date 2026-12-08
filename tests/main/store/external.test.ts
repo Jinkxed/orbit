@@ -8,10 +8,10 @@ import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import {
-  getExternalSession, listExternalSessions, markDismissed, markDriven, markFiled, setAppStates, setMarkedDone, setObservedRecord, setSuggestion, setTrackedRecord,
+  getExternalSession, listExternalSessions, markDismissed, markDriven, markFiled, setAppStates, setMarkedDone, setObservedRecord, setTrackedRecord,
   setWaitingJudgment, upsertExternalSession, waitingDue,
 } from '../../../src/main/store/external'
-import { createGoal, listGoals } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun, getRun, goalMovedOnSince } from '../../../src/main/store/runs'
 
 let root: string
@@ -56,8 +56,6 @@ describe('external sessions store', () => {
         firstMessage: 'Placeholder first ask',
         lastActivityAt: 2_000,
         state: 'new',
-        suggestedGoalId: null,
-        suggestionSource: null,
         runId: null,
       }),
     ])
@@ -92,15 +90,12 @@ describe('external sessions store', () => {
     expect(listExternalSessions(db, 'dismissed').map((s) => s.id)).toEqual([id])
   })
 
-  it('lists newest activity first and records a suggestion with its source', () => {
-    const goal = createGoal(db, { title: 'Placeholder goal', icon: 'rocket', color: 'blue' })
+  it('lists newest activity first', () => {
     const older = upsertExternalSession(db, session({ nativeRef: 'a', lastActivityAt: 1_000 })).id
     const newer = upsertExternalSession(db, session({ nativeRef: 'b', lastActivityAt: 2_000 })).id
-
-    setSuggestion(db, older, { goalId: goal.id, source: 'generated' })
-
     expect(listExternalSessions(db).map((s) => s.id)).toEqual([newer, older])
-    expect(getExternalSession(db, older)).toMatchObject({ suggestedGoalId: goal.id, suggestionSource: 'generated' })
+    // A goal suggestion is no longer part of a session.
+    expect(getExternalSession(db, older)).not.toHaveProperty('suggestedGoalId')
   })
 
   it('keeps a parent ref from a listing or the app state, and never forgets a known one', () => {
@@ -193,7 +188,7 @@ describe('waits on you', () => {
   })
 
   it('judges a filed session Orbit only observes, never one it drives', () => {
-    const goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const goalId = insertGoal(db, { title: 'Placeholder goal' }).id
     const id = upsertExternalSession(db, session()).id
     const run = createStepAndRun(db, {
       goalId, instruction: 'x', action: null, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder: '/Users/placeholder',
@@ -219,7 +214,7 @@ describe('waits on you', () => {
 
   /** A goal with an outside session filed under its one (completed) run, observed with `lastTurn` at `at`. */
   function filedObserved(lastTurn: string, at: number, nativeRef = session().nativeRef) {
-    const goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const goalId = insertGoal(db, { title: 'Placeholder goal' }).id
     const id = upsertExternalSession(db, session({ nativeRef })).id
     const runId = startStep(goalId, 'external', 'external')
     db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(runId)
@@ -227,7 +222,6 @@ describe('waits on you', () => {
     setObservedRecord(db, runId, { lastTurn, recordActivityAt: at, importedThrough: null, jobsText: null })
     return { goalId, id, runId }
   }
-  const goalStatus = (goalId: string) => listGoals(db).find((g) => g.id === goalId)!.status
 
   it('counts only while the last turn is still completed: a turn starting within the same second stops it', () => {
     const { id, runId } = filedObserved('completed', 5_000)
@@ -248,23 +242,21 @@ describe('waits on you', () => {
     const asked = Date.now() - 60_000
     const { goalId, id, runId } = filedObserved('completed', asked)
     expect(setWaitingJudgment(db, id, asked, true)).toBe(true)
-    expect(goalStatus(goalId)).toBe('needs_you')
+    expect(getRun(db, runId)!.waitsOnYou).toBe(true)
 
     db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(startStep(goalId))
     expect(getRun(db, runId)!.waitsOnYou).toBe(false)
-    expect(goalStatus(goalId)).not.toBe('needs_you')
     // A judgment for the turn before that step landing afterwards does not count.
     db.prepare('UPDATE external_sessions SET waiting_judged_at = NULL WHERE id = ?').run(id)
     setWaitingJudgment(db, id, asked, true)
     expect(getRun(db, runId)!.waitsOnYou).toBe(false)
-    expect(goalStatus(goalId)).not.toBe('needs_you')
 
     // A turn the session completes after that step is judged afresh.
     const later = Date.now() + 1_000
     setObservedRecord(db, runId, { lastTurn: 'completed', recordActivityAt: later, importedThrough: null, jobsText: null })
     expect(waitingDue(db, 0, 10).map((s) => s.id)).toEqual([id])
     expect(setWaitingJudgment(db, id, later, true)).toBe(true)
-    expect(goalStatus(goalId)).toBe('needs_you')
+    expect(getRun(db, runId)!.waitsOnYou).toBe(true)
   })
 
   it('a step counts as after a turn only a full second later: records keep whole seconds for some providers', () => {
@@ -278,13 +270,13 @@ describe('waits on you', () => {
 
   it('a second opinion, or another session filed in the goal, does not supersede what a filed session asked', () => {
     const asked = Date.now() - 60_000
-    const { goalId, id } = filedObserved('completed', asked)
+    const { goalId, id, runId } = filedObserved('completed', asked)
     startStep(goalId, 'second_opinion')
     const other = upsertExternalSession(db, session({ nativeRef: 'fa241ef6-0000-4000-8000-000000000031' })).id
     markFiled(db, other, startStep(goalId, 'external', 'external'))
     expect(waitingDue(db, 0, 10).map((s) => s.id)).toEqual([id])
     expect(setWaitingJudgment(db, id, asked, true)).toBe(true)
-    expect(goalStatus(goalId)).toBe('needs_you')
+    expect(getRun(db, runId)!.waitsOnYou).toBe(true)
   })
 
   it('judges a filed session under an open goal with no age limit; a tracked one, or one whose goal is done, only within the window', () => {
@@ -299,7 +291,7 @@ describe('waits on you', () => {
 })
 
 describe('external sessions migration', () => {
-  it('adds suggestion_tried_at to a table made before it', async () => {
+  it('adds the columns added since to a table made before them', async () => {
     const { DatabaseSync } = await import('node:sqlite')
     const { migrate } = await import('../../../src/main/store/db')
     const old = new DatabaseSync(':memory:')
@@ -308,8 +300,7 @@ describe('external sessions migration', () => {
       state TEXT NOT NULL DEFAULT 'new', run_id TEXT, created_at INTEGER NOT NULL, UNIQUE (provider, native_ref))`)
     migrate(old)
     const cols = (old.prepare('PRAGMA table_info(external_sessions)').all() as { name: string }[]).map((c) => c.name)
-    expect(cols).toContain('suggestion_tried_at')
-    expect(cols).toContain('parent_ref')
+    expect(cols).toEqual(expect.arrayContaining(['started_in', 'last_turn', 'parent_ref']))
     old.close()
   })
 })

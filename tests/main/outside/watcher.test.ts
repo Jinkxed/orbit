@@ -9,9 +9,8 @@ import { validate } from '../../../src/main/housekeeping/prompts'
 import { outsideRows } from '../../../src/main/outside/file'
 import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
-import { loadSuggestContext, suggestGoal } from '../../../src/main/outside/suggest'
 import {
-  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, SUGGEST_PER_SCAN, SUGGEST_RETRY_MS, SUGGEST_WINDOW_MS, WAITING_PER_SCAN, type WatcherDeps,
+  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, WAITING_PER_SCAN, type WatcherDeps,
 } from '../../../src/main/outside/watcher'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { RECENT_MS } from '../../../src/shared/outside'
@@ -19,7 +18,7 @@ import { type DesktopFields, type ProviderDeps, REAL_SOURCES, watcherDeps } from
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
-import { createGoal, markDone } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { costsBySession } from '../../../src/main/store/costs'
@@ -88,7 +87,7 @@ const codex = (over: Partial<OutsideSession> = {}): OutsideSession => ({
 })
 
 function goal(title: string, homeFolder: string | null = null): string {
-  const g = createGoal(db, { title, icon: 'circle', color: 'blue' })
+  const g = insertGoal(db, { title })
   if (homeFolder) db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run(homeFolder, g.id)
   return g.id
 }
@@ -109,11 +108,8 @@ function run(goalId: string, folder: string, at: number, opts: { nativeRef?: str
   return r.id
 }
 
-/**
- * A housekeeper that answers `task` (suggest_goal unless given) with `answer`, awaited so a test can hold it, and
- * records each input it was given.
- */
-function fakeHousekeeper(answer: (input: string) => unknown, expected: HousekeepingTask = 'suggest_goal') {
+/** A housekeeper that answers `expected` with `answer`, awaited so a test can hold it, and records each input it was given. */
+function fakeHousekeeper(answer: (input: string) => unknown, expected: HousekeepingTask) {
   const inputs: string[] = []
   const hk: Housekeeper = {
     async run<T>(task: HousekeepingTask, input: string) {
@@ -361,7 +357,7 @@ describe('SessionWatcher scanning', () => {
     try {
       // The scan itself (as IPC and the focus handler call it) resolves.
       await expect(w.scan()).resolves.toBe(0)
-      await w.suggestionsSettled()
+      await w.waitingSettled()
       // The interval tick (start runs one at once, then the timer).
       w.start()
       timers[0]!()
@@ -609,101 +605,6 @@ describe('SessionWatcher scanning', () => {
   }, 30_000)
 })
 
-describe('suggestGoal', () => {
-  const session = (folder: string | null) => ({ folder, firstMessage: 'Placeholder outside ask', title: null })
-
-  it('folder match beats housekeeping', async () => {
-    const home = goal('Placeholder home goal', '/Users/placeholder/fixture/home')
-    const older = goal('Placeholder older goal')
-    const newer = goal('Placeholder newer goal')
-    const done = goal('Placeholder done goal')
-    run(older, '/Users/placeholder/fixture/repo', NOW - 50_000)
-    run(newer, '/Users/placeholder/fixture/repo', NOW - 10_000)
-    run(done, '/Users/placeholder/fixture/repo', NOW - 1_000)
-    markDone(db, done)
-    // A comparison run's folder (under <orbitHome>/comparisons) never matches, however recent.
-    const cmp = goal('Placeholder comparison goal')
-    run(cmp, join(orbitHome(), 'comparisons', 'r1'), NOW, { action: 'second_opinion' })
-    const { hk, inputs } = fakeHousekeeper(() => ({ goalId: home }))
-
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/repo/packages/app'), hk)).toEqual({ goalId: newer, source: 'folder' })
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/home'), hk)).toEqual({ goalId: home, source: 'folder' })
-    expect(await suggestGoal(loadSuggestContext(db), session(join(orbitHome(), 'comparisons', 'r1')), null)).toBeNull()
-    // A sibling whose name only starts the same is not inside.
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/repository'), null)).toBeNull()
-    expect(inputs).toEqual([])
-  })
-
-  it('the deepest matching folder wins before recency', async () => {
-    const broad = goal('Placeholder broad goal')
-    const exact = goal('Placeholder exact goal', '/Users/placeholder/fixture/work/repo')
-    run(broad, '/Users/placeholder/fixture/work', NOW)
-    run(exact, '/Users/placeholder/fixture/work/repo', NOW - 900_000)
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/work/repo/src'), null)).toEqual({ goalId: exact, source: 'folder' })
-    // Outside the repo, only the broad folder holds it.
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/work/other'), null)).toEqual({ goalId: broad, source: 'folder' })
-  })
-
-  it('falls back to housekeeping, labeled generated, offering only open goals', async () => {
-    const open = goal('Placeholder open goal')
-    const done = goal('Placeholder finished goal')
-    markDone(db, done)
-    const { hk, inputs } = fakeHousekeeper(() => ({ goalId: open }))
-
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/unrelated'), hk)).toEqual({ goalId: open, source: 'generated' })
-    expect(inputs).toHaveLength(1)
-    expect(inputs[0]).toContain(open)
-    expect(inputs[0]).toContain('Placeholder open goal')
-    expect(inputs[0]).not.toContain(done)
-    expect(inputs[0]).toContain('Placeholder outside ask')
-  })
-
-  it('housekeeping suggestion of an unknown id is dropped', async () => {
-    const g = goal('Placeholder goal')
-    const done = goal('Placeholder finished goal')
-    markDone(db, done)
-    expect(await suggestGoal(loadSuggestContext(db), session(null), fakeHousekeeper(() => ({ goalId: 'not-a-goal' })).hk)).toBeNull()
-    // A done goal's id is not among those offered either.
-    expect(await suggestGoal(loadSuggestContext(db), session(null), fakeHousekeeper(() => ({ goalId: done })).hk)).toBeNull()
-    expect(await suggestGoal(loadSuggestContext(db), session(null), fakeHousekeeper(() => ({ goalId: null })).hk)).toBeNull()
-    const failing: Housekeeper = { run: async () => Promise.reject(new Error('placeholder timeout')) }
-    expect(await suggestGoal(loadSuggestContext(db), session(null), failing, () => {})).toBeNull()
-    expect(await suggestGoal(loadSuggestContext(db), session(null), fakeHousekeeper(() => ({ goalId: g })).hk)).toEqual({ goalId: g, source: 'generated' })
-  })
-
-  it('housekeeping off leaves no suggestion', async () => {
-    goal('Placeholder goal')
-    expect(await suggestGoal(loadSuggestContext(db), session('/Users/placeholder/fixture/unrelated'), null)).toBeNull()
-  })
-
-  it('the watcher stores folder suggestions at once and generated ones after', async () => {
-    const g = goal('Placeholder goal', '/Users/placeholder/fixture/home')
-    const other = goal('Placeholder other goal')
-    const { hk, inputs } = fakeHousekeeper(() => ({ goalId: other }))
-    const inFolder = claude({ folder: '/Users/placeholder/fixture/home/sub' })
-    const elsewhere = codex({ folder: '/Users/placeholder/fixture/elsewhere' })
-    const { w, changes } = watcher({
-      listClaude: async () => [inFolder],
-      listCodex: async () => [elsewhere],
-      housekeeper: () => hk,
-    })
-
-    expect(await w.scan()).toBe(2)
-    await w.suggestionsSettled()
-
-    const byRef = new Map(listExternalSessions(db).map((s) => [s.nativeRef, s]))
-    expect(byRef.get(inFolder.nativeRef)).toMatchObject({ suggestedGoalId: g, suggestionSource: 'folder' })
-    expect(byRef.get(elsewhere.nativeRef)).toMatchObject({ suggestedGoalId: other, suggestionSource: 'generated' })
-    expect(inputs).toHaveLength(1)
-    expect(changes.length).toBeGreaterThanOrEqual(2)
-
-    // A rescan of the same sessions creates nothing and asks nothing again.
-    expect(await w.scan()).toBe(0)
-    await w.suggestionsSettled()
-    expect(inputs).toHaveLength(1)
-  })
-})
-
 describe('SessionWatcher upkeep', () => {
   it('removes a new row whose session is later archived or excluded; filed and dismissed rows are kept', async () => {
     const archivedLater = claude()
@@ -731,76 +632,6 @@ describe('SessionWatcher upkeep', () => {
     expect(getExternalSession(db, ids['filed']!)?.state).toBe('filed')
     expect(getExternalSession(db, ids['dismissed']!)?.state).toBe('dismissed')
     expect(changes).toHaveLength(1)
-  })
-
-  it('generated suggestions cover the last 7 days, at most 20 per scan, and retry on later scans', async () => {
-    expect(SUGGEST_WINDOW_MS).toBe(7 * 24 * 3_600_000)
-    expect(SUGGEST_PER_SCAN).toBe(20)
-    const g = goal('Placeholder goal')
-    let now = NOW
-    let answer: string | null = null
-    const { hk, inputs } = fakeHousekeeper(() => ({ goalId: answer }))
-    const recent = Array.from({ length: 25 }, (_, i) => codex({ lastActivityAt: NOW - 60_000 - i }))
-    const old = codex({ lastActivityAt: NOW - SUGGEST_WINDOW_MS - 1 })
-    let batch = [...recent, old]
-    const { w } = watcher({ listCodex: async () => batch, housekeeper: () => hk, now: () => now })
-
-    expect(await w.scan()).toBe(26)
-    await w.suggestionsSettled()
-    expect(inputs).toHaveLength(20) // newest first; all answered "none fits"
-
-    batch = []
-    await w.scan()
-    await w.suggestionsSettled()
-    expect(inputs).toHaveLength(25) // the 5 left over; the old one never
-
-    await w.scan()
-    await w.suggestionsSettled()
-    expect(inputs).toHaveLength(25) // tried recently: not asked again
-
-    // A day on, still unsuggested and within 7 days: asked again (Chad may have added the goal since).
-    now = NOW + SUGGEST_RETRY_MS
-    answer = g
-    await w.scan()
-    await w.suggestionsSettled()
-    expect(inputs).toHaveLength(45)
-    expect(listExternalSessions(db).filter((s) => s.suggestedGoalId === g)).toHaveLength(20)
-    expect(getExternalSession(db, listExternalSessions(db).find((s) => s.nativeRef === old.nativeRef)!.id)?.suggestedGoalId).toBeNull()
-  })
-
-  it('a session listed while housekeeping is off is suggested once it is on', async () => {
-    const g = goal('Placeholder goal')
-    let hkOn: Housekeeper | null = null
-    const { hk } = fakeHousekeeper(() => ({ goalId: g }))
-    const s = codex()
-    const { w } = watcher({ listCodex: async () => [s], housekeeper: () => hkOn })
-
-    await w.scan()
-    await w.suggestionsSettled()
-    expect(listExternalSessions(db)[0]?.suggestedGoalId).toBeNull()
-
-    hkOn = hk
-    await w.scan()
-    await w.suggestionsSettled()
-    expect(listExternalSessions(db)[0]).toMatchObject({ suggestedGoalId: g, suggestionSource: 'generated' })
-  })
-
-  it('housekeeping calls share the jobs concurrency limit', async () => {
-    goal('Placeholder goal')
-    let throughLimit = 0
-    let calls = 0
-    const { hk } = fakeHousekeeper(() => (calls++, { goalId: null }))
-    const { w } = watcher({
-      listCodex: async () => [codex(), codex(), codex()],
-      housekeeper: () => hk,
-      limit: (fn) => (throughLimit++, fn()),
-    })
-
-    await w.scan()
-    await w.suggestionsSettled()
-
-    expect(calls).toBe(3)
-    expect(throughLimit).toBe(3)
   })
 
   it('removes new codex rows whose thread was archived since, asking about every new row, newest first', async () => {
@@ -1620,19 +1451,6 @@ describe('SessionWatcher waiting checks', () => {
       waiting_judged_at: NOW - 10_000,
       waiting_turn_ended_at: NOW - 120_000,
     })
-  })
-
-  it('housekeeping off while a goal suggestion waits for its slot leaves the session due for one', async () => {
-    const s = claude({ lastActivityAt: NOW - 30_000 })
-    goal('Placeholder goal')
-    let current: Housekeeper | null = fakeHousekeeper(async () => ({ goalId: null })).hk
-    const { free, limit } = heldSlot()
-    const { w, idOf } = setup([s], new Map(), { housekeeper: () => current, limit })
-    await w.scan()
-    current = null
-    free()
-    await w.suggestionsSettled()
-    expect(db.prepare('SELECT suggestion_tried_at FROM external_sessions WHERE id = ?').get(idOf(s))).toEqual({ suggestion_tried_at: null })
   })
 
   it('housekeeping switched off mid-pass makes no more calls; the sessions left are not judged and stay due', async () => {

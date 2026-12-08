@@ -9,13 +9,12 @@ import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal, listGoals } from '../../../src/main/store/goals'
+import { insertGoal, putInGoal } from '../goalRow'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  appendEvent, closePendingByProviderId, createStepAndRun, fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
+  appendEvent, closePendingByProviderId, createStepAndRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
   drivenActiveCount, drivenNow, runsNeedingScan, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
-import { search } from '../../../src/main/store/search'
 import { isObserved } from '../../../src/shared/outside'
 import { DOT_NOT_IN_GOALS } from '../../../src/shared/providerTraits'
 import type { Provider } from '../../../src/shared/types'
@@ -38,7 +37,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-const goal = (title = 'Placeholder goal') => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
+const goal = (title = 'Placeholder goal') => insertGoal(db, { title }).id
 
 const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
 
@@ -53,7 +52,7 @@ describe('goal-less runs in the store', () => {
     expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: null })
   })
 
-  it('never shows in a goal: runs, events, pending, search hits or the goal list', () => {
+  it('never shows in a goal: runs, events or pending', () => {
     const g = goal()
     const run = loose({ instruction: 'Placeholder unique loose title' })
     appendEvent(db, run.id, { type: 'message', role: 'user', text: 'x', final: true })
@@ -61,8 +60,6 @@ describe('goal-less runs in the store', () => {
     expect(listForGoal(db, g)).toEqual([])
     expect(listEventsForGoal(db, g)).toEqual([])
     expect(listPendingForGoal(db, g)).toEqual([])
-    expect(search(db, 'unique loose')).toEqual([])
-    expect(listGoals(db).map((x) => x.id)).toEqual([g])
   })
 
   it('a loose run is never scanned for goal files', () => {
@@ -77,57 +74,13 @@ describe('goal-less runs in the store', () => {
     expect(row(run.id).markedDoneAt).toBe(new Date(5_000).toISOString())
     expect(setRunDone(db, run.id, false)).toBe(true)
     expect(row(run.id).markedDoneAt).toBeNull()
-    const g = goal()
-    fileLooseRun(db, run.id, g)
+    // One kept in a goal from before goals were removed is no board session.
+    putInGoal(db, run.id, goal())
     expect(setRunDone(db, run.id, true)).toBe(false)
   })
 
-  it('fileLooseRun moves the run and its step into a goal, and search finds it there', () => {
+  it("refuses to start one of the dot's runs in a goal, changing nothing", () => {
     const g = goal()
-    const run = loose({ instruction: 'Placeholder filed loose title' })
-    setRunDone(db, run.id, true)
-    fileLooseRun(db, run.id, g)
-    expect(getRun(db, run.id)!.goalId).toBe(g)
-    expect(db.prepare('SELECT goal_id FROM steps WHERE id = ?').get(run.stepId)).toEqual({ goal_id: g })
-    expect(listForGoal(db, g).map((r) => r.id)).toEqual([run.id])
-    expect(search(db, 'filed loose')).toEqual([{ goalId: g, kind: 'run', refId: run.id, text: 'Placeholder filed loose title' }])
-    expect(rows()).toEqual([])
-  })
-
-  it('filing moves every search row of the run under the goal, its generated title too (the trigger, not fileLooseRun)', () => {
-    const g = goal()
-    const run = loose({ instruction: 'Placeholder indexed loose ask' })
-    setGeneratedTitle(db, run.id, 'Placeholder generated loose title')
-    const indexed = () => db.prepare("SELECT goal_id, text FROM search_index WHERE kind = 'run' AND ref_id = ? ORDER BY text").all(run.id)
-    expect(indexed()).toEqual([
-      { goal_id: null, text: 'Placeholder generated loose title' },
-      { goal_id: null, text: 'Placeholder indexed loose ask' },
-    ])
-    fileLooseRun(db, run.id, g)
-    expect(indexed()).toEqual([
-      { goal_id: g, text: 'Placeholder generated loose title' },
-      { goal_id: g, text: 'Placeholder indexed loose ask' },
-    ])
-  })
-
-  it('fileLooseRun refuses a run that has a goal, an unknown run and an unknown goal, changing nothing', () => {
-    const g = goal()
-    const run = loose()
-    expect(() => fileLooseRun(db, run.id, 'nope')).toThrow(/Unknown goal/)
-    expect(getRun(db, run.id)!.goalId).toBeNull()
-    expect(() => fileLooseRun(db, 'nope', g)).toThrow(/Unknown run/)
-    fileLooseRun(db, run.id, g)
-    expect(() => fileLooseRun(db, run.id, goal('Other'))).toThrow(/already in a goal/)
-    expect(getRun(db, run.id)!.goalId).toBe(g)
-  })
-
-  it("refuses to move the dot's run into a goal, or to start or file one of its runs there, changing nothing", () => {
-    const g = goal()
-    const run = loose({ provider: 'dot', folder: '' })
-    expect(() => fileLooseRun(db, run.id, g)).toThrow(DOT_NOT_IN_GOALS)
-    expect(getRun(db, run.id)!.goalId).toBeNull()
-    expect(listForGoal(db, g)).toEqual([])
-    // Any other path into a goal (an outside session filed under one) is refused where the run is made.
     expect(() =>
       createStepAndRun(db, { goalId: g, instruction: 'x', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' }),
     ).toThrow(DOT_NOT_IN_GOALS)
@@ -151,7 +104,6 @@ describe('looseRunRows', () => {
       firstMessage: 'Placeholder working ask with a second line',
       folder: '~/projects/app',
       lastActivityAt: expect.any(String),
-      suggestion: null,
       lastTurn: 'in_progress',
       recordActivityAt: null,
       // Orbit's supervisor runs it: its process runs.
@@ -260,8 +212,7 @@ describe('looseRunRows', () => {
     const newer = loose()
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(1_000, older.id)
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(2_000, newer.id)
-    const filed = loose()
-    fileLooseRun(db, filed.id, g)
+    putInGoal(db, loose().id, g)
     expect(rows().map((r) => r.id)).toEqual([newer.id, older.id])
     expect(rows()[0]!.lastActivityAt).toBe(new Date(2_000).toISOString())
   })
@@ -281,14 +232,14 @@ describe('filing an outside session with no goal', () => {
 
   it('becomes a loose observed run, leaves the outside list, and shows as a run card', async () => {
     const id = session()
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect(run).toMatchObject({ goalId: null, origin: 'external', nativeRef: 'placeholder-thread-2', folder: `${HOME}/projects/outside` })
     expect(isObserved(run)).toBe(true)
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
     expect(outsideRows(db, HOME, SOURCES)).toEqual([])
     expect(rows().map((r) => [r.id, r.kind, r.title, r.opensIn])).toEqual([[run.id, 'run', 'Placeholder outside title', 'codex']])
     // A second call finds it filed and returns the same run.
-    expect((await fileOutsideSession(db, id, null, { readHistory: async () => null })).id).toBe(run.id)
+    expect((await fileOutsideSession(db, id, { readHistory: async () => null })).id).toBe(run.id)
   })
 
   it('outside rows say they are outside sessions', () => {
@@ -337,7 +288,7 @@ describe('drivenNow', () => {
 
   it('is false for a filed outside session Orbit only observes, whatever its status', async () => {
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'sess-observed', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     setRunStatus(db, run.id, 'running')
     expect(drivenNow(db, 'claude', 'sess-observed')).toBe(false)
   })
@@ -356,7 +307,7 @@ describe('drivenActiveCount', () => {
     // b stays starting: it counts.
     expect(drivenActiveCount(db, ALL)).toBe(2)
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'sess-count', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
-    const observed = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const observed = await fileOutsideSession(db, id, { readHistory: async () => null })
     setRunStatus(db, observed.id, 'running')
     expect(drivenActiveCount(db, ALL)).toBe(2)
     setRunStatus(db, a.id, 'completed')
@@ -374,22 +325,6 @@ describe('drivenActiveCount', () => {
   })
 })
 
-describe('a goal whose filed run has an open outside approval', () => {
-  it('reads Needs you, and only while the approval is open', async () => {
-    const g = goal('Waiting goal')
-    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'sess-goal', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
-    const run = await fileOutsideSession(db, id, g, { readHistory: async () => null })
-    const statusOf = (waitingSessions: { provider: Provider; sessionId: string }[]) => listGoals(db, { waitingSessions }).find((x) => x.id === g)!.status
-    expect(statusOf([])).not.toBe('needs_you')
-    expect(statusOf([{ provider: 'claude', sessionId: 'sess-goal' }])).toBe('needs_you')
-    expect(statusOf([{ provider: 'codex', sessionId: 'sess-goal' }])).not.toBe('needs_you')
-    expect(run.goalId).toBe(g)
-    const reasonOf = (waitingSessions: { provider: Provider; sessionId: string }[]) => listGoals(db, { waitingSessions }).find((x) => x.id === g)!.waitingReason
-    expect(reasonOf([{ provider: 'claude', sessionId: 'sess-goal' }])).toBe('approval')
-    expect(reasonOf([])).toBeUndefined()
-  })
-})
-
 describe('approval wiring', () => {
   it('a session with an outside row gets its thread event and one outside board event', () => {
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'w-out', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
@@ -400,8 +335,14 @@ describe('approval wiring', () => {
     const run = loose({ provider: 'codex' })
     setNativeRef(db, run.id, 'w-run')
     expect(approvalEvents(db, 'codex', 'w-run')).toEqual({ events: [{ kind: 'thread', key: `run:${run.id}` }, { kind: 'sessions' }], unlisted: false })
+    // A second opinion kept in its goal on the same session: the board run's card is still the one to refresh.
+    const kept = loose({ provider: 'codex' })
+    setNativeRef(db, kept.id, 'w-run')
     const g = goal()
-    fileLooseRun(db, run.id, g)
+    putInGoal(db, kept.id, g)
+    expect(approvalEvents(db, 'codex', 'w-run').events.at(-1)).toEqual({ kind: 'sessions' })
+    // Alone on its session, a run kept in a goal tells its goal.
+    putInGoal(db, run.id, g)
     expect(approvalEvents(db, 'codex', 'w-run').events.at(-1)).toEqual({ kind: 'goals', goalId: g })
   })
 

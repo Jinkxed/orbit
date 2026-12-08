@@ -16,7 +16,7 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, markDismissed, markDriven, markFiled, observedRecord, setClaudeRunning, setObservedRecord, unmarkDriven, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal, listGoals } from '../../../src/main/store/goals'
+import { insertGoal, putInGoal } from '../goalRow'
 import {
   appendEvent, createStepAndRun, getRun, listEventsForGoal, listForGoal, listLooseRuns, listPendingForGoal, openPending, runsNeedingScan, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
@@ -51,7 +51,7 @@ beforeEach(() => {
   dot = new FakeAdapter('dot')
   broadcasts = []
   sup = new RunSupervisor(db, { claude, codex, gemini, dot }, (g) => broadcasts.push(g))
-  goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
 })
 afterEach(() => {
   db.close()
@@ -95,7 +95,10 @@ async function fileWith(history: Omit<ProviderHistory, 'precision'> & Partial<Pi
   }
   adapterFor(s.provider).history.set(s.nativeRef, history)
   const { id } = upsertExternalSession(db, s)
-  return fileOutsideSession(db, id, goalId, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
+  const run = await fileOutsideSession(db, id, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
+  // Filed under a goal, as Chad's click did before goals were removed: observing such a run is unchanged.
+  putInGoal(db, run.id, goalId)
+  return getRun(db, run.id)!
 }
 
 function watcher(housekeeper: Housekeeper | null = null): SessionWatcher {
@@ -315,26 +318,23 @@ describe('observing filed outside sessions', () => {
     const working = getRun(db, run.id)!
     expect(working).toMatchObject({ status: 'running', lastEventAt: iso(activity) })
     expect(working.outside).toMatchObject({ lastTurn: 'in_progress' })
-    const summary = (now: number) => {
+    const state = (now: number) => {
       vi.setSystemTime(now)
-      return listGoals(db).find((g) => g.id === goalId)!.summary
+      return runState(getRun(db, run.id)!, now).text
     }
-    const status = () => listGoals(db).find((g) => g.id === goalId)!.status
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
-      expect(summary(Date.now())).toBe('Placeholder outside session running')
+      expect(state(Date.now())).toBe('Working')
       // An outside session is not Orbit's to hear from every few seconds: with no process signal, its record decides,
       // working through a short quiet and stopped after a long one, never "working" while silent.
-      expect(summary(activity + OUTSIDE_STALE_AFTER_MS - 60_000)).toBe('Placeholder outside session running')
-      expect(summary(activity + OUTSIDE_STALE_AFTER_MS + 1000)).toBe('Placeholder outside session stopped')
-      expect(status()).not.toBe('working')
+      expect(state(activity + OUTSIDE_STALE_AFTER_MS - 60_000)).toBe('Working')
+      expect(state(activity + OUTSIDE_STALE_AFTER_MS + 1000)).toBe('Stopped in Claude')
       // Its Claude process runs (the registry): working however long the record is silent.
       setClaudeRunning(db, [run.nativeRef!], true)
-      expect(summary(activity + 3 * OUTSIDE_STALE_AFTER_MS)).toBe('Placeholder outside session running')
-      expect(status()).toBe('working')
+      expect(state(activity + 3 * OUTSIDE_STALE_AFTER_MS)).toBe('Working')
       // Gone: stopped at once.
       setClaudeRunning(db, [run.nativeRef!], false)
-      expect(summary(activity + 1000)).toBe('Placeholder outside session stopped')
+      expect(state(activity + 1000)).toBe('Stopped in Claude')
       setClaudeRunning(db, [run.nativeRef!], null)
     } finally {
       vi.useRealTimers()
@@ -374,21 +374,17 @@ describe('observing filed outside sessions', () => {
     expect(db.prepare('SELECT session_step FROM external_sessions WHERE run_id = ?').get(run)).toEqual({ session_step: null })
   })
 
-  it('a filed session whose turn ended with jobs still running makes its goal work in background', async () => {
+  it('a filed session whose turn ended with jobs still running works in background', async () => {
     const run = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 60_000) })
     claude.history.set(run.nativeRef!, { turns: [turn()], lastActivityAt: iso(Date.now() - 30_000), jobs: fakeJobs(2) })
     await watcher().scan()
     expect(getRun(db, run.id)!.outside).toMatchObject({ jobs: fakeJobs(2) })
-    expect(listGoals(db).find((g) => g.id === goalId)).toMatchObject({
-      status: 'working',
-      background: 2,
-      summary: 'Placeholder outside session working in background',
-    })
-    // The jobs report back: the goal is no longer working.
+    expect(runState(getRun(db, run.id)!, Date.now()).text).toBe('Working in background')
+    // The jobs report back: it is no longer working.
     claude.history.set(run.nativeRef!, { turns: [turn()], lastActivityAt: iso(Date.now() - 10_000) })
     await watcher().scan()
-    expect(listGoals(db).find((g) => g.id === goalId)).toMatchObject({ background: 0 })
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).not.toBe('working')
+    expect(getRun(db, run.id)!.outside!.jobs).toEqual([])
+    expect(runState(getRun(db, run.id)!, Date.now()).text).not.toBe('Working in background')
   })
 
   describe('a last turn that asks in text', () => {
@@ -405,24 +401,22 @@ describe('observing filed outside sessions', () => {
       return { hk, calls }
     }
     const asking = (at: number): Omit<ProviderHistory, 'precision'> => ({ turns: [turn({ assistantFinal: ASK, endedAt: iso(at) })], lastActivityAt: iso(at) })
-    const goal = () => listGoals(db).find((g) => g.id === goalId)!
     async function scanAndJudge(w: SessionWatcher): Promise<void> {
       await w.scan()
       await w.waitingSettled()
     }
 
-    it('in a filed session Orbit only observes makes its goal need you, until a newer record', async () => {
+    it('in a filed session Orbit only observes waits on Chad, until a newer record', async () => {
       const at = Date.now() - 60_000
       const run = await fileWith(asking(at))
       db.prepare('UPDATE runs SET output_seen_at = ? WHERE id = ?').run(Date.now(), run.id)
-      expect(goal().status).not.toBe('needs_you')
+      expect(getRun(db, run.id)!.waitsOnYou).toBe(false)
 
       const { hk, calls } = judging(() => true)
       broadcasts = []
       await scanAndJudge(watcher(hk))
       expect(calls).toEqual(['waiting'])
       expect(getRun(db, run.id)!.waitsOnYou).toBe(true)
-      expect(goal()).toMatchObject({ status: 'needs_you', summary: 'Placeholder outside session needs you' })
       expect(broadcasts).toContain(goalId)
       // Its status line says so too, not that it finished in its thread.
       expect(runState(getRun(db, run.id)!, Date.now())).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
@@ -445,7 +439,6 @@ describe('observing filed outside sessions', () => {
         precision: 'ms',
       })
       expect(getRun(db, run.id)!.waitsOnYou).toBe(false)
-      expect(goal().status).not.toBe('needs_you')
       expect(runState(getRun(db, run.id)!, Date.now()).text).toBe('Finished in Claude')
     })
 
@@ -456,7 +449,7 @@ describe('observing filed outside sessions', () => {
       const { id } = upsertExternalSession(db, {
         provider: 'claude', nativeRef, folder, title: 'Placeholder loose session', firstMessage: 'x', lastActivityAt: at, startedIn: 'claude',
       })
-      const run = await fileOutsideSession(db, id, null, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
+      const run = await fileOutsideSession(db, id, { readHistory: (p, ref) => sup.readHistory(p, ref), log: () => {} })
       const reason = () => listLooseRuns(db).find((r) => r.run.id === run.id)!.waitingReason
       expect(reason()).toBeUndefined()
 
@@ -468,7 +461,6 @@ describe('observing filed outside sessions', () => {
       const runId = createObserved()
       setWaitsOnYou(db, runId, Date.now())
       expect(getRun(db, runId)!.waitsOnYou).toBe(false)
-      expect(goal().status).not.toBe('needs_you')
       markDriven(db, runId, Date.now())
       expect(getRun(db, runId)!.waitsOnYou).toBe(true)
       unmarkDriven(db, runId)
@@ -503,10 +495,9 @@ describe('observing filed outside sessions', () => {
     const background = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000) })
     claude.history.set(background.nativeRef!, { turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000), jobs: fakeJobs(1) })
     await expect(sup.continueRun(background.id, msg('Placeholder follow-up'))).rejects.toThrow('Working in background in Claude')
-    // The read was applied: the filed run carries the count, so every check on it sees the job, the goal's too.
+    // The read was applied: the filed run carries the count, so every check on it sees the job.
     expect(getRun(db, background.id)!.outside).toMatchObject({ jobs: fakeJobs(1) })
-    // (Other runs in this goal hold live turns, so the goal reads plain Working; this run still names its state.)
-    expect(listGoals(db).find((g) => g.id === goalId)).toMatchObject({ status: 'working', summary: expect.stringContaining('Placeholder outside session working in background') })
+    expect(runState(getRun(db, background.id)!, Date.now()).text).toBe('Working in background')
 
     // No readable record: nothing to check against, so no continue.
     const missing = await fileWith({ turns: [turn()], lastActivityAt: iso(Date.now() - 10 * 60_000) })

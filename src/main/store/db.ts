@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
+import { COMPARISON_ACTIONS } from '../../shared/types'
 import schema from './schema.sql?raw'
 
 /** A stored epoch-ms time as ISO text; null stays null. */
@@ -110,7 +111,6 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
-  { column: 'suggestion_tried_at', decl: 'INTEGER' },
   { column: 'started_in', decl: 'TEXT' },
   { column: 'last_turn', decl: 'TEXT' },
   { column: 'record_activity_at', decl: 'INTEGER' },
@@ -192,10 +192,6 @@ function makeGoalOptional(db: DatabaseSync): boolean {
 }
 
 export function migrate(db: DatabaseSync): void {
-  // search_index was once the FTS table itself; it is now the keyed table search_fts reads. The old one is dropped
-  // (the schema recreates it empty, and ensureSearchIndex refills it at launch).
-  const index = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'search_index'").get() as { sql: string } | undefined
-  if (index && /\bVIRTUAL\b/i.test(index.sql)) db.exec('DROP TABLE search_index')
   db.exec(schema)
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
@@ -214,6 +210,24 @@ export function migrate(db: DatabaseSync): void {
   // Goal-less runs: goal_id was NOT NULL on steps and runs before them. Once rebuilt, the schema is applied again
   // for the indexes and search triggers the old tables took with them.
   if (makeGoalOptional(db)) db.exec(schema)
+  // Goals were removed (2026-12-08, TOOL-328): every run and step filed in one comes back as a session on the board, a
+  // run of a goal marked done as done (Previous work). Soft: which goal each was in stays in former_goal_id, and the
+  // goals rows and the decisions, files and comparisons keyed to them are kept. Changing goal_id moves each run's rows
+  // into session search (session_search_loose_upd). A goal's pin names no card now, so its layout row goes (a
+  // board_cards row with neither a group nor a pin is removed; a goal card was never in a group).
+  addMissingColumns(db, 'runs', [{ column: 'former_goal_id', decl: 'TEXT' }])
+  addMissingColumns(db, 'steps', [{ column: 'former_goal_id', decl: 'TEXT' }])
+  // movedOnSinceSql matches runs by the goal they are or were in: indexed, or every run read scans runs.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_goal_line ON runs(coalesce(goal_id, former_goal_id))')
+  db.exec(`UPDATE runs SET done_at = (SELECT g.done_at FROM goals g WHERE g.id = runs.goal_id)
+    WHERE goal_id IN (SELECT id FROM goals WHERE done_at IS NOT NULL) AND done_at IS NULL AND status NOT IN ('starting', 'running')`)
+  // A goal's second opinions and reviews stay in it: they answered its other runs and are no sessions of their own (the
+  // board keeps comparison folders off it too).
+  const comparison = `action IN (${sqlList(COMPARISON_ACTIONS)})`
+  db.exec(`UPDATE runs SET former_goal_id = goal_id, goal_id = NULL
+    WHERE goal_id IS NOT NULL AND step_id NOT IN (SELECT id FROM steps WHERE ${comparison})`)
+  db.exec(`UPDATE steps SET former_goal_id = goal_id, goal_id = NULL WHERE goal_id IS NOT NULL AND (action IS NULL OR NOT ${comparison})`)
+  db.exec("DELETE FROM board_cards WHERE card_key LIKE 'goal:%'")
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
   // they were sent to: here, not in the schema, as these columns came by addMissingColumns above, and after any
   // rebuild, which drops a table's indexes.

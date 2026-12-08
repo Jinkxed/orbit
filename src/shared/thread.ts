@@ -9,7 +9,7 @@ import type { LinearTicket } from './tickets'
 import type { TaskCall, TaskStep } from './taskList'
 import type { AgentChoice, BackgroundJob, PendingRequest, PermissionProfile, Provider, Run, SessionStep, SessionSync, Worktree } from './types'
 
-/** A board session: one started outside Orbit (an external_sessions row) or a goal-less run Orbit drives. */
+/** A board session: one started outside Orbit (an external_sessions row) or a run Orbit drives. */
 export type SessionRef = { type: 'outside'; id: string } | { type: 'run'; id: string }
 
 /** The longest name a session can be given, in characters (code points). */
@@ -294,7 +294,7 @@ export interface SessionThread {
    * something can still take them (Orbit's turn, or the live process holding it); empty when none.
    */
   queued: WaitingMessage[]
-  /** The goal-less run behind it, when Orbit drives it; null for a session Orbit only observes. */
+  /** The run behind it, when Orbit drives it; null for a session Orbit only observes. */
   run: Run | null
   /** Open approvals and questions of that run. */
   pending: PendingRequest[]

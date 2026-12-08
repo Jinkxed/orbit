@@ -1,73 +1,25 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
-import { GoalTabs } from '../../src/renderer/tabs/GoalTabs'
-import { AGENTS, BOARD, FOR_YOU, goalView, SITES } from '../../src/renderer/views'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { NavTabs } from '../../src/renderer/tabs/NavTabs'
+import { AGENTS, BOARD, FOR_YOU, SITES } from '../../src/renderer/views'
 import type { View } from '../../src/renderer/views'
-import { goal } from './helpers'
 import { openSettingsSection } from './settingsPage'
 import { pollUntil, tooltipOf } from './tooltip'
 
-const three = [
-  goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }),
-  goal({ id: 'g2', title: 'Pricing model', tabPosition: 1, icon: 'rocket' }),
-  goal({ id: 'g3', title: 'Board deck', tabPosition: 2, icon: 'briefcase' }),
-]
-
+/** The navigation's tablist, in the top strip or the left rail. */
+const nav = () => screen.getByRole('tablist', { name: 'Navigation' })
 const tabNames = () =>
-  within(screen.getByRole('tablist', { name: 'Goals' }))
+  within(nav())
     .getAllByRole('tab')
     .map((t) => t.textContent)
 
 /** The open session's title in the top strip, when one shows. */
 const stripTitle = () => document.querySelector('[data-strip-title]')
 
-describe('GoalTabs', () => {
-  it('editing icon and color from the tab menu updates the goal', async () => {
-    const onUpdate = vi.fn()
-    render(
-      <GoalTabs
-        goals={three}
-        view={goalView('g1')}
-        layout="top"
-        onSelect={vi.fn()}
-        onReorder={vi.fn()}
-        onClose={vi.fn()}
-        onUpdate={onUpdate}
-      />,
-    )
-    fireEvent.contextMenu(screen.getByRole('tab', { name: /Pricing model/ }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit icon and color' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Edit goal' })
-    expect(within(dialog).getByRole('radio', { name: 'Rocket' })).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'Flag' }))
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'Emerald' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() =>
-      expect(onUpdate).toHaveBeenCalledWith('g2', { title: 'Pricing model', icon: 'flag', color: 'fg-data-emerald' }),
-    )
-  })
-
-  it('moving a tab later reorders the open tabs', () => {
-    const onReorder = vi.fn()
-    render(
-      <GoalTabs
-        goals={three}
-        view={goalView('g1')}
-        layout="left"
-        onSelect={vi.fn()}
-        onReorder={onReorder}
-        onClose={vi.fn()}
-        onUpdate={vi.fn()}
-      />,
-    )
-    fireEvent.contextMenu(screen.getByRole('tab', { name: /RFP response/ }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }))
-    expect(onReorder).toHaveBeenCalledWith(['g2', 'g1', 'g3'])
-  })
-
+describe('NavTabs', () => {
   it("a card's ticket chip opens the chosen ticket through the shell's bridge", async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const opened = vi.spyOn(bridge, 'openExternal')
@@ -141,7 +93,7 @@ describe('GoalTabs', () => {
 
   it('only a session title cut to fit shows its whole title on hover, and only then leaves the drag region', () => {
     const { rerender } = render(
-      <GoalTabs goals={three} view={BOARD} layout="top" title="Short title" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
+      <NavTabs view={BOARD} layout="top" title="Short title" onSelect={() => {}} />,
     )
     const strip = () => document.querySelector('[data-strip-title]')!
     // jsdom lays nothing out: a title that fits measures 0 wide inside 0.
@@ -151,7 +103,7 @@ describe('GoalTabs', () => {
     const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
     try {
       rerender(
-        <GoalTabs goals={three} view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
+        <NavTabs view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} />,
       )
       expect(strip()).toHaveAttribute('data-clipped')
       expect(tooltipOf(strip())).toBe('A much longer session title that is cut to fit')
@@ -162,65 +114,82 @@ describe('GoalTabs', () => {
   })
 
   it('the left rail shows no session title', () => {
-    render(
-      <GoalTabs goals={three} view={BOARD} layout="left" title="Vale: review gate" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
-    )
+    render(<NavTabs view={BOARD} layout="left" title="Vale: review gate" onSelect={() => {}} />)
     expect(screen.queryByText('Vale: review gate')).not.toBeInTheDocument()
   })
 
-  it('switching layout keeps selection and order, and both survive a restart', async () => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
-    const first = render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true'))
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', expect.stringMatching(/^RFP response/), expect.stringMatching(/^Pricing model/), expect.stringMatching(/^Board deck/)])
+  it.each(['top', 'left'] as const)(
+    'the %s layout is one tablist named Navigation holding exactly Home, Tasks, Agents and Sites, with no goal tabs',
+    (layout) => {
+      render(<NavTabs view={BOARD} layout={layout} onSelect={() => {}} />)
+      expect(screen.getAllByRole('tablist')).toEqual([nav()])
+      expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
+      expect(nav()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical')
+      expect(screen.queryByRole('tablist', { name: 'Goals' })).not.toBeInTheDocument()
+      // No tab offers a menu of goal actions.
+      fireEvent.contextMenu(screen.getByRole('tab', { name: 'Home' }))
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    },
+  )
 
-    // The layout toggle is on the settings page's General section; Back returns to the goal it was opened from.
+  it('the rail sits in the Main navigation landmark; the top strip has no landmark of its own', () => {
+    const { rerender } = render(<NavTabs view={BOARD} layout="left" onSelect={() => {}} />)
+    expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('tablist', { name: 'Navigation' })).toBeInTheDocument()
+    rerender(<NavTabs view={BOARD} layout="top" onSelect={() => {}} />)
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
+  })
+
+  it('switching layout keeps selection and order, and both survive a restart', async () => {
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
+    const first = render(<App bridge={bridge} />)
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
+
+    // The layout toggle is on the settings page's General section; Back returns to the tab it was opened from.
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('radio', { name: 'Left' }))
-    await waitFor(() => expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'vertical'))
+    await waitFor(() => expect(nav()).toHaveAttribute('aria-orientation', 'vertical'))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true'))
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', expect.stringMatching(/^RFP response/), expect.stringMatching(/^Pricing model/), expect.stringMatching(/^Board deck/)])
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
     await waitFor(async () => expect(await bridge.settings.get('ui.layout')).toBe('left'))
 
     first.unmount()
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'vertical'))
-    expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(nav()).toHaveAttribute('aria-orientation', 'vertical'))
+    expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it.each(['top', 'left'] as const)('icon-only labels in the %s layout keep every tab named and tooltipped, but show no names', (layout) => {
-    const goals = [goal({ id: 'g1', title: 'RFP response', tabPosition: 0, status: 'needs_you' }), goal({ id: 'g2', title: 'Pricing model', tabPosition: 1 })]
-    render(
-      <GoalTabs goals={goals} view={BOARD} layout={layout} labels="icons" forYouCount={2} onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />,
-    )
-    const strip = within(screen.getByRole('tablist', { name: 'Goals' }))
-    // Accessible names and tooltips say what each tab is; a goal's status and the due count still show.
+    render(<NavTabs view={BOARD} layout={layout} labels="icons" forYouCount={2} onSelect={() => {}} />)
+    const strip = within(nav())
+    // Accessible names and tooltips say what each tab is; the due count still shows.
     expect(tooltipOf(strip.getByRole('tab', { name: 'Home' }))).toBe('Home')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Tasks 2' }))).toBe('Tasks')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Agents' }))).toBe('Agents')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Sites' }))).toBe('Sites')
-    expect(tooltipOf(strip.getByRole('tab', { name: 'RFP response Needs you' }))).toBe('RFP response · Needs you')
-    expect(tooltipOf(strip.getByRole('tab', { name: 'Pricing model' }))).toBe('Pricing model')
-    // Each tab shows an icon, and every name and status is only in screen-reader text (VisuallyHidden).
+    expect(strip.getAllByRole('tab')).toHaveLength(4)
+    // Each tab shows an icon, and every name is only in screen-reader text (VisuallyHidden).
     for (const tab of strip.getAllByRole('tab')) expect(tab.querySelector('svg')).not.toBeNull()
-    for (const words of ['Home', 'Tasks', 'Agents', 'Sites', 'RFP response', 'Pricing model', 'Needs you']) {
+    for (const words of ['Home', 'Tasks', 'Agents', 'Sites']) {
       expect(screen.getAllByText(words).map((el) => el.className)).toEqual([expect.stringMatching(/hidden/)])
     }
   })
 
   it('text labels (the default) name every tab with no tooltip', () => {
-    render(<GoalTabs goals={three} view={BOARD} layout="top" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />)
+    render(<NavTabs view={BOARD} layout="top" onSelect={() => {}} />)
     const home = screen.getByRole('tab', { name: 'Home' })
     expect(tooltipOf(home)).toBeNull()
     expect(home.querySelector('svg')).toBeNull()
-    expect(tabNames().slice(0, 4)).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
+    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
   })
 
   it('the Top nav setting switches the strip to icons, persists, and survives a restart', async () => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
-    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull())
+    // The stored view is in first: a view that arrives after the gear is pressed leaves Settings for it.
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Top nav labels' })).getByRole('radio', { name: 'Icons' }))
     await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBe('Home'))
@@ -230,15 +199,15 @@ describe('GoalTabs', () => {
 
     first.unmount()
     render(<App bridge={bridge} />)
-    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: /Pricing model/ }))).toBe('Pricing model'))
-    expect(screen.getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true')
+    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Agents' }))).toBe('Agents'))
+    expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('in the left layout, Top nav and Left nav are set apart: one changes only its own nav', async () => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'left', 'ui.topLabels': 'icons' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'left', 'ui.topLabels': 'icons' } })
     render(<App bridge={bridge} />)
     // Top nav icons does not fold the rail: its tabs keep their names.
-    const rail = await screen.findByRole('navigation', { name: 'Goal navigation' })
+    const rail = await screen.findByRole('navigation', { name: 'Main navigation' })
     expect(rail).toHaveAttribute('data-labels', 'text')
     expect(tooltipOf(within(rail).getByRole('tab', { name: 'Home' }))).toBeNull()
 
@@ -254,49 +223,34 @@ describe('GoalTabs', () => {
     ['Layout', 'ui.layout', 'Tab layout', 'Left', 'Top', 'top'],
     ['Top nav', 'ui.topLabels', 'Top nav labels', 'Icons', 'Text', null],
   ])('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, group, pick, kept, stored) => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g2', 'ui.layout': 'top' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === key ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
+    // The stored view is in first: a view that arrives after the gear is pressed leaves Settings for it.
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
     const panel = within(await openSettingsSection('General'))
     const toggles = within(panel.getByRole('radiogroup', { name: group }))
     fireEvent.click(toggles.getByRole('radio', { name: pick }))
     expect(await panel.findByText('Not saved: disk full')).toBeInTheDocument()
     expect(toggles.getByRole('radio', { name: kept })).toHaveAttribute('aria-checked', 'true')
     // The shell is as it was: the top strip, with text labels.
-    expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'horizontal')
+    expect(nav()).toHaveAttribute('aria-orientation', 'horizontal')
     expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()
     expect(await bridge.settings.get(key)).toBe(stored)
   })
 
-  it('closing a tab removes it from the strip but card stays on board', async () => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'g3' } })
-    render(<App bridge={bridge} />)
-    await screen.findByRole('tab', { name: /Board deck/ })
+  const base = { view: BOARD, onSelect: vi.fn() }
 
-    fireEvent.contextMenu(screen.getByRole('tab', { name: /Board deck/ }))
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Close tab' }))
-    })
-    await waitFor(() => expect(screen.queryByRole('tab', { name: /Board deck/ })).not.toBeInTheDocument())
-    // Closing the selected tab falls back to the board.
-    expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
-    expect(within(screen.getByRole('region', { name: 'Recent · Idle' })).getByText('Board deck')).toBeInTheDocument()
-  })
-
-  const base = {
-    view: BOARD, onSelect: vi.fn(), onReorder: vi.fn(), onClose: vi.fn(), onUpdate: vi.fn(),
-  }
-
-  it.each(['top', 'left'] as const)('the %s layout has no New button: goals start from the prompt box, todos from Tasks', (layout) => {
-    render(<GoalTabs goals={three} layout={layout} {...base} />)
+  it.each(['top', 'left'] as const)('the %s layout has no New button: sessions start from the prompt box, todos from Tasks', (layout) => {
+    render(<NavTabs layout={layout} {...base} />)
     expect(screen.queryByRole('button', { name: 'New' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: /New (Goal|Todo)/ })).not.toBeInTheDocument()
   })
 
   it.each(['top', 'left'] as const)('Tasks sits after Home in the %s layout and selects', (layout) => {
     const onSelect = vi.fn()
-    render(<GoalTabs goals={three} layout={layout} {...base} onSelect={onSelect} />)
+    render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
     expect(tabNames().slice(0, 2)).toEqual(['Home', 'Tasks'])
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     expect(onSelect).toHaveBeenCalledWith(FOR_YOU)
@@ -304,8 +258,8 @@ describe('GoalTabs', () => {
 
   it.each(['top', 'left'] as const)('Agents sits after Tasks in the %s layout, always shown, and selects', (layout) => {
     const onSelect = vi.fn()
-    // No goals and nothing standing: the tab is there all the same, so the tabs after it never move.
-    render(<GoalTabs goals={[]} layout={layout} {...base} onSelect={onSelect} />)
+    // Nothing standing: the tab is there all the same, so the tab after it never moves.
+    render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
     expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
     fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
     expect(onSelect).toHaveBeenCalledWith(AGENTS)
@@ -313,76 +267,82 @@ describe('GoalTabs', () => {
 
   it.each(['top', 'left'] as const)('Sites sits after Agents in the %s layout, always shown, and selects', (layout) => {
     const onSelect = vi.fn()
-    // Nothing published needs to be known: the tab is there all the same, before the goals, so they never move.
-    render(<GoalTabs goals={three} layout={layout} {...base} onSelect={onSelect} />)
-    expect(tabNames().slice(0, 5)).toEqual(['Home', 'Tasks', 'Agents', 'Sites', expect.stringMatching(/^RFP response/)])
+    // Nothing published needs to be known: the tab is there all the same, the last one.
+    render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
+    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
     fireEvent.click(screen.getByRole('tab', { name: 'Sites' }))
     expect(onSelect).toHaveBeenCalledWith(SITES)
   })
 
-  it('the strip\'s arrow keys walk Home, Tasks, Agents, Sites, then the goals, and wrap at either end', () => {
+  it('the strip\'s arrow keys walk Home, Tasks, Agents and Sites and wrap at either end; Home and End go to the ends', () => {
     const onSelect = vi.fn()
-    const { rerender } = render(<GoalTabs goals={three} layout="top" {...base} view={FOR_YOU} onSelect={onSelect} />)
-    const strip = screen.getByRole('tablist', { name: 'Goals' })
+    const { rerender } = render(<NavTabs layout="top" {...base} view={FOR_YOU} onSelect={onSelect} />)
+    const strip = nav()
     fireEvent.keyDown(strip, { key: 'ArrowRight' })
     expect(onSelect).toHaveBeenLastCalledWith(AGENTS)
-    rerender(<GoalTabs goals={three} layout="top" {...base} view={AGENTS} onSelect={onSelect} />)
+    rerender(<NavTabs layout="top" {...base} view={AGENTS} onSelect={onSelect} />)
     fireEvent.keyDown(strip, { key: 'ArrowRight' })
     expect(onSelect).toHaveBeenLastCalledWith(SITES)
-    rerender(<GoalTabs goals={three} layout="top" {...base} view={SITES} onSelect={onSelect} />)
+    rerender(<NavTabs layout="top" {...base} view={SITES} onSelect={onSelect} />)
     fireEvent.keyDown(strip, { key: 'ArrowRight' })
-    expect(onSelect).toHaveBeenLastCalledWith(goalView('g1'))
+    expect(onSelect).toHaveBeenLastCalledWith(BOARD)
     fireEvent.keyDown(strip, { key: 'ArrowLeft' })
     expect(onSelect).toHaveBeenLastCalledWith(AGENTS)
-    rerender(<GoalTabs goals={three} layout="top" {...base} view={BOARD} onSelect={onSelect} />)
+    fireEvent.keyDown(strip, { key: 'Home' })
+    expect(onSelect).toHaveBeenLastCalledWith(BOARD)
+    rerender(<NavTabs layout="top" {...base} view={BOARD} onSelect={onSelect} />)
     fireEvent.keyDown(strip, { key: 'ArrowLeft' })
-    expect(onSelect).toHaveBeenLastCalledWith(goalView('g3'))
+    expect(onSelect).toHaveBeenLastCalledWith(SITES)
+    fireEvent.keyDown(strip, { key: 'End' })
+    expect(onSelect).toHaveBeenLastCalledWith(SITES)
   })
 
   it('Agents is selected only when it is the selection', () => {
-    render(<GoalTabs goals={three} layout="top" {...base} view={AGENTS} />)
+    render(<NavTabs layout="top" {...base} view={AGENTS} />)
     expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'false')
   })
 
   it('Agents is a persisted selection that survives a restart and shows its page', async () => {
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'agents' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents' } })
     const first = render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('heading', { name: 'Agents' })).toBeInTheDocument()
     first.unmount()
     render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: /RFP response/ }))
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('g1'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('for-you'))
     fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('agents'))
   })
 
   it('Tasks is selected only when it is the selection', () => {
-    render(<GoalTabs goals={three} layout="top" {...base} view={FOR_YOU} />)
+    render(<NavTabs layout="top" {...base} view={FOR_YOU} />)
     expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'false')
   })
 
   it.each(['top', 'left'] as const)('the Tasks count shows only when due or overdue items exist (%s)', (layout) => {
-    const view = render(<GoalTabs goals={three} layout={layout} {...base} forYouCount={0} />)
+    const view = render(<NavTabs layout={layout} {...base} forYouCount={0} />)
     expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks')
-    view.rerender(<GoalTabs goals={three} layout={layout} {...base} forYouCount={3} />)
+    view.rerender(<NavTabs layout={layout} {...base} forYouCount={3} />)
     expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toContain('3')
   })
 
-  it('Tasks is a persisted selection that survives a restart and never reads as a goal or Home', async () => {
-    // The stored strings stay 'board', 'for-you' or a goal id.
-    const bridge = createFixtureBridge({ goals: three, settings: { 'ui.selected': 'for-you' } })
+  it('Tasks is a persisted selection that survives a restart and never reads as Home', async () => {
+    // The stored strings stay 'board', 'for-you', 'agents', 'sites' or a session's.
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'for-you' } })
     const first = render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('heading', { name: 'Tasks' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'false')
     first.unmount()
     render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: /RFP response/ }))
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('g1'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('agents'))
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('for-you'))
   })
@@ -394,40 +354,29 @@ describe('GoalTabs', () => {
       groupId: null, sent: null, screen: null,
     })
     const bridge = createFixtureBridge({
-      goals: three,
       todos: [todo('a', '2020-01-01'), todo('b', null), todo('c', '2999-01-01'), todo('d', '2020-01-01', 'done')],
     })
     render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks1'))
   })
 
-  it('Right pressed four times from Home moves four tabs along, focus following', async () => {
+  it('Right pressed four times from Home walks every tab and wraps to Home, focus following', async () => {
     const onSelect = vi.fn()
-    const goalTab = (name: string | RegExp) => within(screen.getByRole('tablist', { name: 'Goals' })).getByRole('tab', { name })
+    const navTab = (name: string | RegExp) => within(nav()).getByRole('tab', { name })
     function Strip() {
       const [view, setView] = useState<View>(BOARD)
-      return (
-        <GoalTabs
-          layout="top"
-          goals={three}
-          view={view}
-          onSelect={(v) => (onSelect(v), setView(v))}
-          onReorder={vi.fn()}
-          onClose={vi.fn()}
-          onUpdate={vi.fn()}
-        />
-      )
+      return <NavTabs layout="top" view={view} onSelect={(v) => (onSelect(v), setView(v))} />
     }
     render(<Strip />)
-    goalTab('Home').focus()
+    navTab('Home').focus()
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(goalTab('Tasks')).toHaveFocus())
+    await waitFor(() => expect(navTab('Tasks')).toHaveFocus())
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(goalTab('Agents')).toHaveFocus())
+    await waitFor(() => expect(navTab('Agents')).toHaveFocus())
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(goalTab('Sites')).toHaveFocus())
+    await waitFor(() => expect(navTab('Sites')).toHaveFocus())
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(goalTab(/RFP response/)).toHaveFocus())
-    expect(onSelect.mock.calls.map(([v]) => v)).toEqual([FOR_YOU, AGENTS, SITES, goalView('g1')])
+    await waitFor(() => expect(navTab('Home')).toHaveFocus())
+    expect(onSelect.mock.calls.map(([v]) => v)).toEqual([FOR_YOU, AGENTS, SITES, BOARD])
   })
 })

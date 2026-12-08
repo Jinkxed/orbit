@@ -2,11 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import attachStyles from '../../src/renderer/composer/Attachments.module.css'
 import chipStyles from '../../src/renderer/thread/images.module.css'
-import { Composer } from '../../src/renderer/composer/Composer'
-import { sendMessage } from '../../src/renderer/composer/send'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
-import { RunLog } from '../../src/renderer/goal/RunLog'
 import { attachmentsTitle, IMAGE_ONLY_TITLE } from '../../src/shared/attachments'
 import { ThreadView } from '../../src/renderer/thread/ThreadView'
 import { FILE_TOO_LARGE, FILES_TOO_LARGE, IMAGE_TOO_LARGE, MAX_FILE_BYTES, MAX_IMAGE_BYTES, TOO_MANY_FILES } from '../../src/shared/attachments'
@@ -14,8 +11,9 @@ import type { Attachment, ImageMediaType } from '../../src/shared/attachments'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread } from '../../src/shared/thread'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
-import type { ChangeEvent, NormalizedEvent, OrbitBridge, Run, RunEvent } from '../../src/shared/types'
-import { goal, imageUrl, memorySettings, pasteFiles, run } from './helpers'
+import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { imageUrl, memorySettings, outsideRow, pasteFiles, run } from './helpers'
 
 /** A PNG whose bytes are the word `body`, so its base64 is known: btoa(body). */
 const png = (body = 'shot-one', name = 'shot.png') => new File([body], name, { type: 'image/png' })
@@ -326,102 +324,6 @@ describe('attaching PDFs to a message', () => {
 })
 
 describe('sending attached images', () => {
-  const g = goal({ id: 'g1', title: 'Pricing model' })
-
-  function fakeRuns(overrides: Partial<OrbitBridge['runs']> = {}): OrbitBridge['runs'] {
-    return {
-      start: vi.fn().mockResolvedValue(run({ id: 'new', goalId: 'g1', provider: 'claude' })),
-      continue: vi.fn().mockResolvedValue(undefined),
-      interrupt: vi.fn().mockResolvedValue(undefined),
-      setFast: vi.fn().mockResolvedValue(undefined),
-      setEffort: vi.fn().mockResolvedValue(undefined),
-      setModel: vi.fn().mockResolvedValue(undefined),
-      resolveDelivery: vi.fn().mockResolvedValue({ ok: true }),
-      listForGoal: vi.fn().mockResolvedValue([]),
-      events: vi.fn().mockResolvedValue([]),
-      markSeen: vi.fn().mockResolvedValue(undefined),
-      previewHandoff: vi.fn(),
-      ...overrides,
-    }
-  }
-
-  const renderGoalComposer = (runs: OrbitBridge['runs'], lastRun: Run | null) =>
-    render(
-      <Composer goalId="g1"
-        lastRun={lastRun}
-        busy={false}
-        onSend={(action, text, images) => sendMessage(runs, g, action, text, images)}
-        onPreviewHandoff={(fromRunId) => runs.previewHandoff(g.id, fromRunId)}
-      />,
-    )
-
-  it('goal composer, continue: the images go to runs.continue and clear once sent', async () => {
-    const runs = fakeRuns()
-    renderGoalComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'claude' }))
-    await attach([png('one', '1.png'), png('two', '2.png')])
-    type('What is off in these?')
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude' }))
-    await waitFor(() => expect(runs.continue).toHaveBeenCalledWith('r9', 'What is off in these?', [sent('one'), sent('two')]))
-    await waitFor(() => expect(thumbs()).toHaveLength(0))
-    expect(box()).toHaveValue('')
-  })
-
-  it('goal composer, new run: an image alone is a message, and it goes to runs.start', async () => {
-    const runs = fakeRuns()
-    renderGoalComposer(runs, null)
-    const start = screen.getByRole('button', { name: 'Start with Claude' })
-    expect(start).toBeDisabled()
-    await attach([png('alone')])
-    expect(start).toBeEnabled()
-    fireEvent.click(start)
-    await waitFor(() =>
-      expect(runs.start).toHaveBeenCalledWith('g1', 'claude', '', { model: 'claude-opus-5-5', effort: 'high', fast: false, images: [sent('alone')] }),
-    )
-    await waitFor(() => expect(thumbs()).toHaveLength(0))
-  })
-
-  it('goal composer, handoff: the images go with the run the preview starts', async () => {
-    const runs = fakeRuns({
-      previewHandoff: vi.fn().mockResolvedValue({ goalId: 'g1', objective: 'Pricing', decisions: [], openQuestions: [], files: [], fromRunId: 'r9' }),
-    })
-    renderGoalComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'codex' }))
-    fireEvent.click(screen.getByRole('button', { name: 'New run' }))
-    fireEvent.click(screen.getByRole('button', { name: /Model: GPT-6.2 Sol/ }))
-    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
-    await attach([png('handoff')])
-    type('Take it from here')
-    fireEvent.click(screen.getByRole('button', { name: 'Hand off to Claude' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Hand off to Claude' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(runs.start).toHaveBeenCalledTimes(1))
-    const [, provider, text, opts] = vi.mocked(runs.start).mock.calls[0]!
-    expect([provider, text]).toEqual(['claude', 'Take it from here'])
-    expect(opts.images).toEqual([sent('handoff')])
-    expect(opts.handoff?.fromRunId).toBe('r9')
-    await waitFor(() => expect(thumbs()).toHaveLength(0))
-  })
-
-  it('goal composer: a failed send keeps the images and the text, and says why', async () => {
-    const runs = fakeRuns({ continue: vi.fn().mockRejectedValue(new Error('The run is gone')) })
-    renderGoalComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'claude' }))
-    await attach([png('keep')])
-    type('Look')
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The run is gone')
-    expect(thumbs()).toHaveLength(1)
-    expect(thumbs()[0]).toHaveAttribute('src', dataUrl('keep'))
-    expect(box()).toHaveValue('Look')
-  })
-
-  it('goal composer: a text-only message goes to runs.continue with an empty images list', async () => {
-    const runs = fakeRuns()
-    renderGoalComposer(runs, run({ id: 'r9', goalId: 'g1', provider: 'claude' }))
-    type('Just words')
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude' }))
-    await waitFor(() => expect(runs.continue).toHaveBeenCalled())
-    expect(vi.mocked(runs.continue).mock.calls[0]).toEqual(['r9', 'Just words', []])
-  })
-
   it('an image still being read holds the send until its thumbnail shows', async () => {
     const onReply = vi.fn(async () => {})
     render(<SessionComposer mode={replyMode(onReply)} />)
@@ -483,6 +385,36 @@ describe('sending attached images', () => {
     await waitFor(() => expect(thumbs()).toHaveLength(0))
   })
 
+  it('new session: an image alone is a message, and it goes with the start', async () => {
+    const onStart = vi.fn(async () => {})
+    render(
+      <SessionComposer
+        mode={{ kind: 'start', onStart, folders: vi.fn(async () => ['/Users/me/work/vale']), chooseFolder: vi.fn(async () => null), settings: memorySettings() }}
+      />,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).toBeDisabled()
+    await attach([png('alone')])
+    expect(send).toBeEnabled()
+    fireEvent.click(send)
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', text: '', images: [sent('alone')] })))
+    await waitFor(() => expect(thumbs()).toHaveLength(0))
+  })
+
+  it('reply: a failed send keeps the images and the text, and says why', async () => {
+    const onReply = vi.fn(async () => Promise.reject(new Error('The run is gone')))
+    render(<SessionComposer mode={replyMode(onReply)} />)
+    await attach([png('keep')])
+    type('Look')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The run is gone')
+    expect(onReply).toHaveBeenCalledWith('Look', [sent('keep')])
+    expect(thumbs()).toHaveLength(1)
+    expect(thumbs()[0]).toHaveAttribute('src', dataUrl('keep'))
+    expect(box()).toHaveValue('Look')
+  })
+
   it('reply: an image-only reply sends, and a failure keeps the image', async () => {
     const onReply = vi.fn(async () => {}).mockRejectedValueOnce(new Error('The session is busy'))
     render(<SessionComposer mode={replyMode(onReply)} />)
@@ -517,7 +449,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     stoppable,
     shell,
     thread: { items: [{ kind: 'user', id: 'u1', text: 'Fix the header', at: null }] },
-    run: run({ id: 'r1', goalId: null, provider: 'claude' }),
+    run: run({ id: 'r1', provider: 'claude' }),
     pending: [],
     approvals: [],
     opensIn: null,
@@ -643,77 +575,78 @@ describe('a session started with files and no text', () => {
   })
 })
 
-describe('sent images in the run log', () => {
-  const r = run({ id: 'r1', goalId: 'g1', provider: 'claude' })
-  const at = '2026-11-25T10:00:00.000Z'
-  const ev = (seq: number, event: NormalizedEvent): RunEvent => ({ runId: 'r1', seq, cursor: seq, at, event })
+describe('sent images in the thread view', () => {
   const A = '/orbit/attachments/a.png'
   const B = '/orbit/attachments/b.jpg'
-  const withImages: NormalizedEvent = {
-    type: 'message',
-    role: 'user',
-    text: 'Why does this overflow?',
-    final: true,
-    images: [
-      { path: A, mediaType: 'image/png' },
-      { path: B, mediaType: 'image/jpeg' },
-    ],
-  }
+  const shown = (within_: HTMLElement) => within(within_).queryAllByRole('img', { name: /^Attached image/ })
+  const held = (images: SessionThread['held'][number]['images'], text = 'Why does this overflow?') =>
+    threadData({ reply: { mode: 'hold', message: 'Your reply sends when it is quiet' }, held: [{ text, images, shells: [], error: null }] })
 
-  const shown = () => screen.queryAllByRole('img', { name: /^Attached image/ })
-
-  it("shows a user message's images as thumbnails, each loaded from its attachments.url", () => {
-    const url = vi.fn(imageUrl)
-    render(<RunLog runs={[r]} events={[ev(1, withImages)]} imageUrl={url} />)
-    expect(shown().map((i) => i.getAttribute('src'))).toEqual([imageUrl(A), imageUrl(B)])
-    expect(url.mock.calls.map((c) => c[0])).toEqual([A, B])
-    expect(screen.getByText('Why does this overflow?')).toBeInTheDocument()
+  it("shows a held reply's images as thumbnails in order, each loaded from its attachments.url", async () => {
+    const { fake, bridge } = threadBridge(held([{ path: A, mediaType: 'image/png' }, { path: B, mediaType: 'image/jpeg' }]))
+    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    const region = await screen.findByRole('region', { name: 'Held reply' })
+    expect(shown(region).map((i) => i.getAttribute('src'))).toEqual([imageUrl(A), imageUrl(B)])
+    expect(fake.attachments.url.mock.calls.map((c) => c[0])).toEqual([A, B])
+    expect(within(region).getByText('Why does this overflow?')).toBeInTheDocument()
   })
 
-  it('an image that fails to load is left out rather than shown broken', () => {
-    render(<RunLog runs={[r]} events={[ev(1, withImages)]} imageUrl={imageUrl} />)
-    fireEvent.error(shown()[1]!)
-    expect(shown().map((i) => i.getAttribute('src'))).toEqual([imageUrl(A)])
+  it('an image that fails to load is left out rather than shown broken', async () => {
+    const { bridge } = threadBridge(threadData({ thread: { items: [{ kind: 'user', id: 'u1', text: 'Look', at: null, images: [dataUrl('one'), dataUrl('two')] }] } }))
+    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    const thread = await screen.findByRole('list', { name: 'Thread' })
+    expect(shown(thread)).toHaveLength(2)
+    fireEvent.error(shown(thread)[1]!)
+    expect(shown(thread).map((i) => i.getAttribute('src'))).toEqual([dataUrl('one')])
   })
 
-  it('an image-only message shows its images and no empty text line', () => {
-    const imageOnly: NormalizedEvent = { ...withImages, text: '' }
-    render(<RunLog runs={[r]} events={[ev(1, imageOnly)]} imageUrl={imageUrl} />)
-    expect(shown()).toHaveLength(2)
-    const you = screen.getByText('You').parentElement!
-    // "You" and the images row, and no empty message line after them.
-    expect(you.children).toHaveLength(2)
-    expect(you.lastElementChild!.querySelectorAll('img')).toHaveLength(2)
+  it('an image-only message shows its images and no empty text line', async () => {
+    const { bridge } = threadBridge(threadData({ thread: { items: [{ kind: 'user', id: 'u1', text: '', at: null, images: [dataUrl('one'), dataUrl('two')] }] } }))
+    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    const thread = await screen.findByRole('list', { name: 'Thread' })
+    const images = shown(thread)
+    expect(images).toHaveLength(2)
+    // The message holds the images row alone: no empty message line after it.
+    const message = images[0]!.parentElement!.parentElement!
+    expect(message.children).toHaveLength(1)
+    expect(message.firstElementChild!.querySelectorAll('img')).toHaveLength(2)
   })
 
-  it("shows a sent message's PDFs as chips by name, after its images, and loads no thumbnail for them", () => {
-    const withPdf: NormalizedEvent = {
-      ...withImages,
-      images: [
+  it("shows a held reply's PDFs as chips by name, after its images, and loads no thumbnail for them", async () => {
+    const { fake, bridge } = threadBridge(
+      held([
         { path: A, mediaType: 'image/png' },
         { path: '/orbit/attachments/c.pdf', mediaType: 'application/pdf', name: 'contract.pdf' },
         { path: '/orbit/attachments/d.pdf', mediaType: 'application/pdf', name: 'terms.pdf' },
-      ],
-    }
-    const url = vi.fn(imageUrl)
-    render(<RunLog runs={[r]} events={[ev(1, withPdf)]} imageUrl={url} />)
-    expect(shown().map((i) => i.getAttribute('src'))).toEqual([imageUrl(A)])
-    expect(url.mock.calls.map((c) => c[0])).toEqual([A])
-    const chips = screen.getByRole('list', { name: 'Sent files' })
+      ]),
+    )
+    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    const region = await screen.findByRole('region', { name: 'Held reply' })
+    expect(shown(region).map((i) => i.getAttribute('src'))).toEqual([imageUrl(A)])
+    expect(fake.attachments.url.mock.calls.map((c) => c[0])).toEqual([A])
+    const chips = within(region).getByRole('list', { name: 'Sent files' })
     expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['contract.pdf', 'terms.pdf'])
-    const you = screen.getByText('You').parentElement!
-    expect(Array.from(you.children).indexOf(chips)).toBeGreaterThan(Array.from(you.children).indexOf(shown()[0]!.parentElement!))
+    const message = chips.parentElement!
+    const row = shown(region)[0]!.parentElement!
+    expect(Array.from(message.children).indexOf(chips)).toBeGreaterThan(Array.from(message.children).indexOf(row))
   })
 })
 
 describe('fixture bridge', () => {
-  it('stores sent images and hands back their data URLs for the run log and the thread', async () => {
-    const { createFixtureBridge } = await import('../../src/renderer/fixtures/goals.fixture')
-    const bridge = createFixtureBridge({ goals: [goal({ id: 'g1', title: 'Pricing' })] })
-    const started = await bridge.runs.start('g1', 'claude', 'Look', { model: 'claude-opus-5-5', effort: 'high', fast: false, images: [sent('first')] })
-    await bridge.runs.continue(started.id, '', [sent('second', 'image/webp')])
-    const events = await bridge.runs.events('g1', 0)
-    const stored = events.flatMap((e) => (e.event.type === 'message' && e.event.images ? e.event.images : []))
+  /** A fixture holding one outside Codex session still working, so a reply to it is held with its files as main saves them. */
+  async function heldFiles(files: Attachment[]) {
+    const bridge = createFixtureBridge({ outside: [outsideRow({ id: 'x1', provider: 'codex', opensIn: null, lastTurn: 'in_progress' })] })
+    const ref: SessionRef = { type: 'outside', id: 'x1' }
+    await act(async () => {
+      await bridge.sessions.reply(ref, 'Look', files)
+    })
+    const view = await bridge.sessions.thread(ref)
+    expect(view.reply.mode).toBe('hold')
+    return { bridge, stored: view.held.flatMap((h) => h.images) }
+  }
+
+  it('stores sent images and hands back their data URLs for the thread and its held replies', async () => {
+    const { bridge, stored } = await heldFiles([sent('first'), sent('second', 'image/webp')])
     expect(stored.map((i) => i.mediaType)).toEqual(['image/png', 'image/webp'])
     expect(stored[0]!.path).toMatch(/\/attachments\/.+\.png$/)
     expect(stored[1]!.path).toMatch(/\/attachments\/.+\.webp$/)
@@ -734,8 +667,7 @@ describe('fixture bridge', () => {
   })
 
   it('keeps a PDF by name: a PDF-only session is titled by it, and its thread shows the name, not a thumbnail', async () => {
-    const { createFixtureBridge } = await import('../../src/renderer/fixtures/goals.fixture')
-    const bridge = createFixtureBridge({ goals: [goal({ id: 'g1', title: 'Pricing' })] })
+    const bridge = createFixtureBridge()
     const session = await bridge.sessions.start({
       provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false, folder: '/Users/you/work', permissionProfile: 'auto', text: '', images: [sentPdf('%PDF f', 'terms.pdf')],
     })
@@ -745,8 +677,7 @@ describe('fixture bridge', () => {
     expect(first).toMatchObject({ kind: 'user', text: '', files: ['terms.pdf'] })
     expect(first).not.toHaveProperty('images')
 
-    const started = await bridge.runs.start('g1', 'claude', 'Look', { model: 'claude-opus-5-5', effort: 'high', fast: false, images: [sent('pic'), sentPdf('%PDF g', 'memo.pdf')] })
-    const stored = (await bridge.runs.events('g1', 0)).flatMap((e) => (e.runId === started.id && e.event.type === 'message' && e.event.images ? e.event.images : []))
+    const { stored } = await heldFiles([sent('pic'), sentPdf('%PDF g', 'memo.pdf')])
     expect(stored.map((i) => [i.mediaType, 'name' in i ? i.name : undefined])).toEqual([['image/png', undefined], ['application/pdf', 'memo.pdf']])
     expect(stored[1]!.path).toMatch(/\/attachments\/.+\.pdf$/)
   })

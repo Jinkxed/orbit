@@ -9,7 +9,7 @@ import { dbPath } from '../../../src/main/paths'
 import { currentVersions, recordVersions } from '../../../src/main/store/artifacts'
 import { addCandidate, addOwn } from '../../../src/main/store/decisions'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { appendEvent, createStepAndRun, setFilesTruncated, setGeneratedTitle, setUpdateLine } from '../../../src/main/store/runs'
 import { renderOpinion } from '../../../src/shared/compareText'
 import type { NormalizedEvent } from '../../../src/shared/types'
@@ -21,7 +21,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-cmp-pkt-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  goalId = createGoal(db, { title: 'Pricing model', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Pricing model' }).id
 })
 afterEach(() => {
   db.close()
@@ -107,7 +107,7 @@ describe('opinion packet', () => {
   })
 
   it('excludes another goal sharing the folder', async () => {
-    const other = createGoal(db, { title: 'Other goal', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other goal' }).id
     const otherRun = newRun(other, 'Other work')
     answer(otherRun.id, 'other answer')
     addOwn(db, other, 'OTHER-DECISION')
@@ -232,7 +232,7 @@ describe('review packet', () => {
   })
 
   it('rejects a file version of another goal', async () => {
-    const other = createGoal(db, { title: 'Other goal', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other goal' }).id
     const otherRun = newRun(other, 'Other')
     await writeFile(other, otherRun.id, 'o.md', 'o')
     const v = (await currentVersions(db, other, 'user'))[0]!

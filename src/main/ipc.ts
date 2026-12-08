@@ -12,7 +12,7 @@ import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
-import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
@@ -23,9 +23,9 @@ import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hoo
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { parseHandoffRequest } from './handoffRequest'
-import { createGoal, listGoals, markDone, reopen, reorderTabs, setTabOpen, updateGoal } from './store/goals'
 import { isValidAnswer } from '../shared/answer'
-import { fileLooseRun, getRun, goalRunJobs, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
+import { getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
+import { goalFolder } from './store/goals'
 import { currentVersions } from './store/artifacts'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { getComparison, listComparisons } from './store/comparisons'
@@ -40,9 +40,8 @@ import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
-import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, fileOutsideSession, openWays, runOpenWays } from './outside/file'
+import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { searchSessions } from './outside/sessionSearch'
-import { search as searchGoalIndex } from './store/search'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
@@ -220,7 +219,7 @@ export interface IpcOptions {
   held?: HeldReplies
   /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
   providerShown?: (provider: Provider) => boolean
-  approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting' | 'sessions'> | null
+  approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting'> | null
   /** The `orbit` MCP server's socket end, whose tools are bound here once the sessions are. */
   sessionTools?: Pick<SessionToolsServer, 'bind'>
   pushRename?: PushRename
@@ -332,14 +331,14 @@ export function registerIpc(
   // The launch, as a page follows it: answers once `ready` settles, or fails with it.
   handle('orbit:launched', () => {})
   /** A write that tells every window `event` once it succeeds. */
-  const mutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R, event: ChangeEvent = { kind: 'goals' }) =>
+  const mutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R, event: ChangeEvent) =>
     handle(channel, (_e, ...args) => {
       const result = fn(...(args as unknown as A))
       broadcast(event)
       return result
     })
   const board: ChangeEvent = { kind: 'board' }
-  // A page reads its outside sessions, its goal-less sessions and its todos again on this one event.
+  // A page reads its outside sessions, its runs and its todos again on this one event.
   const outsideChanged: ChangeEvent = { kind: 'outside' }
   // Where Chad's typed text enters main, it is classified once, against the list the composer's `/` menu showed for the
   // same target (or, for a name not on it, that list once Antigravity's stale skill verdicts are refreshed:
@@ -352,14 +351,6 @@ export function registerIpc(
     if (picked !== undefined && command?.name !== picked) throw new Error(`The command /${picked} is no longer available here`)
     return mentioned(command ? { ...message, command } : message)
   }
-
-  early('orbit:goals:list', () => listGoals(db, { waitingSessions: approvals?.sessions() ?? [] }), { kind: 'goals' })
-  mutate('orbit:goals:create', (input: NewGoal) => createGoal(db, input))
-  mutate('orbit:goals:update', (id: string, patch: GoalPatch) => updateGoal(db, id, patch))
-  mutate('orbit:goals:reorder', (ids: string[]) => reorderTabs(db, ids))
-  mutate('orbit:goals:setTabOpen', (id: string, open: boolean) => setTabOpen(db, id, open))
-  mutate('orbit:goals:markDone', (id: string) => markDone(db, id))
-  mutate('orbit:goals:reopen', (id: string) => reopen(db, id))
 
   handle('orbit:pending:list', (_e, goalId: string) => listPendingForGoal(db, goalId))
   // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
@@ -381,10 +372,14 @@ export function registerIpc(
     const handoff = opts.handoff === undefined ? undefined : parseHandoffRequest(opts.handoff)
     const picked = pickedCommand(opts.command)
     const message = await acceptMessage(instruction, opts.images)
-    // A handoff's first message is the instruction with its context packet: Orbit's, never a command.
-    return sendOrDiscard(message, async () =>
-      supervisor.startRun(goalId, provider, handoff ? mentioned(message) : await typed({ goalId, provider }, message, picked), { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff }),
-    )
+    // A handoff's first message is the instruction with its context packet: Orbit's, never a command. Commands are those
+    // of the provider in the folder the run starts in (goalFolder), read inside the send so an unknown goal discards the
+    // images too.
+    return sendOrDiscard(message, async () => {
+      const folder = goalFolder(db, goalId)
+      const first = handoff ? mentioned(message) : await typed({ provider, folder }, message, picked)
+      return supervisor.startRun(goalId, provider, first, { model: model.id, effort: opts.effort ?? null, fast: opts.fast, handoff, folder })
+    })
   }))
   handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
     previewHandoff(db, goalId, fromRunId, jobs),
@@ -553,23 +548,7 @@ export function registerIpc(
   // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
   // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
   early('orbit:outside:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'outside' }), outsideChanged)
-  // Outside sessions reach a goal only through orbit:outside:file, Chad's click; filing reads the session's record
-  // and starts no CLI.
-  // Filing under a goal or dismissing takes the session's card off the board, out of its group and pins. The outside
-  // list is told with the board once the session is claimed, before the history read, so no window shows the new
-  // layout over the old list.
-  handle('orbit:outside:file', async (_e, sessionId: unknown, goalId: unknown) => {
-    const run = await fileOutsideSession(db, id(sessionId, 'session'), id(goalId, 'goal'), {
-      readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
-      onClaimed: () => {
-        broadcast({ kind: 'outside' })
-        broadcast(board)
-      },
-    })
-    broadcast({ kind: 'outside' })
-    broadcastRun(run.goalId)
-    return run
-  })
+  // Dismissing takes the session's card off the board, out of its group and pins.
   handle('orbit:outside:dismiss', (_e, sessionId: unknown) => {
     dismissOutsideSession(db, id(sessionId, 'session'))
     broadcast(board)
@@ -760,15 +739,15 @@ export function registerIpc(
       broadcast({ kind: 'sessions' })
     }
   }))
-  // The `/` menu's commands for a run, a session, a goal's next run or a new session's provider and folder.
+  // The `/` menu's commands for a run, a session, or a new session's provider and folder.
   handle('orbit:commands:list', (_e, target: unknown) => {
     const parsed = parseCommandTarget(target)
     if (!commands) throw new Error('Slash commands are not available')
     return oneDiscoveryPerAction(() => commands.list(parsed))
   })
   // The `@` menu's files, from the folder the same targets work in. A new Scratch session's folder is made only when it
-  // starts, so it has no files yet (the scratch root holds other sessions' folders); a goal with no folder yet, or an
-  // outside session whose folder is not known, has none to list.
+  // starts, so it has no files yet (the scratch root holds other sessions' folders); an outside session whose folder is
+  // not known has none to list.
   handle('orbit:files:list', async (_e, target: unknown) => {
     const parsed = parseCommandTarget(target)
     if ('folder' in parsed && parsed.folder === SCRATCH) return { files: [], truncated: false }
@@ -812,13 +791,6 @@ export function registerIpc(
     if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('That run is not a session on the board')
     broadcast({ kind: 'sessions' })
     if (done) closeIdleTerminals({ type: 'run', id: runId as string })
-  })
-  handle('orbit:sessions:file', (_e, runId: unknown, goalId: unknown) => {
-    const goal = id(goalId, 'goal')
-    fileLooseRun(db, id(runId, 'run'), goal)
-    broadcast(board)
-    broadcast({ kind: 'sessions' })
-    broadcast({ kind: 'goals', goalId: goal })
   })
   handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
   handle('orbit:sessions:checkFolder', (_e, folder: unknown, text: unknown) => {
@@ -937,9 +909,6 @@ export function registerIpc(
     const hub = standing()
     await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
   })
-  // Running now's jobs of sessions filed under goals: the database as the watcher last stored it, after the launch
-  // settled the runs whose record it reads.
-  handle('orbit:standing:goalJobs', () => goalRunJobs(db))
   handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
@@ -969,7 +938,6 @@ export function registerIpc(
     const text = query.trim().slice(0, MAX_QUERY)
     return searchEverything(text, {
       sessions: () => searchSessions(db, homedir(), text),
-      hits: () => searchGoalIndex(db, text),
       todos: () => listTodos(db, Date.now(), outside.sources).todos,
       sites: () => sites()?.lastList(),
       standing: () => standing()?.list(),

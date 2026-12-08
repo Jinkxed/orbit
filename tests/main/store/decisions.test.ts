@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { addCandidate, addOwn, confirm, dismiss, listForGoal } from '../../../src/main/store/decisions'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun } from '../../../src/main/store/runs'
 
 let root: string
@@ -19,7 +19,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-dec-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  goalId = createGoal(db, { title: 'Vendor MSA', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Vendor MSA' }).id
   runId = createStepAndRun(db, {
     goalId, instruction: 'Redline it', action: null, provider: 'claude', model: 'm', effort: null,
     permissionProfile: 'auto', folder: root,
@@ -82,7 +82,7 @@ describe('decisions', () => {
   })
 
   it('lists confirmed before candidates, only for the goal asked', () => {
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other' }).id
     addOwn(db, other, 'Not this goal')
     const c = addCandidate(db, { goalId, runId, text: 'Candidate', evidence: [] })!
     const own = addOwn(db, goalId, 'Mine')

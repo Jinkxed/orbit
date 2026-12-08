@@ -15,7 +15,6 @@ const row = (id: string, title: string, minutesAgo: number): OutsideRow => ({
   firstMessage: 'Placeholder ask',
   folder: null,
   lastActivityAt: new Date(NOW - minutesAgo * 60_000).toISOString(),
-  suggestion: null,
   lastTurn: 'completed',
   recordActivityAt: null,
   opensIn: 'claude',

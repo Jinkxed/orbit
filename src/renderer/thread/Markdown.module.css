@@ -212,8 +212,7 @@
 }
 
 /* Inline code as Claude shows it: a soft pill around the words, so a command or path stands apart from prose. */
-.markdown .code,
-.inline .code {
+.markdown .code {
   padding: 0 var(--padding-xs);
   border-radius: var(--border-radius-2xs);
   background: var(--bg-elevation-1);

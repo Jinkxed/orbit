@@ -1,6 +1,6 @@
 import { knownNames } from './jobs'
 import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
-import type { Goal, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
+import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
 /** Claude's slash-command echo wrappers at the start of a prompt, as the CLI records them. */
 export const LEADING_COMMAND_TAG = /^\s*<(command-name|command-message|command-args)>([\s\S]*?)<\/\1>/
@@ -71,7 +71,7 @@ export const UNKNOWN_MODEL = 'unknown'
 /** Why a continue waits: a turn in progress where it runs, a write in the last 2 minutes, or no readable record. */
 export type ContinueBlockReason = 'working' | 'recent' | 'unreadable'
 
-export interface ContinueBlock {
+interface ContinueBlock {
   reason: ContinueBlockReason
   /** What the composer and a refused continue say. */
   message: string
@@ -135,7 +135,7 @@ export type BoardColumn = 'previous' | 'recent' | 'working' | 'needs_you'
 
 /** Work active this recently is in Recent · Idle; older is Previous work. */
 export const RECENT_MS = 24 * 3_600_000
-/** Outside sessions quiet longer than this leave the board (search still finds them); goals always stay. */
+/** Sessions quiet longer than this leave the board (search still finds them). */
 export const PREVIOUS_MS = 30 * 24 * 3_600_000
 
 /**
@@ -155,13 +155,13 @@ export interface Placement {
 }
 
 /** A Needs you placement (`base`, a plain one by default) with why it waits, when that is known. */
-export const needsYouPlacement = (
+const needsYouPlacement = (
   reason: NeedsYouReason | undefined,
   base: Placement = { column: 'needs_you', unseen: false, done: false, background: 0 },
 ): Placement => (reason ? { ...base, reason } : base)
 
 /**
- * Where a tracked session (one not filed under a goal) sits, from its record. Off the board after PREVIOUS_MS of quiet,
+ * Where a tracked session sits, from its record. Off the board after PREVIOUS_MS of quiet,
  * unless kept (Chad pinned it, or the group it is in): then Previous work. Previous work once Chad marks it done, until it is active again. Needs you while its record says it waits on him, and Working while its
  * last turn is live (turnLive: its process runs, or for Codex its record was written lately), each for up to RECENT_MS
  * of quiet; then
@@ -192,24 +192,6 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
   }
   const unseen = row.seenAt === null || Date.parse(row.seenAt) < at
   return { column: live ? 'recent' : 'previous', unseen, done: false, background: 0 }
-}
-
-/**
- * Where a goal sits: Previous work once marked done, until it is active again; Needs you or Working by its derived status; otherwise
- * Recent or Previous Work by its latest activity. Unseen: a run's output waits to be looked at.
- */
-export function goalPlacement(goal: Goal, now: number): Placement {
-  // Marked done and nothing since: previous work. A done goal's derived status hides what it waits on, so one brought
-  // back by new activity is placed by time.
-  if (goal.doneAt && Date.parse(goal.doneAt) >= Date.parse(goal.lastActivityAt)) {
-    return { column: 'previous', unseen: false, done: true, background: 0 }
-  }
-  if (goal.status === 'needs_you') return needsYouPlacement(goal.waitingReason)
-  if (goal.status === 'working') {
-    return { column: 'working', unseen: false, done: false, background: goal.background, ...(goal.jobs?.length ? { jobs: goal.jobs } : {}) }
-  }
-  const recent = now - Date.parse(goal.lastActivityAt) < RECENT_MS
-  return { column: recent ? 'recent' : 'previous', unseen: goal.status === 'ready_to_review', done: false, background: 0 }
 }
 
 /** A tracked session on the board with its side sessions folded in: where its card sits, and when it was last active. */

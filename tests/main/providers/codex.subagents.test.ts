@@ -312,7 +312,7 @@ describe('sub-agent jobs of a Codex thread Orbit drives', () => {
       provider: 'codex', nativeRef: PARENT, folder: home, title: 'Fixture thread', firstMessage: 'Fixture ask',
       lastActivityAt: Date.now() - 60_000, startedIn: 'codex_app',
     })
-    runId = (await fileOutsideSession(db, s.id, null, { readHistory: async () => history })).id
+    runId = (await fileOutsideSession(db, s.id, { readHistory: async () => history })).id
     expect(markDriven(db, runId, Date.now())).toBe(true)
     appendEvent(db, runId, { type: 'external.driven', model: 'gpt-5.5', defaultModel: false })
     expect(getRun(db, runId)!.outside!.driven).toBe(true)
@@ -409,7 +409,7 @@ describe('sub-agent jobs of an outside Codex thread whose children cannot be lis
   })
 
   it("keeps a filed run's stored jobs", async () => {
-    const runId = (await fileOutsideSession(db, sessionId, null, deps())).id
+    const runId = (await fileOutsideSession(db, sessionId, deps())).id
     const jobIds = () => getRun(db, runId)!.outside!.jobs.map((j) => j.id)
     expect(jobIds()).toEqual([child(1)])
     await writesWhileUnlisted(() => observeFiledRuns(db, deps()))

@@ -11,13 +11,13 @@
 /* Agent text, commands and paths render exactly as given: never title-cased, and long paths wrap. Shared with the
    outside approval box. */
 .verbatim {
-  composes: verbatim from './shared.module.css';
+  composes: verbatim from '../shared.module.css';
 }
 
 /* The exact command, patch or paths: the thread's code block (Markdown.module.css .pre) on the page color, keeping
    its lines; with .verbatim, long ones wrap instead of scrolling sideways. */
 .command {
-  composes: pre from '../thread/Markdown.module.css';
+  composes: pre from './Markdown.module.css';
   margin: 0;
   background: var(--bg-base);
   white-space: pre-wrap;

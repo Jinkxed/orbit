@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
-import styles from './GoalTabs.module.css'
+import styles from './NavTabs.module.css'
 
 export type TabMenuItem = MenuItem
 

@@ -19,22 +19,12 @@
   margin-top: var(--padding-sm);
 }
 
-/* A group's head: Sessions, or the goal as it looks in the tabs (icon in its color, then the title). */
+/* A section's head over its results: Sessions, Tasks, Sites or Agents. */
 .groupHead {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-lg);
   padding: var(--padding-sm) var(--padding-lg) var(--padding-xs);
 }
 
-.groupTitle {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* The design system's option, its label a row: a mark (the host, or the file's icon) then the text, ellipsized. */
+/* The design system's option, its label a row: a mark (a host, or a task's state) then the text, ellipsized. */
 .labelRow {
   display: flex;
   align-items: center;

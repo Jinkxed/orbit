@@ -3,7 +3,6 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { Composer } from '../../src/renderer/composer/Composer'
 import { dotRow, ModelPicker } from '../../src/renderer/composer/ModelPicker'
 import { runAgent } from '../../src/renderer/composer/RunSettings'
 import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
@@ -11,10 +10,10 @@ import { DotProvider } from '../../src/renderer/state/useDot'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
-import { initialChoice, newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
-import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
+import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } from '../../src/shared/dot'
-import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, setDiscovered, switchableModels } from '../../src/shared/models'
+import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, switchableModels } from '../../src/shared/models'
 import { SCRATCH, type ChildDefaults } from '../../src/shared/thread'
 import type { AgentChoice, OrbitBridge } from '../../src/shared/types'
 import { run } from './helpers'
@@ -177,20 +176,10 @@ describe('new sessions start on the preferred agent', () => {
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
   })
 
-  it("a goal with no runs starts on the preferred agent's default model; the last run still wins", () => {
-    expect(initialChoice(null, 'gemini')).toEqual(choiceForModel(DEFAULT_MODEL.gemini.model))
-    expect(initialChoice(null, 'claude')).toEqual(choiceForModel(DEFAULT_MODEL.claude.model))
-    const last = run({ id: 'r1', goalId: 'g1', provider: 'codex', model: 'gpt-6.2-astra' })
-    expect(initialChoice(last, 'gemini')).toMatchObject({ provider: 'codex', model: 'gpt-6.2-astra' })
-  })
-
-  it('a new run after one on a model that takes no effort carries none', () => {
-    setDiscovered({ claude: [{ id: 'claude-haiku-4-5-20251001', provider: 'claude', label: 'Haiku 4.5', efforts: [] }] })
-    const last = run({ id: 'r1', goalId: 'g1', provider: 'claude', model: 'claude-haiku-4-5-20251001', effort: 'high' })
-    expect(initialChoice(last, 'claude')).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: null })
-    // An effort the model takes, and any on a model outside the catalog, carries as stored.
-    expect(initialChoice(run({ id: 'r2', goalId: 'g1', provider: 'claude', model: 'claude-opus-5-5', effort: 'max' }), 'claude').effort).toBe('max')
-    expect(initialChoice(run({ id: 'r3', goalId: 'g1', provider: 'claude', model: 'claude-opus-4-1', effort: 'max' }), 'claude').effort).toBe('max')
+  it("a new session's choice is the preferred agent's default model", () => {
+    expect(newSessionChoice('gemini')).toEqual(choiceForModel(DEFAULT_MODEL.gemini.model))
+    expect(newSessionChoice('claude')).toEqual(choiceForModel(DEFAULT_MODEL.claude.model))
+    expect(newSessionChoice('codex')).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model, fast: false })
   })
 })
 
@@ -240,20 +229,20 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
   })
 
-  /** A goal composer with no runs, beside a control that changes the preferred agent. */
-  function GoalComposer() {
+  /** A new-session composer, beside a control that changes the preferred agent while it stays mounted. */
+  function StartComposer({ settings }: { settings: OrbitBridge['settings'] }) {
     const { preferred, setPreferred } = useAgents()
     return (
       <>
         <button onClick={() => void setPreferred('gemini')}>Prefer Gemini</button>
         <output>Preferred: {preferred}</output>
-        <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => Promise.reject(new Error('none'))} />
+        <SessionComposer mode={{ kind: 'start', onStart: async () => {}, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings }} />
       </>
     )
   }
 
-  it('a goal composer with no runs follows the preferred agent until a model is picked', async () => {
-    const { unmount } = renderWithAgents(everyAgent('installed'), () => <GoalComposer />, { 'agent.preferred': 'claude' })
+  it('a mounted new-session composer follows the preferred agent until a model is picked, keeping its draft', async () => {
+    const { unmount } = renderWithAgents(everyAgent('installed'), (s) => <StartComposer settings={s} />, { 'agent.preferred': 'claude' })
     expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
     fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'kept draft' } })
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
@@ -261,7 +250,7 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('kept draft')
     unmount()
 
-    renderWithAgents(everyAgent('installed'), () => <GoalComposer />, { 'agent.preferred': 'claude' })
+    renderWithAgents(everyAgent('installed'), (s) => <StartComposer settings={s} />, { 'agent.preferred': 'claude' })
     await screen.findByRole('button', { name: /^Model: / })
     pickModel('GPT-6.2 Astra')
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
@@ -596,30 +585,18 @@ describe('the ChatGPT dot in new-session pickers', () => {
     expect(options()).not.toContain('Pip')
   })
 
-  it('a goal composer starting a new run does not offer the dot: a goal runs agent CLIs only', async () => {
-    renderWithDot(DOT_PREVIEWS.ready!, () => (
-      <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => Promise.reject(new Error('none'))} />
-    ))
-    // The dot's status has landed (the board's picker would list it now), and the goal's still does not.
-    await act(async () => {})
-    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
-    await screen.findByRole('option', { name: 'More' })
-    expect(options().slice(0, 4)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More'])
-    expect(options()).not.toContain('Pip')
-  })
-
   it('a dot run gets no RunSettings: nothing on it (model, effort, speed) changes mid-session', () => {
     const changes = { setFast: vi.fn(), setEffort: vi.fn(), setModel: vi.fn() }
-    const dotRun = run({ id: 'r2', goalId: null, provider: 'dot', model: DOT_MODEL, effort: null, origin: 'orbit' })
+    const dotRun = run({ id: 'r2', provider: 'dot', model: DOT_MODEL, effort: null, origin: 'orbit' })
     expect(runAgent(dotRun, changes)).toBeUndefined()
     // The same Orbit run on a catalog model does get them.
-    expect(runAgent(run({ id: 'r3', goalId: null, provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' }), changes)).toBeDefined()
+    expect(runAgent(run({ id: 'r3', provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' }), changes)).toBeDefined()
   })
 
   it("a running session never switches into the dot: another provider's run is offered only its own models", () => {
-    const codexRun = run({ id: 'r1', goalId: 'g1', provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' })
+    const codexRun = run({ id: 'r1', provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' })
     expect(switchableModels(codexRun)).not.toContain(DOT_MODEL)
     expect(switchableModels(codexRun).length).toBeGreaterThan(0)
-    expect(switchableModels(run({ id: 'r2', goalId: 'g1', provider: 'dot', model: DOT_MODEL, origin: 'orbit' }))).toEqual([])
+    expect(switchableModels(run({ id: 'r2', provider: 'dot', model: DOT_MODEL, origin: 'orbit' }))).toEqual([])
   })
 })

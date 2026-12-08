@@ -13,12 +13,10 @@ import type { Provider } from './types'
 /** Where a site was read from. */
 export type SiteSourceId = 'claude-artifacts' | 'chatgpt-sites'
 
-/** The Orbit session that published a site, as the board would open it: a run under its goal, or a session on Home. */
+/** The Orbit session that published a site, as the board would open it. */
 export interface SiteSession {
   ref: SessionRef
-  /** The goal its run is filed under; null for a session on Home. */
-  goalId: string | null
-  /** Its name, as Orbit names it on the board or its goal. */
+  /** Its name, as Orbit names it on the board. */
   title: string
 }
 

@@ -43,7 +43,7 @@
 }
 
 .tab {
-  composes: tab from './GoalTabs.module.css';
+  composes: tab from './NavTabs.module.css';
 }
 
 .tab > svg {

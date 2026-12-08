@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
 import { DOT_ENABLED_KEY } from '../../src/shared/dot'
@@ -143,11 +143,11 @@ describe('First-run setup', () => {
   })
 
   it('an existing install upgrading: Continue lands on the view it had open', async () => {
-    render(<App bridge={bridgeWith(TWO, { 'ui.selected': 'vendor' })} />)
+    render(<App bridge={bridgeWith(TWO, { 'ui.selected': 'agents' })} />)
     await welcome()
-    expect(screen.queryByRole('heading', { name: 'Vendor contract review' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Agents' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByRole('heading', { name: 'Vendor contract review' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Agents' })).toBeInTheDocument()
   })
 
   it('the tab strip takes no input while setup shows', async () => {
@@ -263,23 +263,23 @@ describe('First-run setup', () => {
     const { bridge, release } = gatedBridge(TWO, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
-    fireEvent.contextMenu(screen.getByRole('tab', { name: /Vendor contract review/ }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit icon and color' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Edit goal' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Sites' }))
+    fireEvent.click((await screen.findAllByRole('button', { name: /^More actions for / }))[0]!)
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     expect(document.body.style.pointerEvents).toBe('none')
     release()
     await welcome()
     expect(dialog).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Title')).not.toBeInTheDocument()
     // Nothing modal is left over the page: it takes the pointer, and its controls the focus.
     await waitFor(() => expect(document.body.style.pointerEvents).not.toBe('none'))
     const radio = screen.getByRole('radio', { name: 'ChatGPT' })
     radio.focus()
     expect(radio).toHaveFocus()
-    // The tab strip's open dialog comes back once setup is done (modal again, so the board under it is hidden).
+    // The page's open dialog comes back once setup is done (modal again, so the page under it is hidden).
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByRole('dialog', { name: 'Edit goal' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Change address' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
   })
 

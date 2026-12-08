@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { UpdateBadge } from '../../src/renderer/UpdateBadge'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import type { UpdateState } from '../../src/shared/types'
 
 const restart = (version: string) => screen.queryByRole('button', { name: `Restart to update to ${version}` })
@@ -63,8 +63,8 @@ describe('UpdateBadge', () => {
     const seed = sampleSeed()
     render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'top', 'ui.topLabels': 'text' } })} />)
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
-    expect(screen.queryByRole('navigation', { name: 'Goal navigation' })).toBeNull()
-    const tabs = screen.getByRole('tablist', { name: 'Goals' })
+    expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull()
+    const tabs = screen.getByRole('tablist', { name: 'Navigation' })
     const settings = screen.getByRole('button', { name: 'Settings' })
     let row = badge.parentElement!
     while (!row.contains(settings)) row = row.parentElement!
@@ -76,7 +76,7 @@ describe('UpdateBadge', () => {
   it.each(['text', 'icons'] as const)('in the rail (%s labels) it heads the foot, after the tabs, so appearing pushes no tab down', async (labels) => {
     const seed = sampleSeed()
     render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': 'left', 'ui.railLabels': labels } })} />)
-    const rail = await screen.findByRole('navigation', { name: 'Goal navigation' })
+    const rail = await screen.findByRole('navigation', { name: 'Main navigation' })
     const badge = await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
     const tabs = within(rail).getByRole('tablist')
     expect(tabs.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

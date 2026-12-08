@@ -12,7 +12,7 @@ import { useSettingsChoice } from './state/useSettingsChoice'
 const readStored = (settings: OrbitBridge['settings']) => settings.get(HOUSEKEEPING_KEY)
 
 /**
- * The Housekeeping row: which model writes generated titles, update lines and decision candidates, and judges whether a
+ * The Housekeeping row: which model writes generated titles and judges whether a
  * finished turn ends on a question written as text, or none. It shows the setting as main reads it
  * (housekeepingChoice), offers the backends that can run (any not found missing) and Off, and a stored one whose agent
  * is missing stays shown and says what runs instead. Off says what that costs: new questions in text are not detected

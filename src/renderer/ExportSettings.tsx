@@ -23,7 +23,7 @@ const ABOUT: Record<StorageKind, { label: string; how: string }> = {
   },
   orbit: {
     label: 'Orbit data',
-    how: 'Goals, the board, to-dos, decisions and Orbit’s working copy of each session’s messages, in one SQLite file (orbit.db).',
+    how: 'The board, to-dos and Orbit’s working copy of each session’s messages, in one SQLite file (orbit.db).',
   },
 }
 

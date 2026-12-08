@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { PendingCard } from '../../src/renderer/goal/PendingCard'
+import { PendingCard } from '../../src/renderer/thread/PendingCard'
 import type { PendingRequest } from '../../src/shared/types'
 
 const okAnswer = () => Promise.resolve({ ok: true } as const)

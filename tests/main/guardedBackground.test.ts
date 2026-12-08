@@ -94,7 +94,7 @@ const { recentFolders } = await import('../../src/main/sessions')
 const { currentVersions, recordVersions } = await import('../../src/main/store/artifacts')
 const { openDb } = await import('../../src/main/store/db')
 const { upsertExternalSession } = await import('../../src/main/store/external')
-const { createGoal } = await import('../../src/main/store/goals')
+const { insertGoal } = await import('./goalRow')
 const { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } = await import('../../src/main/store/gitProgress')
 const { appendEvent, createStepAndRun } = await import('../../src/main/store/runs')
 
@@ -130,7 +130,7 @@ describe("a launch's background work with no guarded folder granted", () => {
     mkdirSync(away, { recursive: true })
     writeFileSync(join(away, '.git'), `gitdir: ${docs}/app/.git/worktrees/away\n`)
     // A goal whose home and run are there, its run's tool writes there, its files recorded before.
-    const goal = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+    const goal = insertGoal(db, { title: 'G' })
     db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run(join(docs, 'goal'), goal.id)
     mkdirSync(join(docs, 'goal'), { recursive: true })
     writeFileSync(join(docs, 'goal/notes.md'), 'notes')

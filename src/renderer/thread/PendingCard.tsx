@@ -5,10 +5,10 @@ import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { StatusLabel } from '../board/status'
 import { imagesInText } from '../../shared/localImages'
-import { LocalImageRow } from '../thread/LocalImages'
+import { LocalImageRow } from './LocalImages'
 import { useAnswerOnce } from '../state/useAnswerOnce'
 import styles from './PendingCard.module.css'
-import shared from './shared.module.css'
+import shared from '../shared.module.css'
 
 export interface PendingCardProps {
   pending: PendingRequest

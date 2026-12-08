@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge, type FixtureSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, type FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { ProvidersSettings } from '../../src/renderer/ProvidersSettings'
 import { PHONE_DISCLOSURE, phoneStatusLine, worksFor } from '../../src/renderer/RemoteControlSettings'
 import { AgentsProvider } from '../../src/renderer/state/useAgents'

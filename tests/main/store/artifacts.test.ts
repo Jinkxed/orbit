@@ -8,7 +8,7 @@ import { dbPath } from '../../../src/main/paths'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { currentVersions, hasher, MAX_ARTIFACT_BYTES, recordVersions, runLatestVersions, versionsById } from '../../../src/main/store/artifacts'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun } from '../../../src/main/store/runs'
 
 
@@ -27,7 +27,7 @@ afterEach(() => {
 function setup() {
   const db = openDb(dbPath())
   const mk = (title: string, folder: string) => {
-    const goal = createGoal(db, { title, icon: 'rocket', color: 'blue' })
+    const goal = insertGoal(db, { title })
     const run = createStepAndRun(db, { goalId: goal.id, instruction: 'go', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder } as Parameters<typeof createStepAndRun>[1])
     return { goal, run }
   }

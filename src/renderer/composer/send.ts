@@ -1,16 +1,8 @@
-import { withImages } from '../../shared/attachments'
 import type { VoiceStart } from '../views'
-import type { Attachment } from '../../shared/attachments'
 import { allowedEffort, availableDefault, choiceForModel, DEFAULT_MODEL, findModel, supportsFast } from '../../shared/models'
-import { UNKNOWN_MODEL } from '../../shared/outside'
-import type { AgentChoice, Goal, HandoffRequest, OrbitBridge, Provider, Run } from '../../shared/types'
+import type { AgentChoice, OrbitBridge, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
-
-/** Where a composer message goes: the last run, or an explicitly requested new run (with a previewed handoff). */
-export type SendAction =
-  | { kind: 'continue'; runId: string }
-  | ({ kind: 'start'; handoff?: HandoffRequest } & AgentChoice)
 
 export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', dot: 'dot' }
 
@@ -42,46 +34,12 @@ export function fitChoice(choice: AgentChoice): AgentChoice {
 /**
  * The choice as shown (shownChoice), read against the hidden set and preferred agent in effect (useAgents), and fitted
  * to the catalog (fitChoice). A catalog change (useModels) renders the caller again, so a choice it builds from the
- * catalog (choiceForModel, initialChoice), or one picked before the change, is read again on the models main discovered.
+ * catalog (choiceForModel), or one picked before the change, is read again on the models main discovered.
  */
 export function useShownChoice(choice: AgentChoice): AgentChoice {
   useModels()
   const { hidden, preferred } = useAgents()
   return fitChoice(shownChoice(choice, hidden, preferred))
-}
-
-/**
- * The last run's provider, model, effort and speed, else a new session's choice (newSessionChoice). An outside
- * session's model is unknown: its provider's default stands in, the model Orbit continues it on.
- */
-export function initialChoice(lastRun: Run | null, preferred: Provider): AgentChoice {
-  if (lastRun?.model === UNKNOWN_MODEL) return choiceForModel(DEFAULT_MODEL[lastRun.provider].model)
-  if (lastRun) return continueChoice(lastRun)
-  return newSessionChoice(preferred)
-}
-
-/**
- * What continuing the run runs on: its own model, effort and speed. An outside session's model is unknown: its
- * provider's default stands in (the model Orbit continues it on), at the session's own effort, which Orbit names none
- * of. A stored effort the model does not take (effortAllowed: any, on a model that takes none) gives way to the model's
- * default, so a new run from it never names one the CLI refuses.
- */
-export function continueChoice(run: Run): AgentChoice {
-  const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
-  return { provider: run.provider, model, effort: allowedEffort(model, run.effort), fast: run.fast }
-}
-
-/**
- * Delivers a composer message with its attached files (empty when none), naming the `/` menu command it completed if
- * any. Only an explicit start action reaches runs.start; main picks the folder.
- */
-export async function sendMessage(runs: OrbitBridge['runs'], goal: Goal, action: SendAction, text: string, images: Attachment[], command?: string): Promise<void> {
-  if (action.kind === 'continue') {
-    await (command === undefined ? runs.continue(action.runId, text, images) : runs.continue(action.runId, text, images, command))
-    return
-  }
-  const { kind: _kind, provider, handoff, ...choice } = action
-  await runs.start(goal.id, provider, text, { ...choice, ...(handoff ? { handoff } : {}), ...withImages(images), ...(command === undefined ? {} : { command }) })
 }
 
 /** Whether a session started from a composer opens its thread ('open', the default) or stays where Chad is ('stay'). */

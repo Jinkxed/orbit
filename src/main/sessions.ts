@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type StoredAttachment, type UserMessage } from '../shared/attachments'
+import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { TERMINAL_HOLDS } from '../shared/terminal'
@@ -39,7 +39,7 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { dotRunOf, getRun, latestRunFolder, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
+import { dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
 import { observeAppTitle } from './store/sessionTitles'
@@ -48,7 +48,6 @@ import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
-import { getGoalMeta } from './store/goals'
 import { assertFolder, isRecorded, QUITTING, type RunSupervisor } from './supervisor'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
@@ -917,9 +916,9 @@ function undeliveredField(db: DatabaseSync, runId: string): { delivery?: Undeliv
 }
 
 /**
- * What the thread view shows for one session. An outside session already filed (replied to, or filed under a goal)
- * shows as its run, with the run's ref, so the view moves to it. Rejects an unknown session. `opened` when Chad opened
- * the view himself just now (threadAccess); a view restored at launch and every reload are not.
+ * What the thread view shows for one session. An outside session already filed (replied to) shows as its run, with
+ * the run's ref, so the view moves to it. Rejects an unknown session. `opened` when Chad opened the view himself just
+ * now (threadAccess); a view restored at launch and every reload are not.
  */
 export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false }: { opened?: boolean } = {}): Promise<SessionThread> {
   const now = (deps.now ?? Date.now)()
@@ -1046,9 +1045,8 @@ async function recordedModel(deps: SessionsDeps, provider: Provider, nativeRef: 
 /**
  * What a command target names, for the command catalog: a run or session's provider, folder and run, and whether a
  * live process outside Orbit holds it (a Claude session a reply would go into through its inbox, as last read; a Codex
- * thread whose last send the Codex app's hold refused, `appHolds`); a
- * goal's provider in the folder its next run starts in; or a provider and folder as given. Rejects an unknown run,
- * session or goal.
+ * thread whose last send the Codex app's hold refused, `appHolds`); or a provider and folder as given. Rejects an
+ * unknown run or session.
  */
 export async function resolveCommandTarget(
   db: DatabaseSync,
@@ -1060,11 +1058,6 @@ export async function resolveCommandTarget(
     let folder = target.folder
     if (folder === SCRATCH) mkdirSync((folder = scratchRoot()), { recursive: true })
     return { provider: target.provider, folder, runId: null, heldElsewhere: false }
-  }
-  if ('goalId' in target) {
-    const goal = getGoalMeta(db, target.goalId)
-    if (!goal) throw new Error(`Unknown goal ${target.goalId}`)
-    return { provider: target.provider, folder: latestRunFolder(db, target.goalId) ?? goal.homeFolder ?? '', runId: null, heldElsewhere: false }
   }
   const resolved = resolveSession(db, 'runId' in target ? { type: 'run', id: target.runId } : target.session)
   // Held elsewhere when the reply would go to a process outside Orbit's (a live Claude one, or the Codex app).
@@ -1176,7 +1169,7 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   }
   clearHeld(s.id)
   try {
-    const run = await fileOutsideSession(deps.db, s.id, null, {
+    const run = await fileOutsideSession(deps.db, s.id, {
       readHistory: (provider, nativeRef) => deps.supervisor.readHistory(provider, nativeRef),
       ...(deps.log ? { log: deps.log } : {}),
     })
@@ -1406,7 +1399,7 @@ export class HeldReplies {
 
 /**
  * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
- * of outside sessions (by listed activity) and goal home folders (by the goal's last update), each once, scratch
+ * and of outside sessions (by listed activity), each once, scratch
  * folders (Orbit's and Claude desktop's, isScratchName) aside. A folder
  * `access` may not touch (for `background`: mayTouchInBackground) is listed unchecked; the composer asks as it mounts,
  * and picking one starts a session there, which is Chad's own access.
@@ -1417,7 +1410,6 @@ export function recentFolders(db: DatabaseSync, access: Access, limit = RECENT_F
       `SELECT folder, max(at) AS at FROM (
          SELECT folder, COALESCE(last_event_at, started_at, 0) AS at FROM runs
          UNION ALL SELECT folder, last_activity_at FROM external_sessions WHERE folder IS NOT NULL
-         UNION ALL SELECT home_folder, updated_at FROM goals WHERE home_folder IS NOT NULL
        ) WHERE folder LIKE '/%' GROUP BY folder ORDER BY at DESC, folder`,
     )
     .all() as { folder: string }[]

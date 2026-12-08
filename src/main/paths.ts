@@ -2,8 +2,6 @@ import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ATTACHMENTS_FOLDER } from '../shared/attachments'
 
-const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-
 /**
  * The default data root: a Data folder inside Orbit's Application Support folder. Electron fills that folder (its
  * userData) with its own caches; Orbit's data gets a folder Electron never writes. Not ~/Documents, so Orbit needs no
@@ -101,15 +99,6 @@ export const DB_FILE = 'orbit.db'
 
 export function dbPath(): string {
   return join(orbitHome(), DB_FILE)
-}
-
-/** Home folder for a goal. Throws for any slug that could escape projects/. */
-export function goalHome(slug: string): string {
-  if (!SLUG.test(slug)) throw new Error(`Invalid goal slug: ${JSON.stringify(slug)}`)
-  const projects = join(orbitHome(), 'projects')
-  const dir = resolve(projects, slug)
-  if (!dir.startsWith(projects + sep)) throw new Error(`Goal home escapes projects: ${slug}`)
-  return dir
 }
 
 /** Theme files: `*.json` here are read as themes alongside the built-in ones (data only, never code). */

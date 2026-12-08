@@ -1,19 +1,15 @@
-import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, ChevronRight, FolderPlus, Pencil } from 'lucide-react'
+import { Button, HoverTooltip, Input, Text, VisuallyHidden } from '@orbit/design-system'
+import { ArrowUpRight, ChevronRight, Pencil } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
-import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatElapsed } from '../../shared/jobs'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
-import type { Goal, NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
+import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
-import dialogStyles from '../dialog.module.css'
-import { MenuList, openGoalItems } from '../MenuList'
-import type { MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
@@ -21,7 +17,7 @@ import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
 import { HOST, HostBadge, WorktreeBadge } from './brands'
 import { folderName } from './folders'
-import { COLUMN_LOOK, placementLook } from '../goal/look'
+import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
@@ -103,7 +99,6 @@ export interface SessionCardProps {
   waitingOn?: OutsideRow | null
   /** When the card's work was last active (ISO): its own activity or a side session's, whichever is newer. */
   activeAt?: string
-  goals: Goal[]
   column: BoardColumn
   /** In Needs you: why it waits (its own reason, or the waiting side session's), shown as a chip on its foot. */
   reason?: NeedsYouReason
@@ -120,15 +115,11 @@ export interface SessionCardProps {
   now: number
   /** Opens its thread inside Orbit. */
   onView(row: OutsideRow): void
-  /** Files the session under an existing goal. */
-  onFile(row: OutsideRow, goalId: string): Promise<unknown>
-  /** Asks for a new goal to file the session under. */
-  onNewGoal(row: OutsideRow): void
   /** Opens it in the app it lives in (when it has one). */
   onOpen(id: string): Promise<unknown>
   /** Marks it done, or not done. */
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
-  /** Renames the session; without it the card's menu has no Rename. */
+  /** Renames the session; without it the card has no Rename. */
   onRename?(row: OutsideRow, title: string): Promise<unknown>
   /** Chad pinned it: it sits first in its column. */
   pinned?: boolean
@@ -146,14 +137,14 @@ export interface SessionCardProps {
 }
 
 /**
- * A session Orbit tracks without a goal (started in a terminal, Claude desktop or the Codex app, or a goal-less run
- * Orbit drives), in its live column. Its column shows as an icon and color, new output as a filled dot, its recency as
+ * A session Orbit tracks (started in a terminal, Claude desktop or the Codex app, or a run Orbit drives), in its live
+ * column. Its column shows as an icon and color, new output as a filled dot, its recency as
  * a band on its title while fresh, and in Needs you why it waits as a chip on its foot; where it is hosted is the
  * Anthropic or OpenAI mark at the title bar's right, whose tooltip also gives what the card's work would cost at API
  * prices (costLines) once its record's usage is read. The card body opens its thread in Orbit, or the side session's
- * when one waits on Chad; the out-arrow beside it opens it in its own app. The actions are icons (Pin, Add to goal,
- * Mark done) that name themselves on hover and to screen readers. Every control is its own button: none nests. Rename,
- * in the Add to goal menu (its own pencil on the dot's card, which never goes into a goal), turns the title into a field (Enter or leaving it saves, Escape cancels). The card drags
+ * when one waits on Chad; the out-arrow beside it opens it in its own app. The actions are icons (Pin, Rename, Mark
+ * done) that name themselves on hover and to screen readers. Every control is its own button: none nests. Rename turns
+ * the title into a field (Enter or leaving it saves, Escape cancels). The card drags
  * onto another session card to group the two, or onto a group card to join it.
  */
 export function SessionCard({
@@ -161,7 +152,6 @@ export function SessionCard({
   sideSessions = [],
   waitingOn = null,
   activeAt,
-  goals,
   column,
   reason,
   background,
@@ -171,8 +161,6 @@ export function SessionCard({
   done,
   now,
   onView,
-  onFile,
-  onNewGoal,
   onOpen,
   onSetDone,
   onRename,
@@ -274,19 +262,7 @@ export function SessionCard({
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
-          {PROVIDER_TRAITS[row.provider].oneConversation ? (
-            // The dot's one conversation never goes into a goal: its card keeps only Rename.
-            onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />
-          ) : (
-            <AddToGoal
-              title={line}
-              goals={goals}
-              disabled={busy}
-              onPick={(goalId) => void run(() => onFile(row, goalId))}
-              onNewGoal={() => onNewGoal(row)}
-              onRename={onRename && edit.begin}
-            />
-          )}
+          {onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />}
           <DoneCheck title={line} done={done} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
         </div>
       </div>
@@ -483,58 +459,11 @@ export function SessionRow({
   )
 }
 
-/** A pencil that turns the card's title into a field: the dot's card, which never goes into a goal, renames here. */
+/** A pencil that turns the card's title into a field. */
 function RenameButton({ title, disabled, onRename }: { title: string; disabled: boolean; onRename(): void }) {
   return (
     <HoverTooltip content="Rename" focusable={false}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Pencil />} aria-label={`Rename ${title}`} disabled={disabled} onClick={onRename} />
     </HoverTooltip>
-  )
-}
-
-/**
- * A folder-plus icon that opens the open goals and "New goal…"; picking one files the session there. With onRename,
- * Rename follows them and opens the card's title for editing.
- */
-function AddToGoal({
-  title,
-  goals,
-  disabled,
-  onPick,
-  onNewGoal,
-  onRename,
-}: {
-  title: string
-  goals: Goal[]
-  disabled: boolean
-  onPick(goalId: string): void
-  onNewGoal(): void
-  onRename?(): void
-}) {
-  const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
-  const items: MenuItem[] = [
-    ...openGoalItems(goals, onPick),
-    { label: 'New goal…', onSelect: onNewGoal },
-    ...(onRename ? [{ label: 'Rename', onSelect: onRename }] : []),
-  ]
-  return (
-    <div ref={rootRef} className={dialogStyles.menuRoot}>
-      {/* The button names itself to keyboard and screen-reader users; the tooltip is for the pointer. */}
-      <HoverTooltip content="Add to goal" focusable={false}>
-        <Button
-          ref={triggerRef}
-          hierarchy="ghost"
-          size="xs"
-          iconOnly
-          startIcon={<FolderPlus />}
-          aria-label={`Add ${title} to a goal`}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          disabled={disabled}
-          onClick={() => setOpen(!open)}
-        />
-      </HoverTooltip>
-      {open && <MenuList label="Add to goal" items={items} onClose={close} className={styles.menu} />}
-    </div>
   )
 }

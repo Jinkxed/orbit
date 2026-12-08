@@ -12,15 +12,6 @@ const orbit: OrbitBridge = {
   files: {
     list: (target) => ipcRenderer.invoke('orbit:files:list', target),
   },
-  goals: {
-    list: () => ipcRenderer.invoke('orbit:goals:list'),
-    create: (input) => ipcRenderer.invoke('orbit:goals:create', input),
-    update: (id, patch) => ipcRenderer.invoke('orbit:goals:update', id, patch),
-    reorder: (ids) => ipcRenderer.invoke('orbit:goals:reorder', ids),
-    setTabOpen: (id, open) => ipcRenderer.invoke('orbit:goals:setTabOpen', id, open),
-    markDone: (id) => ipcRenderer.invoke('orbit:goals:markDone', id),
-    reopen: (id) => ipcRenderer.invoke('orbit:goals:reopen', id),
-  },
   pending: {
     list: (goalId) => ipcRenderer.invoke('orbit:pending:list', goalId),
     answer: (pendingId, answer) => ipcRenderer.invoke('orbit:pending:answer', pendingId, answer),
@@ -93,7 +84,6 @@ const orbit: OrbitBridge = {
   },
   outside: {
     list: () => ipcRenderer.invoke('orbit:outside:list'),
-    file: (id, goalId) => ipcRenderer.invoke('orbit:outside:file', id, goalId),
     dismiss: (id) => ipcRenderer.invoke('orbit:outside:dismiss', id),
     setDone: (id, done) => ipcRenderer.invoke('orbit:outside:setDone', id, done),
     open: (id) => ipcRenderer.invoke('orbit:outside:open', id),
@@ -129,7 +119,6 @@ const orbit: OrbitBridge = {
     retryHeld: (ref) => ipcRenderer.invoke('orbit:sessions:retryHeld', ref),
     rename: (ref, title) => ipcRenderer.invoke('orbit:sessions:rename', ref, title),
     setDone: (runId, done) => ipcRenderer.invoke('orbit:sessions:setDone', runId, done),
-    file: (runId, goalId) => ipcRenderer.invoke('orbit:sessions:file', runId, goalId),
     folders: () => ipcRenderer.invoke('orbit:sessions:folders'),
     checkFolder: (folder: string, text: string) => ipcRenderer.invoke('orbit:sessions:checkFolder', folder, text),
     chooseFolder: () => ipcRenderer.invoke('orbit:sessions:chooseFolder'),
@@ -163,7 +152,6 @@ const orbit: OrbitBridge = {
     list: () => ipcRenderer.invoke('orbit:standing:list'),
     refresh: (force) => ipcRenderer.invoke('orbit:standing:refresh', force),
     open: (key, runId) => ipcRenderer.invoke('orbit:standing:open', key, runId),
-    goalJobs: () => ipcRenderer.invoke('orbit:standing:goalJobs'),
   },
   sites: {
     list: () => ipcRenderer.invoke('orbit:sites:list'),

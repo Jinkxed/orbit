@@ -53,8 +53,8 @@ import {
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
-import { createGoal } from '../../src/main/store/goals'
-import { appendEvent, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
+import { insertGoal } from './goalRow'
+import { appendEvent, createStepAndRun, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -265,7 +265,7 @@ describe('sessionThread', () => {
     })
     const tree = { name: 'fix-login', path: '~/app/.claude/worktrees/fix-login' }
     expect((await sessionThread(deps, { type: 'outside', id })).worktree).toEqual(tree)
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).worktree).toEqual(tree)
     expect(await sessionThread(deps, { type: 'outside', id: outsideSession('claude', '00000000-0000-4000-8000-0000000000fa') })).not.toHaveProperty('worktree')
   })
@@ -273,7 +273,7 @@ describe('sessionThread', () => {
   it("a run's speed notices show in its thread, after what came before them", async () => {
     const ref = '00000000-0000-4000-8000-0000000000f4'
     setThread(ref)
-    const run = await fileOutsideSession(db, outsideSession('claude', ref), null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, outsideSession('claude', ref), { readHistory: async () => null })
     appendEvent(db, run.id, { type: 'speed.standard', message: 'Claude Code keeps its current speed for now.', temporary: true })
     appendEvent(db, run.id, { type: 'notice', message: 'Skills from other providers load once this turn ends.' })
     const { thread } = await sessionThread(deps, { type: 'run', id: run.id })
@@ -287,7 +287,7 @@ describe('sessionThread', () => {
   it('a filed session shows as its run, with the approvals of its native ref', async () => {
     const ref = '00000000-0000-4000-8000-0000000000f2'
     const id = outsideSession('codex', ref)
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     const forSession = vi.fn(() => [])
     const t = await sessionThread({ ...deps, approvals: { forSession } }, { type: 'run', id: run.id })
     expect(t.approvals).toEqual([])
@@ -297,7 +297,7 @@ describe('sessionThread', () => {
   it('a filed session reads Waiting for you while the permission hook holds an approval of it, as its board card does', async () => {
     const ref = '00000000-0000-4000-8000-0000000000f3'
     const id = outsideSession('claude', ref)
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     const approval = {
       id: 'ap2', provider: 'claude' as const, sessionId: ref, tool: 'Bash', details: ['git push'], reason: null, cwd: null, always: null, cut: null, expandable: false,
       at: '2026-12-01T12:00:00.000Z', expiresAt: '2026-12-01T12:30:00.000Z',
@@ -320,7 +320,7 @@ describe('sessionThread', () => {
     // Another session's tickets are not this one's.
     recordTickets(db, 'claude', '00000000-0000-4000-8000-0000000000fc', { created: found(linearTicket('INT-9')), seen: [] }, NOW)
     expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('INT-1'), linearTicket('INT-2')])
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-1', 'INT-2'])
   })
 
@@ -341,7 +341,7 @@ describe('sessionThread', () => {
     expect(own).toMatchObject({ unpriced: ['made-up-model-9'], partial: false })
     expect(own!.usd).toBeGreaterThan(0)
     expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)?.cost).toEqual(own)
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).cost).toEqual(own)
   })
 
@@ -355,7 +355,7 @@ describe('sessionThread', () => {
     )
     const progress = { branch: null, head: 'abcdef0', state: 'clean', changed: 0, ahead: 0, base: 'main', gone: false }
     expect((await sessionThread(deps, { type: 'outside', id })).git).toEqual(progress)
-    const run = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).git).toEqual(progress)
   })
 
@@ -371,7 +371,7 @@ describe('sessionThread', () => {
     blockedRecord(ref)
     const id = outsideSession('claude', ref)
     expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('blockedFolders')
-    const filed = await fileOutsideSession(db, id, null, { readHistory: async () => null })
+    const filed = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect(getRun(db, filed.id)!.outside).toMatchObject({ driven: false })
     expect(await sessionThread(deps, { type: 'run', id: filed.id })).not.toHaveProperty('blockedFolders')
   })
@@ -819,7 +819,7 @@ describe('sessionThread', () => {
     const ref = '019a0000-0000-7000-8000-0000000000a7'
     const id = outsideSession('codex', ref)
     codex.history.set(ref, { turns: [{ userText: 'x', status: 'in_progress', assistantFinal: null, startedAt: null, endedAt: null }], lastActivityAt: new Date(NOW).toISOString() })
-    const run = await fileOutsideSession(db, id, null, { readHistory: (p, r) => sup.readHistory(p, r) })
+    const run = await fileOutsideSession(db, id, { readHistory: (p, r) => sup.readHistory(p, r) })
     const t = await sessionThread(deps, { type: 'outside', id })
     expect(t.ref).toEqual({ type: 'run', id: run.id })
     expect(t.reply).toEqual({ mode: 'blocked', message: 'Still working in the Codex app' })
@@ -1920,10 +1920,15 @@ describe('recentFolders', () => {
       mkdirSync(d)
       return d
     })
-    // Older to newer: d0 oldest. d3 appears twice (a goal home and an outside session), newest use wins.
+    // Older to newer: d0 oldest. d3 appears twice (a run and an outside session), newest use wins.
     dirs.forEach((d, i) => upsertExternalSession(db, { provider: 'codex', nativeRef: `ref-${i}`, folder: d, title: null, firstMessage: 'x', lastActivityAt: 1000 + i }))
-    const goal = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
-    db.prepare('UPDATE goals SET home_folder = ?, updated_at = 9000 WHERE id = ?').run(dirs[3], goal.id)
+    const run = createStepAndRun(db, { goalId: null, instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
+    db.prepare('UPDATE runs SET started_at = 9000, last_event_at = 9000 WHERE id = ?').run(run.id)
+    // A goal's home folder, kept from before goals were removed, is no recent folder.
+    const home = join(root, 'goal-home')
+    mkdirSync(home)
+    const goal = insertGoal(db, { title: 'G' })
+    db.prepare('UPDATE goals SET home_folder = ?, updated_at = 9500 WHERE id = ?').run(home, goal.id)
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'rel', folder: 'relative', title: null, firstMessage: 'x', lastActivityAt: 6000 })
     const got = recentFolders(db, 'background')
@@ -1932,6 +1937,7 @@ describe('recentFolders', () => {
     expect(new Set(got).size).toBe(12)
     expect(got.slice(1, 4)).toEqual([dirs[14], dirs[13], dirs[12]])
     expect(got).not.toContain(join(root, 'deleted'))
+    expect(got).not.toContain(home)
   })
 
   it('lists a folder background work may not touch without checking it is there', async () => {
@@ -2138,7 +2144,7 @@ describe('recordPathOf', () => {
     const ref = '019a0000-0000-7000-8000-0000000000c2'
     setThread(ref)
     const id = outsideSession('codex', ref)
-    await fileOutsideSession(db, id, null, { readHistory: async () => null, log: () => {} })
+    await fileOutsideSession(db, id, { readHistory: async () => null, log: () => {} })
     expect(await recordPathOf(deps, { type: 'outside', id })).toBe(recordOf(ref))
     await expect(recordPathOf(deps, { type: 'run', id: 'nope' })).rejects.toThrow('Unknown run nope')
     await expect(recordPathOf(deps, { type: 'outside', id: 'nope' })).rejects.toThrow('Unknown outside session nope')

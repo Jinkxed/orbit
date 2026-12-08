@@ -95,7 +95,7 @@ async function launch(micWav: string): Promise<{ app: ElectronApplication; page:
   currentPage = page
   seenLines.length = 0
   await page.setViewportSize({ width: 1280, height: 820 })
-  await page.waitForSelector('[role="tablist"][aria-label="Goals"]')
+  await page.waitForSelector('[role="tablist"][aria-label="Navigation"]')
   // The tabs show before main's launch has finished; a step starts from a finished one.
   await page.evaluate(() => window.orbit.launched())
   page.on('console', (m) => log.push(`[renderer ${m.type()}] ${m.text()}`))
@@ -297,7 +297,7 @@ await step('board', async (ev) => {
       folder,
     )
     await page.reload()
-    await page.waitForSelector('[role="tablist"][aria-label="Goals"]')
+    await page.waitForSelector('[role="tablist"][aria-label="Navigation"]')
     // Orbit reopens the view last shown (a thread an earlier step opened); the box is on the board.
     const back = page.getByRole('button', { name: 'Home', exact: true })
     if (await back.isVisible()) await back.click()
@@ -347,7 +347,7 @@ await step('settings', async (ev) => {
   const { app, page } = await launch(mic)
   try {
     await page.getByRole('button', { name: 'Settings' }).click()
-    // The goal strip has a Tasks tab too, so the section tab is found within the section nav.
+    // The navigation strip has a Tasks tab too, so the section tab is found within the section nav.
     await page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab', { name: /^Voice/ }).click()
     const group = page.getByRole('tabpanel').getByRole('group', { name: 'Voice' })
     await group.waitFor()

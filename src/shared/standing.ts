@@ -5,7 +5,7 @@
  */
 
 import type { SessionRef } from './thread'
-import type { BackgroundJob, Provider } from './types'
+import type { Provider } from './types'
 
 /** Where a standing agent was read from: a provider's store, or (`dot`) the ChatGPT dot Orbit keeps connected. */
 export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' | 'codex-cloud' | 'dot'
@@ -87,24 +87,6 @@ export interface StandingProblem {
 export interface StandingList {
   agents: StandingAgent[]
   problems: StandingProblem[]
-}
-
-/**
- * A session filed under a goal whose record, as last read, shows background jobs that may still run, whatever its goal's
- * status (a goal marked done keeps its sessions' jobs running): what Running now lists of it (standing.goalJobs).
- */
-export interface GoalRunJobs {
-  runId: string
-  goalId: string
-  provider: Provider
-  /** Its provider session; a session the board lists too counts once, as its board row. Null when it has none. */
-  nativeRef: string | null
-  /** The run's title as shown (runDisplayTitle). */
-  title: string
-  /** Its jobs as last read; the renderer keeps those still running (liveBackgroundJobs). */
-  jobs: BackgroundJob[]
-  /** ISO time its record was last written; null when unknown. */
-  recordActivityAt: string | null
 }
 
 /** Day names as a schedule says them, Sunday first (cron's 0, and its 7). */

@@ -1,13 +1,10 @@
 import { Text } from '@orbit/design-system'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
-import type { BoardGroup, BoardLayout, Goal, NewGoal, OrbitBridge, OutsideRow, Provider } from '../../shared/types'
-import { GeneratedLine } from '../goal/Generated'
-import { GoalDialog } from '../goal/GoalDialog'
-import { BOARD_COLUMNS, GoalGlyph, placementLook } from '../goal/look'
+import type { BoardGroup, BoardLayout, OrbitBridge, OutsideRow, Provider } from '../../shared/types'
+import { BOARD_COLUMNS, placementLook } from './look'
 import { SettingsError } from '../HousekeepingPicker'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { useAction } from '../state/useAction'
@@ -15,36 +12,25 @@ import { useDot } from '../state/useDot'
 import { useFocusFlash } from '../state/useFocusFlash'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
-import { folderName } from './folders'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { SessionCard } from './SessionCard'
-import { CardIcon, ColumnHead, ColumnIcon, DoneCheck, FoldButton, FoldedColumn, PinButton, ReasonTag } from './status'
+import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn } from './status'
 import { useCardDrag } from './useCardDrag'
 
 export interface BoardProps {
-  goals: Goal[]
-  /** Opens the goal's tab, reopening it when it was closed. */
-  onOpen(id: string): void
-  /** Marks a goal done (to Previous work), or reopens it. */
-  onMarkDone?(id: string): void
-  onReopen?(id: string): void
   /**
-   * Sessions with no goal (started outside Orbit, or goal-less runs Orbit drives) as sessionFamilies folds them, kept by
-   * the layout's pins; each card is tracked in its column.
+   * Sessions (started outside Orbit, or runs Orbit drives) as sessionFamilies folds them, kept by the layout's pins; each
+   * card is tracked in its column.
    */
   families?: SessionFamily[]
-  /** Files a session under a goal. */
-  onFileRow?(row: OutsideRow, goalId: string): Promise<unknown>
-  /** Creates a goal for an outside session, staying on the board. */
-  onCreateGoalForOutside?(input: NewGoal): Promise<Goal>
   /** Opens an outside session in the app it lives in. */
   onOpenOutside?(id: string): Promise<unknown>
   /** Marks a session done (to Previous work), or not done. */
   onSetRowDone?(row: OutsideRow, done: boolean): Promise<unknown>
   /** Renames a session; without it a session card offers no Rename. */
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
-  /** Opens a session's thread inside Orbit (an outside session or a goal-less run). */
+  /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
    * nor flashes). Without it the column cannot fold. */
@@ -85,7 +71,7 @@ export interface BoardActions {
   leave(cardKey: string): Promise<unknown>
   rename(groupId: string, label: string): Promise<unknown>
   ungroup(groupId: string): Promise<unknown>
-  /** Pins or unpins a goal, session or group card by its key. */
+  /** Pins or unpins a session or group card by its key. */
   pin(cardKey: string, pinned: boolean): Promise<unknown>
 }
 
@@ -121,20 +107,14 @@ export type BoardOrder = Map<Provider | null, BoardCard[]>
 export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Map())[0]
 
 /**
- * Previous work, Recent · Idle, Working and Needs you: every goal and every session Orbit tracks without a goal, placed
+ * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed
  * by time and by what it waits on (arrangeBoard), pinned cards first and then newest first in each column, each card
  * keeping its place while it stays in its column (steadyOrder). A side session sits on the card of the session that
  * started it, not on a card of its own; sessions Chad grouped sit on their group's card, in its most pressing member's
  * column. Nothing moves because Chad clicked it; a session card dragged onto another groups the two.
  */
 export function Board({
-  goals,
-  onOpen,
-  onMarkDone = noop,
-  onReopen = noop,
   families = NO_FAMILIES,
-  onFileRow = ignore,
-  onCreateGoalForOutside,
   onOpenOutside = ignore,
   onSetRowDone = ignore,
   onRenameRow,
@@ -156,14 +136,10 @@ export function Board({
     setRefocus(true)
     fold?.onChange(next)
   }
-  // The session a new goal is being made for, from its card's "New goal…".
-  const [making, setMaking] = useState<OutsideRow | null>(null)
-  // The goal already made for that session: a retry after a failed filing files under it instead of making another.
-  const [made, setMade] = useState<{ sessionId: string; goal: Goal } | null>(null)
-  // Show only one host's work: sessions by their provider, goals by the providers their runs used.
+  // Show only one host's work: sessions by their provider.
   const ownHostFilter = useHostFilter()
   const [host, setHost] = hostFilter ?? ownHostFilter
-  // Drops and goal pins: one at a time, their error shown over the columns.
+  // Drops: one at a time, their error shown over the columns.
   const { run, error } = useAction()
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
@@ -181,14 +157,9 @@ export function Board({
     () =>
       steadyOrder(
         shown.get(host) ?? [],
-        arrangeBoard(
-          host === null ? goals : goals.filter((g) => g.providers.some((p) => matchesHost(host, p))),
-          host === null ? families : families.filter((f) => matchesHost(host, f.row.provider)),
-          layout,
-          now,
-        ),
+        arrangeBoard(host === null ? families : families.filter((f) => matchesHost(host, f.row.provider)), layout),
       ),
-    [goals, families, layout, now, host, shown],
+    [families, layout, host, shown],
   )
   useEffect(() => void shown.set(host, cards), [shown, host, cards])
   // A focused card hidden by the host filter or a folded Previous work is shown first. A card the filter shows sits where
@@ -199,7 +170,7 @@ export function Board({
   useEffect(() => {
     if (!focus || focusShown) return
     const shown = cards.find((c) => c.key === focus.cardKey)
-    const card = shown ?? (host === null ? undefined : arrangeBoard(goals, families, layout, now).find((c) => c.key === focus.cardKey))
+    const card = shown ?? (host === null ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
     if (!card) return onFocused()
     if (!shown) setHost(null)
     if (card.column === 'previous' && previousFolded) fold?.onChange(false)
@@ -265,67 +236,34 @@ export function Board({
                       />
                     )
                   }
-                  if (c.kind === 'session') {
-                    const { row, children, waitingOn, ownDone } = c.family
-                    const target = drag.target({ kind: 'session', row })
-                    return (
-                      <SessionCard
-                        key={c.key}
-                        row={row}
-                        sideSessions={children}
-                        waitingOn={waitingOn}
-                        column={c.column}
-                        reason={c.reason}
-                        unseen={c.unseen}
-                        done={ownDone}
-                        activeAt={new Date(c.at).toISOString()}
-                        goals={goals}
-                        ownPlacement={c.family.ownPlacement}
-                        background={c.background}
-                        jobs={c.jobs}
-                        now={now}
-                        onView={onViewSession}
-                        onFile={onFileRow}
-                        onNewGoal={setMaking}
-                        onOpen={onOpenOutside}
-                        onSetDone={onSetRowDone}
-                        onRename={onRenameRow}
-                        pinned={c.pinned}
-                        onPin={board.pin}
-                        // A session card on the board is in no group: grouped sessions sit on their group's card.
-                        dragProps={{ ...drag.source(row, null), ...target.props }}
-                        dropActive={target.active}
-                        polling={dotPolling && PROVIDER_TRAITS[row.provider].oneConversation}
-                      />
-                    )
-                  }
+                  const { row, children, waitingOn, ownDone } = c.family
+                  const target = drag.target({ kind: 'session', row })
                   return (
-                    <li key={c.key} className={styles.card} style={{ '--card-status': col.color } as CSSProperties}>
-                      <button type="button" className={styles.open} aria-label={`Open ${c.goal.title}`} onClick={() => onOpen(c.goal.id)}>
-                        <span className={styles.cardTitle}>
-                          <CardIcon column={c.column} unseen={c.unseen} background={c.background} jobs={c.jobs} />
-                          <GoalGlyph icon={c.goal.icon} color={c.goal.color} />
-                          <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={c.goal.title}>
-                            {c.goal.title}
-                          </Text>
-                        </span>
-                        {c.goal.summary && (
-                          <Text variant="body-sm" tone="secondary" as="span">
-                            {c.goal.summary}
-                          </Text>
-                        )}
-                        {c.goal.updateLine && <GeneratedLine text={c.goal.updateLine} />}
-                      </button>
-                      <div className={styles.goalActions}>
-                        <ReasonTag reason={c.reason} className={styles.goalReason} />
-                        <PinButton title={c.goal.title} pinned={c.pinned} onToggle={() => void run(() => board.pin(c.key, !c.pinned))} />
-                        <DoneCheck
-                          title={c.goal.title}
-                          done={c.done}
-                          onToggle={() => (c.done ? onReopen(c.goal.id) : onMarkDone(c.goal.id))}
-                        />
-                      </div>
-                    </li>
+                    <SessionCard
+                      key={c.key}
+                      row={row}
+                      sideSessions={children}
+                      waitingOn={waitingOn}
+                      column={c.column}
+                      reason={c.reason}
+                      unseen={c.unseen}
+                      done={ownDone}
+                      activeAt={new Date(c.at).toISOString()}
+                      ownPlacement={c.family.ownPlacement}
+                      background={c.background}
+                      jobs={c.jobs}
+                      now={now}
+                      onView={onViewSession}
+                      onOpen={onOpenOutside}
+                      onSetDone={onSetRowDone}
+                      onRename={onRenameRow}
+                      pinned={c.pinned}
+                      onPin={board.pin}
+                      // A session card on the board is in no group: grouped sessions sit on their group's card.
+                      dragProps={{ ...drag.source(row, null), ...target.props }}
+                      dropActive={target.active}
+                      polling={dotPolling && PROVIDER_TRAITS[row.provider].oneConversation}
+                    />
                   )
                 })}
               </ul>
@@ -333,19 +271,6 @@ export function Board({
           )
         })}
       </div>
-      {onCreateGoalForOutside && (
-        <GoalDialog
-          open={making !== null}
-          defaultTitle={making?.folder ? folderName(making.folder) : undefined}
-          onOpenChange={(open) => !open && setMaking(null)}
-          onSubmit={async (input) => {
-            if (!making) return
-            const goal = made?.sessionId === making.id ? made.goal : await onCreateGoalForOutside(input)
-            setMade({ sessionId: making.id, goal })
-            await onFileRow(making, goal.id)
-          }}
-        />
-      )}
     </div>
   )
 }

@@ -116,7 +116,6 @@ describe('ApprovalServer', () => {
     expect(server.forSession('claude', 'sess-1')).toHaveLength(1)
     expect(server.forSession('codex', 'sess-1')).toHaveLength(0)
     expect(server.waiting('claude', 'sess-1')).toBe(true)
-    expect(server.sessions()).toEqual([{ provider: 'claude', sessionId: 'sess-1' }])
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith('claude', 'sess-1')
     expect(server.answer(view!.id, 'always')).toEqual({ ok: true })

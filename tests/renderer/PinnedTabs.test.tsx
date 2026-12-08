@@ -3,14 +3,14 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Board } from '../../src/renderer/board/Board'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { FLASH_MS } from '../../src/renderer/state/useFocusFlash'
 import { PinnedRow } from '../../src/renderer/tabs/PinnedRow'
 import { pinnedTabs } from '../../src/renderer/tabs/pinnedTabs'
 import { keptOnBoard, sessionCardKey } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
-import { goal, outsideRow } from './helpers'
+import { outsideRow } from './helpers'
 import { pollUntil, tooltipOf } from './tooltip'
 
 const NOW = Date.now()
@@ -18,19 +18,11 @@ const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
 const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
   outsideRow({ id, title, folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
 
-const goals = [
-  goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }),
-  goal({ id: 'g2', title: 'Pricing model', tabPosition: 1, icon: 'rocket', status: 'needs_you' }),
-  goal({ id: 'g3', title: 'Board deck', tabPosition: 2, icon: 'briefcase' }),
-]
-/** The Pricing model goal's tab: its status dot reads out Needs you after its title. */
-const PRICING = /^Pricing model ?Needs you$/
-/** The pinned goal tab's tooltip: its title, then the status its dot shows in color. */
-const PRICING_TIP = 'Pricing model · Needs you'
-
 const outside = [
   // A pinned session with nobody waiting.
   session('s1', 'Vendor review'),
+  // Another session with nobody waiting, pinned beside the others.
+  session('pm', 'Pricing model'),
   // A pinned session whose side session waits on Chad.
   session('s2', 'Release notes'),
   session('s2c', 'Changelog wording', { parentId: 's2', needsYou: true }),
@@ -58,14 +50,13 @@ const groupOf: BoardLayout['groupOf'] = {
 }
 
 const seed = (pinned: string[], settings: Record<string, string> = {}) => ({
-  goals,
   outside,
   board: { groups, groupOf, pinned },
   settings: { 'ui.layout': 'top', 'ui.selected': 'board', ...settings },
 })
 
-/** The top navigation: Home, Tasks, Agents and the goal tabs. */
-const goalStrip = () => screen.getByRole('tablist', { name: 'Goals' })
+/** The top navigation: Home, Tasks, Agents and Sites. */
+const navStrip = () => screen.getByRole('tablist', { name: 'Navigation' })
 /** The pinned tabs in the row under it. */
 const pinRow = () => screen.getByRole('tablist', { name: 'Pinned' })
 const queryPinRow = () => screen.queryByRole('tablist', { name: 'Pinned' })
@@ -86,7 +77,7 @@ const tabTitled = (list: HTMLElement, title: string) => {
 }
 const pinTab = (name: string | RegExp) => within(pinRow()).getByRole('tab', { name })
 const findPinTab = (name: string | RegExp) => waitFor(() => pinTab(name))
-const goalTab = (name: string | RegExp) => within(goalStrip()).getByRole('tab', { name })
+const navTab = (name: string | RegExp) => within(navStrip()).getByRole('tab', { name })
 /** Drags `from` over `to` and drops it there. */
 const drag = (from: HTMLElement, to: HTMLElement) => {
   const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
@@ -97,46 +88,37 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/** The navigation in the window's top strip holds only Home, Tasks, Agents, Sites and the goal tabs, whatever is pinned. */
-const expectGoalStripUntouched = () => {
-  expect(namesIn(goalStrip())).toEqual([
-    'Home',
-    'Tasks',
-    'Agents',
-    'Sites',
-    expect.stringMatching(/^RFP response/),
-    expect.stringMatching(/^Pricing model/),
-    expect.stringMatching(/^Board deck/),
-  ])
-  expect(goalStrip().querySelector('[data-pin]')).toBeNull()
+/** The navigation in the window's top strip holds only Home, Tasks, Agents and Sites, whatever is pinned. */
+const expectNavUntouched = () => {
+  expect(namesIn(navStrip())).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
+  expect(navStrip().querySelector('[data-pin]')).toBeNull()
 }
 
-/** The row sits between the top navigation and the view: just over the main content, after the Goals strip. */
+/** The row sits between the top navigation and the view: just over the main content, after the navigation. */
 const expectRowAboveMain = (list: HTMLElement) => {
   expect(screen.getByRole('main').previousElementSibling).toContainElement(list)
-  expect(goalStrip().compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(navStrip().compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 }
 
 describe('The pinned row in the app', () => {
   it.each(['top', 'left'] as const)(
-    'the top navigation keeps only Home, Tasks, Agents and the goal tabs; pinned cards are the row tabs, in pin order (%s)',
+    'the top navigation keeps only Home, Tasks, Agents and Sites; pinned cards are the row tabs, in pin order (%s)',
     async (layout) => {
-      const bridge = createFixtureBridge(seed(['group:quiet', 'claude:s1', 'goal:g2'], { 'ui.layout': layout }))
+      const bridge = createFixtureBridge(seed(['group:quiet', 'claude:s1', 'claude:pm'], { 'ui.layout': layout }))
       render(<App bridge={bridge} />)
       // The layout setting arrives after the first render, which shows the strip.
-      await waitFor(() => expect(goalStrip()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical'))
+      await waitFor(() => expect(navStrip()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical'))
       await findPinTab('Quiet work')
-      expect(titlesIn(pinRow())).toEqual(['Quiet work', 'Vendor review', PRICING_TIP])
-      expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:quiet', 'claude:s1', 'goal:g2'])
-      // A pinned goal's own tab stays in its place among the goal tabs.
-      expectGoalStripUntouched()
-      expect(within(goalStrip()).queryByRole('tab', { name: /Quiet work|Vendor review/ })).not.toBeInTheDocument()
+      expect(titlesIn(pinRow())).toEqual(['Quiet work', 'Vendor review', 'Pricing model'])
+      expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:quiet', 'claude:s1', 'claude:pm'])
+      expectNavUntouched()
+      expect(within(navStrip()).queryByRole('tab', { name: /Quiet work|Vendor review|Pricing model/ })).not.toBeInTheDocument()
       expectRowAboveMain(pinRow())
     },
   )
 
-  it('a session tab shows its status icon and title; a group its status, group mark and label; a goal its glyph, title and status dot', async () => {
-    const bridge = createFixtureBridge(seed(['claude:s2', 'group:asks', 'goal:g2']))
+  it('a session tab shows its status icon and title; a group its status, group mark and label', async () => {
+    const bridge = createFixtureBridge(seed(['claude:s2', 'group:asks']))
     render(<App bridge={bridge} />)
     const s2 = await findPinTab(/Release notes/)
     // Its side session waits on Chad, so its card (and tab) is in Needs you.
@@ -145,37 +127,39 @@ describe('The pinned row in the app', () => {
     const asks = pinTab(/Asks/)
     expect(asks.querySelector('.lucide-triangle-alert')).not.toBeNull()
     expect(asks.querySelector('.lucide-layers')).not.toBeNull()
-    // A goal's face is its top tab's: the glyph, the title, then the status dot reading out its status.
-    const pricing = pinTab(PRICING)
-    expect(pricing.textContent).toBe('Pricing modelNeeds you')
-    expect(pricing.querySelector('.lucide-rocket')).not.toBeNull()
-    // The tab's own tooltip says the status; the dot inside it has none, so two never show at once.
-    expect(tooltipOf(pricing)).toBe(PRICING_TIP)
-    fireEvent.mouseEnter(pricing.querySelector('[data-status="needs_you"]')!)
-    expect(screen.getAllByRole('tooltip').map((t) => t.textContent)).toEqual([PRICING_TIP])
+    expect(titlesIn(pinRow())).toEqual(['Release notes', 'Asks'])
   })
 
   it('a pinned key with nothing on the board to show has no tab', async () => {
     const bridge = createFixtureBridge(
-      seed(['claude:gone', 'goal:deleted', 'group:empty', 'group:dissolved', 'claude:s2c', 'claude:q1', 'claude:s1']),
+      seed(['claude:gone', 'group:empty', 'group:dissolved', 'claude:s2c', 'claude:q1', 'claude:s1']),
     )
     render(<App bridge={bridge} />)
     await findPinTab('Vendor review')
-    // A session that is gone, a deleted goal, a group with no member here, a group that is no more, a side session and
-    // a group member have no card of their own, so no tab.
+    // A session that is gone, a group with no member here, a group that is no more, a side session and a group member
+    // have no card of their own, so no tab.
     expect(titlesIn(pinRow())).toEqual(['Vendor review'])
-    expectGoalStripUntouched()
+    expectNavUntouched()
   })
 
-  it('the row shows in every view while something is pinned: the board, a goal, Tasks and a thread', async () => {
+  it('a goal pin stored before goals went shows no tab, while the session and group pins beside it still do', async () => {
+    const bridge = createFixtureBridge(seed(['goal:g2', 'claude:s1', 'goal:vendor', 'group:quiet', 'goal:g3']))
+    render(<App bridge={bridge} />)
+    await findPinTab('Quiet work')
+    expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['claude:s1', 'group:quiet'])
+    expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Quiet work'])
+    expectNavUntouched()
+  })
+
+  it('the row shows in every view while something is pinned: the board, Agents, Tasks and a thread', async () => {
     const bridge = createFixtureBridge(seed(['claude:s1']))
     render(<App bridge={bridge} />)
     await findPinTab('Vendor review')
     expectRowAboveMain(pinRow())
-    fireEvent.click(goalTab(/RFP response/))
-    await shownView(bridge, 'g1')
+    fireEvent.click(navTab('Agents'))
+    await shownView(bridge, 'agents')
     expectRowAboveMain(pinRow())
-    fireEvent.click(goalTab('Tasks'))
+    fireEvent.click(navTab('Tasks'))
     await shownView(bridge, 'for-you')
     expectRowAboveMain(pinRow())
     fireEvent.click(pinTab('Vendor review'))
@@ -202,7 +186,7 @@ describe('The pinned row in the app', () => {
     expect(queryFamilyRow()).not.toBeInTheDocument()
     onlySearch()
     // A thread of a card with side sessions: the row holds its sessions alone.
-    fireEvent.click(goalTab('Home'))
+    fireEvent.click(navTab('Home'))
     // Its card opens the side session waiting on Chad.
     fireEvent.click(await screen.findByRole('button', { name: 'Open Changelog wording' }))
     await shownView(bridge, 'session:outside:s2c')
@@ -212,7 +196,7 @@ describe('The pinned row in the app', () => {
   })
 
   it('clicking a pinned session with no side sessions opens its thread, and its tab is the one selected', async () => {
-    const bridge = createFixtureBridge(seed(['claude:s1', 'goal:g2']))
+    const bridge = createFixtureBridge(seed(['claude:s1', 'claude:pm']))
     render(<App bridge={bridge} />)
     fireEvent.click(await findPinTab('Vendor review'))
     await shownView(bridge, 'session:outside:s1')
@@ -220,20 +204,20 @@ describe('The pinned row in the app', () => {
     expect(selectedIn(pinRow())).toHaveLength(1)
     // With no side sessions there are no session tabs, and the pinned tab is not left out.
     expect(queryFamilyRow()).not.toBeInTheDocument()
-    expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
+    expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
     // A thread is the board's child: Board stays lit in the top navigation.
-    expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Home'])
+    expect(selectedIn(navStrip()).map((t) => t.textContent)).toEqual(['Home'])
   })
 
   describe('in a thread of a card with side sessions', () => {
     it('the row shows the other pinned tabs, then the card sessions; the card on screen is not shown twice', async () => {
-      const bridge = createFixtureBridge(seed(['claude:s1', 'claude:s2', 'goal:g2']))
+      const bridge = createFixtureBridge(seed(['claude:s1', 'claude:s2', 'claude:pm']))
       render(<App bridge={bridge} />)
       // Its side session waits on Chad, so the pinned session opens there.
       fireEvent.click(await findPinTab(/^Release notes ?, Needs you$/))
       await shownView(bridge, 'session:outside:s2c')
       await pollUntil(() => expect(titlesIn(familyRow())).toEqual(['Release notes', 'Changelog wording']))
-      expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
+      expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
       expect(within(pinRow()).queryByRole('tab', { name: /Release notes/ })).not.toBeInTheDocument()
       expect(selectedIn(pinRow())).toEqual([])
       expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Changelog wording'])
@@ -241,18 +225,18 @@ describe('The pinned row in the app', () => {
       expect(pinRow().parentElement).toBe(familyRow().parentElement)
       expect(pinRow().compareDocumentPosition(familyRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expectRowAboveMain(familyRow())
-      expectGoalStripUntouched()
+      expectNavUntouched()
 
       // Picking a session tab opens that session, as before.
       fireEvent.click(tabTitled(familyRow(), 'Release notes'))
       await shownView(bridge, 'session:outside:s2')
       await pollUntil(() => expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Release notes']))
-      expect(titlesIn(pinRow())).toEqual(['Vendor review', PRICING_TIP])
+      expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Pricing model'])
 
       // Back on the board, the pinned session takes its place in the row again.
-      fireEvent.click(goalTab('Home'))
+      fireEvent.click(navTab('Home'))
       await shownView(bridge, 'board')
-      await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Release notes', PRICING_TIP]))
+      await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Release notes', 'Pricing model']))
       expect(queryFamilyRow()).not.toBeInTheDocument()
     })
 
@@ -348,16 +332,16 @@ describe('The pinned row in the app', () => {
     })
 
     it('opens the board scrolled to the group card, flashed; a second click flashes it again', async () => {
-      const bridge = createFixtureBridge(seed(['group:quiet'], { 'ui.selected': 'g1' }))
+      const bridge = createFixtureBridge(seed(['group:quiet'], { 'ui.selected': 'agents' }))
       render(<App bridge={bridge} />)
-      await waitFor(() => expect(goalTab(/RFP response/)).toHaveAttribute('aria-selected', 'true'))
+      await waitFor(() => expect(navTab('Agents')).toHaveAttribute('aria-selected', 'true'))
       fireEvent.click(await findPinTab('Quiet work'))
       await shownView(bridge, 'board')
       const card = await screen.findByRole('listitem', { name: 'Quiet work' })
       expect(card).toHaveAttribute('data-flash')
       expect(scrolled).toContain(card)
       // The board is the Board tab's view, so Board is the one selected tab; the group's tab stands for its sessions.
-      expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual(['Home'])
+      expect(selectedIn(navStrip()).map((t) => t.textContent)).toEqual(['Home'])
       expect(selectedIn(pinRow())).toEqual([])
       // Another session card stays unlit.
       expect(screen.getByRole('listitem', { name: 'Vendor review' })).not.toHaveAttribute('data-flash')
@@ -388,45 +372,35 @@ describe('The pinned row in the app', () => {
       render(<App bridge={bridge} />)
       fireEvent.click(await findPinTab('Quiet work'))
       await waitFor(() => expect(screen.getByRole('listitem', { name: 'Quiet work' })).toHaveAttribute('data-flash'))
-      fireEvent.click(goalTab(/RFP response/))
-      await shownView(bridge, 'g1')
+      fireEvent.click(navTab('Agents'))
+      await shownView(bridge, 'agents')
       scrolled = []
-      fireEvent.click(goalTab('Home'))
+      fireEvent.click(navTab('Home'))
       const card = await screen.findByRole('listitem', { name: 'Quiet work' })
       expect(card).not.toHaveAttribute('data-flash')
       expect(scrolled).not.toContain(card)
     })
   })
 
-  it("a pinned goal tab opens the goal; it is the selected pinned tab and the goal's own top tab stays, selected", async () => {
-    const bridge = createFixtureBridge(seed(['goal:g2']))
-    render(<App bridge={bridge} />)
-    fireEvent.click(await findPinTab(PRICING))
-    await shownView(bridge, 'g2')
-    await waitFor(() => expect(selectedIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['goal:g2']))
-    expect(selectedIn(goalStrip()).map((t) => t.textContent)).toEqual([expect.stringMatching(/^Pricing model/)])
-    expectGoalStripUntouched()
-  })
-
-  it("unpinning a goal from its tab's menu removes its tab, leaving search; the goal's top tab never moved", async () => {
-    const bridge = createFixtureBridge(seed(['goal:g2']))
+  it("unpinning the only pinned tab from its menu removes the row's tabs, leaving search; the navigation never moved", async () => {
+    const bridge = createFixtureBridge(seed(['claude:pm']))
     const pin = vi.spyOn(bridge.board, 'pin')
     render(<App bridge={bridge} />)
-    const tab = await findPinTab(PRICING)
-    expectGoalStripUntouched()
+    const tab = await findPinTab('Pricing model')
+    expectNavUntouched()
     fireEvent.contextMenu(tab)
     expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move left', 'Move right', 'Unpin'])
     await act(async () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
     })
-    expect(pin).toHaveBeenCalledWith('goal:g2', false)
+    expect(pin).toHaveBeenCalledWith('claude:pm', false)
     await waitFor(() => expect(queryPinRow()).not.toBeInTheDocument())
     expect(screen.getByRole('main').previousElementSibling).toContainElement(screen.getByRole('combobox', { name: 'Search' }))
-    expectGoalStripUntouched()
+    expectNavUntouched()
   })
 
   it('unpinning a session from its tab removes the tab', async () => {
-    const bridge = createFixtureBridge(seed(['claude:s1', 'goal:g2']))
+    const bridge = createFixtureBridge(seed(['claude:s1', 'claude:pm']))
     const pin = vi.spyOn(bridge.board, 'pin')
     render(<App bridge={bridge} />)
     fireEvent.contextMenu(await findPinTab('Vendor review'))
@@ -434,26 +408,26 @@ describe('The pinned row in the app', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
     })
     expect(pin).toHaveBeenCalledWith('claude:s1', false)
-    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP]))
-    expect((await bridge.board.layout()).pinned).toEqual(['goal:g2'])
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Pricing model']))
+    expect((await bridge.board.layout()).pinned).toEqual(['claude:pm'])
   })
 
   it('dragging a pinned tab onto another moves it before that tab', async () => {
-    const bridge = createFixtureBridge(seed(['claude:s1', 'claude:gone', 'group:quiet', 'goal:g2']))
+    const bridge = createFixtureBridge(seed(['claude:s1', 'claude:gone', 'group:quiet', 'claude:pm']))
     const movePin = vi.spyOn(bridge.board, 'movePin')
     render(<App bridge={bridge} />)
-    const from = await findPinTab(PRICING)
+    const from = await findPinTab('Pricing model')
     await act(async () => drag(from, pinTab('Vendor review')))
-    expect(movePin).toHaveBeenCalledWith('goal:g2', 'claude:s1')
-    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Vendor review', 'Quiet work']))
-    expect((await bridge.board.layout()).pinned).toEqual(['goal:g2', 'claude:s1', 'claude:gone', 'group:quiet'])
+    expect(movePin).toHaveBeenCalledWith('claude:pm', 'claude:s1')
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Vendor review', 'Quiet work']))
+    expect((await bridge.board.layout()).pinned).toEqual(['claude:pm', 'claude:s1', 'claude:gone', 'group:quiet'])
     // Dragged right onto the last tab, it goes after it: to the end.
     await act(async () => drag(pinTab('Vendor review'), pinTab('Quiet work')))
     expect(movePin).toHaveBeenLastCalledWith('claude:s1', null)
-    await pollUntil(() => expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Quiet work', 'Vendor review']))
-    // A goal tab dropped on a pinned tab moves no pin.
+    await pollUntil(() => expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Quiet work', 'Vendor review']))
+    // A navigation tab dropped on a pinned tab moves no pin.
     movePin.mockClear()
-    await act(async () => drag(goalTab(/Board deck/), pinTab('Quiet work')))
+    await act(async () => drag(navTab('Agents'), pinTab('Quiet work')))
     expect(movePin).not.toHaveBeenCalled()
   })
 
@@ -497,8 +471,8 @@ describe('The pinned row in the app', () => {
 })
 
 describe('PinnedRow', () => {
-  const xray: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'goal:g2', 'group:x'] }
-  const pins = pinnedTabs(goals, sessionFamilies([session('a', 'Alpha'), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW), xray, NOW)
+  const xray: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'claude:pm', 'group:x'] }
+  const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW), xray)
   const props = () => ({ pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
 
   it('a click opens a pinned tab by its card key', () => {
@@ -510,10 +484,10 @@ describe('PinnedRow', () => {
 
   it('arrow keys, Home and End move focus among the pinned tabs, wrapping, without opening one', () => {
     const p = props()
-    render(<PinnedRow {...p} selected="goal:g2" />)
+    render(<PinnedRow {...p} selected="claude:pm" />)
     // The selected tab is the one the keyboard reaches.
     expect(tabsIn(pinRow()).map((t) => t.tabIndex)).toEqual([-1, 0, -1])
-    pinTab(PRICING).focus()
+    pinTab('Pricing model').focus()
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
     expect(pinTab('Xray')).toHaveFocus()
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
@@ -557,15 +531,15 @@ describe('PinnedRow', () => {
     expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move left', 'Move right', 'Unpin'])
     expect(screen.getByRole('menuitem', { name: 'Move right' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move left' }))
-    expect(p.onMove).toHaveBeenCalledWith('group:x', 'goal:g2')
+    expect(p.onMove).toHaveBeenCalledWith('group:x', 'claude:pm')
     fireEvent.contextMenu(pinTab('Alpha'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move right' }))
     // Alpha goes past Pricing model: before Xray.
     expect(p.onMove).toHaveBeenLastCalledWith('claude:a', 'group:x')
-    fireEvent.contextMenu(pinTab(PRICING))
+    fireEvent.contextMenu(pinTab('Pricing model'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move right' }))
     // Past the last pinned tab: to the end.
-    expect(p.onMove).toHaveBeenLastCalledWith('goal:g2', null)
+    expect(p.onMove).toHaveBeenLastCalledWith('claude:pm', null)
     fireEvent.contextMenu(pinTab('Alpha'))
     expect(screen.getByRole('menuitem', { name: 'Move left' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
@@ -577,7 +551,7 @@ describe('PinnedRow', () => {
     render(<PinnedRow {...p} />)
     drag(pinTab('Xray'), pinTab('Alpha'))
     expect(p.onMove).toHaveBeenLastCalledWith('group:x', 'claude:a')
-    drag(pinTab('Alpha'), pinTab(PRICING))
+    drag(pinTab('Alpha'), pinTab('Pricing model'))
     expect(p.onMove).toHaveBeenLastCalledWith('claude:a', 'group:x')
     // Dropped on itself, nothing moves.
     drag(pinTab('Alpha'), pinTab('Alpha'))
@@ -587,7 +561,7 @@ describe('PinnedRow', () => {
   it('a pinned session or group tab reads out its status after its title', () => {
     const asking: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'group:x', 'claude:b'] }
     const rows = [session('a', 'Alpha', { needsYou: true }), session('x1', 'Xray one', { lastTurn: 'in_progress' }), session('x2', 'Xray two'), session('b', 'Bravo')]
-    render(<PinnedRow {...props()} pins={pinnedTabs([], sessionFamilies(rows, NOW), asking, NOW)} />)
+    render(<PinnedRow {...props()} pins={pinnedTabs(sessionFamilies(rows, NOW), asking)} />)
     // (jsdom puts a space before the comma that a browser does not.)
     expect(pinTab(/^Alpha ?, Needs you$/)).toBeInTheDocument()
     expect(pinTab(/^Xray ?, Working$/)).toBeInTheDocument()
@@ -599,7 +573,7 @@ describe('PinnedRow', () => {
     const ticket = { id: 'INT-9', title: 'T', description: null, url: 'https://linear.app/s/issue/INT-9/t', status: 'Todo', statusType: 'unstarted' as const, updatedAt: null }
     const layout: BoardLayout = { groups: [], groupOf: {}, pinned: ['claude:a', 'claude:b'] }
     const rows = [session('a', 'Alpha', { tickets: [ticket] }), session('b', 'Bravo')]
-    render(<PinnedRow {...props()} pins={pinnedTabs([], sessionFamilies(rows, NOW), layout, NOW)} />)
+    render(<PinnedRow {...props()} pins={pinnedTabs(sessionFamilies(rows, NOW), layout)} />)
     const tab = pinTab(/^INT-9 ?Alpha$/)
     expect(within(tab).getByText('INT-9')).toBeInTheDocument()
     expect(within(tab).queryByRole('button')).toBeNull()
@@ -614,14 +588,17 @@ describe('PinnedRow', () => {
 
   describe('given the card on screen', () => {
     // Alpha has a side session; Xray one and Xray two are the Xray group.
-    const families = sessionFamilies([session('a', 'Alpha'), session('a1', 'Alpha side', { parentId: 'a' }), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW)
-    const withSide = pinnedTabs(goals, families, xray, NOW)
+    const families = sessionFamilies(
+      [session('a', 'Alpha'), session('a1', 'Alpha side', { parentId: 'a' }), session('pm', 'Pricing model'), session('x1', 'Xray one'), session('x2', 'Xray two')],
+      NOW,
+    )
+    const withSide = pinnedTabs(families, xray)
     const cardOf = (id: string) => ({ family: families.find((f) => f.row.id === id)!, activeId: id, onSelect: vi.fn() })
 
     it('shows the pinned tabs, a divider, then the card sessions; a pinned session that is the card is left out', () => {
       const p = props()
       render(<PinnedRow {...p} pins={withSide} card={cardOf('a')} />)
-      expect(titlesIn(pinRow())).toEqual([PRICING_TIP, 'Xray'])
+      expect(titlesIn(pinRow())).toEqual(['Pricing model', 'Xray'])
       expect(titlesIn(familyRow())).toEqual(['Alpha', 'Alpha side'])
       expect(selectedIn(familyRow()).map(tooltipOf)).toEqual(['Alpha'])
       // One row: the pinned tabs first, then the divider and the sessions.
@@ -629,15 +606,15 @@ describe('PinnedRow', () => {
       expect(pinRow().nextElementSibling).toHaveAttribute('aria-hidden')
       expect(pinRow().nextElementSibling!.nextElementSibling).toBe(familyRow())
       // The menu moves among the tabs shown: Move right on Pricing model lands it last.
-      fireEvent.contextMenu(pinTab(PRICING))
+      fireEvent.contextMenu(pinTab('Pricing model'))
       expect(screen.getByRole('menuitem', { name: 'Move left' })).toHaveAttribute('aria-disabled', 'true')
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move right' }))
-      expect(p.onMove).toHaveBeenCalledWith('goal:g2', null)
+      expect(p.onMove).toHaveBeenCalledWith('claude:pm', null)
     })
 
     it('a pinned group stays while the card is one of its members', () => {
       render(<PinnedRow {...props()} pins={withSide} selected="group:x" card={cardOf('x1')} />)
-      expect(titlesIn(pinRow())).toEqual(['Alpha', PRICING_TIP, 'Xray'])
+      expect(titlesIn(pinRow())).toEqual(['Alpha', 'Pricing model', 'Xray'])
       expect(selectedIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:x'])
       expect(titlesIn(familyRow())).toEqual(['Xray one'])
     })
@@ -654,7 +631,7 @@ describe('PinnedRow', () => {
 
 describe('pinnedTabs', () => {
   const layout = (pinned: string[]): BoardLayout => ({ groups, groupOf, pinned })
-  const tabs = (rows: OutsideRow[], l: BoardLayout, g = goals) => pinnedTabs(g, sessionFamilies(rows, NOW, keptOnBoard(l)), l, NOW)
+  const tabs = (rows: OutsideRow[], l: BoardLayout) => pinnedTabs(sessionFamilies(rows, NOW, keptOnBoard(l)), l)
 
   it('takes a group\'s lifted status and waiting member from the board\'s own arrangement', () => {
     const [asks, quiet] = tabs(outside, layout(['group:asks', 'group:quiet']))
@@ -671,8 +648,15 @@ describe('pinnedTabs', () => {
   })
 
   it('a session with no title shows its first message', () => {
-    const [row] = tabs([session('n', 'unused', { title: null, firstMessage: 'Untitled ask' })], layout(['claude:n']), [])
+    const [row] = tabs([session('n', 'unused', { title: null, firstMessage: 'Untitled ask' })], layout(['claude:n']))
     expect(row).toMatchObject({ title: 'Untitled ask' })
+  })
+
+  it('a goal pin stored before goals went names no card, so it has no tab; the session and group pins around it keep theirs', () => {
+    const shown = tabs(outside, layout(['goal:g2', 'claude:s1', 'goal:vendor', 'group:quiet']))
+    expect(shown.map((t) => t.card.key)).toEqual(['claude:s1', 'group:quiet'])
+    expect(shown.map((t) => t.title)).toEqual(['Vendor review', 'Quiet work'])
+    expect(tabs(outside, layout(['goal:g2']))).toEqual([])
   })
 })
 
@@ -688,7 +672,7 @@ describe('Board focus', () => {
     try {
       const onFocused = vi.fn()
       const families = sessionFamilies(quiet, NOW, keptOnBoard(board))
-      const view = render(<Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
+      const view = render(<Board families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       const card = screen.getByRole('listitem', { name: 'Quiet work' })
       expect(card).toHaveAttribute('data-flash')
       expect(scroll.mock.contexts).toEqual([card])
@@ -699,7 +683,7 @@ describe('Board focus', () => {
       expect(card).toHaveAttribute('data-flash')
       act(() => vi.advanceTimersByTime(1))
       expect(card).not.toHaveAttribute('data-flash')
-      view.rerender(<Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
+      view.rerender(<Board families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       expect(card).toHaveAttribute('data-flash')
       expect(scroll).toHaveBeenCalledTimes(2)
       expect(onFocused).toHaveBeenCalledTimes(2)
@@ -730,7 +714,7 @@ describe('Board focus', () => {
       function Folded() {
         const [collapsed, setCollapsed] = useState(true)
         const fold = { collapsed, error: null, onChange: (c: boolean) => (onChange(c), setCollapsed(c)) }
-        return <Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
+        return <Board families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
       }
       render(<Folded />)
       expect(onChange).toHaveBeenCalledWith(false)
@@ -752,7 +736,7 @@ describe('Board focus', () => {
         unfold = () => setCollapsed(false)
         // The settings write fails: the column stays folded and the fold shows its error.
         const fold = { collapsed, error, onChange: () => setError('Could not save') }
-        return <Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} fold={fold} focus={focus} onFocused={() => (onFocused(), setFocus(null))} />
+        return <Board families={families} layout={board} now={NOW} fold={fold} focus={focus} onFocused={() => (onFocused(), setFocus(null))} />
       }
       render(<Stuck />)
       expect(onFocused).toHaveBeenCalledTimes(1)
@@ -766,7 +750,7 @@ describe('Board focus', () => {
       localStorage.setItem('orbit.board.host', 'codex')
       const families = sessionFamilies(quiet, NOW, keptOnBoard(board))
       const onFocused = vi.fn()
-      render(<Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
+      render(<Board families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       expect(screen.getByRole('button', { name: 'OpenAI only' })).toHaveAttribute('aria-pressed', 'false')
       const card = screen.getByRole('listitem', { name: 'Quiet work' })
       expect(card).toHaveAttribute('data-flash')
@@ -784,7 +768,7 @@ describe('Board focus', () => {
       function Folded() {
         const [collapsed, setCollapsed] = useState(true)
         const fold = { collapsed, error: null, onChange: (c: boolean) => (onChange(c), setCollapsed(c)) }
-        return <Board goals={[]} onOpen={vi.fn()} families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
+        return <Board families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
       }
       render(<Folded />)
       expect(onChange).toHaveBeenCalledWith(false)
@@ -797,7 +781,7 @@ describe('Board focus', () => {
 
     it('a card no longer on the board is let go without a flash', () => {
       const onFocused = vi.fn()
-      render(<Board goals={[]} onOpen={vi.fn()} families={[]} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
+      render(<Board families={[]} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       expect(onFocused).toHaveBeenCalledTimes(1)
       expect(scroll).not.toHaveBeenCalled()
     })

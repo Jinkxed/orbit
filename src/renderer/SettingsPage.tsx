@@ -107,7 +107,7 @@ export function SettingsPage({
   const id = useId()
 
   // Escape anywhere goes back, unless something over the page has it: an open select stops it before the window, a
-  // dialog (search, a goal form) keeps it for itself, and setup over Settings leaves it be.
+  // dialog keeps it for itself, and setup over Settings leaves it be.
   const setupCovers = useSetupCovers()
   useEffect(() => {
     if (setupCovers) return

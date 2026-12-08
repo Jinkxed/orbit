@@ -14,7 +14,7 @@ import { dbPath } from '../../../src/main/paths'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
 import { markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun, getRun } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { analyzedOnly, combineHooks, type RunHooks } from '../../../src/main/supervisor'
@@ -32,7 +32,7 @@ beforeEach(() => {
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
-  goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
   // Tasks was enabled a minute after BASE: turn(i) for i < 60 ended before it, turn(60) and later since.
   setSetting(db, FOR_YOU_ENABLED_AT_KEY, String(ENABLED_AT))
 })

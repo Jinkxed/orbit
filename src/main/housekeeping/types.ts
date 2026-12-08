@@ -14,7 +14,6 @@ export type HousekeepingTask =
   | 'update'
   | 'decision'
   | 'lookup'
-  | 'suggest_goal'
   | 'waiting'
   | 'tickets'
   | 'group_tasks'
@@ -80,9 +79,6 @@ export interface DecisionOutput {
 }
 export interface WaitingOutput {
   waiting: boolean
-}
-export interface SuggestGoalOutput {
-  goalId: string | null
 }
 export interface LookupOutput {
   text: string | null

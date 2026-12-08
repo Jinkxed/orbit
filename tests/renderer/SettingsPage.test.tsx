@@ -1,25 +1,29 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { BoardLayout } from '../../src/shared/types'
-import { goal } from './helpers'
+import { outsideRow } from './helpers'
 import { SETTINGS_SECTIONS as SECTIONS, sectionTab as section } from './settingsPage'
 
-const goals = [goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }), goal({ id: 'g2', title: 'Pricing model', tabPosition: 1 })]
+/** A session on the board, pinned in the tests that pass `PINNED`. */
+const outside = [outsideRow({ id: 'o1', title: 'Pricing model' })]
+const PINNED: BoardLayout = { groups: [], groupOf: {}, pinned: ['claude:o1'] }
 
 /** The Settings button in the tab strip controls. */
 const gear = () => screen.getByRole('button', { name: 'Settings' })
-/** The goal strip; it has a Tasks tab of its own, so strip tabs are found here and section tabs in `sections`. */
-const strip = () => within(screen.getByRole('tablist', { name: 'Goals' }))
+/** The navigation strip; it has a Tasks tab of its own, so strip tabs are found here and section tabs in `sections`. */
+const strip = () => within(screen.getByRole('tablist', { name: 'Navigation' }))
+/** The pinned tabs' row. */
+const pinned = () => within(screen.getByRole('tablist', { name: 'Pinned' }))
 const onPage = () => screen.queryByRole('heading', { name: 'Settings' }) !== null
 
 /** Renders the app and waits until the tab strip is up. */
 async function start(settings: Record<string, string> = {}, board?: BoardLayout) {
-  const bridge = createFixtureBridge({ goals, settings, board })
+  const bridge = createFixtureBridge({ outside, settings, board })
   render(<App bridge={bridge} />)
   await screen.findByRole('button', { name: 'Settings' })
-  await screen.findByRole('tablist', { name: 'Goals' })
+  await screen.findByRole('tablist', { name: 'Navigation' })
   return bridge
 }
 
@@ -29,7 +33,7 @@ async function openSettings() {
   await screen.findByRole('heading', { name: 'Settings' })
 }
 
-/** Picks a goal strip tab and waits until it is the selected one. */
+/** Picks a strip tab and waits until it is the selected one. */
 async function showTab(tab: RegExp) {
   fireEvent.click(strip().getByRole('tab', { name: tab }))
   await waitFor(() => expect(strip().getByRole('tab', { name: tab })).toHaveAttribute('aria-selected', 'true'))
@@ -60,14 +64,14 @@ describe('Settings page', () => {
     expect(within(panel).getByRole('button', { name: 'Housekeeping: Haiku' })).toBeInTheDocument()
   })
 
-  it('the Settings button is pressed on the page and not on the board, Tasks or a goal', async () => {
+  it('the Settings button is pressed on the page and not on the board, Tasks or Agents', async () => {
     await start()
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
     await openSettings()
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(strip().getByRole('tab', { name: /Tasks/ }))
     await backOn(/Tasks/)
-    await showTab(/RFP response/)
+    await showTab(/Agents/)
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
   })
 
@@ -110,7 +114,7 @@ describe('Settings page', () => {
   }, 15_000)
 
   it.each([
-    ['the goal', /Pricing model/, 'g2'],
+    ['Agents', /Agents/, 'agents'],
     ['Tasks', /Tasks/, 'for-you'],
   ])('Back returns to %s when Settings was opened from there', async (_, tab, key) => {
     const bridge = await start()
@@ -121,25 +125,12 @@ describe('Settings page', () => {
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
   })
 
-  it('closing the tab under Settings leaves Settings for the board, and the tab stays closed', async () => {
-    const bridge = await start()
-    await showTab(/Pricing model/)
-    await openSettings()
-    fireEvent.contextMenu(strip().getByRole('tab', { name: /Pricing model/ }))
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Close tab' }))
-    })
-    await backOn(/^Home/)
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('board'))
-    expect(strip().queryByRole('tab', { name: /Pricing model/ })).not.toBeInTheDocument()
-  })
-
   it('picking the tab already under Settings leaves Settings for it', async () => {
     await start()
-    await showTab(/RFP response/)
+    await showTab(/Agents/)
     await openSettings()
-    fireEvent.click(strip().getByRole('tab', { name: /RFP response/ }))
-    await backOn(/RFP response/)
+    fireEvent.click(strip().getByRole('tab', { name: /Agents/ }))
+    await backOn(/Agents/)
   })
 
   it('the top strip keeps one tab stop on the page, the first tab, since no tab stands for Settings', async () => {
@@ -153,10 +144,9 @@ describe('Settings page', () => {
   })
 
   it('a pinned tab is not lit while Settings shows, and is again on Back', async () => {
-    await start({ 'ui.layout': 'top', 'ui.selected': 'g2' }, { groups: [], groupOf: {}, pinned: ['goal:g2'] })
-    // Every lit tab, the pinned row's and the goal strip's.
+    await start({ 'ui.layout': 'top', 'ui.selected': 'session:outside:o1' }, PINNED)
+    // Every lit tab, the pinned row's and the navigation strip's.
     const lit = () => screen.getAllByRole('tab').filter((t) => t.closest('[role="tablist"][aria-label="Settings sections"]') === null && t.getAttribute('aria-selected') === 'true')
-    const pinned = () => within(screen.getByRole('tablist', { name: 'Pinned' }))
     await waitFor(() => expect(pinned().getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true'))
     await openSettings()
     expect(lit()).toEqual([])
@@ -179,23 +169,23 @@ describe('Settings page', () => {
   })
 
   it("a tab action's failure shows on the Settings page", async () => {
-    const bridge = await start()
-    bridge.goals.setTabOpen = () => Promise.reject(new Error('the goal store is locked'))
+    const bridge = await start({}, PINNED)
+    bridge.board.pin = () => Promise.reject(new Error('the board store is locked'))
     await openSettings()
-    fireEvent.contextMenu(strip().getByRole('tab', { name: /RFP response/ }))
+    fireEvent.contextMenu(await pinned().findByRole('tab', { name: /Pricing model/ }))
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Close tab' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent('the goal store is locked')
+    expect(await screen.findByRole('alert')).toHaveTextContent('the board store is locked')
     expect(onPage()).toBe(true)
   })
 
   it('the gear on the page goes back the same way', async () => {
     await start()
-    await showTab(/RFP response/)
+    await showTab(/Agents/)
     await openSettings()
     fireEvent.click(gear())
-    await backOn(/RFP response/)
+    await backOn(/Agents/)
     // And opens it again from there.
     await openSettings()
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
@@ -234,10 +224,10 @@ describe('Settings page', () => {
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it("Escape in a goal tab's menu closes the menu and stays on the page", async () => {
-    await start()
+  it("Escape in a pinned tab's menu closes the menu and stays on the page", async () => {
+    await start({}, PINNED)
     await openSettings()
-    fireEvent.contextMenu(strip().getByRole('tab', { name: /RFP response/ }))
+    fireEvent.contextMenu(await pinned().findByRole('tab', { name: /Pricing model/ }))
     const menu = screen.getByRole('menu')
     fireEvent.keyDown(menu, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
@@ -246,12 +236,12 @@ describe('Settings page', () => {
 
   it('in the left layout the rail gear is pressed on the page, no rail tab is selected, and the gear goes back', async () => {
     await start({ 'ui.layout': 'left' })
-    await showTab(/RFP response/)
+    await showTab(/Agents/)
     await openSettings()
     expect(gear()).toHaveAttribute('aria-pressed', 'true')
     expect(strip().getAllByRole('tab').filter((t) => t.getAttribute('aria-selected') === 'true')).toEqual([])
     fireEvent.click(gear())
-    await backOn(/RFP response/)
+    await backOn(/Agents/)
   })
 
   it('an approval pick still being applied keeps its row, and its failure, while another section shows', async () => {
@@ -286,13 +276,13 @@ describe('Settings page', () => {
 
   it('Settings is not a stored view: ui.selected keeps the view under it, and a restart opens that view', async () => {
     const bridge = await start()
-    await showTab(/Pricing model/)
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('g2'))
+    await showTab(/Agents/)
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('agents'))
     await openSettings()
-    expect(await bridge.settings.get('ui.selected')).toBe('g2')
+    expect(await bridge.settings.get('ui.selected')).toBe('agents')
     cleanup()
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(strip().getByRole('tab', { name: /Pricing model/ })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(strip().getByRole('tab', { name: /Agents/ })).toHaveAttribute('aria-selected', 'true'))
     expect(onPage()).toBe(false)
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
   })

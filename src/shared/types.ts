@@ -15,7 +15,7 @@ import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
-import type { GoalRunJobs, StandingList } from './standing'
+import type { StandingList } from './standing'
 import type { AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
@@ -23,7 +23,8 @@ import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
 
-export type GoalStatus = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
+/** The states a status icon and label show (STATUS_LOOK): a card's, an agent's, a task's. */
+export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
 
 /**
  * Why a card in Needs you waits on Chad: a tool approval, a question card, or a question housekeeping judged its last
@@ -56,44 +57,10 @@ export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string 
 
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
-export interface Goal {
-  id: string
-  title: string
-  slug: string
-  icon: string
-  color: string
-  tabPosition: number
-  tabOpen: boolean
-  homeFolder: string
-  doneAt: string | null
-  status: GoalStatus
-  summary: string
-  /** The latest generated update line of the goal's runs; generated text, shown with its Generated label. */
-  updateLine: string | null
-  /** ISO time of the goal's latest activity: its newest run event or start, else its creation. */
-  lastActivityAt: string
-  /** The providers the goal's runs used, in no order; empty for a goal with no runs. */
-  providers: Provider[]
-  /** While it is working only because its sessions work in background: their jobs together; 0 otherwise. */
-  background: number
-  /** The names of those jobs that have one, in run order; absent when none does, or it is not in background. */
-  jobs?: string[]
-  /** While it needs Chad: why, the most explicit of its waiting runs' reasons; absent otherwise. */
-  waitingReason?: NeedsYouReason
-}
-
-export interface NewGoal {
-  title: string
-  icon: string
-  color: string
-}
-
-export type GoalPatch = Partial<Pick<Goal, 'title' | 'icon' | 'color'>>
-
-/** goalId names the goal a run change belongs to; without it, anything may have changed. */
 /**
- * 'outside': sessions started outside Orbit were listed or got a goal suggestion. 'todos': a follow-up or suggestion
- * changed. 'foryou': the Tasks session paused or resumed (foryou.status changed).
+ * 'goals': a run kept under a goal from before goals were removed changed (goalId names it); nothing on screen reads it.
+ * 'outside': sessions started outside Orbit were listed. 'todos': a follow-up or suggestion changed. 'foryou': the Tasks
+ * session paused or resumed (foryou.status changed).
  */
 export type ChangeEvent =
   | { kind: 'goals'; goalId?: string }
@@ -101,7 +68,7 @@ export type ChangeEvent =
   | { kind: 'outside' }
   | { kind: 'todos' }
   | { kind: 'foryou' }
-  /** A goal-less run changed (started, status, pending, done, filed). */
+  /** A run Orbit drives changed (started, status, pending, done). */
   | { kind: 'sessions' }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
@@ -155,7 +122,7 @@ export interface Todo {
   goalId: string | null
   origin: 'manual' | 'session'
   /**
-   * The session it came from, with its title, the goal-less Orbit run on it (opened in Orbit while Orbit lists it; null
+   * The session it came from, with its title, the Orbit run on it that Orbit lists as a session (opened in Orbit; null
    * when Orbit never ran it as a session of its own), and whether it opens in its app; null for a manual todo.
    */
   source: { provider: Provider; nativeRef: string; title: string | null; runId: string | null; opens: boolean } | null
@@ -360,15 +327,15 @@ export type KeptWorktree = Extract<WorktreeCleanup, { status: 'kept' }>
 
 /** A session started outside Orbit (terminal, Claude desktop, the Codex app), as the filing list shows it. */
 export interface OutsideRow {
-  /** An outside session's id, or a goal-less run's id (`kind: 'run'`). */
+  /** An outside session's id, or a run's id (`kind: 'run'`). */
   id: string
-  /** 'outside': started outside Orbit and only observed; 'run': a goal-less run Orbit drives. */
+  /** 'outside': started outside Orbit and only observed; 'run': a run Orbit drives. */
   kind: 'outside' | 'run'
   provider: Provider
   /** The session's name: Chad's rename or the app's title (session_titles) first, else its own title, when it has one. */
   title: string | null
   /**
-   * `title` is only its instruction's first line: a goal-less run with neither a session nor a generated title. Absent
+   * `title` is only its instruction's first line: a run with neither a session nor a generated title. Absent
    * when the title is a real one (the app's, a generated one, Chad's rename).
    */
   instructionTitle?: true
@@ -389,8 +356,6 @@ export interface OutsideRow {
   git?: GitProgress
   /** ISO time of the session's latest activity. */
   lastActivityAt: string
-  /** The goal suggested for it: 'folder' for a folder match, 'generated' when housekeeping suggested it. */
-  suggestion: { goalId: string; source: 'folder' | 'generated' } | null
   /** Its record's last turn, as the watcher last read it; null until read. */
   lastTurn: 'completed' | 'in_progress' | 'interrupted' | 'failed' | null
   /** ISO time of its record's newest write; null until read. */
@@ -427,7 +392,7 @@ export interface OutsideRow {
   dotTask?: true
   /**
    * Its stable board key (boardKey): `provider:nativeRef`, so an outside session continued in Orbit keeps its group and
-   * pin as a goal-less run; `run:<id>` for a run with no native ref yet.
+   * pin as a run; `run:<id>` for a run with no native ref yet.
    */
   cardKey: string
   /**
@@ -446,7 +411,7 @@ export interface OutsideRow {
   cost?: SessionCost
 }
 
-/** Which board row: an outside session or a goal-less run, by id. */
+/** Which board row: an outside session or a run Orbit drives, by id. */
 export type RowRef = Pick<OutsideRow, 'kind' | 'id'>
 
 /** A group of session cards Chad made on the board, shown as one stacked card. */
@@ -461,23 +426,16 @@ export interface BoardLayout {
   /** A session card's key to its group's id; a card in no group is absent. */
   groupOf: Record<string, string>
   /**
-   * Keys of pinned cards in their tab order (pin order: a new pin goes last, until Chad reorders): `goal:<id>`, a
-   * session's cardKey, or `group:<id>`. Each pinned card is also a tab, left of every other tab.
+   * Keys of pinned cards in their tab order (pin order: a new pin goes last, until Chad reorders): a session's cardKey,
+   * or `group:<id>`. Each pinned card is also a tab, left of every other tab. (Goals' pins were removed with goals at
+   * launch, TOOL-328.)
    */
   pinned: string[]
 }
 
-/** One indexed row matching a search; the goal's title and done state come from the goals list. */
-export interface SearchHit {
-  goalId: string
-  kind: 'goal' | 'decision' | 'file' | 'run'
-  refId: string
-  text: string
-}
-
 /** A tracked session matching a search (on the board or gone quiet off it): what its result line shows and opens. */
 export interface SessionHit {
-  /** As its board row: an outside session's id, or a goal-less run's id (`kind: 'run'`). */
+  /** As its board row: an outside session's id, or a run's id (`kind: 'run'`). */
   id: string
   kind: OutsideRow['kind']
   provider: Provider
@@ -489,13 +447,9 @@ export interface SessionHit {
   activityAt: string
 }
 
-/**
- * A search's answer: the sessions matching, best first and at most 20, the goal index's hits, and the tasks, sites and
- * agents matching (ListHits).
- */
+/** A search's answer: the sessions matching, best first and at most 20, and the tasks, sites and agents matching (ListHits). */
 export interface SearchResults extends ListHits {
   sessions: SessionHit[]
-  hits: SearchHit[]
   /** When a kind could not be searched: which, and why. The others' results are still here. */
   error?: string
 }
@@ -508,15 +462,6 @@ export interface OrbitBridge {
   /** The `@` menu's files: the target's working folder, relative paths (none when its folder is not known). */
   files: {
     list(target: CommandTarget): Promise<FileListing>
-  }
-  goals: {
-    list(): Promise<Goal[]>
-    create(input: NewGoal): Promise<Goal>
-    update(id: string, patch: GoalPatch): Promise<void>
-    reorder(orderedIds: string[]): Promise<void>
-    setTabOpen(id: string, open: boolean): Promise<void>
-    markDone(id: string): Promise<void>
-    reopen(id: string): Promise<void>
   }
   pending: {
     list(goalId: string): Promise<PendingRequest[]>
@@ -658,11 +603,6 @@ export interface OrbitBridge {
   outside: {
     /** Sessions started outside Orbit awaiting Chad (not filed, not dismissed), newest activity first. */
     list(): Promise<OutsideRow[]>
-    /**
-     * Files the session under goalId: one step and one run (origin 'external') showing its last completed turn.
-     * Only this call files; filing again returns the same run. Starts and drives no CLI.
-     */
-    file(id: string, goalId: string): Promise<Run>
     /** Hides the session for good: a rescan never shows it again. */
     dismiss(id: string): Promise<void>
     /** Marks a tracked session done (to Previous work), or not done. */
@@ -684,7 +624,7 @@ export interface OrbitBridge {
     rename(groupId: string, label: string): Promise<void>
     /** Dissolves the group: its members are back on their own cards. */
     ungroup(groupId: string): Promise<void>
-    /** Pins or unpins a card: a goal (`goal:<id>`), a session (its cardKey) or a group (`group:<id>`). A new pin goes last. */
+    /** Pins or unpins a card: a session (its cardKey) or a group (`group:<id>`). A new pin goes last. */
     pin(cardKey: string, pinned: boolean): Promise<void>
     /** Moves a pinned card's tab to just before another pinned card's tab, or to the end of the pinned tabs (null). */
     movePin(cardKey: string, beforeKey: string | null): Promise<void>
@@ -704,9 +644,9 @@ export interface OrbitBridge {
     url(path: string): string
   }
   sessions: {
-    /** Goal-less runs as board rows (kind 'run'), newest activity first. */
+    /** The runs Orbit drives as board rows (kind 'run'), newest activity first. */
     list(): Promise<OutsideRow[]>
-    /** Starts a goal-less run in the given folder; rejects when the folder does not exist. */
+    /** Starts a run in the given folder; rejects when the folder does not exist. */
     start(input: NewSession): Promise<Run>
     /**
      * What the thread view shows for one session; rejects when the session is unknown. `opened` when Chad opened the view
@@ -741,10 +681,8 @@ export interface OrbitBridge {
      * one not started yet, or an invalid title.
      */
     rename(ref: SessionRef, title: string): Promise<RenameReach>
-    /** Marks a goal-less run done (to Previous work), or not done. */
+    /** Marks a run done (to Previous work), or not done. */
     setDone(runId: string, done: boolean): Promise<void>
-    /** Moves a goal-less run (and its step) into a goal. */
-    file(runId: string, goalId: string): Promise<void>
     /** Recent working folders (absolute), newest first, at most 12. */
     folders(): Promise<string[]>
     /**
@@ -820,11 +758,6 @@ export interface OrbitBridge {
      * latest run. Main builds the link from what it read; rejects when there is none.
      */
     open(key: string, runId?: string): Promise<void>
-    /**
-     * The sessions filed under goals whose background jobs may still run, whatever their goal's status, for Running
-     * now. Never reads a provider's record: what the watcher last stored. A 'goals' change follows when one changes.
-     */
-    goalJobs(): Promise<GoalRunJobs[]>
   }
   /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
   sites: {
@@ -863,8 +796,7 @@ export interface OrbitBridge {
   /** Talking to a session: live voice on Codex, turn by turn on the Mac's speech everywhere else. */
   voice: VoiceBridge
   /**
-   * Everything matching every word of the query: tracked sessions by title, first message and folder, and goals,
-   * decisions, file names and run titles, best first. Done and closed-tab goals included.
+   * The tracked sessions matching every word of the query, by title, first message and folder, best first.
    */
   search(query: string): Promise<SearchResults>
   /** Opens an http(s) URL in the default browser; any other URL is rejected. */
@@ -957,7 +889,10 @@ export const isPermissionProfile = (v: unknown): v is PermissionProfile => PERMI
 export interface Run {
   id: string
   stepId: string
-  /** Null for a goal-less run (started from the board's composer, or an outside session replied to in Orbit). */
+  /**
+   * The goal it was filed under, for a run kept from before goals were removed; null for the runs on the board (started
+   * from its composer, or an outside session replied to in Orbit).
+   */
   goalId: string | null
   provider: Provider
   model: string

@@ -1,5 +1,5 @@
-/* Files sent with a message: the thread's user items, its queued or held reply, and a goal's run log. Images at a
-   thumbnail height; PDFs as a row of chips under them. */
+/* Files sent with a message: the thread's user items and its queued or held reply. Images at a thumbnail height; PDFs
+   as a row of chips under them. */
 .images,
 .files {
   display: flex;

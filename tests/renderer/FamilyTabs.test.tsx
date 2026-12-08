@@ -14,7 +14,6 @@ const row = (id: string, title: string): OutsideRow => ({
   firstMessage: 'Placeholder ask',
   folder: null,
   lastActivityAt: '2026-11-30T12:00:00.000Z',
-  suggestion: null,
   lastTurn: 'completed',
   recordActivityAt: null,
   opensIn: 'claude',

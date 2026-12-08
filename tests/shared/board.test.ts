@@ -1,22 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, boardCardKey, byPinThenNewest, EMPTY_LAYOUT, goalCardKey, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byPinThenNewest, EMPTY_LAYOUT, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
-import type { BoardLayout, Goal, OutsideRow } from '../../src/shared/types'
+import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
-import { goal as goalOf, outsideRow } from '../renderer/helpers'
+import { outsideRow } from '../renderer/helpers'
 
 const NOW = Date.parse('2026-12-01T12:00:00Z')
 const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
 const row = (id: string, over: Partial<OutsideRow> = {}): OutsideRow =>
   outsideRow({ id, title: id, lastActivityAt: at(60_000), recordActivityAt: at(60_000), seenAt: at(0), cardKey: `claude:${id}`, ...over })
-const goal = (id: string): Goal => goalOf({ id, title: id, lastActivityAt: at(60_000) })
 const layout = (over: Partial<BoardLayout> = {}): BoardLayout => ({ ...EMPTY_LAYOUT, ...over })
 /** One group `g` of the given session ids, labelled "Ops". */
 const grouped = (ids: string[], over: Partial<BoardLayout> = {}) =>
   layout({ groups: [{ id: 'g', label: 'Ops' }], groupOf: Object.fromEntries(ids.map((id) => [`claude:${id}`, 'g'])), ...over })
 /** The board's cards as App builds them: one row per card, folded into families, arranged. */
-const arrange = (rows: OutsideRow[], l: BoardLayout, goals: Goal[] = []) => arrangeBoard(goals, sessionFamilies(oneRowPerCard(rows), NOW, keptOnBoard(l)), l, NOW)
+const arrange = (rows: OutsideRow[], l: BoardLayout) => arrangeBoard(sessionFamilies(oneRowPerCard(rows), NOW, keptOnBoard(l)), l)
 const groupCard = (cards: BoardCard[]) => {
   const card = cards.find((c) => c.kind === 'group')
   if (card?.kind !== 'group') throw new Error('no group card')
@@ -25,7 +24,8 @@ const groupCard = (cards: BoardCard[]) => {
 
 describe('parseCardKey', () => {
   it('reads each kind of card key', () => {
-    expect(parseCardKey('goal:g1')).toEqual({ kind: 'goal', goalId: 'g1' })
+    // A goal's key, from before goals were removed, names no card.
+    expect(parseCardKey('goal:g1')).toBeNull()
     expect(parseCardKey('group:x')).toEqual({ kind: 'group', groupId: 'x' })
     expect(parseCardKey('run:r1')).toEqual({ kind: 'run', runId: 'r1' })
     expect(parseCardKey('codex:019a')).toEqual({ kind: 'session', provider: 'codex', nativeRef: '019a' })
@@ -34,8 +34,8 @@ describe('parseCardKey', () => {
 
   it('refuses a key with any JS line terminator in it', () => {
     for (const end of ['\n', '\r', '\u2028', '\u2029']) {
-      expect(parseCardKey(`goal:${end}`)).toBeNull()
-      expect(parseCardKey(`goal:a${end}b`)).toBeNull()
+      expect(parseCardKey(`group:${end}`)).toBeNull()
+      expect(parseCardKey(`group:a${end}b`)).toBeNull()
       expect(parseCardKey(`claude:ref${end}`)).toBeNull()
       expect(parseCardKey(`${end}group:x`)).toBeNull()
     }
@@ -77,8 +77,8 @@ describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
 
 describe('arrangeBoard', () => {
   it('puts grouped sessions on one group card and the rest on their own cards', () => {
-    const cards = arrange([row('a'), row('b'), row('c')], grouped(['a', 'b']), [goal('x')])
-    expect(cards.map((c) => c.key).sort()).toEqual([goalCardKey('x'), 'claude:c', groupCardKey('g')].sort())
+    const cards = arrange([row('a'), row('b'), row('c')], grouped(['a', 'b']))
+    expect(cards.map((c) => c.key).sort()).toEqual(['claude:c', groupCardKey('g')].sort())
     const g = groupCard(cards)
     expect(g.group).toEqual({ id: 'g', label: 'Ops' })
     expect(g.members.map((m) => m.row.id).sort()).toEqual(['a', 'b'])
@@ -120,7 +120,7 @@ describe('arrangeBoard', () => {
     expect(groupCard(arrange([row('a'), row('b')], grouped(['a', 'b']))).waitingOn).toBeNull()
   })
 
-  it('a group in Needs you takes the reason of the member it opens, and a goal or session card keeps its own', () => {
+  it('a group in Needs you takes the reason of the member it opens, and a session card keeps its own', () => {
     // `a` is newer and asked in text; the older `b` holds an approval: the more explicit reason wins the chip and the click.
     const rows = [
       row('a', { needsYou: true, waitingReason: 'text', lastActivityAt: at(1_000), recordActivityAt: at(1_000) }),
@@ -149,18 +149,13 @@ describe('arrangeBoard', () => {
     expect(side).toMatchObject({ column: 'needs_you', reason: 'question' })
     // Not in Needs you: no reason.
     expect(groupCard(arrange([row('a', { lastTurn: 'in_progress' }), row('b')], grouped(['a', 'b'])))).not.toHaveProperty('reason')
-    const cards = arrange([row('s', { needsYou: true, waitingReason: 'approval' })], layout(), [
-      goalOf({ id: 'gl', title: 'gl', status: 'needs_you', waitingReason: 'question', lastActivityAt: at(0) }),
-    ])
+    const cards = arrange([row('s', { needsYou: true, waitingReason: 'approval' })], layout())
     expect(cards.find((c) => c.kind === 'session')).toMatchObject({ column: 'needs_you', reason: 'approval' })
-    expect(cards.find((c) => c.kind === 'goal')).toMatchObject({ column: 'needs_you', reason: 'question' })
   })
 
-  it('flags pinned goal, session and group cards by their keys', () => {
-    const cards = arrange([row('a'), row('b'), row('c'), row('d')], grouped(['a', 'b'], { pinned: [goalCardKey('x'), 'claude:c', groupCardKey('g')] }), [goal('x'), goal('y')])
+  it('flags pinned session and group cards by their keys; a goal pinned before goals were removed makes no card', () => {
+    const cards = arrange([row('a'), row('b'), row('c'), row('d')], grouped(['a', 'b'], { pinned: ['goal:x', 'claude:c', groupCardKey('g')] }))
     expect(Object.fromEntries(cards.map((c) => [c.key, c.pinned]))).toEqual({
-      [goalCardKey('x')]: true,
-      [goalCardKey('y')]: false,
       'claude:c': true,
       'claude:d': false,
       [groupCardKey('g')]: true,
@@ -184,9 +179,9 @@ describe('arrangeBoard', () => {
   it('places a group by the families it is given, so a host filter lists and lifts only matching members', () => {
     const rows = [row('a'), row('b', { provider: 'codex', cardKey: 'claude:b', needsYou: true })]
     const families = sessionFamilies(rows, NOW)
-    const all = groupCard(arrangeBoard([], families, grouped(['a', 'b']), NOW))
+    const all = groupCard(arrangeBoard(families, grouped(['a', 'b'])))
     expect(all).toMatchObject({ column: 'needs_you' })
-    const claudeOnly = groupCard(arrangeBoard([], families.filter((f) => f.row.provider === 'claude'), grouped(['a', 'b']), NOW))
+    const claudeOnly = groupCard(arrangeBoard(families.filter((f) => f.row.provider === 'claude'), grouped(['a', 'b'])))
     expect(claudeOnly.members.map((m) => m.row.id)).toEqual(['a'])
     expect(claudeOnly).toMatchObject({ column: 'recent', waitingOn: null })
   })
@@ -335,6 +330,5 @@ describe('sessionToOpen', () => {
     expect(open([row('p'), row('c', { parentId: 'p' })])).toEqual([['claude:p', 'p']])
     expect(open([row('a'), row('b', { needsYou: true })], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), 'b']])
     expect(open([row('a'), row('b')], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), null]])
-    expect(sessionToOpen(arrangeBoard([goal('x')], [], EMPTY_LAYOUT, NOW)[0]!)).toBeNull()
   })
 })

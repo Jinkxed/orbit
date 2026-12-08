@@ -11,8 +11,8 @@ import { sessionThread } from '../../../src/main/sessions'
 import type { SessionsDeps } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, listExternalSessions, markFiled, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal } from '../../../src/main/store/goals'
-import { createStepAndRun, fileLooseRun, getRun, listForGoal, setGeneratedTitle } from '../../../src/main/store/runs'
+import { insertGoal, putInGoal } from '../goalRow'
+import { createStepAndRun, getRun, listForGoal, setGeneratedTitle } from '../../../src/main/store/runs'
 import { observeAppTitle, observeAppTitles, queued, renameInOrbit, setSync, tellTitleChanges, titleChangeEvents, titleOf } from '../../../src/main/store/sessionTitles'
 import { createTodo, listTodos } from '../../../src/main/store/todos'
 import { runDisplayTitle } from '../../../src/shared/runs'
@@ -236,10 +236,10 @@ describe('sync and lookups', () => {
 
   it('titleChangeEvents names every view and list the session shows in', () => {
     const outsideId = listOutside()
-    const goal = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
     const loose = looseRun()
     const filed = looseRun()
-    fileLooseRun(db, filed.id, goal)
+    putInGoal(db, filed.id, goal)
     expect(titleChangeEvents(db, 'claude', REF)).toEqual([
       { kind: 'thread', key: `outside:${outsideId}` },
       { kind: 'thread', key: `run:${loose.id}` },
@@ -345,9 +345,9 @@ describe('display precedence', () => {
   })
 
   it('a goal run carries the session name, which its display title puts first', () => {
-    const goal = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
     const run = looseRun('claude', REF, 'Summarize the redlines in the MSA')
-    fileLooseRun(db, run.id, goal)
+    putInGoal(db, run.id, goal)
     setGeneratedTitle(db, run.id, 'MSA redline summary')
     expect(runDisplayTitle(getRun(db, run.id)!)).toBe('MSA redline summary')
     expect(getRun(db, run.id)).toMatchObject({ sessionTitle: null, sessionSync: null })

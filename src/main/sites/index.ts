@@ -154,15 +154,15 @@ export function sitesHub(
 }
 
 /**
- * Where Orbit shows a provider session, for a site's session link, named as Orbit names it: a run under its native ref
- * (with its goal), else its outside row awaiting filing; null when Orbit lists neither.
+ * Where Orbit shows a provider session, for a site's session link, named as Orbit names it: a run under its native ref,
+ * else its outside row awaiting filing; null when Orbit lists neither.
  */
 export const sessionOfIn =
   (db: DatabaseSync): SessionOf =>
   (provider, nativeRef) => {
     const refs = refsOfSession(db, provider, nativeRef)
     const run = refs.runs[0] && getRun(db, refs.runs[0].id)
-    if (run) return { ref: { type: 'run', id: run.id }, goalId: run.goalId, title: runTitle(db, run) }
+    if (run) return { ref: { type: 'run', id: run.id }, title: runTitle(db, run) }
     const outside = refs.outside[0] && getExternalSession(db, refs.outside[0])
-    return outside ? { ref: { type: 'outside', id: outside.id }, goalId: null, title: outsideTitle(outside) } : null
+    return outside ? { ref: { type: 'outside', id: outside.id }, title: outsideTitle(outside) } : null
   }

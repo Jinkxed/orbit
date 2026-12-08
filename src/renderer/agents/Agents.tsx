@@ -16,7 +16,7 @@ export interface AgentsProps {
   standing: StandingList | null
   /** Why the last read failed and why the latest refresh failed, each a line; empty when neither did. */
   errors: string[]
-  /** Background jobs running now across the board's sessions and the goals' (runningNow). */
+  /** Background jobs running now across the board's sessions (runningNow). */
   running: RunningJob[]
   now: number
   /** Fetches the cloud sources again, replacing a fetch still running. */
@@ -24,7 +24,7 @@ export interface AgentsProps {
   /** Opens a standing agent, or one of its runs, in its app or on the web; rejects with why. */
   onOpen(key: string, runId?: string): Promise<unknown>
   /** Shows a session in Orbit: a running job's, or a standing agent's that is one (StandingAgent.session). */
-  onGoTo(target: Pick<RunningJob, 'ref' | 'goalId'>): void
+  onGoTo(target: Pick<RunningJob, 'ref'>): void
   /** A standing agent to land on (a search result picked, by its key): it flashes once the tab lists it. */
   focus?: LandOn | null
   /** The landing was handled, so a later return to the tab does not repeat it. */
@@ -51,7 +51,7 @@ const STANDING_SECTIONS = [
 
 /**
  * The Agents tab: what runs for Chad without him. Scheduled (standing agents with a schedule), In the cloud (cloud runs,
- * which have none), and Running now (every background job on the board's sessions and the goals'). Each section hides
+ * which have none), and Running now (every background job on the board's sessions). Each section hides
  * when empty; a source that could not be read says so in its
  * section's place; with nothing at all, one quiet line. The tab manages nothing: Open reaches each provider's app, or
  * the agent's session in Orbit when it is one (the dot).

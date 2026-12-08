@@ -1,36 +1,18 @@
 import { fireEvent } from '@testing-library/react'
 import { vi } from 'vitest'
-import type { ChangeEvent, Goal, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
+import type { ChangeEvent, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { AT_READY } from '../launchEvents'
 
-export function goal(partial: Partial<Goal> & Pick<Goal, 'id' | 'title'>): Goal {
+export function run(partial: Partial<Run> & Pick<Run, 'id' | 'provider'>): Run {
   return {
-    slug: partial.id,
-    icon: 'target',
-    color: 'fg-data-blue',
-    tabPosition: 0,
-    tabOpen: true,
-    homeFolder: `/orbit/projects/${partial.id}`,
-    doneAt: null,
-    status: 'ready',
-    summary: '',
-    updateLine: null,
-    lastActivityAt: new Date().toISOString(),
-    providers: [],
-    background: 0,
-    ...partial,
-  }
-}
-
-export function run(partial: Partial<Run> & Pick<Run, 'id' | 'goalId' | 'provider'>): Run {
-  return {
+    goalId: null,
     stepId: `step-${partial.id}`,
     model: partial.provider === 'codex' ? 'gpt-6.2-sol' : 'claude-opus-5-5',
     effort: partial.provider === 'codex' ? null : 'high',
     fast: false,
     permissionProfile: 'auto',
-    folder: `/orbit/projects/${partial.goalId}`,
+    folder: '/work/project',
     nativeRef: 'native-1',
     origin: 'orbit',
     status: 'idle',
@@ -55,7 +37,7 @@ export function run(partial: Partial<Run> & Pick<Run, 'id' | 'goalId' | 'provide
 }
 
 /**
- * A board row for a session with no goal: an outside Claude session, untitled, its last turn completed and never seen,
+ * A board row for a session: an outside Claude session, untitled, its last turn completed and never seen,
  * active now. Its card key follows its provider and id.
  */
 export function outsideRow(partial: Partial<OutsideRow> & Pick<OutsideRow, 'id'>): OutsideRow {
@@ -68,7 +50,6 @@ export function outsideRow(partial: Partial<OutsideRow> & Pick<OutsideRow, 'id'>
     firstMessage: 'Placeholder ask',
     folder: null,
     lastActivityAt: active,
-    suggestion: null,
     lastTurn: 'completed',
     recordActivityAt: active,
     opensIn: 'claude',
@@ -111,19 +92,9 @@ const heldBy =
   (...args) =>
     gate.then(() => fn(...args))
 
-/** Wraps each of the six reads that make up a goal's detail. */
-function wrapDetail(bridge: OrbitBridge, held: Held): void {
-  bridge.runs.listForGoal = held(bridge.runs.listForGoal)
-  bridge.runs.events = held(bridge.runs.events)
-  bridge.pending.list = held(bridge.pending.list)
-  bridge.decisions.list = held(bridge.decisions.list)
-  bridge.artifacts.current = held(bridge.artifacts.current)
-  bridge.comparisons.list = held(bridge.comparisons.list)
-}
-
 /**
  * Holds a bridge the way main does while its launch is still going: `launched` and every call main keeps waiting that
- * these tests reach (a goal's detail reads, a session's thread, opening a tab, saving a setting) wait, and the rest
+ * these tests reach (a session's thread, saving a setting) wait, and the rest
  * answer at once. `finish` ends the launch as main does: every page is told to read its early lists again (AT_READY),
  * then the held calls answer. `fail` fails it with a reason, telling the pages the same.
  */
@@ -147,9 +118,7 @@ export function launching(bridge: OrbitBridge): { finish(): void; fail(reason: s
   }
   bridge.launched = held(async () => {})
   bridge.settings.set = held(bridge.settings.set)
-  bridge.goals.setTabOpen = held(bridge.goals.setTabOpen)
   bridge.sessions.thread = held(bridge.sessions.thread)
-  wrapDetail(bridge, held)
   return {
     finish: () => {
       tell()
@@ -160,13 +129,6 @@ export function launching(bridge: OrbitBridge): { finish(): void; fail(reason: s
       ready.reject(new Error(reason))
     },
   }
-}
-
-/** Keeps a goal's detail reads from answering until `arrive()`: replies that land after everything else has. */
-export function slowDetail(bridge: OrbitBridge): { arrive(): void } {
-  const gate = deferred()
-  wrapDetail(bridge, heldBy(gate.promise))
-  return { arrive: () => gate.resolve() }
 }
 
 /** In-memory settings shaped like the bridge's, with spies so a test can hold or fail a call. */

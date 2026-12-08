@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { ModelsProvider, useModels } from '../../src/renderer/state/useModels'
 import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
@@ -31,7 +31,7 @@ describe('Supported features', () => {
     expect(gemini.get('Sessions from other apps on the board')).toBe('No')
     expect(gemini.get('Child sessions (fresh or fork)')).toBe('Yes')
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/fork/i)
-    expect(gemini.get('Housekeeping (titles, update lines, decisions)')).toBe('Yes; connector lookups run on Claude')
+    expect(gemini.get('Housekeeping (titles, waiting checks)')).toBe('Yes; connector lookups run on Claude')
     expect(gemini.get('Tasks')).toBe('Yes')
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })

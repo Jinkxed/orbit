@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { OpenStartedPicker } from '../../src/renderer/OpenStartedPicker'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { openSettingsSection } from './settingsPage'
 
 const KEY = 'composer.openStarted'

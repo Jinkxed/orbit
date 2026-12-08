@@ -1,6 +1,6 @@
 /**
  * The left rail's width with its names showing, in px: dragged between RAIL_MIN and RAIL_MAX, RAIL_DEFAULT until Chad
- * drags it. Folded to its icons it is a fixed narrow column (GoalTabs.module.css), whatever width it keeps for later.
+ * drags it. Folded to its icons it is a fixed narrow column (NavTabs.module.css), whatever width it keeps for later.
  */
 export const RAIL_MIN = 180
 export const RAIL_MAX = 400

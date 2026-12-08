@@ -4,9 +4,9 @@ import type { DeliveryAction } from '../../shared/types'
 import { useAction } from '../state/useAction'
 
 /**
- * Send again and Dismiss on a message Orbit cannot confirm was delivered, as the goal's run log and a session's thread
- * offer them: `onResolve` is Chad's choice (absent: only the note). Without `canResend`, only Dismiss, and why. A
- * failed choice says why under the buttons.
+ * Send again and Dismiss on a message Orbit cannot confirm was delivered, as a session's thread offers them:
+ * `onResolve` is Chad's choice (absent: only the note). Without `canResend`, only Dismiss, and why. A failed choice says
+ * why under the buttons.
  */
 export function DeliveryActions({ canResend, onResolve }: { canResend: boolean; onResolve?: (action: DeliveryAction) => Promise<unknown> }) {
   const { run, busy, error } = useAction()

@@ -14,7 +14,7 @@ import { registerLevels } from './theme/levels'
 async function boot() {
   // Fixture data only outside Electron (no preload bridge) and only when asked for; the build drops this branch otherwise.
   if (!window.orbit && import.meta.env.VITE_ORBIT_FIXTURES === '1') {
-    const { createFixtureBridge, sampleSeed, withAgentPreview, withDotPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/goals.fixture')
+    const { createFixtureBridge, sampleSeed, withAgentPreview, withDotPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/orbit.fixture')
     const params = new URLSearchParams(window.location.search)
     // `?agents=choose|none|one|stale` opens on that agent state, for setup and the Settings rows that follow it;
     // `?tasks=groups` adds task groups in every state to the Tasks tab; `?phone=in-use|pair|unavailable` turns remote

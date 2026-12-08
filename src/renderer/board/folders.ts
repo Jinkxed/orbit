@@ -4,8 +4,8 @@ import { isScratchName, SCRATCH } from '../../shared/thread'
 export const SCRATCH_LABEL = 'Scratch'
 
 /**
- * A folder's last name ("~" for home), for a session card and a new goal's starting title; Scratch for SCRATCH and a
- * scratch folder (isScratchName).
+ * A folder's last name ("~" for home), wherever a folder is named in short (a session card, the folder picker, a new
+ * group's name); Scratch for SCRATCH and a scratch folder (isScratchName).
  */
 export function folderName(folder: string): string {
   const parts = folder.split('/').filter(Boolean)

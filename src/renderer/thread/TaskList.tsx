@@ -6,13 +6,13 @@ import { taskListLine, taskProgress, tasksSettled, type TaskStatus } from '../..
 import { plural } from '../../shared/text'
 import type { SessionTasks } from '../../shared/thread'
 import type { BackgroundJob } from '../../shared/types'
-import { STATUS_LOOK } from '../goal/look'
+import { STATUS_LOOK } from '../board/look'
 import { useNow } from '../state/useNow'
 import { ToolKindIcon } from '../theme/icons'
 import { StepLine } from './StepLine'
 import styles from './TaskList.module.css'
 
-/** Each step status as the board draws a goal's: done's check, Working's spinning arc, Ready's empty circle. */
+/** Each step status in the board's status looks: Done's check, Working's spinning arc, Ready's empty circle. */
 const STEP_LOOK: Record<TaskStatus, { look: (typeof STATUS_LOOK)[keyof typeof STATUS_LOOK]; label: string }> = {
   completed: { look: STATUS_LOOK.done, label: 'Done' },
   in_progress: { look: STATUS_LOOK.working, label: 'In progress' },

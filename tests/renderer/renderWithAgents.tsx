@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
 import type { DetectedAgents } from '../../src/shared/agents'
 import type { OrbitBridge } from '../../src/shared/types'

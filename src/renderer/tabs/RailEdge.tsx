@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { flushSync } from 'react-dom'
-import styles from './GoalTabs.module.css'
+import styles from './NavTabs.module.css'
 import { RAIL_ICONS, RAIL_MAX, RAIL_MIN, RAIL_STEP, clampRailWidth, railAt } from './railSize'
 
 /**

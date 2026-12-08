@@ -1,4 +1,4 @@
-/* Like the goal view: the thread scrolls, the composer stays on the bottom edge. */
+/* The thread scrolls; the composer stays on the bottom edge, as on the board. */
 .view {
   display: flex;
   flex-direction: column;
@@ -15,7 +15,7 @@
   container-type: inline-size;
 }
 
-/* A reading measure, centred, with the goal view's page spacing. */
+/* A reading measure, centred, with the page's side spacing. */
 .measure {
   box-sizing: border-box;
   width: 100%;

@@ -95,6 +95,6 @@ describe('claudeArtifactsReader', () => {
       [`claude-artifacts:${A}`, 'claude', 'Plan', A, new Date(T).toISOString()],
     ])
     expect(sites[0]!.session).toBeNull()
-    expect(sites[1]!.session).toEqual({ ref: { type: 'outside', id }, goalId: null, title: 'Publishing session' })
+    expect(sites[1]!.session).toEqual({ ref: { type: 'outside', id }, title: 'Publishing session' })
   })
 })

@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { Composer } from '../../src/renderer/composer/Composer'
 import { recordSent, sentPrompts, threadPrompts } from '../../src/renderer/composer/promptHistory'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
@@ -148,13 +147,6 @@ describe('prompt history', () => {
     press('ArrowUp')
     expect(box()).toHaveValue('In this session')
     expect(press('ArrowUp')).toBe(false)
-  })
-
-  it("the goal view's composer recalls sent prompts too", () => {
-    recordSent('Earlier goal prompt')
-    render(<Composer goalId="g1" lastRun={null} busy={false} onSend={vi.fn(async () => {})} onPreviewHandoff={vi.fn()} />)
-    press('ArrowUp')
-    expect(box()).toHaveValue('Earlier goal prompt')
   })
 
   it('remembers each prompt once, at its latest send, and starts over from a damaged list', () => {

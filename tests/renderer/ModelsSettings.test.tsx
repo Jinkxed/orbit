@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { ModelsSettings } from '../../src/renderer/ModelsSettings'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent } from '../../src/shared/agents'

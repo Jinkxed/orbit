@@ -71,8 +71,8 @@ const snapshotOf = (r: TodoRow): Snapshot => ({
 
 /**
  * The source's title: its session's own name (session_titles) first, else its listed title, else its filed run's. Its
- * Orbit run: the newest goal-less run on that session, the kind Orbit opens as a session of its own (a goal's runs show
- * in the goal). The group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
+ * Orbit run: the newest run on that session Orbit opens as a session of its own (goal_id null: never a second opinion
+ * or review kept in its former goal, TOOL-328). The group only while it is live (a dissolved group's deleted member, restored later, is in none). The screen is the
  * latest one that judged the todo's current text, so an edited task reads as not screened. The status of the run it was
  * sent to tells a failed send.
  */

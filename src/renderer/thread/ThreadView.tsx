@@ -23,9 +23,9 @@ import { threadPrompts } from '../composer/promptHistory'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
 import { opensStarted, PROVIDER_LABEL } from '../composer/send'
-import { DeliveryActions } from '../goal/DeliveryActions'
-import { PendingCard } from '../goal/PendingCard'
-import { ResumeCommand } from '../goal/RunLog'
+import { DeliveryActions } from './DeliveryActions'
+import { PendingCard } from './PendingCard'
+import { ResumeCommand } from './ResumeCommand'
 import { useAttended } from '../state/attended'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
@@ -545,8 +545,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               )}
             </PendingUserMessage>
           ))}
-          {/* A message of Chad's Orbit cannot confirm reached the session (a dot post that failed): Send again and
-              Dismiss as the goal's run log offers them. */}
+          {/* A message of Chad's Orbit cannot confirm reached the session (a dot post that failed), with Send again and
+              Dismiss (DeliveryActions). */}
           {data?.delivery && data.run && (
             <PendingUserMessage
               key={data.delivery.seq}

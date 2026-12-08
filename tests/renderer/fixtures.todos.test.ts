@@ -1,6 +1,6 @@
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge, sampleSeed, withTaskGroupsPreview } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed, withTaskGroupsPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../src/shared/housekeeping'
 import { DEFAULT_MODEL } from '../../src/shared/models'

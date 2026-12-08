@@ -144,7 +144,6 @@ const boardRow = (id: string, needsYou: boolean): OutsideRow => ({
   firstMessage: '',
   folder: '~',
   lastActivityAt: '2026-11-01T12:00:00.000Z',
-  suggestion: null,
   lastTurn: 'completed',
   recordActivityAt: null,
   processRunning: null,

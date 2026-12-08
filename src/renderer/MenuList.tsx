@@ -1,7 +1,6 @@
 import { DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption } from '@orbit/design-system'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import type { Goal } from '../shared/types'
 import styles from './MenuList.module.css'
 
 export interface MenuItem {
@@ -12,11 +11,6 @@ export interface MenuItem {
   /** Set on every item of a menu that picks one value: the current one is checked (menuitemradio), and active first. */
   selected?: boolean
   onSelect(): void
-}
-
-/** One item per goal that is not done, by title; picking one passes its id. */
-export function openGoalItems(goals: Goal[], onPick: (goalId: string) => void): MenuItem[] {
-  return goals.filter((g) => g.status !== 'done').map((g) => ({ label: g.title, onSelect: () => onPick(g.id) }))
 }
 
 /**

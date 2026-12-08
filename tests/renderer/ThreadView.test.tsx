@@ -48,7 +48,7 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
         { kind: 'tools', id: 't2', calls: [{ name: 'Read', summary: 'README.md' }] },
       ],
     },
-    run: run({ id: 'r1', goalId: null, provider: 'claude' }),
+    run: run({ id: 'r1', provider: 'claude' }),
     pending: [],
     approvals: [],
     opensIn: null,
@@ -277,7 +277,7 @@ describe('ThreadView', () => {
   })
 
   it('a run that is fast shows it, and turning it off sends false', async () => {
-    const { fake } = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', fast: true }) }))
+    const { fake } = show(thread({ run: run({ id: 'r1', provider: 'claude', fast: true }) }))
     const fast = await screen.findByRole('button', { name: 'Fast mode' })
     expect(fast).toHaveAttribute('aria-pressed', 'true')
     expect(fast).toHaveAttribute('aria-description', 'Fast mode on, from the next turn')
@@ -286,12 +286,12 @@ describe('ThreadView', () => {
   })
 
   it('a model without fast mode offers only its effort menu; a session started outside Orbit shows the model as words', async () => {
-    const haiku = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', model: 'claude-haiku-5-5' }) }))
+    const haiku = show(thread({ run: run({ id: 'r1', provider: 'claude', model: 'claude-haiku-5-5' }) }))
     expect(await screen.findByRole('button', { name: 'Effort: High' })).toBeInTheDocument()
     expect(screen.getByText('Haiku 5.5')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Fast mode' })).toBeNull()
     haiku.view.unmount()
-    show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', origin: 'external' }) }))
+    show(thread({ run: run({ id: 'r1', provider: 'claude', origin: 'external' }) }))
     expect(await screen.findByText('Opus 5.5')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Effort:/ })).toBeNull()
@@ -647,7 +647,7 @@ describe('ThreadView', () => {
   it("shows a dot message that was not sent, with its file, and Send again resends that delivery", async () => {
     const image = { mediaType: 'image/png' as const, path: '/data/attachments/a.png' }
     const { fake, set, emit } = show(
-      thread({ provider: 'dot', run: run({ id: 'r1', goalId: null, provider: 'dot' }), delivery: { seq: 7, text: 'Book lunch for Friday', images: [image], canResend: true } }),
+      thread({ provider: 'dot', run: run({ id: 'r1', provider: 'dot' }), delivery: { seq: 7, text: 'Book lunch for Friday', images: [image], canResend: true } }),
     )
     const notSent = await screen.findByRole('region', { name: 'Not sent' })
     expect(within(notSent).getByText('Book lunch for Friday')).toBeInTheDocument()
@@ -656,7 +656,7 @@ describe('ThreadView', () => {
     fireEvent.click(within(notSent).getByRole('button', { name: 'Send again' }))
     await waitFor(() => expect(fake.runs.resolveDelivery).toHaveBeenCalledWith('r1', 'resend', 7))
     // Settled, the thread reloads without it.
-    set(thread({ provider: 'dot', run: run({ id: 'r1', goalId: null, provider: 'dot' }) }))
+    set(thread({ provider: 'dot', run: run({ id: 'r1', provider: 'dot' }) }))
     act(() => emit({ kind: 'thread', key: sessionKey(RUN_REF) }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Not sent' })).toBeNull())
   })
@@ -718,7 +718,7 @@ describe('ThreadView', () => {
       thread({
         thread: { items },
         shells: [later],
-        run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'failed', error }),
+        run: run({ id: 'r1', provider: 'codex', status: 'failed', error }),
       }),
     )
     const list = await screen.findByRole('list', { name: 'Thread' })
@@ -730,11 +730,11 @@ describe('ThreadView', () => {
 
   it('says why a failed run failed when its record cannot be read, and nothing for a run that is not failed', async () => {
     const error = 'codex app-server exited (code 1) before it answered. Its output:\nError: control socket is already in use'
-    const failed = show(thread({ thread: null, run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'failed', error }) }))
+    const failed = show(thread({ thread: null, run: run({ id: 'r1', provider: 'codex', status: 'failed', error }) }))
     expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Thread' })).getByText((_, el) => el?.tagName === 'P' && el.textContent === error)).toBeInTheDocument()
     failed.view.unmount()
-    show(thread({ run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'idle', error }) }))
+    show(thread({ run: run({ id: 'r1', provider: 'codex', status: 'idle', error }) }))
     expect(await screen.findByText('Done: the script now checks the tag first.')).toBeInTheDocument()
     expect(screen.queryByText(/control socket is already in use/)).toBeNull()
   })
@@ -1027,7 +1027,7 @@ describe('ThreadView', () => {
         title: 'Pip',
         // Like main: the dot runs nowhere on this Mac, so it has no folder.
         folder: null,
-        run: run({ id: 'r1', goalId: null, provider: 'dot', model: 'dot', effort: null, status: 'running' }),
+        run: run({ id: 'r1', provider: 'dot', model: 'dot', effort: null, status: 'running' }),
         ...over,
       })
 
@@ -1107,14 +1107,14 @@ describe('ThreadView', () => {
   it('a run with a loop scheduled offers Stop between its turns, and Stop goes to the run', async () => {
     const loop = { id: '2ba80af3', kind: 'loop' as const, name: 'say LOOP-TICK', startedAt: null, activity: null }
     const outside = { startedIn: 'claude' as const, driven: true, lastTurn: 'completed' as const, recordActivityAt: new Date().toISOString(), sessionStartedAt: null, processRunning: null, jobs: [loop] }
-    const { fake } = show(thread({ title: 'Looping one', run: run({ id: 'r1', goalId: null, provider: 'claude', status: 'idle', outside }) }))
+    const { fake } = show(thread({ title: 'Looping one', run: run({ id: 'r1', provider: 'claude', status: 'idle', outside }) }))
     await screen.findByRole('heading', { name: 'Looping one' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
   })
 
   it('a run whose last Stop left something running (a goal still active) offers Stop again, to the run (R4)', async () => {
-    const { fake } = show(thread({ title: 'Goal one', run: run({ id: 'r1', goalId: null, provider: 'codex', status: 'interrupted', stopUnfinished: true }) }))
+    const { fake } = show(thread({ title: 'Goal one', run: run({ id: 'r1', provider: 'codex', status: 'interrupted', stopUnfinished: true }) }))
     await screen.findByRole('heading', { name: 'Goal one' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
@@ -1122,7 +1122,7 @@ describe('ThreadView', () => {
 
   it('while a Stop is under way the composer shows Stopping, disabled', async () => {
     // Main says so in the reply mode (blocked: Stopping) while the run reads stopping.
-    show(thread({ title: 'Stopping one', working: true, reply: { mode: 'blocked', message: 'Stopping' }, run: run({ id: 'r1', goalId: null, provider: 'claude', status: 'running', stopping: true }) }))
+    show(thread({ title: 'Stopping one', working: true, reply: { mode: 'blocked', message: 'Stopping' }, run: run({ id: 'r1', provider: 'claude', status: 'running', stopping: true }) }))
     await screen.findByRole('heading', { name: 'Stopping one' })
     expect(screen.getByRole('button', { name: 'Stopping' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
@@ -1285,7 +1285,7 @@ describe('ThreadView', () => {
   })
 
   it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
-    const t = thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', hasOutput: true, outputSeenAt: null }) })
+    const t = thread({ run: run({ id: 'r1', provider: 'claude', hasOutput: true, outputSeenAt: null }) })
     const f = fakeBridge(t)
     const view = (covered: boolean) => (
       <Covered.Provider value={covered}>
@@ -1303,7 +1303,7 @@ describe('ThreadView', () => {
   })
 
   it("marks a run's new output seen while shown", async () => {
-    const { fake } = show(thread({ run: run({ id: 'r1', goalId: null, provider: 'claude', hasOutput: true, outputSeenAt: null }) }))
+    const { fake } = show(thread({ run: run({ id: 'r1', provider: 'claude', hasOutput: true, outputSeenAt: null }) }))
     await waitFor(() => expect(fake.runs.markSeen).toHaveBeenCalledWith('r1'))
   })
 
@@ -1615,7 +1615,7 @@ describe('ThreadView: a new session in this card', () => {
         forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it" },
         live: false,
       })),
-      start: vi.fn(async () => run({ id: 'child-1', goalId: null, provider: 'claude' })),
+      start: vi.fn(async () => run({ id: 'child-1', provider: 'claude' })),
       folders: vi.fn(async () => ['/Users/me/notes']),
       chooseFolder: vi.fn(async () => null),
     }

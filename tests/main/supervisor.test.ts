@@ -23,7 +23,9 @@ import {
 } from '../../src/main/providers/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { createGoal, listGoals } from '../../src/main/store/goals'
+import { getGoalMeta } from '../../src/main/store/goals'
+import { runState } from '../../src/shared/runs'
+import { insertGoal } from './goalRow'
 import {
   appendEvent, createStepAndRun, getRun, keeperStateStore, listEventsForRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, runTitle, TOUCH_EVERY_MS, WRITE_EVENTS,
 } from '../../src/main/store/runs'
@@ -51,7 +53,7 @@ beforeEach(() => {
   codex = new FakeAdapter('codex')
   broadcasts = []
   sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
-  goalId = createGoal(db, { title: 'Test goal', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Test goal' }).id
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']
@@ -988,13 +990,13 @@ describe('RunSupervisor', () => {
     expect(listEventsForRun(db, run.id).some((e) => (e.type as string) === 'stop.settled')).toBe(false)
   })
 
-  it('a run reads Stopping, on its goal card too, while its Stop is under way; the mark goes when it ends, and at launch', async () => {
+  it('a run reads Stopping while its Stop is under way; the mark goes when it ends, and at launch', async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Do it'))
-    const seen: { stopping: boolean; summary: string }[] = []
+    const seen: { stopping: boolean; state: string }[] = []
     claude.onInterrupt = () =>
-      void seen.push({ stopping: getRun(db, run.id)?.stopping === true, summary: listGoals(db).find((g) => g.id === goalId)!.summary })
+      void seen.push({ stopping: getRun(db, run.id)?.stopping === true, state: runState(getRun(db, run.id)!, Date.now()).text })
     await sup.interrupt(run.id)
-    expect(seen).toEqual([{ stopping: true, summary: expect.stringContaining('stopping') }])
+    expect(seen).toEqual([{ stopping: true, state: 'Stopping' }])
     expect(getRun(db, run.id)).not.toHaveProperty('stopping')
     // A Stop under way when Orbit closed is over at the next launch.
     db.prepare('UPDATE runs SET stopping_at = 1 WHERE id = ?').run(run.id)
@@ -1098,16 +1100,17 @@ describe('RunSupervisor', () => {
 describe('RunSupervisor fix round 1', () => {
   const open = (adapter: FakeAdapter, runId: string) =>
     adapter.emit(runId, { type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: {} })
-  const goalStatus = () => listGoals(db).find((g) => g.id === goalId)!
+  /** The run's open requests: what puts it in Needs you. */
+  const openRequests = () => listPendingForGoal(db, goalId).filter((p) => p.state === 'open').length
 
-  it('run.failed expires open requests so the goal reads failed, not needs_you', async () => {
+  it('run.failed expires open requests so the run reads failed, not needs you', async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Draft'))
     open(claude, run.id)
-    expect(goalStatus().status).toBe('needs_you')
+    expect(openRequests()).toBe(1)
     claude.emit(run.id, { type: 'run.failed', message: 'died' })
     expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
-    expect(goalStatus().status).not.toBe('needs_you')
-    expect(goalStatus().summary).toBe('Draft failed')
+    expect(openRequests()).toBe(0)
+    expect(runState(getRun(db, run.id)!, Date.now()).text).toBe('Failed')
   })
 
   it('interrupt expires open requests', async () => {
@@ -1115,7 +1118,7 @@ describe('RunSupervisor fix round 1', () => {
     open(claude, run.id)
     await sup.interrupt(run.id)
     expect(listPendingForGoal(db, goalId)[0]?.state).toBe('expired')
-    expect(goalStatus().status).not.toBe('needs_you')
+    expect(openRequests()).toBe(0)
   })
 
   it('a start failure expires requests and marks the run failed', async () => {
@@ -1276,7 +1279,7 @@ describe('models', () => {
 
 describe('Task 9 run surface', () => {
   it('a new run starts in the goal most recent run folder, else its home folder', async () => {
-    const home = listGoals(db).find((g) => g.id === goalId)!.homeFolder
+    const home = getGoalMeta(db, goalId)!.homeFolder
     const first = await sup.startRun(goalId, 'codex', msg('First'))
     expect(first.folder).toBe(home)
     mkdirSync(join(root, 'repo'))
@@ -1355,13 +1358,12 @@ describe('Fix round 1: broadcasts and seen output', () => {
     expect(broadcasts).toEqual([goalId])
   })
 
-  it('markOutputSeen moves a goal from ready_to_review to ready, once', async () => {
+  it("markOutputSeen marks a run's output seen, once", async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Draft it'))
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Here it is', final: true })
     claude.emit(run.id, { type: 'turn.completed' })
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('ready_to_review')
+    expect(getRun(db, run.id)).toMatchObject({ hasOutput: true, outputSeenAt: null })
     expect(markOutputSeen(db, run.id)).toBe(true)
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('ready')
     const seenAt = getRun(db, run.id)!.outputSeenAt
     expect(seenAt).not.toBeNull()
     expect(markOutputSeen(db, run.id)).toBe(false)
@@ -1405,7 +1407,6 @@ describe('Final review: restart reconciliation', () => {
     }
     expect(getRun(db, idle.id)!.status).toBe('idle')
     expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['expired'])
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).not.toBe('working')
   })
 
   it('continuing an idle run after a restart resumes the session, then delivers the message', async () => {
@@ -1579,7 +1580,6 @@ describe('Final review: answer and interrupt races', () => {
     const result = await sup.answer(pending.id, { kind: 'approval', decision: 'accept' })
     expect(result).toEqual({ ok: false, reason: 'expired' })
     expect(listPendingForGoal(db, goalId)[0]!.state).toBe('expired')
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).not.toBe('needs_you')
   })
 
   it('any other answer failure reopens the row for a retry', async () => {

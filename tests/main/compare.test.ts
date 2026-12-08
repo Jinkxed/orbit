@@ -16,7 +16,7 @@ import { recordVersions } from '../../src/main/store/artifacts'
 import { listComparisons } from '../../src/main/store/comparisons'
 import { addCandidate, addOwn } from '../../src/main/store/decisions'
 import { openDb, stmt } from '../../src/main/store/db'
-import { createGoal } from '../../src/main/store/goals'
+import { insertGoal } from './goalRow'
 import { getRun, listEventsForRun, listForGoal, setGeneratedTitle, setRunEffort, setRunFast, setUpdateLine } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { safeFileName } from '../../src/shared/compareText'
@@ -44,7 +44,7 @@ beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-compare-')))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  const goal = createGoal(db, { title: 'Pricing model', icon: 'rocket', color: 'blue' })
+  const goal = insertGoal(db, { title: 'Pricing model' })
   goalId = goal.id
   home = goal.homeFolder
   mkdirSync(home, { recursive: true })
@@ -524,7 +524,7 @@ describe('fix round', () => {
     const run = await first
     await expect(startComparison(deps, goalId, other)).rejects.toThrow(REQUEST_REUSED)
     await expect(startComparison(deps, goalId, { ...req, kind: 'second_opinion' })).rejects.toThrow(REQUEST_REUSED)
-    const goal2 = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
+    const goal2 = insertGoal(db, { title: 'Other' }).id
     await expect(startComparison(deps, goal2, req)).rejects.toThrow(REQUEST_REUSED)
     await expect(adopt(deps, run.id, ['f1'], req.requestId)).rejects.toThrow(REQUEST_REUSED)
     expect((await startComparison(deps, goalId, req)).id).toBe(run.id)

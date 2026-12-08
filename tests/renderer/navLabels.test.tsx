@@ -2,14 +2,14 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
-import { GoalTabs } from '../../src/renderer/tabs/GoalTabs'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { NavTabs } from '../../src/renderer/tabs/NavTabs'
 import { clampRailWidth, RAIL_DEFAULT, RAIL_ICONS, RAIL_MAX, RAIL_MIN, RAIL_STEP, railAt } from '../../src/renderer/tabs/railSize'
 import { BOARD } from '../../src/renderer/views'
 import type { NavLabels } from '../../src/renderer/views'
 import type { LinearTicket } from '../../src/shared/tickets'
-import type { OutsideRow } from '../../src/shared/types'
-import { goal, outsideRow } from './helpers'
+import type { BoardLayout, OutsideRow } from '../../src/shared/types'
+import { outsideRow } from './helpers'
 import { tooltipOf } from './tooltip'
 import { openSettingsSection } from './settingsPage'
 
@@ -18,15 +18,22 @@ const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
 const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
   outsideRow({ id, title, folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
 
-const goals = [goal({ id: 'g1', title: 'RFP response', tabPosition: 0 }), goal({ id: 'g2', title: 'Pricing model', tabPosition: 1 })]
 const ticket: LinearTicket = { id: 'TOOL-7', title: 'Vendor review', description: null, url: null, status: null, statusType: 'started', updatedAt: null }
 const outside = [
   session('s1', 'Vendor review', { tickets: [ticket] }),
   session('s2', 'Release notes'),
   session('s2c', 'Changelog wording', { parentId: 's2', tickets: [{ ...ticket, id: 'TOOL-8' }] }),
+  session('s3', 'Pricing tiers'),
+  session('s4', 'Discount rules'),
 ]
+/** A group of two sessions labeled Pricing model, pinned after the Vendor review session. */
+const pinnedBoard: BoardLayout = {
+  groups: [{ id: 'pricing', label: 'Pricing model' }],
+  groupOf: { 'claude:s3': 'pricing', 'claude:s4': 'pricing' },
+  pinned: ['claude:s1', 'group:pricing'],
+}
 
-const rail = () => screen.getByRole('navigation', { name: 'Goal navigation' })
+const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
 const edge = () => screen.getByRole('separator', { name: 'Resize left nav' })
 const tabsIn = (name: string) => within(screen.getByRole('tablist', { name })).getAllByRole('tab')
 /** A pointer event on the rail's edge: jsdom has no PointerEvent, and its stand-in would drop the position. */
@@ -64,9 +71,8 @@ describe('railAt and clampRailWidth', () => {
 describe('Top nav icons in the pinned row', () => {
   it.each(['top', 'left'] as const)('pinned and card-session tabs show only their icons, each still named and tooltipped (%s)', async (layout) => {
     const bridge = createFixtureBridge({
-      goals,
       outside,
-      board: { groups: [], groupOf: {}, pinned: ['claude:s1', 'goal:g2'] },
+      board: pinnedBoard,
       settings: { 'ui.layout': layout, 'ui.topLabels': 'icons', 'ui.selected': 'session:outside:s2' },
     })
     render(<App bridge={bridge} />)
@@ -86,7 +92,7 @@ describe('Top nav icons in the pinned row', () => {
   })
 
   it('text (the default) shows each pinned title', async () => {
-    const bridge = createFixtureBridge({ goals, outside, board: { groups: [], groupOf: {}, pinned: ['claude:s1'] }, settings: { 'ui.layout': 'top' } })
+    const bridge = createFixtureBridge({ outside, board: { groups: [], groupOf: {}, pinned: ['claude:s1'] }, settings: { 'ui.layout': 'top' } })
     render(<App bridge={bridge} />)
     const tab = await waitFor(() => tabsIn('Pinned')[0])
     expect(within(tab).getByText('Vendor review').className).not.toMatch(/hidden/)
@@ -105,8 +111,7 @@ function Rail({ initial = 'text', width: initialWidth = RAIL_DEFAULT, onWidth = 
   const [labels, setLabels] = useState<NavLabels>(initial)
   const [width, setWidth] = useState(initialWidth)
   return (
-    <GoalTabs
-      goals={goals}
+    <NavTabs
       view={BOARD}
       layout={layout}
       labels={labels}
@@ -120,9 +125,6 @@ function Rail({ initial = 'text', width: initialWidth = RAIL_DEFAULT, onWidth = 
         setLabels(l)
       }}
       onSelect={() => {}}
-      onReorder={() => {}}
-      onClose={() => {}}
-      onUpdate={() => {}}
     />
   )
 }
@@ -271,11 +273,11 @@ describe('The left rail', () => {
     rerender(<Rail width={300} layout="top" />)
     // Top's labels are its own: names, no tooltips.
     expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()
-    expect(screen.getByRole('tablist', { name: 'Goals' }).closest('[data-labels]')).toHaveAttribute('data-labels', 'text')
+    expect(screen.getByRole('tablist', { name: 'Navigation' }).closest('[data-labels]')).toHaveAttribute('data-labels', 'text')
   })
 
   it('without the shell\'s handlers it has no fold button and no edge', () => {
-    render(<GoalTabs goals={goals} view={BOARD} layout="left" onSelect={() => {}} onReorder={() => {}} onClose={() => {}} onUpdate={() => {}} />)
+    render(<NavTabs view={BOARD} layout="left" onSelect={() => {}} />)
     expect(screen.queryByRole('separator')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /left nav/ })).not.toBeInTheDocument()
   })
@@ -283,7 +285,7 @@ describe('The left rail', () => {
 
 describe('The left rail in the app', () => {
   it('its width and fold are saved and come back after a restart', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left', 'ui.railWidth': '290' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left', 'ui.railWidth': '290' } })
     const first = render(<App bridge={bridge} />)
     await waitFor(() => expect(rail()).toHaveStyle({ width: '290px' }))
     dragEdge(30)
@@ -300,13 +302,13 @@ describe('The left rail in the app', () => {
   })
 
   it('a stored width out of range is kept within it', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left', 'ui.railWidth': '9000' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left', 'ui.railWidth': '9000' } })
     render(<App bridge={bridge} />)
     await waitFor(() => expect(rail()).toHaveStyle({ width: `${RAIL_MAX}px` }))
   })
 
   it('a fold that cannot be saved puts the rail back and says why on the error line', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === 'ui.railLabels' ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
@@ -316,7 +318,7 @@ describe('The left rail in the app', () => {
   })
 
   it('a width that cannot be saved puts the rail back at its stored width and says why on the error line', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left', 'ui.railWidth': '290' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left', 'ui.railWidth': '290' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === 'ui.railWidth' ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
@@ -329,12 +331,12 @@ describe('The left rail in the app', () => {
   })
 
   it('a Left nav pick in Settings that cannot be saved says why on the error line and leaves the rail as it was', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === 'ui.railLabels' ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
     // The stored layout and view are in before Settings opens, so their arrival does not close it.
-    await screen.findByRole('navigation', { name: 'Goal navigation' })
+    await screen.findByRole('navigation', { name: 'Main navigation' })
     const toggles = within(within(await openSettingsSection('General')).getByRole('radiogroup', { name: 'Left nav labels' }))
     fireEvent.click(toggles.getByRole('radio', { name: 'Icons' }))
     expect(await screen.findByText('Not saved: disk full')).toBeInTheDocument()
@@ -343,11 +345,11 @@ describe('The left rail in the app', () => {
   })
 
   it('in the top layout, a Left nav pick in Settings that cannot be saved still says why', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'top', 'ui.selected': 'g1' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'top', 'ui.selected': 'agents' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === 'ui.railLabels' ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'RFP response' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
     const toggles = within(within(await openSettingsSection('General')).getByRole('radiogroup', { name: 'Left nav labels' }))
     fireEvent.click(toggles.getByRole('radio', { name: 'Icons' }))
     expect(await screen.findByText('Not saved: disk full')).toBeInTheDocument()
@@ -355,7 +357,7 @@ describe('The left rail in the app', () => {
   })
 
   it('in the left layout, a rail setting that cannot be read says so, and an unreadable width is the default', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'left', 'ui.railWidth': 'wide' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left', 'ui.railWidth': 'wide' } })
     const get = bridge.settings.get.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'get').mockImplementation((k) => (k === 'ui.railLabels' ? Promise.reject(new Error('locked')) : get(k)))
     render(<App bridge={bridge} />)
@@ -365,18 +367,17 @@ describe('The left rail in the app', () => {
   })
 
   it('in the top layout, where no rail shows, a rail setting that cannot be read raises nothing', async () => {
-    const bridge = createFixtureBridge({ goals, settings: { 'ui.layout': 'top' } })
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'top' } })
     const get = bridge.settings.get.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'get').mockImplementation((k) => (k === 'ui.railLabels' || k === 'ui.railWidth' ? Promise.reject(new Error('locked')) : get(k)))
     render(<App bridge={bridge} />)
     await screen.findByRole('tab', { name: 'Home' })
-    await waitFor(() => expect(screen.getByRole('tablist', { name: 'Goals' })).toHaveAttribute('aria-orientation', 'horizontal'))
+    await waitFor(() => expect(screen.getByRole('tablist', { name: 'Navigation' })).toHaveAttribute('aria-orientation', 'horizontal'))
     expect(screen.queryByText(/Could not read/)).not.toBeInTheDocument()
   })
 
   it('the one labels choice both navs shared before stands for each until that one is picked', async () => {
     const bridge = createFixtureBridge({
-      goals,
       outside,
       board: { groups: [], groupOf: {}, pinned: ['claude:s1'] },
       settings: { 'ui.layout': 'left', 'ui.navLabels': 'icons' },

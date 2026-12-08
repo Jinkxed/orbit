@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { formatElapsed, jobNames, knownNames } from '../../src/shared/jobs'
-import { continueBlock, familyOf, familyOpens, goalPlacement, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement, sideSessionsUnder } from '../../src/shared/outside'
+import { continueBlock, familyOf, familyOpens, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement, sideSessionsUnder } from '../../src/shared/outside'
 import { BACKGROUND_STALE_AFTER_MS, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
-import type { Goal, OutsideRow, Run, RunOutside } from '../../src/shared/types'
+import type { OutsideRow, Run, RunOutside } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
 
 describe('outsideLine', () => {
@@ -94,7 +94,6 @@ describe('sessionPlacement', () => {
     firstMessage: 'Placeholder ask',
     folder: null,
     lastActivityAt: at(60_000),
-    suggestion: null,
     lastTurn: 'completed',
     recordActivityAt: at(60_000),
     opensIn: 'claude',
@@ -186,36 +185,6 @@ describe('sessionPlacement', () => {
 
 })
 
-describe('goalPlacement', () => {
-  const NOW = Date.parse('2026-11-30T12:00:00Z')
-  const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
-  const g = (over: Partial<Goal>): Goal => ({
-    id: 'g', title: 'Placeholder goal', slug: 'g', icon: 'target', color: 'fg-data-blue', tabPosition: 0, tabOpen: true,
-    homeFolder: '/x', doneAt: null, status: 'ready', summary: '', updateLine: null, lastActivityAt: at(60_000), providers: [], background: 0, ...over,
-  })
-
-  it('needs you and working by status; otherwise recent or previous by latest activity; done is previous work', () => {
-    expect(goalPlacement(g({ status: 'needs_you' }), NOW)?.column).toBe('needs_you')
-    expect(goalPlacement(g({ status: 'working' }), NOW)?.column).toBe('working')
-    expect(goalPlacement(g({}), NOW)?.column).toBe('recent')
-    expect(goalPlacement(g({ lastActivityAt: at(RECENT_MS + 1) }), NOW)?.column).toBe('previous')
-    expect(goalPlacement(g({ status: 'done', doneAt: at(0) }), NOW)).toEqual({ column: 'previous', unseen: false, done: true, background: 0 })
-    // Hidden earlier, active since: back on the board by its activity.
-    expect(goalPlacement(g({ status: 'done', doneAt: at(120_000), lastActivityAt: at(60_000) }), NOW)?.column).toBe('recent')
-  })
-
-  it('a goal in Needs you carries its waiting reason; one marked done does not', () => {
-    expect(goalPlacement(g({ status: 'needs_you', waitingReason: 'approval' }), NOW)).toMatchObject({ column: 'needs_you', reason: 'approval' })
-    expect(goalPlacement(g({ status: 'needs_you' }), NOW)).not.toHaveProperty('reason')
-    expect(goalPlacement(g({ status: 'needs_you', waitingReason: 'text', doneAt: at(0) }), NOW)).not.toHaveProperty('reason')
-  })
-
-  it('a goal with output to review is marked unseen where it sits, and stays even when old', () => {
-    expect(goalPlacement(g({ status: 'ready_to_review' }), NOW)).toEqual({ column: 'recent', unseen: true, done: false, background: 0 })
-    expect(goalPlacement(g({ lastActivityAt: at(PREVIOUS_MS * 2) }), NOW)?.column).toBe('previous')
-  })
-})
-
 describe('sessionFamilies', () => {
   const NOW = Date.parse('2026-11-30T12:00:00Z')
   const at = (msAgo: number) => new Date(NOW - msAgo).toISOString()
@@ -228,7 +197,6 @@ describe('sessionFamilies', () => {
     firstMessage: 'Placeholder ask',
     folder: null,
     lastActivityAt: at(60_000),
-    suggestion: null,
     lastTurn: 'completed',
     recordActivityAt: at(60_000),
     opensIn: 'claude',
@@ -402,7 +370,6 @@ describe('liveBackgroundJobs', () => {
     firstMessage: 'Placeholder ask',
     folder: null,
     lastActivityAt: new Date(NOW - 60_000).toISOString(),
-    suggestion: null,
     lastTurn: 'completed',
     recordActivityAt: null,
     opensIn: 'claude',

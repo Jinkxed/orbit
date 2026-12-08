@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { DOT_DISCLOSURE, DOT_UPDATES_NOTE, dotStatusLine, ExperimentalSettings } from '../../src/renderer/ExperimentalSettings'
-import { createFixtureBridge, DOT_PREVIEWS } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, DOT_PREVIEWS } from '../../src/renderer/fixtures/orbit.fixture'
 import { DotProvider } from '../../src/renderer/state/useDot'
 import { DOT_ENABLED_KEY, DOT_UPDATES_KEY, type DotStatus } from '../../src/shared/dot'
 import type { ChangeEvent } from '../../src/shared/types'

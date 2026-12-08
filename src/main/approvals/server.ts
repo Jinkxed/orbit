@@ -122,14 +122,6 @@ export class ApprovalServer {
     return this.forSession(provider, sessionId).length > 0
   }
 
-  /** The provider sessions with an open request. */
-  sessions(): { provider: Provider; sessionId: string }[] {
-    return [...this.bySession.keys()].map((k) => {
-      const i = k.indexOf(':')
-      return { provider: k.slice(0, i) as Provider, sessionId: k.slice(i + 1) }
-    })
-  }
-
   /** Every open request, oldest first. */
   list(): OutsideApproval[] {
     return [...this.open.values()].map((o) => o.view)

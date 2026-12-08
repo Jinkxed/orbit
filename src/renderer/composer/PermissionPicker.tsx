@@ -6,7 +6,7 @@ import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import styles from './SessionComposer.module.css'
 
-/** Auto: Claude's auto mode, Codex asking with auto review (the goal runs' default). Full access: no approvals. */
+/** Auto: Claude's auto mode, Codex asking with auto review (the default). Full access: no approvals. */
 export const PERMISSION_LABEL: Record<PermissionProfile, string> = { auto: 'Auto', full: 'Full access' }
 
 /**

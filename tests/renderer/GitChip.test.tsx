@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Board } from '../../src/renderer/board/Board'
 import { GitChip } from '../../src/renderer/board/GitChip'
 import { EMPTY_LAYOUT, keptOnBoard } from '../../src/shared/board'
@@ -129,7 +129,7 @@ describe('the session card', () => {
   const session = (over: Partial<OutsideRow> & Pick<OutsideRow, 'id'>): OutsideRow =>
     outsideRow({ folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
   const show = (outside: OutsideRow[]) =>
-    render(<Board goals={[]} onOpen={vi.fn()} now={NOW} families={sessionFamilies(outside, NOW, keptOnBoard(EMPTY_LAYOUT))} />)
+    render(<Board now={NOW} families={sessionFamilies(outside, NOW, keptOnBoard(EMPTY_LAYOUT))} />)
   /** The card's foot line: the span that holds the folder. */
   const footOf = (card: Element) => card.querySelector('[title="~/work/vale"]')!.parentElement!
 

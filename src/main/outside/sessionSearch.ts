@@ -51,7 +51,7 @@ function line(m: SessionMatch, home: string): SessionLine {
 }
 
 /**
- * The tracked sessions (on the board or gone quiet off it: outside sessions awaiting filing, and goal-less runs)
+ * The tracked sessions (on the board or gone quiet off it: outside sessions awaiting filing, and runs Orbit drives)
  * matching every word of the query, each as a case-insensitive substring of the session's title, first message or
  * folder. Sessions whose title holds every word come first; within each, the most recently active first. Every match
  * is ranked from one small row; only the ones shown become hits, each as its board row names, places and dates it.

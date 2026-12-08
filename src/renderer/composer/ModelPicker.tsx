@@ -69,8 +69,8 @@ export function ModelPicker({
   openRequest?: number
   /**
    * Offers the providers that keep one conversation of their own (PROVIDER_TRAITS.oneConversation): only a new
-   * top-level session's picker, since a child session or a goal's step never runs on one. The ChatGPT dot's row shows
-   * while it is found or failed (dotRow).
+   * top-level session's picker, since a child session never runs on one. The ChatGPT dot's row shows while it is
+   * found or failed (dotRow).
    */
   offerOneConversation?: boolean
 }) {

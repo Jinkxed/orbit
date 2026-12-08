@@ -6,12 +6,12 @@ import { runningNow } from '../../src/renderer/agents/running'
 import type { RunningJob } from '../../src/renderer/agents/running'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/orbit.fixture'
 import { jobLabel } from '../../src/shared/jobs'
 import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
-import type { GoalRunJobs, StandingAgent, StandingList } from '../../src/shared/standing'
-import type { BackgroundJob, ChangeEvent } from '../../src/shared/types'
-import { goal, outsideRow, run } from './helpers'
+import type { StandingAgent, StandingList } from '../../src/shared/standing'
+import type { BackgroundJob } from '../../src/shared/types'
+import { outsideRow, run } from './helpers'
 
 const NOW = Date.parse('2026-12-04T15:00:00')
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()
@@ -38,7 +38,6 @@ const job = (over: Partial<RunningJob> & Pick<RunningJob, 'key' | 'label'>): Run
   startedAt: ago(12),
   session: 'Orbit: agents tab gate',
   ref: { type: 'outside', id: 'o16' },
-  goalId: null,
   ...over,
 })
 
@@ -262,7 +261,7 @@ describe('Agents', () => {
     expect(row).toHaveTextContent('Running 5m')
     expect(within(row).queryByRole('button', { name: 'Open Pip' })).not.toBeInTheDocument()
     fireEvent.click(within(row).getByRole('button', { name: 'Go to Pip' }))
-    expect(props.onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'dot-pip' }, goalId: null })
+    expect(props.onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'dot-pip' } })
     expect(props.onOpen).not.toHaveBeenCalled()
     // A dot that failed says so where its row would be.
     expect(within(region('In the cloud')).getByText("Couldn't read your ChatGPT dot: unused")).toBeInTheDocument()
@@ -411,15 +410,6 @@ describe('the fixture bridge’s refresh', () => {
 })
 
 describe('runningNow', () => {
-  const goalRun = (over: Partial<GoalRunJobs> & Pick<GoalRunJobs, 'runId'>): GoalRunJobs => ({
-    goalId: 'g1',
-    provider: 'claude',
-    nativeRef: null,
-    title: 'Goal session',
-    jobs: [],
-    recordActivityAt: ago(1),
-    ...over,
-  })
   const bg = (id: string, kind: BackgroundJob['kind'], name: string | null, startedMin: number | null, extra: Partial<BackgroundJob> = {}): BackgroundJob => ({
     id,
     kind,
@@ -435,7 +425,7 @@ describe('runningNow', () => {
       outsideRow({ id: 's2', provider: 'codex', firstMessage: 'Release notes', recordActivityAt: ago(1), jobs: [bg('j3', 'workflow', null, 5)] }),
       outsideRow({ id: 's3', kind: 'run', title: 'No jobs', recordActivityAt: ago(1) }),
     ]
-    const running = runningNow(rows, [], NOW)
+    const running = runningNow(rows, NOW)
     expect(running.map((r) => [r.label, r.session, r.provider])).toEqual([
       [jobLabel({ kind: 'workflow', name: null }), 'Release notes', 'codex'],
       ['codex review', 'Vale: review gate', 'claude'],
@@ -453,35 +443,25 @@ describe('runningNow', () => {
         jobs: [bg('l1', 'loop', 'check CI', 9 * 60, { until: ago(5) }), bg('l2', 'loop', 'watch deploy', 9 * 60, { until: new Date(NOW + 60_000).toISOString() })],
       }),
     ]
-    expect(runningNow(rows, [], NOW).map((r) => r.label)).toEqual(['watch deploy'])
+    expect(runningNow(rows, NOW).map((r) => r.label)).toEqual(['watch deploy'])
   })
 
-  it('lists the live jobs of sessions filed under goals, by the same rule, each going to its goal’s run', () => {
-    const goalJobs = [
-      goalRun({ runId: 'gr1', nativeRef: 'n1', title: 'Billing: reconcile seats', jobs: [bg('j1', 'shell', 'pnpm test', 4)], recordActivityAt: ago(1) }),
-      // Quiet past the stale limit: the goal's card no longer counts it, and neither does Running now.
-      goalRun({ runId: 'gr2', provider: 'codex', nativeRef: 'n2', jobs: [bg('j2', 'agent', 'Stale agent', 8 * 60)], recordActivityAt: ago(7 * 60) }),
-    ]
-    const rows = [outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('b1', 'agent', 'Board agent', 10)] })]
-    const running = runningNow(rows, goalJobs, NOW)
-    expect(running.map((r) => [r.label, r.session])).toEqual([
-      ['pnpm test', 'Billing: reconcile seats'],
-      ['Board agent', 'Vale: review gate'],
-    ])
-    expect(running[0]).toMatchObject({ key: 'goal:gr1:j1', provider: 'claude', ref: { type: 'run', id: 'gr1' }, goalId: 'g1' })
-    expect(running[1]).toMatchObject({ goalId: null, ref: { type: 'outside', id: 's1' } })
-  })
-
-  it('lists a session on both the board and a goal once, as its board row', () => {
-    const jobs = [bg('j1', 'shell', 'pnpm test', 4)]
-    // Filed while the board still lists it: the outside row by its native id, a goal-less run by its own id.
+  it('lists jobs from the board rows alone: a run row’s job goes to that run, an outside row’s to that session', () => {
     const rows = [
-      outsideRow({ id: 'n1', cardKey: 'claude:n1', recordActivityAt: ago(1), jobs }),
-      outsideRow({ id: 'gr2', kind: 'run', cardKey: 'run:gr2', recordActivityAt: ago(1), jobs }),
+      outsideRow({ id: 'r7', kind: 'run', title: 'Billing: reconcile seats', cardKey: 'run:r7', recordActivityAt: ago(1), jobs: [bg('j1', 'shell', 'pnpm test', 4)] }),
+      outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('b1', 'agent', 'Board agent', 10)] }),
     ]
-    const goalJobs = [goalRun({ runId: 'gr1', nativeRef: 'n1', jobs }), goalRun({ runId: 'gr2', nativeRef: null, jobs })]
-    const running = runningNow(rows, goalJobs, NOW)
-    expect(running.map((r) => r.key)).toEqual(['outside:n1:j1', 'run:gr2:j1'])
+    const running = runningNow(rows, NOW)
+    expect(running.map((r) => [r.key, r.label, r.session])).toEqual([
+      ['run:r7:j1', 'pnpm test', 'Billing: reconcile seats'],
+      ['outside:s1:b1', 'Board agent', 'Vale: review gate'],
+    ])
+    expect(running[0]!.ref).toEqual({ type: 'run', id: 'r7' })
+    expect(running[1]!.ref).toEqual({ type: 'outside', id: 's1' })
+    // A job names its session and nothing else: no goal to open it under.
+    for (const r of running) expect(Object.keys(r).sort()).toEqual(['key', 'kind', 'label', 'provider', 'ref', 'session', 'startedAt'])
+    // No rows, no jobs: nothing is read from anywhere else.
+    expect(runningNow([], NOW)).toEqual([])
   })
 })
 
@@ -506,128 +486,20 @@ describe('the Agents tab in the app', () => {
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toMatch(/^session:outside:.*o16$/))
   })
 
-  it('lists a job of a session filed under a goal, and Go to session opens that goal at the run', async () => {
+  it('lists a job of a run on the board, and Go to session opens that run’s thread', async () => {
     const seed = sampleSeed()
     const recent = new Date(Date.now() - 60_000).toISOString()
     const shell: BackgroundJob = { id: 'j-seats', kind: 'shell', name: 'pnpm test', startedAt: recent, activity: null }
-    seed.goals = [...(seed.goals ?? []), goal({ id: 'g-billing', title: 'Billing', tabOpen: false })]
-    seed.runs = [
-      ...(seed.runs ?? []),
-      run({
-        id: 'gr-seats',
-        goalId: 'g-billing',
-        provider: 'claude',
-        nativeRef: 'n-seats',
-        sessionTitle: 'Reconcile seats',
-        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, processRunning: null, jobs: [shell] },
-      }),
-    ]
+    seed.runs = [...(seed.runs ?? []), run({ id: 'r-seats', provider: 'claude', title: 'Reconcile seats', nativeRef: 'n-seats', status: 'running', startedAt: recent, lastEventAt: recent })]
+    seed.runJobs = { ...seed.runJobs, 'r-seats': [shell] }
     const bridge = createFixtureBridge(seed)
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
     const row = await within(await screen.findByRole('region', { name: 'Running now' })).findByRole('listitem', { name: 'pnpm test in Reconcile seats' })
-    // Listed once, though the board's rows know nothing of it.
     expect(rowNames('Running now').filter((n) => n === 'pnpm test in Reconcile seats')).toHaveLength(1)
     fireEvent.click(within(row).getByRole('button', { name: 'Go to session Reconcile seats' }))
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('g-billing'))
-    await waitFor(() => expect(document.getElementById('run-gr-seats')).not.toBeNull())
-  })
-
-  it('lists a job of a session filed under a goal marked done: done hides it from the goal, not from Running now', async () => {
-    const seed = sampleSeed()
-    const recent = new Date(Date.now() - 60_000).toISOString()
-    const watcher: BackgroundJob = { id: 'j-watch', kind: 'loop', name: 'watch deploy', startedAt: recent, activity: null }
-    seed.goals = [...(seed.goals ?? []), goal({ id: 'g-shipped', title: 'Shipped', doneAt: recent })]
-    seed.runs = [
-      ...(seed.runs ?? []),
-      run({
-        id: 'gr-watch',
-        goalId: 'g-shipped',
-        provider: 'claude',
-        nativeRef: 'n-watch',
-        sessionTitle: 'Deploy watch',
-        outside: { startedIn: 'claude', driven: false, lastTurn: 'completed', recordActivityAt: recent, sessionStartedAt: null, processRunning: null, jobs: [watcher] },
-      }),
-    ]
-    render(<App bridge={createFixtureBridge(seed)} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
-    expect(await within(await screen.findByRole('region', { name: 'Running now' })).findByRole('listitem', { name: 'watch deploy in Deploy watch' })).toBeInTheDocument()
-  })
-
-  it('reads the goals’ jobs once per burst of run changes: one read at a time, one more queued, none per goal', async () => {
-    const bridge = createFixtureBridge(sampleSeed())
-    const listeners: ((e: ChangeEvent) => void)[] = []
-    const onChange = bridge.onChange.bind(bridge)
-    bridge.onChange = (fn) => {
-      listeners.push(fn)
-      const off = onChange(fn)
-      return () => {
-        listeners.splice(listeners.indexOf(fn), 1)
-        off()
-      }
-    }
-    const answers: ((jobs: GoalRunJobs[]) => void)[] = []
-    const goalJobs = vi.spyOn(bridge.standing, 'goalJobs').mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
-    const listForGoal = vi.spyOn(bridge.runs, 'listForGoal')
-    render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
-    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(1))
-    // A streaming run: fifty run changes while the first read is out.
-    act(() => {
-      for (let i = 0; i < 50; i++) for (const fn of [...listeners]) fn({ kind: 'goals', goalId: `g${i % 3}` })
-    })
-    expect(goalJobs).toHaveBeenCalledTimes(1)
-    await act(async () => answers[0]!([]))
-    // The burst queued one read after it, and only one.
-    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(2))
-    const recent = new Date(Date.now() - 60_000).toISOString()
-    const shell: BackgroundJob = { id: 'j1', kind: 'shell', name: 'pnpm build', startedAt: recent, activity: null }
-    await act(async () => answers[1]!([{ runId: 'r1', goalId: 'g1', provider: 'codex', nativeRef: null, title: 'Release build', jobs: [shell], recordActivityAt: recent }]))
-    expect(await within(region('Running now')).findByRole('listitem', { name: 'pnpm build in Release build' })).toBeInTheDocument()
-    expect(goalJobs).toHaveBeenCalledTimes(2)
-    expect(listForGoal).not.toHaveBeenCalled()
-  })
-
-  it('reads the goals’ jobs again on an outside change (a host process exiting), coalesced like run changes', async () => {
-    const bridge = createFixtureBridge(sampleSeed())
-    const listeners: ((e: ChangeEvent) => void)[] = []
-    const onChange = bridge.onChange.bind(bridge)
-    bridge.onChange = (fn) => {
-      listeners.push(fn)
-      const off = onChange(fn)
-      return () => {
-        listeners.splice(listeners.indexOf(fn), 1)
-        off()
-      }
-    }
-    const answers: ((jobs: GoalRunJobs[]) => void)[] = []
-    const goalJobs = vi.spyOn(bridge.standing, 'goalJobs').mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
-    render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
-    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(1))
-    await act(async () => answers[0]!([]))
-    act(() => {
-      for (let i = 0; i < 20; i++) for (const fn of [...listeners]) fn({ kind: 'outside' })
-    })
-    // The first outside change reads at once; the rest queue a single read after it.
-    expect(goalJobs).toHaveBeenCalledTimes(2)
-    await act(async () => answers[1]!([]))
-    await waitFor(() => expect(goalJobs).toHaveBeenCalledTimes(3))
-    await act(async () => answers[2]!([]))
-    expect(goalJobs).toHaveBeenCalledTimes(3)
-  })
-
-  it('Refresh reads the goals’ jobs again, so a goalJobs read that failed clears once one succeeds', async () => {
-    const bridge = createFixtureBridge(sampleSeed())
-    const goalJobs = bridge.standing.goalJobs.bind(bridge.standing)
-    const spy = vi.spyOn(bridge.standing, 'goalJobs').mockRejectedValueOnce(new Error('goal jobs unreadable')).mockImplementation(goalJobs)
-    vi.spyOn(bridge.standing, 'refresh').mockResolvedValue(undefined)
-    render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
-    expect(await screen.findByText('goal jobs unreadable')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
-    await waitFor(() => expect(screen.queryByText('goal jobs unreadable')).not.toBeInTheDocument())
-    expect(spy).toHaveBeenCalledTimes(2)
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:run:r-seats'))
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Reconcile seats'))
   })
 
   it('Refresh reads the list again, so a read that failed clears once one succeeds, though nothing changed', async () => {

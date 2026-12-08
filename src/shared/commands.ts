@@ -59,11 +59,10 @@ export const SOURCE_LABEL: Record<CommandSource, string> = {
   orbit: 'Orbit',
 }
 
-/** What a command list is asked for: a live run, a session, a goal's provider, or a provider in a folder with no session. */
+/** What a command list is asked for: a live run, a session, or a provider in a folder with no session. */
 export type CommandTarget =
   | { runId: string }
   | { session: SessionRef }
-  | { goalId: string; provider: Provider }
   | { provider: Provider; folder: string }
 
 /** Codex's commands, which its app server does not report. */

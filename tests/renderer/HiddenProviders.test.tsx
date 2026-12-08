@@ -1,7 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { HostFilter } from '../../src/renderer/board/HostFilter'
-import { Composer } from '../../src/renderer/composer/Composer'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { DefaultAgentPicker } from '../../src/renderer/DefaultAgentPicker'
@@ -9,7 +8,6 @@ import { useAgents } from '../../src/renderer/state/useAgents'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import type { CommandListing, CommandTarget } from '../../src/shared/commands'
 import type { Provider } from '../../src/shared/types'
-import { run } from './helpers'
 import { renderWithAgents } from './renderWithAgents'
 
 const ALL = everyAgent('installed')
@@ -90,39 +88,18 @@ describe('hidden providers', () => {
     expect(list).toHaveBeenLastCalledWith({ provider: 'claude', folder: '/Users/me/work' })
   })
 
-  it("a goal's next-run / menu lists the shown provider's commands: a pick that goes hidden stops offering its provider's", async () => {
-    const list = commandList()
-    let settings!: Parameters<Parameters<typeof renderWithAgents>[1]>[0]
-    renderWithAgents(ALL, (s) => {
-      settings = s
-      return (
-        <CommandList.Provider value={list}>
-          <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => null as never} />
-        </CommandList.Provider>
-      )
-    })
-    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
-    fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }))
-    await typeSlash()
-    await waitFor(() => expect(offered().some((o) => o.includes('/only-codex'))).toBe(true))
-    expect(list).toHaveBeenLastCalledWith({ goalId: 'g1', provider: 'codex' })
-    await act(() => settings.set(HIDDEN_KEY, '["codex"]'))
-    await waitFor(() => expect(offered().some((o) => o.includes('/only-claude'))).toBe(true))
-    expect(offered().some((o) => o.includes('/only-codex'))).toBe(false)
-    expect(list).toHaveBeenLastCalledWith({ goalId: 'g1', provider: 'claude' })
-  })
-
-  it("a hidden preferred agent's commands are never asked for: the next run starts on a shown provider", async () => {
+  it("a hidden preferred agent's commands are never asked for: a new session starts on a shown provider", async () => {
     const list = commandList()
     renderWithAgents(
       ALL,
-      () => (
+      (s) => (
         <CommandList.Provider value={list}>
-          <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => null as never} />
+          <SessionComposer mode={{ kind: 'start', onStart: async () => {}, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: s }} />
         </CommandList.Provider>
       ),
       { 'agent.preferred': 'codex', [HIDDEN_KEY]: '["codex"]' },
     )
+    expect(await screen.findByRole('button', { name: /^Model: / })).not.toHaveAccessibleName(/GPT/)
     await typeSlash()
     await waitFor(() => expect(offered().some((o) => o.includes('/only-claude'))).toBe(true))
     expect(list.mock.calls.map(([t]) => providerOf(t))).not.toContain('codex')
@@ -130,18 +107,17 @@ describe('hidden providers', () => {
 
   it("an existing run of a hidden provider keeps its own commands: it stays on the board and replies go to it", async () => {
     const list = commandList()
-    const last = run({ id: 'r9', goalId: 'g1', provider: 'codex' })
     renderWithAgents(
       ALL,
       () => (
         <CommandList.Provider value={list}>
-          <Composer goalId="g1" lastRun={last} busy={false} onSend={async () => {}} onPreviewHandoff={async () => null as never} />
+          <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '/Users/me/work', onReply: async () => {}, session: { type: 'run', id: 'r9' } }} />
         </CommandList.Provider>
       ),
       { [HIDDEN_KEY]: '["codex"]' },
     )
     await typeSlash()
-    await waitFor(() => expect(offered().some((o) => o.includes('/only-run'))).toBe(true))
-    expect(list).toHaveBeenLastCalledWith({ runId: 'r9' })
+    await waitFor(() => expect(offered().some((o) => o.includes('/only-session'))).toBe(true))
+    expect(list).toHaveBeenLastCalledWith({ session: { type: 'run', id: 'r9' } })
   })
 })

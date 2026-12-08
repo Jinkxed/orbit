@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TicketChip, ticketLook } from '../../src/renderer/board/TicketChip'
 import { OpenExternal } from '../../src/renderer/openExternal'
-import { STATUS_LOOK } from '../../src/renderer/goal/look'
+import { STATUS_LOOK } from '../../src/renderer/board/look'
 import type { LinearTicket, TicketStateType } from '../../src/shared/tickets'
 
 const ticket = (id: string, statusType: TicketStateType | null, over: Partial<LinearTicket> = {}): LinearTicket => ({

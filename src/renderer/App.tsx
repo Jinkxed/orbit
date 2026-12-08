@@ -21,7 +21,6 @@ import { Agents } from './agents/Agents'
 import { runningNow } from './agents/running'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
-import { GoalView } from './goal/GoalView'
 import { SearchBar } from './search/Search'
 import type { SearchTarget } from './search/Search'
 import { SettingsPage } from './SettingsPage'
@@ -34,7 +33,7 @@ import { DotProvider } from './state/useDot'
 import { ModelsProvider } from './state/useModels'
 import { useOrbit } from './state/useOrbit'
 import { useToday } from './state/useToday'
-import { GoalTabs } from './tabs/GoalTabs'
+import { NavTabs } from './tabs/NavTabs'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
 import { newSessionChoice } from './composer/send'
@@ -50,7 +49,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
-import { BOARD, goalView, HAS_COMPOSER, sessionView, viewFromKey, viewKey } from './views'
+import { BOARD, HAS_COMPOSER, sessionView, viewFromKey, viewKey } from './views'
 import { inertWhen } from './inert'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import styles from './App.module.css'
@@ -138,7 +137,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // With a preferred agent stored the board opens at once, and setup covers it only if detection then asks for it; a
   // fresh install waits for detection.
   const findingAgents = !agents.detected && !isProvider(agents.stored)
-  // What the content area says while its view cannot show: a goal or a session opened before main's launch had checked
+  // What the content area says while its view cannot show: a session opened before main's launch had checked
   // the runs open at the last quit waits for that (orbit.awaitsLaunch), a fresh install for the installed agents. The
   // board and Tasks show at once, from what that quit left. There is nothing to say before the first lists are in.
   const waitingFor = orbit.awaitsLaunch ? 'Checking runs from last time' : findingAgents ? 'Looking for installed agents' : null
@@ -146,7 +145,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // install's composers follow the preferred agent, so a new session starts on the one setup stores.
   const viewReady = orbit.ready && !findingAgents && !orbit.awaitsLaunch
   useAppliedThemes(bridge)
-  // Held here, not in the board, so returning to the board from a goal neither re-reads it nor flashes expanded.
+  // Held here, not in the board, so returning to the board from another view neither re-reads it nor flashes expanded.
   const previousFold = usePreviousFold(bridge.settings)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
@@ -177,7 +176,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // The board's host filter, kept here so it sits beside search instead of in a row of its own above the columns.
   const hostFilter = useHostFilter()
   const [host, setHost] = hostFilter
-  const { layout, selected, detail, view } = orbit
+  const { layout, view } = orbit
   // Command K focuses the search field at the end of the pinned row.
   const searchRef = useRef<HTMLInputElement>(null)
   // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
@@ -192,7 +191,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     settings: bridge.settings,
   }
   const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
-  // The board tracks outside sessions and goal-less runs side by side, one row per card.
+  // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
   // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
   const sessionName = useMemo(() => {
@@ -211,12 +210,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const at = Date.now()
     return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
   }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Running now on the Agents tab: every background job on the board's rows and the goals' runs, as of the same minute
-  // tick the cards use.
-  const running = useMemo(
-    () => (view.kind === 'agents' ? runningNow(boardRows, orbit.goalJobs, now) : []),
-    [view.kind, boardRows, orbit.goalJobs, now],
-  )
+  // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use.
+  const running = useMemo(() => (view.kind === 'agents' ? runningNow(boardRows, now) : []), [view.kind, boardRows, now])
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   /** Opens a board row's thread (a card, its tab, or a row in its side-session list). */
@@ -241,12 +236,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const pinGroup = orbit.boardLayout.groups.find((g) => groupCardKey(g.id) === pinKey)
 
   // Pinned cards as tabs, from the same cards the board shows; the one standing for what shows is the selected tab.
-  const pins = useMemo(() => pinnedTabs(orbit.goals, families, orbit.boardLayout, now), [orbit.goals, families, orbit.boardLayout, now])
+  const pins = useMemo(() => pinnedTabs(families, orbit.boardLayout), [families, orbit.boardLayout])
   const shownKey = viewKey(view)
   const pinnedSelected = pins.find((p) => p.selects.includes(shownKey))?.card.key ?? null
   // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
-  // and a live voice conversation are all still there on Back. Any change of view (a new goal, a search hit, closing
-  // the tab under it) leaves Settings for it, and so does picking a tab, a pin or a hit for the view already under it.
+  // and a live voice conversation are all still there on Back. Any change of view (a search hit, a link) leaves Settings
+  // for it, and so does picking a tab, a pin or a hit for the view already under it.
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The board or Sites is on screen (ready, that view, Settings closed). The host filter shows left of search only then,
   // filtering either, and holds its place otherwise.
@@ -267,7 +262,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const readSendPermission = useCallback(() => readPermission(bridge.settings), [bridge.settings])
   // Its default folder falls back to the one Home's prompt box remembers.
   const readSendFolder = useCallback(() => bridge.settings.get(FOLDER_KEY), [bridge.settings])
-  // The title of each run Orbit lists, for the Tasks page's Sent tags.
+  // The title of each run Orbit lists, for the Tasks page's Sent tags and a task's source session.
   const runTitles = useMemo(
     () => new Map(orbit.sessionRows.flatMap((r) => (r.kind === 'run' ? [[r.id, rowTitle(r)] as const] : []))),
     [orbit.sessionRows],
@@ -292,9 +287,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     else if (landingReached.current) setLanding(null)
   }, [view.kind, landing])
   const landingOn = (target: SearchTarget['view']) => (landing?.view === target ? landing : null)
-  // A session a row points at (an agent's job, a site's publisher): its run under its goal, else its thread.
-  const goToSession = ({ ref, goalId }: Pick<SiteSession, 'ref' | 'goalId'>) =>
-    void (goalId ? orbit.viewGoalRun(goalId, ref.id) : orbit.viewSession(ref))
+  // A session a row points at (an agent's job, a site's publisher): its thread.
+  const goToSession = ({ ref }: Pick<SiteSession, 'ref'>) => void orbit.viewSession(ref)
   const openPinned = (key: string) => {
     setSettingsOpen(false)
     const pin = pins.find((p) => p.card.key === key)
@@ -311,7 +305,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        // Another dialog (a goal form, a preview) keeps the keyboard; search waits for it to close.
+        // Another dialog (a rename, a preview) keeps the keyboard; search waits for it to close.
         if (document.querySelector('[role="dialog"]')) return
         e.preventDefault()
         searchRef.current?.focus()
@@ -366,8 +360,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         <ImageViewer>
         <div className={styles.shell} data-layout={layout}>
           <div className={styles.strip} {...inertWhen(asking)}>
-            <GoalTabs
-              goals={orbit.goals}
+            <NavTabs
               // A session's thread is the board's child: the Home tab stays lit while it shows. No tab is lit under
               // Settings.
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
@@ -381,9 +374,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 setSettingsOpen(false)
                 void orbit.select(next)
               }}
-              onReorder={(ids) => void orbit.reorder(ids)}
-              onClose={(id) => void orbit.close(id)}
-              onUpdate={orbit.update}
               controls={controls}
               notice={<UpdateBadge bridge={bridge} onInstall={orbit.installUpdate} />}
               // The open session's title; none while Settings covers it.
@@ -421,11 +411,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       ref={searchRef}
                       search={bridge.search}
                       today={today}
-                      goals={orbit.goals}
-                      onSelect={(hit) => {
-                        setSettingsOpen(false)
-                        void orbit.openHit(hit)
-                      }}
                       onOpenSession={(session) => {
                         setSettingsOpen(false)
                         void orbit.viewSession({ type: session.kind, id: session.id })
@@ -462,7 +447,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       <ForYou
                         todos={orbit.todos}
                         suggestions={orbit.suggestions}
-                        goals={orbit.goals}
                         today={today}
                         onCreate={orbit.createTodo}
                         onUpdate={orbit.updateTodo}
@@ -532,38 +516,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       focus={landingOn('sites')}
                       onFocused={() => setLanding(null)}
                     />
-                  ) : selected ? (
-                    <GoalView
-                      goal={selected}
-                      runs={detail?.runs ?? []}
-                      events={detail?.events ?? []}
-                      pending={detail?.pending ?? []}
-                      decisions={detail?.decisions ?? []}
-                      files={detail?.files ?? []}
-                      comparisons={detail?.comparisons ?? []}
-                      onRecordDecision={orbit.recordDecision}
-                      onConfirmDecision={orbit.confirmDecision}
-                      onDismissDecision={orbit.dismissDecision}
-                      onOpenExternal={(url) => void orbit.openExternal(url)}
-                      onAnswer={orbit.answer}
-                      onSend={orbit.send}
-                      onPreviewHandoff={orbit.previewHandoff}
-                      onPreviewOpinion={orbit.previewOpinion}
-                      onPreviewReview={orbit.previewReview}
-                      onStartComparison={orbit.startComparison}
-                      onAdopt={orbit.adopt}
-                      onSnapshotText={orbit.snapshotText}
-                      onRevealSnapshot={(id) => void orbit.revealSnapshot(id)}
-                      onStop={(runId) => void orbit.stop(runId)}
-                      runChanges={orbit}
-                      onResolveDelivery={orbit.resolveDelivery}
-                      imageUrl={bridge.attachments.url}
-                      onMarkSeen={(runId) => void orbit.markSeen(runId)}
-                      onMarkDone={orbit.markDone}
-                      onReopen={orbit.reopen}
-                      focus={detail ? orbit.focus : null}
-                      onFocused={orbit.clearFocus}
-                    />
                   ) : view.kind === 'session' ? (
                     <div className={styles.threadView}>
                       <div
@@ -619,14 +571,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : (
                     <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
-                        goals={orbit.goals}
-                        onOpen={(id) => void orbit.select(goalView(id))}
-                        onMarkDone={(id) => void orbit.markDone(id)}
-                        onReopen={(id) => void orbit.reopen(id)}
                         families={families}
                         now={now}
-                        onFileRow={orbit.fileRow}
-                        onCreateGoalForOutside={orbit.createGoalForOutside}
                         onOpenOutside={orbit.openOutside}
                         onSetRowDone={orbit.setRowDone}
                         onRenameRow={orbit.renameRow}

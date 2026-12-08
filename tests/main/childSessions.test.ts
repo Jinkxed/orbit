@@ -12,8 +12,8 @@ import { macOSBlocks } from '../../src/main/folderGrant'
 import type { SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { setClaudeRunning, setObservedRecord, setTrackedRecord, upsertExternalSession } from '../../src/main/store/external'
-import { createGoal } from '../../src/main/store/goals'
-import { createStepAndRun, fileLooseRun, getRun } from '../../src/main/store/runs'
+import { insertGoal, putInGoal } from './goalRow'
+import { createStepAndRun, getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
@@ -140,14 +140,14 @@ describe('a fresh child session', () => {
   it('follows an outside parent filed as a goal-less run to that run row', async () => {
     const parent = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c2')
     const child = await startSession(deps, input({ parent: { ref: { type: 'outside', id: parent }, fork: false } }))
-    const filed = await fileOutsideSession(db, parent, null, { readHistory: async () => null })
+    const filed = await fileOutsideSession(db, parent, { readHistory: async () => null })
     expect(rowOf(child.id).parentId).toBe(filed.id)
   })
 
   it('shows standalone, never an error, when the parent row is gone from the board', async () => {
     const parent = await parentRun()
     const child = await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: false } }))
-    fileLooseRun(db, parent.id, createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id)
+    putInGoal(db, parent.id, insertGoal(db, { title: 'Placeholder goal' }).id)
     expect(rowOf(child.id).parentId).toBeNull()
     const outside = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c9')
     const outsideChild = await startSession(deps, input({ parent: { ref: { type: 'outside', id: outside }, fork: false } }))
@@ -174,7 +174,7 @@ describe('a fresh child session', () => {
       provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000d2', folder, title: 'Side', firstMessage: 'Placeholder side',
       lastActivityAt: NOW - 60_000, startedIn: 'claude', parentRef,
     })
-    const filed = await fileOutsideSession(db, parent, null, { readHistory: async () => null })
+    const filed = await fileOutsideSession(db, parent, { readHistory: async () => null })
     expect(outsideRows(db, root, deps.sources).find((r) => r.id === side)!.parentId).toBe(filed.id)
   })
 
@@ -222,7 +222,7 @@ describe('a forked child session', () => {
 
   /** An outside session filed as a run Orbit only observes, its record's last turn in progress (the run 'running'). */
   async function filedMidTurn(provider: Provider, ref: string, recordAgoMs: number) {
-    const run = await fileOutsideSession(db, outsideSession(provider, ref, 'in_progress'), null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, outsideSession(provider, ref, 'in_progress'), { readHistory: async () => null })
     setObservedRecord(db, run.id, { lastTurn: 'in_progress', recordActivityAt: NOW - recordAgoMs, importedThrough: null, jobsText: null })
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run.id)
     return run

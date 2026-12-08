@@ -9,7 +9,7 @@ import { scheduleInWords } from '../../shared/standing'
 import { formatWhen } from '../../shared/status'
 import { HOST, HostMark } from '../board/brands'
 import boardStyles from '../board/Board.module.css'
-import { STATUS_LOOK } from '../goal/look'
+import { STATUS_LOOK } from '../board/look'
 import { useAction } from '../state/useAction'
 import styles from './Agents.module.css'
 import type { RunningJob } from './running'
@@ -118,7 +118,7 @@ export function AgentRow({
   agent: StandingAgent
   now: number
   onOpen(key: string, runId?: string): Promise<unknown>
-  onGoTo(target: Pick<RunningJob, 'ref' | 'goalId'>): void
+  onGoTo(target: Pick<RunningJob, 'ref'>): void
 }) {
   const [open, setOpen] = useState(false)
   const { run, busy, error } = useAction()
@@ -169,7 +169,7 @@ export function AgentRow({
           )}
         </Cell>
         {agent.session ? (
-          <GoToButton label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session!, goalId: null })} />
+          <GoToButton label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session! })} />
         ) : agent.opens ? (
           <OpenButton label={`Open ${agent.name}`} disabled={busy} onClick={() => void run(() => onOpen(agent.key))} />
         ) : (

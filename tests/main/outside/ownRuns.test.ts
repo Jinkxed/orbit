@@ -15,13 +15,13 @@ import { STOP_LOOP_TAG, stopLoopText } from '../../../src/main/providers/claude/
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal, listGoals } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { getRun, listEventsForRun, listForGoal, setNativeRef, setWaitsOnYou, TOUCH_EVERY_MS } from '../../../src/main/store/runs'
 import {
   claudeHeldOnly, getExternalSession, jobsText, markDriven, setClaudeRunning, setOwnRecord, setTrackedRecord, upsertExternalSession,
 } from '../../../src/main/store/external'
 import { markQuit, RunSupervisor } from '../../../src/main/supervisor'
-import { goalPlacement, isObserved, RECENT_MS, sessionPlacement } from '../../../src/shared/outside'
+import { isObserved, RECENT_MS, sessionPlacement } from '../../../src/shared/outside'
 import { runState } from '../../../src/shared/runs'
 import { BACKGROUND_STALE_AFTER_MS, runLooping } from '../../../src/shared/status'
 import type { BackgroundJob } from '../../../src/shared/types'
@@ -46,7 +46,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-  goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+  goalId = insertGoal(db, { title: 'Placeholder goal' }).id
   listed = []
 })
 afterEach(() => {
@@ -111,7 +111,6 @@ async function orbitRun(
 }
 
 const signatureOf = (runId: string): string | null => (db.prepare('SELECT record_sig FROM external_sessions WHERE run_id = ?').get(runId) as { record_sig: string | null }).record_sig
-const goal = () => listGoals(db).find((g) => g.id === goalId)!
 const loose = (id: string) => looseRunRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === id)!
 
 describe('sessions Orbit started, read between its turns', () => {
@@ -126,8 +125,6 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(run.status).toBe('running')
     expect(isObserved(run)).toBe(true)
     expect(runState(run, Date.now()).text).toBe('Working')
-    expect(goal().status).toBe('working')
-    expect(goalPlacement(goal(), Date.now()).column).toBe('working')
     // Orbit's own turn is not imported again.
     expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'assistant')).toHaveLength(1)
   })
@@ -186,8 +183,6 @@ describe('sessions Orbit started, read between its turns', () => {
     expect(run.status).toBe('idle')
     expect(run.outside!.jobs.map((j) => j.name)).toEqual(['Review the diff', 'Run the suite'])
     expect(runState(run, Date.now()).text).toBe('Working in background')
-    expect(goal()).toMatchObject({ status: 'working', background: 2, jobs: ['Review the diff', 'Run the suite'] })
-    expect(goalPlacement(goal(), Date.now())).toMatchObject({ column: 'working', background: 2 })
   })
 
   it('a goal-less run with agents running sits in Working, in background, on the board', async () => {
@@ -373,7 +368,7 @@ describe('sessions Orbit started, read between its turns', () => {
     )
     // Orbit judged its own turn to end on a question.
     setWaitsOnYou(db, id, Date.now())
-    expect(goal().status).toBe('needs_you')
+    expect(getRun(db, id)!.waitsOnYou).toBe(true)
     await watcher().scan()
     expect(isObserved(getRun(db, id)!)).toBe(true)
     // The turn there is interrupted: nothing is imported, yet the question was answered.
@@ -387,7 +382,6 @@ describe('sessions Orbit started, read between its turns', () => {
     const run = getRun(db, id)!
     expect(run).toMatchObject({ status: 'idle', waitsOnYou: false })
     expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'assistant')).toHaveLength(1)
-    expect(goal().status).not.toBe('needs_you')
     expect(runState(run, Date.now()).text).toBe('Finished in a terminal')
     // Orbit's judgment was dropped, not only outranked: Orbit driving the session again does not revive it.
     markDriven(db, id, Date.now())
@@ -405,7 +399,6 @@ describe('sessions Orbit started, read between its turns', () => {
     // The waiting job queued when Orbit's turn ended stores its answer only now.
     setWaitsOnYou(db, id, Date.now())
     expect(getRun(db, id)!.waitsOnYou).toBe(false)
-    expect(goal().status).not.toBe('needs_you')
   })
 
   it("a session another process holds while Orbit's idle process still holds it is observed, its turns imported, and Orbit's process released", async () => {

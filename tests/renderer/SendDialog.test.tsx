@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { newSessionChoice } from '../../src/renderer/composer/send'
-import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { SendDialog } from '../../src/renderer/foryou/SendDialog'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent } from '../../src/shared/agents'

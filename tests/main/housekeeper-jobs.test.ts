@@ -13,7 +13,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { currentVersions } from '../../src/main/store/artifacts'
 import { openDb } from '../../src/main/store/db'
 import { listForGoal } from '../../src/main/store/decisions'
-import { createGoal, listGoals } from '../../src/main/store/goals'
+import { insertGoal } from './goalRow'
 import { RUN_TITLE_LENGTH, appendEvent, createStepAndRun, getRun, lastEventSeq, listLooseRuns, setUpdateLine, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
 import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
@@ -58,7 +58,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   broadcasts = []
-  const goal = createGoal(db, { title: 'Vendor MSA', icon: 'rocket', color: 'blue' })
+  const goal = insertGoal(db, { title: 'Vendor MSA' })
   goalId = goal.id
   home = goal.homeFolder
   log = vi.fn()
@@ -149,14 +149,12 @@ describe('HousekeeperJobs', () => {
     })
   })
 
-  it('the goal summary keeps the plain title and the goal carries the latest update line', async () => {
+  it('the run keeps its plain title beside the generated update line', async () => {
     const { jobs, sup } = setup(new FakeHousekeeper(happy))
     const run = await sup.startRun(goalId, 'claude', msg('Redline the vendor MSA liability section'))
     finishTurn(run.id)
     await jobs.idle()
-    const goal = listGoals(db).find((g) => g.id === goalId)!
-    expect(goal.summary).toBe('Redline the vendor MSA liability section ready')
-    expect(goal.updateLine).toBe('Drafted the liability redline')
+    expect(getRun(db, run.id)).toMatchObject({ title: 'Redline the vendor MSA liability section', updateLine: 'Drafted the liability redline' })
   })
 
   it('broadcasts the goal after each job writes', async () => {
@@ -243,7 +241,6 @@ describe('HousekeeperJobs', () => {
     expect(listForGoal(db, goalId)).toEqual([])
     // Artifacts need no model.
     expect(await currentVersions(db, goalId, 'user')).toHaveLength(1)
-    expect(listGoals(db).find((g) => g.id === goalId)!.summary).toBe('Redline the vendor MSA liability… ready')
     expect(log).not.toHaveBeenCalled()
   })
 
@@ -253,10 +250,9 @@ describe('HousekeeperJobs', () => {
     const run = await sup.startRun(goalId, 'claude', msg(LONG))
     expect(hk.calls.map((c) => c.task)).toEqual(['title'])
     finishTurn(run.id)
-    // Synchronously after the events: stored, status moved, goal broadcast, summary derived.
-    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true })
+    // Synchronously after the events: stored, status moved, goal broadcast.
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, title: LONG_TITLE })
     expect(broadcasts.at(-1)).toBe(goalId)
-    expect(listGoals(db).find((g) => g.id === goalId)!.summary).toBe(`${LONG_TITLE} ready`)
     // A second turn still flows while the first jobs hang.
     await sup.continueRun(run.id, msg('Again'))
     claude.emit(run.id, { type: 'message', role: 'assistant', text: 'Done again', final: true })
@@ -366,8 +362,7 @@ describe('HousekeeperJobs fix round 1', () => {
     finishTurn(run.id)
     await jobs.idle()
     expect(hk.calls.map((c) => c.task)).toContain('title')
-    expect(getRun(db, run.id)).toMatchObject({ generatedTitle: null, updateLine: null })
-    expect(listGoals(db).find((g) => g.id === goalId)!.summary).toBe(`${LONG_TITLE} ready`)
+    expect(getRun(db, run.id)).toMatchObject({ generatedTitle: null, updateLine: null, title: LONG_TITLE })
   })
 
   it('an instruction that fits the plain run title is its own title; a longer one loses its tail there and gets a title job', async () => {
@@ -407,22 +402,6 @@ describe('HousekeeperJobs fix round 1', () => {
     }
   })
 
-  it("the goal's update line comes from its most recently started run that has one, per goal", () => {
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
-    const mk = (g: string, startedAt: number) => {
-      const r = createStepAndRun(db, { goalId: g, instruction: 'x', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
-      db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(startedAt, r.id)
-      return r.id
-    }
-    setUpdateLine(db, mk(goalId, 1000), 'Older line')
-    setUpdateLine(db, mk(goalId, 3000), 'Newest line')
-    mk(goalId, 4000) // newest run, no line yet
-    setUpdateLine(db, mk(other, 2000), 'Other goal line')
-    const goals = new Map(listGoals(db).map((g) => [g.id, g.updateLine]))
-    expect(goals.get(goalId)).toBe('Newest line')
-    expect(goals.get(other)).toBe('Other goal line')
-  })
-
   it('lookup evidence defaults to none when the reply has none', async () => {
     const hk = new FakeHousekeeper({ ...happy, decision: { status: 'unclear', text: 'Maybe 12 months' }, lookup: { text: 'Capped at 12 months' } })
     const { jobs, sup } = setup(hk)
@@ -449,7 +428,11 @@ describe('HousekeeperJobs fix round 1', () => {
 describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
   const QUESTION = 'One part needs your call: cap liability at 12 or 24 months? And should the MSA carve out IP claims?'
   const asking = { ...happy, waiting: { waiting: true } }
-  const goalOf = () => listGoals(db).find((g) => g.id === goalId)!
+  /** Idle with output Chad has not looked at, and asking nothing: what Recent shows as new output. */
+  const toReview = (runId: string) => {
+    const r = getRun(db, runId)!
+    return !r.waitsOnYou && r.hasOutput && r.outputSeenAt === null
+  }
   const looseOf = (runId: string) => listLooseRuns(db).find((l) => l.run.id === runId)!
   const flag = (runId: string) => getRun(db, runId)!.waitsOnYou
   /** Resolves once the housekeeper is asked the waiting task: that judgment is then in flight. */
@@ -462,17 +445,16 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
       }
     })
 
-  it('a goal run judged waiting needs you, says so in the summary, and broadcasts its goal', async () => {
+  it('a goal run judged waiting needs you and broadcasts its goal', async () => {
     const hk = new FakeHousekeeper({ ...asking })
     const { jobs, sup } = setup(hk)
     const run = await sup.startRun(goalId, 'claude', msg('Redline it'))
     finishTurn(run.id, QUESTION)
-    expect(goalOf().status).toBe('ready_to_review')
+    expect(toReview(run.id)).toBe(true)
     broadcasts.length = 0
     await jobs.idle()
     expect(hk.calls.find((c) => c.task === 'waiting')!.input).toContain(QUESTION)
     expect(flag(run.id)).toBe(true)
-    expect(goalOf()).toMatchObject({ status: 'needs_you', summary: 'Redline it needs you' })
     expect(broadcasts).toContain(goalId)
   })
 
@@ -497,7 +479,7 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     finishTurn(run.id)
     await jobs.idle()
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).toBe('ready_to_review')
+    expect(toReview(run.id)).toBe(true)
   })
 
   it('reads Working while the next turn runs, and the next turn ending clears it, failed or interrupted', async () => {
@@ -506,15 +488,14 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     const run = await sup.startRun(goalId, 'claude', msg('Redline it'))
     finishTurn(run.id, QUESTION)
     await jobs.idle()
-    expect(goalOf().status).toBe('needs_you')
+    expect(flag(run.id)).toBe(true)
 
     await sup.continueRun(run.id, msg('12 months, and carve out IP'))
     expect(flag(run.id)).toBe(true)
-    expect(goalOf()).toMatchObject({ status: 'working', summary: 'Redline it running' })
+    expect(getRun(db, run.id)!.status).toBe('running')
     claude.emit(run.id, { type: 'run.failed', message: 'crashed' })
     // Synchronously at the turn's end, before any job runs.
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).not.toBe('needs_you')
     await jobs.idle()
     expect(hk.calls.filter((c) => c.task === 'waiting')).toHaveLength(1)
 
@@ -551,7 +532,7 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     finishTurn(run.id, QUESTION)
     await jobs.idle()
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).toBe('ready_to_review')
+    expect(toReview(run.id)).toBe(true)
     expect(log).not.toHaveBeenCalled()
   })
 
@@ -570,7 +551,6 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     release({ waiting: true })
     await jobs.idle()
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).not.toBe('needs_you')
   })
 
   it('a judgment that returns after a later turn completed writes nothing; the later judgment stands', async () => {
@@ -606,7 +586,6 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     await jobs.idle()
     expect(hk.calls.filter((c) => c.task === 'waiting')).toHaveLength(1)
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).not.toBe('needs_you')
   })
 
   it('after a relaunch too: the first turn to end is bounded by the stored turn endings, not judged on the one before', async () => {
@@ -653,7 +632,7 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     expect(hk.calls.filter((c) => c.task === 'waiting')).toHaveLength(2)
     expect(log).toHaveBeenCalledWith(`[orbit] housekeeping waiting failed for run ${run.id}: malformed`)
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).toBe('ready_to_review')
+    expect(toReview(run.id)).toBe(true)
     expect(getRun(db, run.id)!.updateLine).toBe('Drafted the liability redline')
   })
 
@@ -670,7 +649,6 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     expect(filesChanged).toHaveBeenCalledTimes(1)
     expect(hk.calls.map((c) => c.task)).toEqual(['waiting'])
     expect(flag(run.id)).toBe(true)
-    expect(goalOf().status).toBe('needs_you')
     expect(broadcasts).toEqual([goalId])
     releaseScan()
     await jobs.idle()
@@ -686,7 +664,6 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     await jobs.idle()
     expect(hk.calls.map((c) => c.task)).toEqual(['update'])
     expect(flag(run.id)).toBe(false)
-    expect(goalOf().status).not.toBe('needs_you')
   })
 
   it('a new step in the goal moves on from what an earlier run asked; a second opinion on it does not', async () => {
@@ -695,7 +672,7 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
     const asked = await sup.startRun(goalId, 'claude', msg('Redline it'))
     finishTurn(asked.id, QUESTION)
     await jobs.idle()
-    expect(goalOf().status).toBe('needs_you')
+    expect(flag(asked.id)).toBe(true)
     // A second opinion weighs in on the asking run: it is still waiting on Chad.
     await sup.startRun(goalId, 'claude', msg('Second opinion'), { action: 'second_opinion' })
     expect(flag(asked.id)).toBe(true)
@@ -992,7 +969,7 @@ describe('HousekeeperJobs final review', () => {
         }),
     }
     const { jobs, sup } = setup(hk)
-    const goals = [goalId, ...['B', 'C', 'D'].map((t) => createGoal(db, { title: t, icon: 'rocket', color: 'blue' }).id)]
+    const goals = [goalId, ...['B', 'C', 'D'].map((t) => insertGoal(db, { title: t }).id)]
     for (const g of goals) await sup.startRun(g, 'claude', msg(`${LONG} for ${g}`))
     await new Promise((r) => setImmediate(r))
     expect(live).toBe(2)

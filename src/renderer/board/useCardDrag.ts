@@ -36,11 +36,11 @@ const carriesCard = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).in
 const targetId = (t: DropTarget): string => (t.kind === 'session' ? t.row.cardKey : t.kind === 'group' ? groupCardKey(t.groupId) : `column:${t.column}`)
 
 /**
- * Dragging session cards to group them (native HTML5 drag, like the goal tabs): a session card or a group member is
- * the source; a session card, a group card or a column's empty space is the target. Dropping on a session card groups
- * the two, on a group card joins it, on empty space takes a member out of its group. A card dropped on itself or its
- * own group does nothing, and its target never lights up. Only a drag carrying CARD_DRAG_TYPE is taken, and any drag's
- * end anywhere in the window lets go of the dragged card.
+ * Dragging session cards to group them (native HTML5 drag): a session card or a group member is the source; a
+ * session card, a group card or a column's empty space is the target. Dropping on a session card groups the two, on a
+ * group card joins it, on empty space takes a member out of its group. A card dropped on itself or its own group does
+ * nothing, and its target never lights up. Only a drag carrying CARD_DRAG_TYPE is taken, and any drag's end anywhere
+ * in the window lets go of the dragged card.
  */
 export function useCardDrag({ group, join, leave, run, onGrouped }: CardDragActions) {
   const [dragged, setDragged] = useState<Dragged | null>(null)

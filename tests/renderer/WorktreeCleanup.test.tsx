@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
-import type { FixtureSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import type { KeptWorktree, OutsideRow, WorktreeCleanup } from '../../src/shared/types'
 import { EMPTY_LAYOUT } from '../../src/shared/board'
 import { worktreeShared } from '../../src/renderer/state/useOrbit'
@@ -28,7 +28,7 @@ const treeRow = outsideRow({ id: 't', firstMessage: 'Tree ask', folder: tree.pat
  */
 async function setup(opts: { row?: Partial<OutsideRow>; seed?: FixtureSeed } = {}) {
   const row = { ...treeRow, ...opts.row }
-  const bridge = createFixtureBridge({ goals: [], settings: { 'ui.selected': 'board' }, outside: [row], ...opts.seed })
+  const bridge = createFixtureBridge({ settings: { 'ui.selected': 'board' }, outside: [row], ...opts.seed })
   /** The fixture's own cleanup, for a test that wraps it. */
   const real = bridge.board.cleanUpWorktree
   const cleanUp = vi.spyOn(bridge.board, 'cleanUpWorktree')
@@ -275,7 +275,6 @@ describe('Done cleans up the worktree a session ran in', () => {
 
   it('a member of a group asks about its worktree from its own done check', async () => {
     const bridge = createFixtureBridge({
-      goals: [],
       settings: { 'ui.selected': 'board' },
       outside: [outsideRow({ id: 't', firstMessage: 'Tree ask', folder: tree.path, worktree: tree }), outsideRow({ id: 'u', firstMessage: 'Other ask', folder: '~/work/vale' })],
       board: { groups: [{ id: 'g1', label: 'Vale' }], groupOf: { 'claude:t': 'g1', 'claude:u': 'g1' }, pinned: [] },

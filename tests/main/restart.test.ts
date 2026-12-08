@@ -14,7 +14,7 @@ import { ProcessAwayError, processAwayMessage, providerStartingMessage, type Pro
 import type { Provider } from '../../src/shared/types'
 import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
-import { createGoal, listGoals } from '../../src/main/store/goals'
+import { insertGoal } from './goalRow'
 import { appendEvent, getPending, getRun, keeperStateStore, lastUserTurn, listEventsForGoal, listPendingForGoal, openPending, storedItemIds } from '../../src/main/store/runs'
 import { QUITTING, RunSupervisor } from '../../src/main/supervisor'
 import { CLOSED_WHILE_ACTIVE } from '../../src/shared/runs'
@@ -32,7 +32,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-restart-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  goalId = createGoal(db, { title: 'Restart goal', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Restart goal' }).id
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']
@@ -135,7 +135,6 @@ describe('Codex request ids across a child restart', () => {
     expect(second.providerRequestId).toMatch(/:x$/)
     expect(second.state).toBe('open')
     expect(listEventsForGoal(db, goalId).filter((e) => e.event.type === 'request.opened')).toHaveLength(2)
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('needs_you')
     expect(await sup.answer(second.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
     expect(servers[1]!.responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }])
   })
@@ -160,7 +159,6 @@ describe('Codex request ids across a child restart', () => {
     expect(listPendingForGoal(db, goalId).map((p) => p.state)).toEqual(['answered', 'open'])
     const fresh = listPendingForGoal(db, goalId)[1]!
     expect(fresh.providerRequestId).not.toBe(old.providerRequestId)
-    expect(listGoals(db).find((g) => g.id === goalId)!.status).toBe('needs_you')
     expect(await sup.answer(fresh.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
     expect(second.servers[0]!.responsesTo(0)).toEqual([{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }])
   })
@@ -222,12 +220,11 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   }
 
   const sentMethods = (a: FakeAdapter) => a.calls.map((c) => c.method).filter((m) => m !== 'readHistory')
-  const goalStatus = () => listGoals(db).find((g) => g.id === goalId)!.status
   const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
   /** The sequence of the run's last user message, which an uncertain delivery names. */
   const lastUserSeq = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId && e.event.type === 'message' && e.event.role === 'user').at(-1)!.seq
 
-  it('restart recovers a turn that finished while closed: run idle with output, message stored with recovered flag, goal ready to review', async () => {
+  it('restart recovers a turn that finished while closed: run idle with output to review, message stored with recovered flag', async () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
     expect(getRun(db, run.id)!.status).toBe('running')
 
@@ -242,7 +239,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const after = getRun(db, run.id)!
     expect(after).toMatchObject({ status: 'idle', hasOutput: true, error: null })
     expect(eventsOf(run.id).at(-1)).toEqual({ type: 'message', role: 'assistant', text: 'Fixed in auth.ts.', final: true, recovered: true, replayed: true })
-    expect(goalStatus()).toBe('ready_to_review')
+    expect(after.outputSeenAt).toBeNull()
     expect(hooks).toEqual([`ended:${run.id}`, `completed:${run.id}`])
     expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
     expect(sentMethods(claude)).toEqual([])

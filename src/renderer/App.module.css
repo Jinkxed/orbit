@@ -48,7 +48,7 @@
   padding-top: var(--padding-lg);
 }
 
-/* The board scrolls; the composer stays on the bottom edge, like the goal view's. */
+/* The board scrolls; the composer stays on the bottom edge, as in a session's thread. */
 .boardView {
   display: flex;
   flex-direction: column;
@@ -71,7 +71,7 @@
   background: var(--bg-base);
 }
 
-/* The goal view's reading measure, so the box sits where it does there. */
+/* The thread's reading measure (ThreadView.module.css), so the box sits where it does there. */
 .measure {
   box-sizing: border-box;
   width: 100%;

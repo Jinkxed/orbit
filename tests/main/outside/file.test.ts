@@ -14,11 +14,10 @@ import type { ProviderHistoryTurn } from '../../../src/main/providers/types'
 import type { Provider } from '../../../src/shared/types'
 import { textLine } from '../../../src/shared/text'
 import { openDb } from '../../../src/main/store/db'
-import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setSuggestion, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
+import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
 import { writeGitProgress } from '../../../src/main/store/gitProgress'
 import { setWorkFolder } from '../../../src/main/store/workFolders'
-import { createGoal } from '../../../src/main/store/goals'
-import { appendEvent, createStepAndRun, listEventsForGoal, listForGoal, setRunStatus } from '../../../src/main/store/runs'
+import { appendEvent, createStepAndRun, listEventsForRun, setRunStatus } from '../../../src/main/store/runs'
 import { NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
 import { fakeJobs } from '../../fakeJobs'
@@ -48,8 +47,6 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-const goal = (title: string): string => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
-
 const deps = () => ({
   readHistory: (provider: 'claude' | 'codex', ref: string) => (provider === 'claude' ? claude : codex).readHistory(ref),
   log: (m: string) => logs.push(m),
@@ -78,8 +75,6 @@ const runCount = () => (db.prepare('SELECT count(*) AS n FROM runs').get() as { 
 
 describe('filing outside sessions', () => {
   it('nothing is filed without the file action', async () => {
-    const suggested = goal('Placeholder goal')
-    db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run(FOLDER, suggested)
     const listed = [session(), session({ provider: 'codex', folder: '/Users/placeholder/fixture/elsewhere' })]
     const w = new SessionWatcher(db, watcherDeps({
       listClaude: async () => listed.filter((s) => s.provider === 'claude'),
@@ -91,13 +86,11 @@ describe('filing outside sessions', () => {
     }))
 
     expect(await w.scan()).toBe(2)
-    await w.suggestionsSettled()
     await w.scan()
 
-    // A folder suggestion is a suggestion only: no step, no run, no filed row.
+    // Listing files nothing: no step, no run, no filed row.
     const rows = listExternalSessions(db)
     expect(rows).toHaveLength(2)
-    expect(rows.find((r) => r.provider === 'claude')).toMatchObject({ suggestedGoalId: suggested, suggestionSource: 'folder' })
     expect(rows.every((r) => r.state === 'new' && r.runId === null)).toBe(true)
     expect(runCount()).toBe(0)
     expect((db.prepare('SELECT count(*) AS n FROM steps').get() as { n: number }).n).toBe(0)
@@ -109,21 +102,18 @@ describe('filing outside sessions', () => {
     expect(driven(codex)).toEqual([])
   })
 
-  it('file uses the chosen goal', async () => {
-    const suggested = goal('Suggested goal')
-    const chosen = goal('Chosen goal')
+  it('files as a run on the board, in no goal, importing its last completed turn', async () => {
     const s = session({ title: 'Placeholder desktop title' })
     const { id } = upsertExternalSession(db, s)
-    setSuggestion(db, id, { goalId: suggested, source: 'generated' })
     claude.history.set(s.nativeRef, {
       turns: [turn({ userText: 'First question', assistantFinal: 'First answer' }), turn({ userText: 'Second question', assistantFinal: 'Second answer' })],
       lastActivityAt: '2026-11-26T11:59:00.000Z',
     })
 
-    const run = await fileOutsideSession(db, id, chosen, deps())
+    const run = await fileOutsideSession(db, id, deps())
 
     expect(run).toMatchObject({
-      goalId: chosen,
+      goalId: null,
       provider: 'claude',
       origin: 'external',
       nativeRef: s.nativeRef,
@@ -135,14 +125,13 @@ describe('filing outside sessions', () => {
       status: 'idle',
       hasOutput: true,
     })
-    expect(listForGoal(db, suggested)).toEqual([])
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
     expect((db.prepare('SELECT instruction, action FROM steps WHERE id = ?').get(run.stepId) as object)).toEqual({
       instruction: 'Placeholder desktop title',
       action: 'external',
     })
     // Only the last completed turn is imported: its user message, then its final answer, both replayed (read, not seen live).
-    expect(listEventsForGoal(db, chosen).map((e) => e.event)).toEqual([
+    expect(listEventsForRun(db, run.id)).toEqual([
       { type: 'message', role: 'user', text: 'Second question', final: true, replayed: true },
       { type: 'message', role: 'assistant', text: 'Second answer', final: true, replayed: true },
     ])
@@ -151,19 +140,17 @@ describe('filing outside sessions', () => {
   })
 
   it('uses the first message as the instruction when the session has no title, without slash-command markup', async () => {
-    const g = goal('Placeholder goal')
     const s = session({
       firstMessage: '<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>the draft</command-args>',
     })
     const { id } = upsertExternalSession(db, s)
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
     expect((db.prepare('SELECT instruction FROM steps WHERE id = ?').get(run.stepId) as { instruction: string }).instruction).toBe(
       '/review the draft',
     )
   })
 
   it('a turn in progress files as running and still imports the last completed turn', async () => {
-    const g = goal('Placeholder goal')
     const s = session({ provider: 'codex', nativeRef: '019a0000-0000-7000-8000-00000000abcd' })
     const { id } = upsertExternalSession(db, s)
     codex.history.set(s.nativeRef, {
@@ -172,11 +159,11 @@ describe('filing outside sessions', () => {
       precision: 's',
     })
 
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
 
     // The earlier completed turn's answer is output to see, even while the next turn runs.
     expect(run).toMatchObject({ provider: 'codex', origin: 'external', status: 'running', hasOutput: true })
-    expect(listEventsForGoal(db, g).map((e) => e.event)).toEqual([
+    expect(listEventsForRun(db, run.id)).toEqual([
       { type: 'message', role: 'user', text: 'Done question', final: true, replayed: true },
       { type: 'message', role: 'assistant', text: 'Done answer', final: true, replayed: true },
     ])
@@ -184,46 +171,40 @@ describe('filing outside sessions', () => {
   })
 
   it('a history read failure leaves the run idle without output and logs it', async () => {
-    const g = goal('Placeholder goal')
     const { id } = upsertExternalSession(db, session())
     claude.historyError = new Error('placeholder read failure')
 
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
 
     expect(run).toMatchObject({ status: 'idle', hasOutput: false, origin: 'external' })
-    expect(listEventsForGoal(db, g)).toEqual([])
+    expect(listEventsForRun(db, run.id)).toEqual([])
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
     expect(logs.join('\n')).toContain('placeholder read failure')
   })
 
   it('a session with no record files idle without output', async () => {
-    const g = goal('Placeholder goal')
     const { id } = upsertExternalSession(db, session())
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
     expect(run).toMatchObject({ status: 'idle', hasOutput: false })
-    expect(listEventsForGoal(db, g)).toEqual([])
+    expect(listEventsForRun(db, run.id)).toEqual([])
   })
 
   it('filing twice creates one run', async () => {
-    const a = goal('Goal A')
-    const b = goal('Goal B')
     const s = session()
     const { id } = upsertExternalSession(db, s)
     claude.history.set(s.nativeRef, { turns: [turn({})], lastActivityAt: '2026-11-26T11:59:00.000Z' })
 
-    const [first, second] = await Promise.all([fileOutsideSession(db, id, a, deps()), fileOutsideSession(db, id, a, deps())])
-    const third = await fileOutsideSession(db, id, b, deps())
+    const [first, second] = await Promise.all([fileOutsideSession(db, id, deps()), fileOutsideSession(db, id, deps())])
+    const third = await fileOutsideSession(db, id, deps())
 
     expect(second.id).toBe(first.id)
     expect(third.id).toBe(first.id)
-    expect(third.goalId).toBe(a)
     expect(runCount()).toBe(1)
-    expect(listEventsForGoal(db, a)).toHaveLength(2)
+    expect(listEventsForRun(db, first.id)).toHaveLength(2)
     expect(claude.callsOf('readHistory')).toHaveLength(1)
   })
 
   it('dismissed sessions stay hidden after a rescan', async () => {
-    const g = goal('Placeholder goal')
     const s = session()
     let listed = [s]
     const w = new SessionWatcher(db, watcherDeps({
@@ -246,49 +227,41 @@ describe('filing outside sessions', () => {
     expect(getExternalSession(db, row!.id)).toMatchObject({ state: 'dismissed', runId: null })
 
     // A dismissed session cannot be filed, and dismissing again changes nothing.
-    await expect(fileOutsideSession(db, row!.id, g, deps())).rejects.toThrow(/dismissed/)
+    await expect(fileOutsideSession(db, row!.id, deps())).rejects.toThrow(/dismissed/)
     dismissOutsideSession(db, row!.id)
     expect(runCount()).toBe(0)
   })
 
   it('a filed session cannot be dismissed, and unknown ids are rejected', async () => {
-    const g = goal('Placeholder goal')
     const { id } = upsertExternalSession(db, session())
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
     dismissOutsideSession(db, id)
     expect(getExternalSession(db, id)).toMatchObject({ state: 'filed', runId: run.id })
-    await expect(fileOutsideSession(db, 'missing', g, deps())).rejects.toThrow(/Unknown outside session/)
-    const other = upsertExternalSession(db, session()).id
-    await expect(fileOutsideSession(db, other, 'missing-goal', deps())).rejects.toThrow(/Unknown goal/)
-    expect(getExternalSession(db, other)).toMatchObject({ state: 'new', runId: null })
+    await expect(fileOutsideSession(db, 'missing', deps())).rejects.toThrow(/Unknown outside session/)
     expect(runCount()).toBe(1)
   })
 
   it('a turn in progress with no completed turn before it files as running without output', async () => {
-    const g = goal('Placeholder goal')
     const s = session()
     const { id } = upsertExternalSession(db, s)
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: null })
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
     expect(run).toMatchObject({ status: 'running', hasOutput: false })
-    expect(listEventsForGoal(db, g)).toEqual([])
+    expect(listEventsForRun(db, run.id)).toEqual([])
   })
 
   it('caps a long first message at 500 characters in the step instruction', async () => {
-    const g = goal('Placeholder goal')
     const { id } = upsertExternalSession(db, session({ firstMessage: 'x'.repeat(2_000) }))
-    const run = await fileOutsideSession(db, id, g, deps())
+    const run = await fileOutsideSession(db, id, deps())
     const { instruction } = db.prepare('SELECT instruction FROM steps WHERE id = ?').get(run.stepId) as { instruction: string }
     expect(Array.from(instruction)).toHaveLength(500)
     expect(instruction).toBe(`${'x'.repeat(499)}…`)
   })
 
-  it('a session without a folder files into the goal home folder', async () => {
-    const g = goal('Placeholder goal')
-    db.prepare('UPDATE goals SET home_folder = ? WHERE id = ?').run('/Users/placeholder/fixture/home', g)
+  it('a session without a folder files with none', async () => {
     const { id } = upsertExternalSession(db, session({ folder: null }))
-    const run = await fileOutsideSession(db, id, g, deps())
-    expect(run.folder).toBe('/Users/placeholder/fixture/home')
+    const run = await fileOutsideSession(db, id, deps())
+    expect(run.folder).toBe('')
   })
 })
 
@@ -305,7 +278,6 @@ describe('outsideRows', () => {
   })
 
   it('lists new sessions newest first, one plain line each, folders relative to home', () => {
-    const g = goal('Placeholder goal')
     const older = upsertExternalSession(db, session({ folder: '/Users/placeholder/projects/app', lastActivityAt: NOW - 120_000 })).id
     const newer = upsertExternalSession(
       db,
@@ -317,7 +289,6 @@ describe('outsideRows', () => {
       }),
     ).id
     const outside = upsertExternalSession(db, session({ folder: '/Users/placeholderx/app', title: 'Placeholder title' })).id
-    setSuggestion(db, older, { goalId: g, source: 'folder' })
 
     const rows = outsideRows(db, '/Users/placeholder', SOURCES)
 
@@ -331,7 +302,6 @@ describe('outsideRows', () => {
       firstMessage: '/plan the migration next',
       folder: '~',
       lastActivityAt: new Date(NOW - 1_000).toISOString(),
-      suggestion: null,
       lastTurn: null,
       recordActivityAt: null,
       processRunning: null,
@@ -348,14 +318,15 @@ describe('outsideRows', () => {
     expect(rows[0]!.cardKey).toBe(sessionRefKey('codex', getExternalSession(db, newer)!.nativeRef))
     expect(rows[1]!.folder).toBe('/Users/placeholderx/app')
     expect(rows[1]!.title).toBe('Placeholder title')
-    expect(rows[2]).toMatchObject({ folder: '~/projects/app', suggestion: { goalId: g, source: 'folder' } })
+    expect(rows[2]).toMatchObject({ folder: '~/projects/app' })
+    expect(rows[2]).not.toHaveProperty('suggestion')
   })
 
   it('names the worktree a session or goal-less run started in, its path from ~; none outside one', async () => {
     process.env['CODEX_HOME'] = '/Users/placeholder/.codex'
     const tree = upsertExternalSession(db, session({ folder: '/Users/placeholder/code/app/.claude/worktrees/fix-login/src' })).id
     const plain = upsertExternalSession(db, session()).id
-    const run = await fileOutsideSession(db, upsertExternalSession(db, session({ folder: '/Users/placeholder/.codex/worktrees/46f4/app' })).id, null, {
+    const run = await fileOutsideSession(db, upsertExternalSession(db, session({ folder: '/Users/placeholder/.codex/worktrees/46f4/app' })).id, {
       readHistory: async () => null,
     })
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
@@ -370,7 +341,7 @@ describe('outsideRows', () => {
     writeGitProgress(db, wt, { ...reading, state: 'committed' })
     const tracked = upsertExternalSession(db, session({ folder: wt })).id
     const plain = upsertExternalSession(db, session()).id
-    const run = await fileOutsideSession(db, upsertExternalSession(db, session({ folder: wt })).id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, upsertExternalSession(db, session({ folder: wt })).id, { readHistory: async () => null })
     const progress = { branch: 'fix-login', head: 'abcdef0', state: 'committed', changed: 0, ahead: 2, base: 'main', gone: false }
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
     expect(rows.get(tracked)!.git).toEqual(progress)
@@ -387,7 +358,7 @@ describe('outsideRows', () => {
     const movedId = upsertExternalSession(db, moved).id
     const stayed = upsertExternalSession(db, session({ folder: repo })).id
     const movedRun = session({ folder: repo })
-    const run = await fileOutsideSession(db, upsertExternalSession(db, movedRun).id, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, upsertExternalSession(db, movedRun).id, { readHistory: async () => null })
     setWorkFolder(db, moved.nativeRef, repo, wt)
     setWorkFolder(db, movedRun.nativeRef, repo, wt)
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
@@ -414,19 +385,15 @@ describe('outsideRows', () => {
     expect(byId().get(child)).toBeNull()
   })
 
-  it('a side session continued as a goal-less run stays under its parent; one filed under a goal carries none', async () => {
+  it('a side session continued in Orbit as a run stays under its parent', async () => {
     const parent = session()
     const parentId = upsertExternalSession(db, parent).id
     const child = upsertExternalSession(db, session({ parentRef: parent.nativeRef })).id
-    const run = await fileOutsideSession(db, child, null, { readHistory: async () => null })
+    const run = await fileOutsideSession(db, child, { readHistory: async () => null })
     const loose = looseRunRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!
     expect(loose.parentId).toBe(parentId)
-
-    const filedChild = upsertExternalSession(db, session({ parentRef: parent.nativeRef })).id
-    const g = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
-    const filed = await fileOutsideSession(db, filedChild, g, { readHistory: async () => null })
-    const stored = db.prepare('SELECT goal_id, parent_ref FROM runs WHERE id = ?').get(filed.id) as { goal_id: string; parent_ref: string | null }
-    expect(stored).toEqual({ goal_id: g, parent_ref: null })
+    const stored = db.prepare('SELECT goal_id, parent_ref FROM runs WHERE id = ?').get(run.id) as { goal_id: string | null; parent_ref: string | null }
+    expect(stored).toEqual({ goal_id: null, parent_ref: `claude:${parent.nativeRef}` })
   })
 
   it('caps the first message at 500 characters with an ellipsis', () => {
@@ -588,7 +555,7 @@ describe('waiting and seen on the board row', () => {
     const write = new Date(Date.now() - 60_000).toISOString()
     const edit = { tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null }
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: write, step: edit })
-    const observed = await fileOutsideSession(db, id, null, deps())
+    const observed = await fileOutsideSession(db, id, deps())
     expect(loose(observed.id).step).toEqual(edit)
 
     // Driven by Orbit (no session row: a Codex run it started): read from its events.
@@ -644,7 +611,7 @@ describe('waiting and seen on the board row', () => {
     const s = session()
     const id = upsertExternalSession(db, s).id
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'in_progress', assistantFinal: null, endedAt: null })], lastActivityAt: new Date(Date.now() - 60_000).toISOString() })
-    const observed = await fileOutsideSession(db, id, null, deps())
+    const observed = await fileOutsideSession(db, id, deps())
     setRunStatus(db, observed.id, 'running')
     // What the watcher imported from its record: an answer, a tool call, all after the turn's start.
     appendEvent(db, observed.id, { type: 'turn.started' })
@@ -732,7 +699,7 @@ describe('waiting and seen on the board row', () => {
     const s = session({ title: 'Named session', firstMessage: 'set up the zebracorn pipeline' })
     const id = upsertExternalSession(db, s).id
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'completed', assistantFinal: 'ok' })], lastActivityAt: new Date().toISOString() })
-    const run = await fileOutsideSession(db, id, null, deps())
+    const run = await fileOutsideSession(db, id, deps())
     const row = looseRunRows(db, '/home', SOURCES).find((r) => r.id === run.id)!
     // Its step instruction is the title; the session's message stays for search.
     expect(row.firstMessage).toBe('Named session')
@@ -744,7 +711,7 @@ describe('waiting and seen on the board row', () => {
     const id = upsertExternalSession(db, s).id
     const write = new Date(Date.now() - 60_000).toISOString()
     claude.history.set(s.nativeRef, { turns: [turn({ status: 'completed', assistantFinal: 'ok', endedAt: write })], lastActivityAt: write, jobs: fakeJobs(2) })
-    const run = await fileOutsideSession(db, id, null, deps())
+    const run = await fileOutsideSession(db, id, deps())
     const loose = () => looseRunRows(db, '/home', Object.values(REAL_SOURCES)).find((r) => r.id === run.id)!
     expect(loose().jobs).toHaveLength(2)
     expect(loose().recordActivityAt).toBe(write)

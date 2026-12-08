@@ -8,10 +8,9 @@ import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
-import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
+import { sessionContextOf } from '../../shared/handoffText'
 import { linkKind } from '../../shared/urls'
-import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
-import { describePending } from '../../shared/pendingPrompt'
+import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
 import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
@@ -19,7 +18,7 @@ import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
-import { deriveGoalStatus, isActive, runWaitingReason } from '../../shared/status'
+import { isActive, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
 import { searchLists } from '../../shared/search'
@@ -39,22 +38,17 @@ import { CLOSED_LIST_MS, checkDate, checkText, foldText, GROUP_NEEDS_HOUSEKEEPIN
 import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
-import type { AgentRun, GoalRunJobs, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
+import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import type { CollectionSite, SiteCollection } from '../../shared/siteCollections'
 import type {
   AgentChoice,
-  ArtifactVersion,
   BackgroundJob,
   BoardGroup,
   BoardLayout,
   ChangeEvent,
-  Decision,
   ForYouOp,
-  Goal,
-  HandoffPacket,
-  HandoffRequest,
   NormalizedEvent,
   OrbitBridge,
   OutsideRow,
@@ -63,7 +57,6 @@ import type {
   RenameReach,
   Run,
   RunEvent,
-  SearchHit,
   SendPreviewRow,
   SendResult,
   TaskGroup,
@@ -118,13 +111,9 @@ export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount'>
 export const FIXTURE_VERSION = '0.1.0'
 
 export interface FixtureSeed {
-  goals?: Goal[]
   runs?: Run[]
   events?: RunEvent[]
   pending?: PendingRequest[]
-  decisions?: Decision[]
-  /** Current file versions, as artifacts.current returns them. */
-  artifacts?: ArtifactVersion[]
   settings?: Record<string, string>
   /** Outside sessions awaiting filing. */
   outside?: OutsideRow[]
@@ -144,11 +133,11 @@ export interface FixtureSeed {
    * come before the run's events, as a fork's history does.
    */
   runThreads?: Record<string, ThreadItem[]>
-  /** Goal-less runs' background jobs as main puts them on their rows (the dot's running tasks), by run id. */
+  /** Runs' background jobs as main puts them on their rows (the dot's running tasks), by run id. */
   runJobs?: Record<string, BackgroundJob[]>
   /** Outside sessions' task lists, by outside id, as their records leave them. */
   taskLists?: Record<string, TaskStep[]>
-  /** Goal-less runs Chad marked done: run id to ISO time. */
+  /** Runs Chad marked done: run id to ISO time. */
   runsDone?: Record<string, string>
   /** Claude's settings file as the approval hook finds it; absent: readable, so the hook follows the setting. */
   approvalHook?: 'unreadable'
@@ -171,7 +160,7 @@ export interface FixtureSeed {
   outsideApprovalInputs?: Record<string, string>
   /**
    * Tool approvals outside sessions wait on. The fixture's rows have no native refs, so `sessionId` names the outside
-   * session's id (or a goal-less run's native ref).
+   * session's id (or a run's native ref).
    */
   outsideApprovals?: OutsideApproval[]
   /**
@@ -195,7 +184,7 @@ export interface FixtureSeed {
   sites?: SiteList
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
   hours?: WeekHours
-  /** Folders macOS kept a goal-less run's tools from, by run id, as main reads them from its record. */
+  /** Folders macOS kept a run's tools from, by run id, as main reads them from its record. */
   blockedFolders?: Record<string, string[]>
   /**
    * What agent detection finds. Absent: every lookup failed (all unknown), so setup never shows and every default stays
@@ -212,9 +201,12 @@ const clone = <T>(v: T): T => structuredClone(v)
 let counter = 0
 const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++counter}`
 
-/** A comparison call the fixture does not support. */
+/**
+ * A call the fixture does not support: the goal record's (handoff, second opinions, decisions, files, a goal's runs),
+ * which no screen makes since goals were removed.
+ */
 const unsupported = async (): Promise<never> => {
-  throw new Error('Comparisons are not in the fixture yet')
+  throw new Error('Not in the fixture: goals were removed')
 }
 
 /**
@@ -222,12 +214,9 @@ const unsupported = async (): Promise<never> => {
  * pending request answered once, a change broadcast after every mutation. With `simulate`, runs reply after a moment.
  */
 export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: boolean } = {}): FixtureBridge {
-  const goals = clone(seed.goals ?? [])
   const runs = clone(seed.runs ?? [])
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
-  const decisions = clone(seed.decisions ?? [])
-  const artifacts = clone(seed.artifacts ?? [])
   const settings = new Map(Object.entries(seed.settings ?? {}))
   const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
   const outside = clone(seed.outside ?? [])
@@ -284,8 +273,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const approvalsOf = (provider: Provider, sessionId: string | null) => clone(outsideApprovals.filter((a) => a.provider === provider && a.sessionId === sessionId))
   /** A run that continues an outside session's history (a fork, or one Orbit took over): that history comes first. */
   const runHistory = new Map<string, ThreadItem[]>(Object.entries(clone(seed.runThreads ?? {})))
-  /** Filed sessions' runs, so filing twice returns the same run. */
-  const filed = new Map<string, string>()
   /** The board row each run started from a thread view was started under (main keeps runs.parent_ref; the fixture's rows have no native refs). */
   const runParents = new Map<string, string>()
   const listeners = new Set<(e: ChangeEvent) => void>()
@@ -295,39 +282,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let pinned = [...(seed.board?.pinned ?? [])]
   let cursor = Math.max(0, ...events.map((e) => e.cursor))
 
-  const emit = (e: ChangeEvent = { kind: 'goals' }) => {
+  const emit = (e: ChangeEvent) => {
     for (const cb of [...listeners]) cb(e)
   }
 
-  /** Like main: a goal's run change is a goal broadcast; a goal-less run's is a sessions broadcast and its thread's. */
+  /** Like main: a run's change is a sessions broadcast and its thread's. */
   const runChanged = (r: Run) => {
-    if (r.goalId) emit({ kind: 'goals', goalId: r.goalId })
-    else {
-      emit({ kind: 'sessions' })
-      emit({ kind: 'thread', key: sessionKey({ type: 'run', id: r.id }) })
-    }
+    emit({ kind: 'sessions' })
+    emit({ kind: 'thread', key: sessionKey({ type: 'run', id: r.id }) })
   }
 
-  /** A goal with runs or requests takes the derived status; a bare seeded goal keeps the status it was given. */
-  const withStatus = (seeded: Goal): Goal => {
-    const goalRuns = runs.filter((r) => r.goalId === seeded.id)
-    const goalPending = pending.filter((p) => goalRuns.some((r) => r.id === p.runId))
-    const g = { ...seeded, providers: [...new Set(goalRuns.map((r) => r.provider))] }
-    if (goalRuns.length === 0 && goalPending.length === 0) {
-      if (g.doneAt) return { ...g, status: 'done' }
-      return g.status === 'done' ? { ...g, status: 'ready' } : g
-    }
-    const derived = deriveGoalStatus(
-      { doneAt: g.doneAt, runs: goalRuns, pending: goalPending },
-      new Date(),
-    )
-    return { ...g, ...derived }
-  }
-
-  const goal = (id: string) => {
-    const g = goals.find((x) => x.id === id)
-    if (!g) throw new Error(`Unknown goal ${id}`)
-    return g
+  /** The fixture has no goals: a todo naming one is refused, as main refuses an unknown goal. */
+  const unknownGoal = (id: string): never => {
+    throw new Error(`Unknown goal ${id}`)
   }
   const run = (id: string) => {
     const r = runs.find((x) => x.id === id)
@@ -447,10 +414,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     x.closedBy = by
   }
 
-  /** Whether a suggested op could still apply, by main's rule: its todos are open; an add matches no open item and names a real goal. */
+  /** Whether a suggested op could still apply, by main's rule: its todos are open; an add matches no open item and names no goal (the fixture has none). */
   const stillApplies = (op: ForYouOp): boolean => {
     if (op.op === 'add') {
-      return (op.goal === null || goals.some((g) => g.id === op.goal)) && !todos.some((t) => isOpenTodo(t.id) && foldText(t.text) === foldText(op.text))
+      return op.goal === null && !todos.some((t) => isOpenTodo(t.id) && foldText(t.text) === foldText(op.text))
     }
     return (op.op === 'merge' ? [op.keep, ...op.drop] : [op.id]).every(isOpenTodo)
   }
@@ -487,60 +454,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const s = suggestions.find((x) => x.id === id)
     if (!s) throw new Error(`Unknown suggestion ${id}`)
     return s
-  }
-
-  const decision = (id: string) => {
-    const d = decisions.find((x) => x.id === id)
-    if (!d) throw new Error(`Unknown decision ${id}`)
-    return d
-  }
-
-  /** Same contents as main's buildPacket: the goal's own decisions (not dismissed), open questions and files. */
-  const packetFor = (goalId: string, fromRunId: string): HandoffPacket => {
-    const g = goal(goalId)
-    if (run(fromRunId).goalId !== goalId) throw new Error('The run to hand off from is not a run of this goal')
-    const goalRuns = runs.filter((r) => r.goalId === goalId)
-    const first = events.find((e) => e.runId === goalRuns[0]?.id && e.event.type === 'message')
-    return {
-      goalId,
-      objective: first?.event.type === 'message' ? `${g.title}: ${first.event.text}` : g.title,
-      decisions: decisions
-        .filter((d) => d.goalId === goalId && d.state !== 'dismissed')
-        .sort((a, b) => Number(b.state === 'confirmed') - Number(a.state === 'confirmed') || a.createdAt.localeCompare(b.createdAt))
-        .map((d) => ({ id: d.id, text: d.text, madeBy: d.madeBy, source: d.source })),
-      openQuestions: pending
-        .filter((p) => p.kind === 'question' && p.state === 'open' && goalRuns.some((r) => r.id === p.runId))
-        .flatMap((p) => {
-          const view = describePending(p)
-          return view.kind === 'question' ? view.questions.map((q, i) => ({ id: `${p.id}:${i}`, text: q.text })) : []
-        }),
-      files: artifacts
-        .filter((a) => a.goalId === goalId)
-        .map((a) => ({ versionId: a.id, path: a.path, sha256: a.sha256, changedSince: a.changedSince })),
-      fromRunId,
-    }
-  }
-
-  /** Like main: only what the preview showed is sent, stored as the first message with its two parts apart. */
-  const handoffMessage = (goalId: string, instruction: string, req: HandoffRequest): NormalizedEvent => {
-    const all = packetFor(goalId, req.fromRunId)
-    const shownDecisions = new Set(req.decisions.map((d) => d.id))
-    const shownQuestions = new Set(req.questionIds)
-    const shownFiles = new Set(req.files.map((f) => f.versionId))
-    const packet: HandoffPacket = {
-      ...all,
-      decisions: all.decisions.filter((d) => shownDecisions.has(d.id)),
-      openQuestions: all.openQuestions.filter((q) => shownQuestions.has(q.id)),
-      files: all.files.filter((f) => shownFiles.has(f.versionId)),
-    }
-    const context = renderContext(packet, req.removed)
-    return {
-      type: 'message',
-      role: 'user',
-      text: `${instruction}\n\n${context}`,
-      final: true,
-      handoff: { instruction, context, items: contextItems(packet, req.removed) },
-    }
   }
 
   const append = (runId: string, event: NormalizedEvent) => {
@@ -632,7 +545,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const openPending = (runId: string) => pending.filter((p) => p.runId === runId && p.state === 'open')
 
-  /** A goal-less run as a board row, like main's looseRunRows. */
+  /** A run as a board row, like main's looseRunRows. */
   const runRow = (r: Run): OutsideRow => {
     const first = events.find((e) => e.runId === r.id && e.event.type === 'message' && e.event.role === 'user')
     const at = r.lastEventAt ?? r.startedAt
@@ -646,7 +559,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       firstMessage: first?.event.type === 'message' ? first.event.text : r.title,
       folder: homeRelative(r.folder),
       lastActivityAt: at,
-      suggestion: null,
       lastTurn: LAST_TURN[r.status],
       recordActivityAt: at,
       processRunning: isActive(r.status),
@@ -699,13 +611,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     pinned = pinned.filter((k) => k !== cardKey)
   }
 
-  /** A child's recorded parent while that row is still on the board (a goal-less run or an outside session); else none. */
+  /** A child's recorded parent while that row is still on the board (a run or an outside session); else none. */
   const boardParent = (id: string | undefined): string | null => {
     if (!id) return null
-    if (outside.some((o) => o.id === id)) return id
-    if (runs.some((r) => r.id === id && r.goalId === null)) return id
-    const filedRun = filed.get(id)
-    return filedRun && runs.some((r) => r.id === filedRun && r.goalId === null) ? filedRun : null
+    return outside.some((o) => o.id === id) || runs.some((r) => r.id === id) ? id : null
   }
 
   /** What a new session under a card starts with, built like main's sessions.childDefaults. */
@@ -837,7 +746,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   }
 
   /**
-   * A new goal-less run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
+   * A new run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
    * native ref it carries).
    */
   const startLoose = (input: AgentChoice & { folder: string; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
@@ -920,55 +829,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // The fixture opens nothing; it only refuses what main would.
         if (!o?.opensIn) throw new Error('This session has no app to open it in.')
       },
-      // Like main: one step and run (origin external) per session, showing its first message; nothing is driven.
-      file: async (id, goalId) => {
-        const known = filed.get(id)
-        if (known) return clone(run(known))
-        const at = outside.findIndex((o) => o.id === id)
-        if (at < 0) throw new Error(`Unknown outside session ${id}`)
-        const g = goal(goalId)
-        const o = outside[at]!
-        const now = new Date().toISOString()
-        const r: Run = {
-          id: nextId('run'),
-          stepId: nextId('step'),
-          goalId,
-          provider: o.provider,
-          model: UNKNOWN_MODEL,
-          effort: null,
-          fast: false,
-          permissionProfile: 'auto',
-          folder: o.folder ?? g.homeFolder,
-          nativeRef: nextId('native'),
-          origin: 'external',
-          status: 'idle',
-          error: null,
-          startedAt: now,
-          lastEventAt: now,
-          endedAt: null,
-          hasOutput: false,
-          outputSeenAt: null,
-          title: (o.title ?? o.firstMessage).slice(0, 40),
-          generatedTitle: null,
-          sessionTitle: null,
-          sessionSync: null,
-          updateLine: null,
-          filesTruncated: false,
-          waitsOnYou: false,
-          handedOffFrom: null,
-          stepAction: 'external',
-          outside: { startedIn: startedIn(o.provider), driven: false, lastTurn: 'completed', recordActivityAt: o.lastActivityAt, sessionStartedAt: null, processRunning: null, jobs: [] },
-        }
-        runs.push(r)
-        append(r.id, { type: 'message', role: 'user', text: o.firstMessage, final: true })
-        outside.splice(at, 1)
-        filed.set(id, r.id)
-        dropCard(o.cardKey)
-        emit({ kind: 'outside' })
-        emit({ kind: 'board' })
-        emit({ kind: 'goals', goalId })
-        return clone(r)
-      },
       dismiss: async (id) => {
         const at = outside.findIndex((o) => o.id === id)
         if (at >= 0) dropCard(outside.splice(at, 1)[0]!.cardKey)
@@ -986,6 +846,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           { name: 'release-notes', description: "Draft release notes from the commits since the last tag", source: 'repo' },
           { name: 'compact', description: 'Compact the conversation', source: 'builtin', firstWord: true },
           { name: 'context', description: 'Show what fills the context window', source: 'builtin', firstWord: true },
+          // The agent's own /goal, as main lists Claude's: Orbit has no goal command of its own.
+          { name: 'goal', description: 'Set a goal Claude works toward', source: 'builtin', firstWord: true },
         ],
         heldElsewhere: false,
       }),
@@ -1001,7 +863,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       list: async () => clone({ todos: listedTodos(), suggestions: suggestions.filter((s) => s.state === 'pending') }),
       create: async (input) => {
         const t: Todo = {
-          id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? goal(input.goalId).id : null, origin: 'manual', source: null,
+          id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), goalId: input.goalId ? unknownGoal(input.goalId) : null, origin: 'manual', source: null,
           state: 'open', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
           groupId: null, sent: null, screen: null,
         }
@@ -1014,7 +876,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const next = {
           text: patch.text === undefined ? t.text : checkText(patch.text),
           dueOn: patch.dueOn === undefined ? t.dueOn : checkDate(patch.dueOn),
-          goalId: patch.goalId === undefined ? t.goalId : patch.goalId && goal(patch.goalId).id,
+          goalId: patch.goalId === undefined ? t.goalId : patch.goalId && unknownGoal(patch.goalId),
         }
         // Like main, a patch that changes nothing writes no event.
         if (next.text === t.text && next.dueOn === t.dueOn && next.goalId === t.goalId) return
@@ -1255,120 +1117,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     search: async (query) => {
       const terms = searchTerms(query.toLowerCase())
-      if (terms.length === 0) return { sessions: [], hits: [], tasks: [], sites: [], agents: [] }
+      if (terms.length === 0) return { sessions: [], tasks: [], sites: [], agents: [] }
       const holds = (text: string) => terms.every((t) => text.toLowerCase().includes(t))
       // Like main: one result per card, by title, first message and folder, title matches first, then the newest.
-      const sessions = oneRowPerCard([...outside, ...runs.filter((r) => r.goalId === null).map(runRow)])
+      const sessions = oneRowPerCard([...outside, ...runs.map(runRow)])
         .filter((r) => holds([rowTitle(r), r.firstMessage, r.folder ?? ''].join('\n')))
         .map(sessionHit)
         .sort((a, b) => Number(holds(b.title)) - Number(holds(a.title)) || b.activityAt.localeCompare(a.activityAt))
         .slice(0, SESSION_HITS_MAX)
-      const rows: SearchHit[] = [
-        ...goals.map((x) => ({ goalId: x.id, kind: 'goal' as const, refId: x.id, text: x.title })),
-        ...decisions
-          .filter((d) => d.state !== 'dismissed')
-          .map((d) => ({ goalId: d.goalId, kind: 'decision' as const, refId: d.id, text: d.text })),
-        ...artifacts.map((a) => ({ goalId: a.goalId, kind: 'file' as const, refId: a.artifactId, text: a.path })),
-        // Like main, a goal-less run is no goal's search hit.
-        ...runs.flatMap((r) => (r.goalId ? [{ goalId: r.goalId, kind: 'run' as const, refId: r.id, text: r.title }] : [])),
-      ]
-      return {
-        sessions,
-        hits: rows.filter((r) => goals.some((x) => x.id === r.goalId) && holds(r.text)),
-        ...searchLists(query, { todos: listedTodos(), today: todayLocal(), sites, standing }),
-      }
-    },
-    goals: {
-      list: async () => clone([...goals].sort((a, b) => a.tabPosition - b.tabPosition).map(withStatus)),
-      create: async (input) => {
-        const id = nextId('goal')
-        const g: Goal = {
-          id,
-          title: input.title,
-          slug: id,
-          icon: input.icon,
-          color: input.color,
-          tabPosition: Math.max(-1, ...goals.map((x) => x.tabPosition)) + 1,
-          tabOpen: true,
-          homeFolder: `~/Library/Application Support/Orbit/Data/projects/${id}`,
-          doneAt: null,
-          status: 'ready',
-          summary: '',
-          updateLine: null,
-          lastActivityAt: new Date().toISOString(),
-          providers: [],
-          background: 0,
-        }
-        goals.push(g)
-        emit()
-        return clone(g)
-      },
-      update: async (id, patch) => {
-        Object.assign(goal(id), patch)
-        emit()
-      },
-      reorder: async (ids) => {
-        ids.forEach((id, i) => (goal(id).tabPosition = i))
-        emit()
-      },
-      setTabOpen: async (id, open) => {
-        goal(id).tabOpen = open
-        emit()
-      },
-      markDone: async (id) => {
-        goal(id).doneAt = new Date().toISOString()
-        emit()
-      },
-      reopen: async (id) => {
-        goal(id).doneAt = null
-        emit()
-      },
+      return { sessions, ...searchLists(query, { todos: listedTodos(), today: todayLocal(), sites, standing }) }
     },
     runs: {
-      start: async (goalId, provider, instruction, o) => {
-        const g = goal(goalId)
-        const last = runs.filter((r) => r.goalId === goalId).at(-1)
-        const now = new Date().toISOString()
-        const r: Run = {
-          id: nextId('run'),
-          stepId: nextId('step'),
-          goalId,
-          provider,
-          model: o.model || DEFAULT_MODEL[provider].model,
-          effort: o.effort,
-          fast: false,
-          permissionProfile: 'auto',
-          folder: last?.folder ?? g.homeFolder,
-          nativeRef: nextId('native'),
-          origin: 'orbit',
-          status: 'running',
-          error: null,
-          startedAt: now,
-          lastEventAt: now,
-          endedAt: null,
-          hasOutput: false,
-          outputSeenAt: null,
-          title: instruction.slice(0, 40),
-          generatedTitle: null,
-          sessionTitle: null,
-          sessionSync: null,
-          updateLine: null,
-          filesTruncated: false,
-          waitsOnYou: false,
-          handedOffFrom: o.handoff?.fromRunId ?? null,
-          stepAction: null,
-          outside: null,
-        }
-        const images = saveAttachments(o.images)
-        const firstMessage = o.handoff
-          ? { ...handoffMessage(goalId, instruction, o.handoff), ...withImages(images) }
-          : userMessage(instruction, images)
-        runs.push(r)
-        append(r.id, firstMessage)
-        emit({ kind: 'goals', goalId })
-        simulateReply(r.id)
-        return clone(r)
-      },
+      start: unsupported,
       setFast: async (runId, fast) => relaunchSetting(runId, { fast }),
       setEffort: async (runId, effort) => relaunchSetting(runId, { effort }),
       // As main moves it (choiceForModel): a level or Fast the new model lacks resets.
@@ -1402,28 +1162,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         for (const p of pending) if (p.runId === runId && p.state === 'open') p.state = 'expired'
         runChanged(r)
       },
-      listForGoal: async (goalId) => clone(runs.filter((r) => r.goalId === goalId)),
-      events: async (goalId, after = 0) => {
-        const order = runs.filter((r) => r.goalId === goalId).map((r) => r.id)
-        return clone(
-          events
-            .filter((e) => order.includes(e.runId) && e.cursor > after)
-            .sort((a, b) => order.indexOf(a.runId) - order.indexOf(b.runId) || a.seq - b.seq),
-        )
-      },
+      listForGoal: unsupported,
+      events: unsupported,
       markSeen: async (runId) => {
         const r = run(runId)
         if (!r.hasOutput || r.outputSeenAt) return
         r.outputSeenAt = new Date().toISOString()
         runChanged(r)
       },
-      previewHandoff: async (goalId, fromRunId) => packetFor(goalId, fromRunId),
+      previewHandoff: unsupported,
     },
     pending: {
-      list: async (goalId) => {
-        const ids = runs.filter((r) => r.goalId === goalId).map((r) => r.id)
-        return clone(pending.filter((p) => ids.includes(p.runId)))
-      },
+      list: unsupported,
       answer: async (pendingId) => {
         const p = pending.find((x) => x.id === pendingId)
         if (!p) return { ok: false, reason: 'not_found' }
@@ -1519,61 +1269,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       full: async (approvalId: string) => seed.outsideApprovalInputs?.[approvalId] ?? null,
     },
-    decisions: {
-      // Same order and rules as the store: confirmed first, then candidates, each oldest first; dismissed hidden.
-      list: async (goalId) =>
-        clone(
-          decisions
-            .filter((d) => d.goalId === goalId && d.state !== 'dismissed')
-            .sort((a, b) => Number(b.state === 'confirmed') - Number(a.state === 'confirmed') || a.createdAt.localeCompare(b.createdAt)),
-        ),
-      addOwn: async (goalId, text) => {
-        goal(goalId)
-        const now = new Date().toISOString()
-        const d: Decision = {
-          id: nextId('decision'),
-          goalId,
-          text: text.trim(),
-          state: 'confirmed',
-          madeBy: 'chad',
-          sourceRunId: null,
-          source: null,
-          evidence: [],
-          createdAt: now,
-          updatedAt: now,
-        }
-        decisions.push(d)
-        emit({ kind: 'goals', goalId })
-        return clone(d)
-      },
-      confirm: async (id, text) => {
-        const d = decision(id)
-        if (text !== undefined && text.trim()) d.text = text.trim()
-        d.state = 'confirmed'
-        d.madeBy = 'chad'
-        d.updatedAt = new Date().toISOString()
-        emit({ kind: 'goals', goalId: d.goalId })
-        return clone(d)
-      },
-      dismiss: async (id) => {
-        const d = decision(id)
-        d.state = 'dismissed'
-        emit({ kind: 'goals', goalId: d.goalId })
-      },
-    },
-    // The fixture has no comparisons: it lists none and rejects everything else.
+    decisions: { list: unsupported, addOwn: unsupported, confirm: unsupported, dismiss: unsupported },
     comparisons: {
       previewOpinion: unsupported,
       previewReview: unsupported,
       start: unsupported,
-      list: async () => [],
+      list: unsupported,
       adopt: unsupported,
       snapshotText: unsupported,
       revealSnapshot: unsupported,
     },
-    artifacts: {
-      current: async (goalId) => clone(artifacts.filter((a) => a.goalId === goalId)),
-    },
+    artifacts: { current: unsupported },
     openExternal: async (url) => {
       if (!/^https?:\/\//.test(url)) throw new Error('Only http and https links open externally')
       window.open(url, '_blank', 'noopener')
@@ -1672,13 +1378,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (!target) throw new Error(`Unknown run ${runId}`)
         if (!target.opens) throw new Error(`Nothing to open for ${agent.name}`)
       },
-      // Like main: every goal run whose session shows jobs, whatever the goal's status.
-      goalJobs: async () =>
-        runs.flatMap((r): GoalRunJobs[] =>
-          r.goalId && r.outside?.jobs.length
-            ? [{ runId: r.id, goalId: r.goalId, provider: r.provider, nativeRef: r.nativeRef, title: runDisplayTitle(r), jobs: clone(r.outside.jobs), recordActivityAt: r.outside.recordActivityAt }]
-            : [],
-        ),
     },
     setUsage: (snapshot) => {
       usage = snapshot
@@ -1757,13 +1456,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return { status: 'removed', name: found.name, branch: found.branch }
       },
       worktreeOf: async (row) => {
-        const own = [...outside, ...runs.filter((r) => r.goalId === null).map(runRow)].find((r) => r.kind === row.kind && r.id === row.id)
+        const own = [...outside, ...runs.map(runRow)].find((r) => r.kind === row.kind && r.id === row.id)
         return clone(seed.worktreeOf?.[row.id] ?? own?.worktree ?? null)
       },
     },
     sessions: {
       list: async () =>
-        clone(runs.filter((r) => r.goalId === null).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+        clone(runs.map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
       // Like main: the folder must be absolute (the fixture has no disk, so any absolute folder exists).
       start: async (input) => {
         if (!input.text.trim() && !input.images?.length) throw new Error('Invalid message')
@@ -1820,7 +1519,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           images: saveAttachments(images),
         }
         // A desktop session open in Claude takes the reply there and keeps its card; any other continues in place,
-        // filed as a goal-less run, so its card becomes the run's.
+        // filed as a run, so its card becomes the run's.
         if (view.reply.message) {
           const t = threads.get(o.id) ?? { items: [] }
           t.items.push({ kind: 'user', id: `${o.id}-r${t.items.length}`, text, at: new Date().toISOString(), ...threadAttachments(base.images) })
@@ -1866,14 +1565,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (done) runsDone.set(runId, new Date().toISOString())
         else runsDone.delete(runId)
         emit({ kind: 'sessions' })
-      },
-      file: async (runId, goalId) => {
-        const r = looseRun(runId)
-        r.goalId = goal(goalId).id
-        dropCard(sessionCardKey(r.provider, r.nativeRef, r.id))
-        emit({ kind: 'board' })
-        emit({ kind: 'sessions' })
-        emit({ kind: 'goals', goalId })
       },
       folders: async () =>
         [...new Set([...runs].sort((a, b) => (b.lastEventAt ?? b.startedAt).localeCompare(a.lastEventAt ?? a.startedAt)).map((r) => absolute(r.folder)))].slice(0, 12),
@@ -2049,7 +1740,6 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     firstMessage: 'Fix the flaky upload test',
     folder: '~/Documents/github/orbit',
     lastActivityAt: ago(1),
-    suggestion: null,
     lastTurn: 'in_progress',
     recordActivityAt: ago(0.5),
     processRunning: true,
@@ -2219,12 +1909,11 @@ export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, no
 
 /**
  * The sample's published sites, in main's order (newest updated first): Claude artifacts and ChatGPT Sites, some
- * published by a session Orbit lists (a board session, a goal-less run, a run under a goal) and some by none it knows.
+ * published by a session Orbit lists (a board session, a run Orbit drives) and some by none it knows.
  */
 export function sampleSites(now = Date.now()): SiteList {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
-  const onHome = (type: 'outside' | 'run', id: string, title: string): SiteSession => ({ ref: { type, id }, goalId: null, title })
-  const underGoal = (id: string, goalId: string, title: string): SiteSession => ({ ref: { type: 'run', id }, goalId, title })
+  const onHome = (type: 'outside' | 'run', id: string, title: string): SiteSession => ({ ref: { type, id }, title })
   const site = (source: SiteSourceId, id: string, title: string, url: string, min: number | null, session: SiteSession | null): Site => ({
     key: `${source}:${id}`,
     source,
@@ -2243,8 +1932,8 @@ export function sampleSites(now = Date.now()): SiteList {
     chatgpt('pricing-tiers', 'Pricing tier comparison', 38, onHome('outside', 'o3', 'Rebuild the tier comparison table from the pricing pages')),
     artifact('b2e8d4a0-6c1f-4e93-8a57-0d3b9f2c7e64', 'Competitor onboarding teardown', 55, onHome('outside', 'o4', 'Summarize three competitor onboarding flows')),
     chatgpt('docs-dark-mode', 'Docs site dark mode preview', 50, onHome('run', 'l2', 'Docs site dark mode toggle')),
-    artifact('7d1a5c39-2f8e-4a06-b4c1-e96f3d8a2b15', 'Q4 board deck outline', 160, underGoal('d1', 'deck', 'Draft the Q4 board deck outline')),
-    chatgpt('clause-table', 'Clause comparison table', 60 * 5, underGoal('v2', 'vendor', 'Compare clauses across the vendor contracts')),
+    artifact('7d1a5c39-2f8e-4a06-b4c1-e96f3d8a2b15', 'Q4 board deck outline', 160, onHome('run', 'd1', 'Draft the Q4 board deck narrative')),
+    chatgpt('clause-table', 'Clause comparison table', 60 * 5, onHome('run', 'v2', 'Build the clause comparison table')),
     artifact('e4c07b92-9d3a-4f58-a1e6-2b8d5c0f7a43', 'Webhook handler rename checklist', 60 * 26, onHome('run', 'l1', 'Rename the billing webhook handlers')),
     artifact('0a6f3e18-5b7c-4d29-8e40-c1d9a7b2f6e5', 'Team offsite agenda', 60 * 24 * 4, null),
     chatgpt('launch-faq', 'Launch FAQ', null, null),
@@ -2432,34 +2121,16 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   const researchGit = gitAt({ branch: 'onboarding-flows', state: 'uncommitted', changed: 2, ahead: 1 })
   const pricingGit = gitAt({ branch: 'tier-comparison-rebuild-from-workbook', state: 'merged' })
   const orbitGit = gitAt({ branch: 'main', state: 'clean' })
-  const g = (id: string, title: string, icon: string, color: string, tabPosition: number, extra: Partial<Goal> = {}): Goal => ({
-    id,
-    title,
-    slug: id,
-    icon,
-    color,
-    tabPosition,
-    tabOpen: true,
-    homeFolder: `~/Library/Application Support/Orbit/Data/projects/${id}`,
-    doneAt: null,
-    status: 'ready',
-    summary: '',
-    updateLine: null,
-    lastActivityAt: ago(5),
-    providers: [],
-    background: 0,
-    ...extra,
-  })
-  const r = (id: string, goalId: string | null, provider: Run['provider'], title: string, extra: Partial<Run>): Run => ({
+  const r = (id: string, provider: Run['provider'], title: string, extra: Partial<Run>): Run => ({
     id,
     stepId: `step-${id}`,
-    goalId,
+    goalId: null,
     provider,
     model: DEFAULT_MODEL[provider].model,
     effort: defaultEffort(DEFAULT_MODEL[provider].model),
     fast: false,
     permissionProfile: 'auto',
-    folder: `~/Library/Application Support/Orbit/Data/projects/${goalId}`,
+    folder: '~/work/scratch',
     nativeRef: `native-${id}`,
     origin: 'orbit',
     status: 'idle',
@@ -2490,55 +2161,15 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     event,
   })
 
-  const decision = (
-    id: string,
-    text: string,
-    state: Decision['state'],
-    madeBy: Decision['madeBy'],
-    minAgo: number,
-    evidence: Decision['evidence'] = [],
-    goalId = 'vendor',
-  ): Decision => ({
-    id,
-    goalId,
-    text,
-    state,
-    madeBy,
-    sourceRunId: madeBy === 'chad' ? null : goalId === 'vendor' ? 'v1' : 'd1',
-    evidence,
-    source: evidence.length > 0 ? 'lookup' : null,
-    createdAt: ago(minAgo),
-    updatedAt: ago(minAgo),
-  })
-  const artifact = (
-    id: string,
-    runId: string,
-    rel: string,
-    minAgo: number,
-    changedSince: boolean,
-    goalId = 'vendor',
-    sha256 = `${id}-sha`,
-  ): ArtifactVersion => ({
-    id,
-    artifactId: `${id}-a`,
-    goalId,
-    path: `~/Library/Application Support/Orbit/Data/projects/${goalId}/${rel}`,
-    sha256,
-    size: 2048,
-    runId,
-    recordedAt: ago(minAgo),
-    changedSince,
-  })
-
   const approvalPrompt = {
     method: 'item/commandExecution/requestApproval',
     params: {
       command: 'pandoc MSA-v2.docx MSA-v3-redline.docx -o compare.md',
-      cwd: '~/Library/Application Support/Orbit/Data/projects/vendor',
-      reason: 'Writes compare.md in the goal folder',
+      cwd: '~/work/vendor-contracts',
+      reason: 'Writes compare.md in the vendor contracts folder',
     },
   }
-  const editPath = '/Users/me/Library/Application Support/Orbit/Data/projects/vendor/notes/redline-summary.md'
+  const editPath = '/Users/me/work/vendor-contracts/notes/redline-summary.md'
   const editPrompt = {
     tool_name: 'Edit',
     input: { file_path: editPath },
@@ -2584,7 +2215,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     folder: string | null,
     line: string,
     min: number,
-    suggestion: OutsideRow['suggestion'] = null,
     lastTurn: OutsideRow['lastTurn'] = 'completed',
   ): OutsideRow => ({
     id,
@@ -2595,7 +2225,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     firstMessage: line,
     folder,
     lastActivityAt: ago(min),
-    suggestion,
     lastTurn,
     recordActivityAt: ago(min),
     // A sample turn in progress runs live, as a Claude session's process would.
@@ -2662,7 +2291,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         groupId: null, sent: null, screen: null,
       },
       {
-        id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: 'pricing', origin: 'session',
+        id: 't2', text: 'Separate PR for the retry logic', dueOn: null, goalId: null, origin: 'session',
         source: { provider: 'claude', nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
         state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
         groupId: null, sent: null, screen: null,
@@ -2686,18 +2315,18 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     // under a cent.
     outside: [
       {
-        ...o('o1', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Check the MSA limitation of liability against our template', 12, { goalId: 'vendor', source: 'folder' }),
+        ...o('o1', 'claude', '~/work/vendor-contracts', 'Check the MSA limitation of liability against our template', 12),
         cost: { usd: 2.37, unpriced: ['claude-sonnet-5-preview'], partial: false },
       },
-      o('o2', 'claude', '~/Library/Application Support/Orbit/Data/projects/vendor', 'Draft the pushback email on the renewal notice', 95, { goalId: 'vendor', source: 'folder' }),
+      o('o2', 'claude', '~/work/vendor-contracts', 'Draft the pushback email on the renewal notice', 95),
       {
-        ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40, { goalId: 'pricing', source: 'generated' }),
+        ...o('o3', 'codex', '~/work/pricing-model', 'Rebuild the tier comparison table from the workbook', 40),
         git: pricingGit,
         cost: { usd: 4.12, unpriced: [], partial: true },
       },
       // Working sessions time their turn where an idle card shows its age, their latest step on hover: a tool call, or a line of text.
       {
-        ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, null, 'in_progress'),
+        ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, 'in_progress'),
         step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null, startedAt: ago(1.2) },
         git: researchGit,
       },
@@ -2715,14 +2344,14 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       },
       { ...o('o7', 'claude', null, 'Quick question about date math', 60 * 30), cost: { usd: 0.003, unpriced: [], partial: false } },
       {
-        ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, null, 'in_progress'),
+        ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, 'in_progress'),
         step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null, startedAt: ago(0.7) },
         tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
         git: pricingGit,
       },
       { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions', git: orbitGit },
       side(
-        { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, null, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.', startedAt: ago(64) } },
+        { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.', startedAt: ago(64) } },
         'Orbit: collapsible Previous work',
         { git: orbitGit },
       ),
@@ -2794,7 +2423,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         { text: 'Time each flow to first value', status: 'completed' },
         { text: 'Write up the timings', status: 'in_progress' },
         { text: 'Check the Globex export step', status: 'pending' },
-        { text: 'Summarize for the pricing goal', status: 'pending' },
+        { text: 'Summarize for the pricing doc', status: 'pending' },
       ],
     },
     threads: {
@@ -2873,7 +2502,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
               '2. **Baseline:** I would rerun Acme on a fresh account, because the first run reused a cached team. That changes its number in `results.json`.',
               '3. **Format:** a table in the pricing doc, unless you want a chart.',
               '',
-              'Once you answer these, I will write it up and link it from the pricing goal.',
+              'Once you answer these, I will write it up and link it from the pricing doc.',
               '',
               // A collapsible block, as agents fold away the detail behind an answer.
               '<details><summary>Rulings I made, in order</summary>',
@@ -2934,41 +2563,33 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         ],
       },
     },
-    goals: [
-      g('vendor', 'Vendor contract review', 'shield', 'fg-data-lilac', 0, {
-        updateLine: 'Summarized three redlines: liability cap, data incident indemnity, renewal notice',
-      }),
-      g('pricing', 'Pricing model refresh', 'chart-line', 'fg-data-emerald', 1),
-      g('deck', 'Q4 board deck', 'briefcase', 'fg-data-blue', 2),
-      g('hiring', 'Hiring plan', 'users', 'fg-data-amber', 3, { lastActivityAt: ago(60 * 30) }),
-      g('launch', 'Launch notes', 'rocket', 'fg-data-pink', 4, { doneAt: ago(60 * 26) }),
-      g('interviews', 'Customer interviews', 'message-square', 'fg-data-sky', 5, { tabOpen: false, lastActivityAt: ago(60 * 72) }),
-    ],
     runs: [
-      r('v1', 'vendor', 'claude', 'Summarize the redlines in the MSA', {
+      r('v1', 'claude', 'Summarize the redlines in the MSA', {
+        folder: '~/work/vendor-contracts',
         startedAt: ago(52),
         lastEventAt: ago(3),
         status: 'running',
         generatedTitle: 'MSA redline summary and liability flags',
         updateLine: 'Summarized three redlines: liability cap, data incident indemnity, renewal notice',
       }),
-      r('v2', 'vendor', 'codex', 'Build the clause comparison table', {
+      r('v2', 'codex', 'Build the clause comparison table', {
+        folder: '~/work/vendor-contracts',
         startedAt: ago(20),
         lastEventAt: ago(1),
         status: 'running',
         filesTruncated: true,
       }),
-      r('p1', 'pricing', 'codex', 'Rebuild the pricing workbook model', { startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
-      r('d1', 'deck', 'claude', 'Draft the Q4 board deck narrative', { startedAt: ago(180), lastEventAt: ago(150), hasOutput: true }),
-      // Goal-less runs started from the board's composer: one working and waiting on an approval, one finished.
-      r('l1', null, 'claude', 'Rename the billing webhook handlers', {
+      r('p1', 'codex', 'Rebuild the pricing workbook model', { folder: '~/work/pricing-model', startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
+      r('d1', 'claude', 'Draft the Q4 board deck narrative', { folder: '~/work/board-deck', startedAt: ago(180), lastEventAt: ago(150), hasOutput: true }),
+      // Runs started from the board's composer: one working and waiting on an approval, one finished.
+      r('l1', 'claude', 'Rename the billing webhook handlers', {
         folder: '~/work/ledger',
         nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14',
         startedAt: ago(9),
         lastEventAt: ago(0.5),
         status: 'running',
       }),
-      r('l2', null, 'codex', 'Add a dark mode toggle to the docs site', {
+      r('l2', 'codex', 'Add a dark mode toggle to the docs site', {
         folder: '~/work/docs-site',
         nativeRef: '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7',
         startedAt: ago(70),
@@ -2976,7 +2597,8 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         hasOutput: true,
         generatedTitle: 'Docs site dark mode toggle',
       }),
-      r('d2', 'deck', 'codex', 'Build the velocity chart data from the metrics folder', {
+      r('d2', 'codex', 'Build the velocity chart data from the metrics folder', {
+        folder: '~/work/board-deck',
         startedAt: ago(120),
         lastEventAt: ago(95),
         hasOutput: true,
@@ -3020,22 +2642,6 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       ev('d2', 1, 120, { type: 'message', role: 'user', text: 'Build the velocity chart data from the metrics folder into velocity.csv.', final: true }),
       ev('d2', 2, 110, { type: 'tool.started', name: 'shell', summary: 'python scripts/velocity.py metrics/ > velocity.csv' }),
       ev('d2', 3, 95, { type: 'message', role: 'assistant', text: 'velocity.csv has 13 weeks of merged PRs per engineer; the chart slide can read it directly.', final: true }),
-    ],
-    decisions: [
-      decision('dec-own', 'Keep the 60 day renewal notice; 30 days is a non-starter', 'confirmed', 'chad', 45),
-      decision('dec-cap', 'push back on the liability cap first, back to 12 months of fees', 'candidate', 'generated', 30, [
-        { label: 'Legal review thread', url: 'https://example.com/legal/msa-thread' },
-        { label: 'MSA v2 signed copy', url: 'https://example.com/drive/msa-v2' },
-      ]),
-      decision('dec-pandoc', 'Use pandoc output as the source for the comparison table', 'candidate', 'generated', 10),
-      decision('dec-deck-own', 'Open with velocity, then the two hiring asks', 'confirmed', 'chad', 160, [], 'deck'),
-      decision('dec-deck-gen', 'keep the deck to five sections', 'candidate', 'generated', 140, [], 'deck'),
-    ],
-    artifacts: [
-      artifact('art-summary', 'v1', 'notes/redline-summary.md', 40, true),
-      artifact('art-compare', 'v2', 'compare.md', 15, false),
-      artifact('art-narrative', 'd1', 'deck-narrative.md', 150, true, 'deck', '3f9a2c71be04d8e6a15c9b0f2e7d4a8c61b3f05e9d2a7c48e1b6f3a0d9c5e27b'),
-      artifact('art-velocity', 'd2', 'velocity.csv', 95, false, 'deck', '8c1e5b2a9f3d70c4e6b18a2d5f9c3e7b04a6d1f8c2e9b5a37d0f4c6e1b8a2d95'),
     ],
     pending: [
       {

@@ -6,10 +6,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { upsertExternalSession, markFiled } from '../../../src/main/store/external'
-import { createGoal, markDone } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import {
-  appendEvent, createStepAndRun, getRun, goalRunJobs, latestRunFolder, listEventsForGoal, listEventsForRun, listPendingForGoal, openPending, setRunStatus,
+  appendEvent, createStepAndRun, getRun, latestRunFolder, listEventsForGoal, listEventsForRun, listPendingForGoal, openPending, setRunStatus,
   storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
 import type { RunStatus } from '../../../src/shared/types'
@@ -22,7 +21,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-runs-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
-  goalId = createGoal(db, { title: 'Runs', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Runs' }).id
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']
@@ -96,7 +95,8 @@ describe('event sequence and last_event_at', () => {
     db.close()
     db = openDb(dbPath())
     expect(appendEvent(db, a, { type: 'turn.started' })).toBe(3)
-    expect(listEventsForGoal(db, goalId).filter((e) => e.runId === a).map((e) => e.seq)).toEqual([1, 2, 3])
+    // Reopened, the run is out of its goal (goals were removed, TOOL-328): read by its own sequence.
+    expect((db.prepare('SELECT seq FROM events WHERE run_id = ? ORDER BY seq').all(a) as { seq: number }[]).map((e) => e.seq)).toEqual([1, 2, 3])
   })
 
   it('listEventsForRun reads a sequence window, optionally of one type', () => {
@@ -197,45 +197,5 @@ describe('storedItemIds', () => {
     appendEvent(db, run, tool('exec-0'))
     appendEvent(db, run, said('msg-0'))
     expect(ids(run)).toEqual(['exec-0', 'msg-0'])
-  })
-})
-
-describe('goalRunJobs', () => {
-  const JOBS = [{ id: 'j1', kind: 'shell', name: 'pnpm test', startedAt: '2026-12-04T14:00:00.000Z', activity: null }]
-  /** A run under `goal` with an outside session filed as it; `jobs` stored on that session, as the watcher stores them. */
-  const filed = (goal: string | null, ref: string, jobs: unknown[] | null, extra: { desktopRunning?: number; instruction?: string } = {}) => {
-    const run = createStepAndRun(db, {
-      goalId: goal, instruction: extra.instruction ?? `Session ${ref}`, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null,
-      permissionProfile: 'auto', folder: '/tmp', origin: 'external', nativeRef: ref, status: 'idle',
-    })
-    const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: '/tmp', title: null, firstMessage: 'hi', lastActivityAt: 1 })
-    markFiled(db, id, run.id)
-    db.prepare('UPDATE external_sessions SET background_job_list = ?, record_activity_at = ?, desktop_running = ? WHERE id = ?').run(
-      jobs ? JSON.stringify(jobs) : null, Date.parse('2026-12-04T14:30:00Z'), extra.desktopRunning ?? null, id,
-    )
-    return run.id
-  }
-
-  it("lists a done goal's session with jobs, and none without jobs, with their process gone, or outside any goal", () => {
-    const done = createGoal(db, { title: 'Shipped', icon: 'rocket', color: 'blue' }).id
-    const withJobs = filed(done, 'n-done', JOBS, { instruction: 'Reconcile seats' })
-    markDone(db, done)
-    filed(goalId, 'n-quiet', null)
-    filed(goalId, 'n-dead', JOBS, { desktopRunning: 0 })
-    filed(null, 'n-loose', JOBS)
-    expect(goalRunJobs(db)).toEqual([
-      {
-        runId: withJobs, goalId: done, provider: 'claude', nativeRef: 'n-done', title: 'Reconcile seats', jobs: JOBS,
-        recordActivityAt: '2026-12-04T14:30:00.000Z',
-      },
-    ])
-  })
-
-  it('leaves out a session Orbit drives while a turn runs in Orbit: its record is not read then', () => {
-    const run = filed(goalId, 'n-driven', JOBS)
-    db.prepare('UPDATE external_sessions SET driven_at = 1 WHERE run_id = ?').run(run)
-    expect(goalRunJobs(db).map((j) => j.runId)).toEqual([run])
-    setRunStatus(db, run, 'running')
-    expect(goalRunJobs(db)).toEqual([])
   })
 })

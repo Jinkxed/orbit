@@ -52,7 +52,7 @@
       <div class="feature-text">
         <p class="eyebrow">The board</p>
         <h3>One board for every session</h3>
-        <p>Sessions sit in four columns by what they need: <strong>Needs you</strong> (an approval or a question is waiting), <strong>Working</strong>, <strong>Recent · Idle</strong> (finished in the last day) and <strong>Previous work</strong> (kept for 30 days unless you pin it). A card shows the session's folder, the latest update, how long it has been working, its git branch and state (read from your local repo, never fetched), and any Linear tickets it touched. Click a provider's mark to show only its sessions, and press <kbd>⌘K</kbd> to search titles, first messages, folders, decisions and file names.</p>
+        <p>Sessions sit in four columns by what they need: <strong>Needs you</strong> (an approval or a question is waiting), <strong>Working</strong>, <strong>Recent · Idle</strong> (finished in the last day) and <strong>Previous work</strong> (kept for 30 days unless you pin it). A card shows the session's folder, the latest update, how long it has been working, its git branch and state (read from your local repo, never fetched), and any Linear tickets it touched. Click a provider's mark to show only its sessions, and press <kbd>⌘K</kbd> to search titles, first messages and folders.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture></div>
     </article>
@@ -207,7 +207,7 @@
 <tr><th scope="row">Skills anywhere in a message, not just first</th><td>Yes</td><td>Yes</td><td>Not yet tried</td></tr>
 <tr><th scope="row">@ file mentions in the composer</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Rename synced with the provider</th><td>Claude desktop, while running</td><td>Yes</td><td>Orbit only</td></tr>
-<tr><th scope="row">Housekeeping (titles, update lines, decisions)</th><td>Yes</td><td>Yes; connector lookups run on Claude</td><td>Yes; connector lookups run on Claude</td></tr>
+<tr><th scope="row">Housekeeping (titles, waiting checks)</th><td>Yes</td><td>Yes; connector lookups run on Claude</td><td>Yes; connector lookups run on Claude</td></tr>
 <tr><th scope="row">Tasks</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Recovery after a restart</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Worktree cleanup when marked done</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
@@ -225,7 +225,7 @@
 <li>Creating worktrees or branches (Orbit only cleans them up)</li>
 <li>Subagent threads as their own cards</li>
 <li>Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)</li>
-<li>Search inside transcripts: search covers session titles, first messages, folders, goals, decisions, file names and run titles</li>
+<li>Search inside transcripts: search covers session titles, first messages and folders</li>
 <li>Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)</li>
 <li>Gemini sessions started outside Orbit</li>
 </ul>
@@ -246,7 +246,7 @@
           <tr><th scope="row">Claude Code</th><td><code>~/.claude/projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code></td><td>Open in Claude adds one to the Claude desktop app. <code>claude --resume &lt;id&gt;</code> in the session's folder.</td></tr>
           <tr><th scope="row">Codex</th><td><code>~/.codex/sessions</code> and Codex's own index</td><td>Already in the ChatGPT app's Codex sidebar; <code>codex resume</code> lists them.</td></tr>
           <tr><th scope="row">Gemini</th><td><code>~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code></td><td><code>agy --resume &lt;id&gt;</code> in a terminal.</td></tr>
-          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, decisions, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs.</td></tr>
+          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs.</td></tr>
         </tbody>
       </table></div>
       <div class="prose measure">

@@ -1,5 +1,5 @@
 import { Text, VisuallyHidden } from '@orbit/design-system'
-import styles from './GoalTabs.module.css'
+import styles from './NavTabs.module.css'
 
 /**
  * A tab's title in a strip (the top strip, the pinned row, a card's sessions): cut to fit, in emphasis when `emphasis`.

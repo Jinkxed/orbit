@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dbPath, goalHome, orbitHome } from '../../../src/main/paths'
+import { dbPath, orbitHome } from '../../../src/main/paths'
 import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
 
 let root: string
@@ -37,17 +37,30 @@ describe('store', () => {
     db.close()
   })
 
-  it('a database with the search trigger from before goal_id joined it gets the new one', () => {
+  it('a database with the goal search index loses it: its tables, view and triggers (TOOL-328)', () => {
     let db = openDb(dbPath())
-    db.exec(`DROP TRIGGER search_run_upd;
-      CREATE TRIGGER search_run_upd AFTER UPDATE OF title, generated_title ON runs BEGIN
+    // As a launch before goals were removed left it.
+    db.exec(`CREATE TABLE search_index (id INTEGER PRIMARY KEY, goal_id TEXT, kind TEXT, ref_id TEXT, text TEXT);
+      CREATE VIRTUAL TABLE search_fts USING fts5(text, content = 'search_index', content_rowid = 'id', tokenize = 'trigram');
+      CREATE VIEW search_rows (goal_id, kind, ref_id, text) AS SELECT goal_id, 'run', id, title FROM runs;
+      CREATE TRIGGER search_run_upd AFTER UPDATE OF title, generated_title, goal_id ON runs BEGIN
         DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
-        INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'run' AND ref_id = new.id;
+      END;
+      CREATE TRIGGER search_fts_ins AFTER INSERT ON search_index BEGIN
+        INSERT INTO search_fts (rowid, text) VALUES (new.id, new.text);
       END;`)
     db.close()
     db = openDb(dbPath())
-    const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'search_run_upd'").get() as { sql: string }).sql
-    expect(sql).toMatch(/UPDATE OF title, generated_title, goal_id ON runs/)
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'search\\_%' ESCAPE '\\'").all()).toEqual([])
+    db.close()
+  })
+
+  it('runs are indexed by the goal they are or were in (movedOnSinceSql matches on it for every run read)', () => {
+    const db = openDb(dbPath())
+    const plan = db
+      .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM runs later WHERE coalesce(later.goal_id, later.former_goal_id) = 'g'")
+      .all() as { detail: string }[]
+    expect(plan.map((p) => p.detail).join('\n')).toContain('idx_runs_goal_line')
     db.close()
   })
 
@@ -199,7 +212,6 @@ describe('store', () => {
     const before = (sql: string) => db0.prepare(sql).all()
     const runsBefore = before('SELECT rowid, * FROM runs ORDER BY id')
     const stepsBefore = before('SELECT rowid, * FROM steps ORDER BY id')
-    const searchBefore = before('SELECT goal_id, kind, ref_id, text FROM search_index ORDER BY id')
     db0.close()
 
     const db = openDb(dbPath())
@@ -207,14 +219,15 @@ describe('store', () => {
       (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; notnull: number }[]).find((c) => c.name === 'goal_id')!.notnull
     expect(notnull('runs')).toBe(0)
     expect(notnull('steps')).toBe(0)
-    // Every row and rowid kept (run order and cursors read rowid); the new column is there, empty.
+    // Every row and rowid kept (run order and cursors read rowid); the new column is there, empty. Goals were removed
+    // since (TOOL-328), so the same launch takes the runs and steps out of their goal.
+    const outOfGoal = (r: object) => ({ ...r, goal_id: null, former_goal_id: (r as { goal_id: string }).goal_id })
     expect(db.prepare('SELECT rowid, * FROM runs ORDER BY id').all().map((r) => ({ ...r, done_at: undefined }))).toEqual(
-      runsBefore.map((r) => ({ ...r, done_at: undefined })),
+      runsBefore.map((r) => ({ ...outOfGoal(r), done_at: undefined })),
     )
     expect(db.prepare('SELECT done_at FROM runs').all()).toEqual([{ done_at: null }, { done_at: null }])
-    expect(db.prepare('SELECT rowid, * FROM steps ORDER BY id').all()).toEqual(stepsBefore)
+    expect(db.prepare('SELECT rowid, * FROM steps ORDER BY id').all()).toEqual(stepsBefore.map(outOfGoal))
     expect(db.prepare('SELECT count(*) AS n FROM events').get()).toEqual({ n: 3 })
-    expect(db.prepare('SELECT goal_id, kind, ref_id, text FROM search_index ORDER BY id').all()).toEqual(searchBefore)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1)
     // Other tables still reference runs and steps by name, never a temporary table.
@@ -225,22 +238,105 @@ describe('store', () => {
     expect(sqlOf('handoffs')).toMatch(/REFERENCES steps\(id\)/)
     expect(sqlOf('runs')).toMatch(/REFERENCES steps\(id\)/)
     expect(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE sql LIKE '%runs_new%' OR sql LIKE '%steps_new%' OR name LIKE '%_new'").get()).toEqual({ n: 0 })
-    // Indexes and the search triggers on runs are back.
+    // The indexes on runs and steps are back.
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE tbl_name IN ('runs', 'steps')").all() as { name: string }[]).map((r) => r.name)
-    expect(names).toEqual(expect.arrayContaining(['idx_steps_goal', 'idx_runs_goal', 'idx_runs_step', 'search_run_ins', 'search_run_upd', 'search_run_del']))
+    expect(names).toEqual(expect.arrayContaining(['idx_steps_goal', 'idx_runs_goal', 'idx_runs_step']))
     // A goal-less step and run are accepted; references still hold.
     db.exec("INSERT INTO steps(id,goal_id,instruction,created_at) VALUES('s3',NULL,'loose',3)")
     db.exec("INSERT INTO runs(id,step_id,goal_id,provider,status,title) VALUES('r3','s3',NULL,'claude','idle','Loose')")
     expect(() => db.exec("INSERT INTO events(run_id,seq,type,at) VALUES('nope',1,'x',1)")).toThrow(/FOREIGN KEY/)
     expect(() => db.exec("INSERT INTO runs(id,step_id,goal_id,provider,status) VALUES('r4','nope',NULL,'claude','idle')")).toThrow(/FOREIGN KEY/)
-    db.exec("UPDATE runs SET title = 'Renamed' WHERE id = 'r1'")
-    expect(db.prepare("SELECT text FROM search_index WHERE ref_id = 'r1'").all()).toEqual([{ text: 'Renamed' }])
     db.close()
 
     // A second migrate finds nothing to rebuild and changes nothing.
     const again = openDb(dbPath())
     expect(again.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 3 })
     expect(again.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    again.close()
+  })
+
+  it('a launch takes every run and step out of its goal, soft: a done goal\'s runs come back done, and no goal or record is deleted', async () => {
+    const { insertGoal } = await import('../goalRow')
+    const { createStepAndRun, getRun } = await import('../../../src/main/store/runs')
+    const { addOwn } = await import('../../../src/main/store/decisions')
+    const { looseRunRows } = await import('../../../src/main/outside/file')
+    const { searchSessions } = await import('../../../src/main/outside/sessionSearch')
+    const { ensureSessionIndex } = await import('../../../src/main/store/sessionIndex')
+    const HOME = '/Users/placeholder'
+    const db0 = openDb(dbPath())
+    // As the launch before this change left them: the session index filled, and runs filed in two goals.
+    ensureSessionIndex(db0, HOME)
+    const done = insertGoal(db0, { title: 'Shipped goal', doneAt: 5_000 })
+    const open = insertGoal(db0, { title: 'Open goal' })
+    const run = (goalId: string, instruction: string) =>
+      createStepAndRun(db0, {
+        goalId, instruction, action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work',
+      })
+    const finished = run(done.id, 'Reconcile the zebracorn invoices')
+    db0.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(finished.id)
+    // Still running when its goal was marked done: it is not marked done with it.
+    const stillRunning = run(done.id, 'Watch the narwhalbat deploy')
+    db0.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(stillRunning.id)
+    const ongoing = run(open.id, 'Draft the quokkafish memo')
+    // A run in the open goal that ended on a question in text, which Chad moved past by starting the memo run after it.
+    const asked = run(open.id, 'Sketch the walrusbee outline')
+    db0.prepare('UPDATE runs SET started_at = 1000, waits_on_you_at = 2000 WHERE id = ?').run(asked.id)
+    db0.prepare('UPDATE runs SET started_at = 3000 WHERE id = ?').run(ongoing.id)
+    // A second opinion on the memo run, in the same goal.
+    const opinion = createStepAndRun(db0, {
+      goalId: open.id, instruction: 'Second opinion', action: 'second_opinion', provider: 'codex', model: 'gpt-6.2-sol', effort: null,
+      permissionProfile: 'auto', folder: '/opt/work',
+    })
+    expect(getRun(db0, asked.id)!.waitsOnYou).toBe(false)
+    const decision = addOwn(db0, open.id, 'Cap liability at 12 months')
+    // A goal's pin, beside a session's.
+    db0.exec(`INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES ('goal:${open.id}', 1, 0), ('claude:kept', 2, 1)`)
+    expect(looseRunRows(db0, HOME, [])).toEqual([])
+    expect(searchSessions(db0, HOME, 'zebracorn')).toEqual([])
+    db0.close()
+
+    const db = openDb(dbPath())
+    // Every run and step but the second opinion's is out of its goal; that one stays in it, off the board.
+    expect(db.prepare('SELECT id FROM runs WHERE goal_id IS NOT NULL').all()).toEqual([{ id: opinion.id }])
+    expect(db.prepare('SELECT id FROM steps WHERE goal_id IS NOT NULL').all()).toEqual([{ id: opinion.stepId }])
+    // The question Chad moved past stays settled: the run that moved on is matched by the goal both were in.
+    expect(getRun(db, asked.id)!.waitsOnYou).toBe(false)
+    const doneAt = (id: string) => (db.prepare('SELECT done_at FROM runs WHERE id = ?').get(id) as { done_at: number | null }).done_at
+    expect(doneAt(finished.id)).toBe(5_000)
+    expect(doneAt(stillRunning.id)).toBeNull()
+    expect(doneAt(ongoing.id)).toBeNull()
+    // Which goal each was in is kept.
+    const former = (table: string, id: string) =>
+      (db.prepare(`SELECT former_goal_id FROM ${table} WHERE id = ?`).get(id) as { former_goal_id: string }).former_goal_id
+    expect(former('runs', finished.id)).toBe(done.id)
+    expect(former('runs', ongoing.id)).toBe(open.id)
+    expect(former('steps', finished.stepId)).toBe(done.id)
+    // The goal's pin names no card now and goes; the session's stays.
+    expect(db.prepare('SELECT card_key FROM board_cards').all()).toEqual([{ card_key: 'claude:kept' }])
+    // Kept: the goals and what is keyed to them.
+    expect((db.prepare('SELECT title FROM goals ORDER BY title').all() as { title: string }[]).map((g) => g.title)).toEqual(['Open goal', 'Shipped goal'])
+    expect(db.prepare('SELECT goal_id, text FROM decisions WHERE id = ?').get(decision.id)).toEqual({ goal_id: open.id, text: 'Cap liability at 12 months' })
+    // Back on the board as sessions, the done one in Previous work, and found by search.
+    const rows = looseRunRows(db, HOME, [])
+    expect(rows.map((r) => r.id).sort()).toEqual([finished.id, ongoing.id, asked.id, stillRunning.id].sort())
+    expect(rows.find((r) => r.id === asked.id)!.needsYou).toBe(false)
+    expect(rows.find((r) => r.id === finished.id)!.markedDoneAt).toBe(new Date(5_000).toISOString())
+    expect(rows.find((r) => r.id === ongoing.id)!.markedDoneAt).toBeNull()
+    expect(searchSessions(db, HOME, 'zebracorn').map((h) => h.id)).toEqual([finished.id])
+    expect(searchSessions(db, HOME, 'quokkafish').map((h) => h.id)).toEqual([ongoing.id])
+    db.close()
+
+    // Once more changes nothing: the next launch finds nothing in a goal.
+    const again = openDb(dbPath())
+    expect(again.prepare('SELECT id, goal_id, former_goal_id, done_at FROM runs ORDER BY id').all()).toEqual(
+      [
+        { id: finished.id, goal_id: null, former_goal_id: done.id, done_at: 5_000 },
+        { id: ongoing.id, goal_id: null, former_goal_id: open.id, done_at: null },
+        { id: asked.id, goal_id: null, former_goal_id: open.id, done_at: null },
+        { id: stillRunning.id, goal_id: null, former_goal_id: done.id, done_at: null },
+        { id: opinion.id, goal_id: open.id, former_goal_id: null, done_at: null },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    )
     again.close()
   })
 
@@ -265,17 +361,6 @@ describe('paths', () => {
   it('orbitHome honors ORBIT_HOME and dbPath lives inside it', () => {
     expect(orbitHome()).toBe(root)
     expect(dbPath()).toBe(join(root, 'orbit.db'))
-  })
-
-  it('goalHome resolves under projects', () => {
-    expect(goalHome('rfp-q4')).toBe(join(root, 'projects', 'rfp-q4'))
-  })
-
-  it('goalHome never escapes projects', () => {
-    expect(() => goalHome('../x')).toThrow()
-    expect(() => goalHome('a/b')).toThrow()
-    expect(() => goalHome('')).toThrow()
-    expect(() => goalHome('..')).toThrow()
   })
 
   it('transaction commits on return, rolls back on throw, and joins an outer transaction', () => {

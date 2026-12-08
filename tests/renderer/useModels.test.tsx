@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { ModelsProvider, useModels } from '../../src/renderer/state/useModels'
 import { everyAgent } from '../../src/shared/agents'
 import { findModel, MODELS_SHOWN_KEY } from '../../src/shared/models'

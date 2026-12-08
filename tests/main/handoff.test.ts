@@ -12,7 +12,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { recordVersions } from '../../src/main/store/artifacts'
 import { addCandidate, addOwn, confirm, dismiss } from '../../src/main/store/decisions'
 import { openDb } from '../../src/main/store/db'
-import { createGoal } from '../../src/main/store/goals'
+import { insertGoal } from './goalRow'
 import { answerPending, getRun, listEventsForGoal, listForGoal, openPending } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import type { HandoffPacket, HandoffRequest, Run } from '../../src/shared/types'
@@ -36,7 +36,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-  goalId = createGoal(db, { title: 'Pricing model', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Pricing model' }).id
   file = join(root, 'tiers.md')
 })
 afterEach(() => {
@@ -202,7 +202,7 @@ describe('handoff', () => {
 
   it("another goal's real file version is rejected", async () => {
     const source = await sourceRun()
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other' }).id
     const foreignRun = await sup.startRun(other, 'claude', msg('Elsewhere'), { folder: root })
     const foreignFile = join(root, 'other.md')
     writeFileSync(foreignFile, 'other goal')
@@ -230,7 +230,7 @@ describe('handoff', () => {
 
   it("a handoff from another goal's run is rejected", async () => {
     await sourceRun()
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other' }).id
     const foreign = await sup.startRun(other, 'claude', msg('Elsewhere'), { folder: root })
     const handoff = { fromRunId: foreign.id, removed: { decisionIds: [], versionIds: [] }, decisions: [], questionIds: [], files: [] }
     await expect(sup.startRun(goalId, 'codex', msg('Finish it'), { handoff })).rejects.toThrow(/not a run of this goal/i)
@@ -278,7 +278,7 @@ describe('handoff preview waits for artifact scans', () => {
 
   it('rejects a source run that is not a run of the goal', async () => {
     const { previewHandoff } = await import('../../src/main/context/packet')
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' }).id
+    const other = insertGoal(db, { title: 'Other' }).id
     const foreign = await sup.startRun(other, 'claude', msg('x'), { folder: root })
     await expect(previewHandoff(db, goalId, foreign.id, { artifactsSettled: async () => {} })).rejects.toThrow(/not a run of this goal/)
   })

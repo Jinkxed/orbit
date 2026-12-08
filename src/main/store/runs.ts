@@ -6,15 +6,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { startedIn } from '../../shared/outside'
 import { DOT_NOT_IN_GOALS, PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { isFinalAnswer, runDisplayTitle } from '../../shared/runs'
-import type { GoalRunJobs } from '../../shared/standing'
+import { isFinalAnswer } from '../../shared/runs'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { COMPARISON_ACTIONS, type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunEvent, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
-import { dropCard, rekeyCard } from './board'
+import { rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
-import { liveJobs, processRunningOf, recordRead, recordReadSql, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -171,17 +170,18 @@ export const OBSERVED_RUN_SQL = `EXISTS (SELECT 1 FROM external_sessions es2 WHE
 const DRIVEN_ACTIVE_SQL = `r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT ${OBSERVED_RUN_SQL}`
 
 /** SQL true when the session row `es` joined to a run (RUN_SESSION_JOIN) is a filed outside session Orbit only observes. */
-export const observedSessionSql = (es: string): string => `(${es}.state = 'filed' AND ${es}.driven_at IS NULL)`
+const observedSessionSql = (es: string): string => `(${es}.state = 'filed' AND ${es}.driven_at IS NULL)`
 
 /** SQL true for a step (alias `s`) on the goal's main line: not a second opinion or review, which weigh in on a run. */
 const mainLineStepSql = (s: string): string => `(${s}.action IS NULL OR ${s}.action NOT IN (${sqlList(COMPARISON_ACTIONS)}))`
 
 /**
  * SQL true when Chad moved on in the goal of run `r` at or after `at` (ms): he started a main-line step there (a run
- * Orbit started, a second opinion or review aside), so what `r` asked before it no longer waits on him.
+ * Orbit started, a second opinion or review aside), so what `r` asked before it no longer waits on him. A run taken out
+ * of its goal when goals were removed (TOOL-328) is matched by former_goal_id, so a question he moved past stays settled.
  */
 const movedOnSinceSql = (r: string, at: string): string => `EXISTS (SELECT 1 FROM runs later JOIN steps ls ON ls.id = later.step_id
-   WHERE later.goal_id = ${r}.goal_id AND later.id != ${r}.id AND later.origin = 'orbit' AND later.started_at >= ${at} AND ${mainLineStepSql('ls')})`
+   WHERE coalesce(later.goal_id, later.former_goal_id) = coalesce(${r}.goal_id, ${r}.former_goal_id) AND later.id != ${r}.id AND later.origin = 'orbit' AND later.started_at >= ${at} AND ${mainLineStepSql('ls')})`
 
 /**
  * movedOnSinceSql for a turn its provider's record dates at `at`: some keep whole seconds, so only a step a full second
@@ -377,7 +377,7 @@ export function artifactsScanMark(db: DatabaseSync, runId: string): { at: number
 /**
  * Runs not active now whose last turn ended at or after `sinceMs` with no file scan recorded since: the scan job
  * was lost (a quit before it ran). An observed outside run is never scanned: Orbit did not do that work. Nor is a
- * goal-less run: its files belong to no goal.
+ * run in no goal (every board run, since goals were removed): its files belong to no goal.
  */
 export function runsNeedingScan(db: DatabaseSync, sinceMs: number): Run[] {
   const ids = stmt(
@@ -914,41 +914,6 @@ export function listRunsByGoals(db: DatabaseSync, goalIds: string[]): Map<string
   return out
 }
 
-/**
- * Every run filed under a goal whose session's record, while it is read (recordReadSql), last showed background jobs
- * not known dead (liveJobs), whatever its goal's status: a goal marked done keeps its sessions' jobs running. One query
- * from the session rows that hold a job list, with only what Running now shows of each, oldest run first.
- */
-export function goalRunJobs(db: DatabaseSync): GoalRunJobs[] {
-  const rows = stmt(
-    db,
-    `SELECT r.id, r.goal_id, r.provider, r.native_ref, r.title, r.generated_title, st.title AS session_title,
-       es.background_job_list, es.desktop_running, es.driven_at, es.record_activity_at
-     FROM external_sessions es JOIN runs r ON r.id = es.run_id
-     LEFT JOIN session_titles st ON st.provider = r.provider AND st.native_ref = r.native_ref
-     WHERE es.background_job_list IS NOT NULL AND r.goal_id IS NOT NULL AND ${RUN_SESSION_JOIN} AND ${recordReadSql('es', 'r')}
-     ORDER BY r.started_at, r.rowid`,
-  ).all() as {
-    id: string
-    goal_id: string
-    provider: Provider
-    native_ref: string | null
-    title: string | null
-    generated_title: string | null
-    session_title: string | null
-    background_job_list: string
-    desktop_running: number | null
-    driven_at: number | null
-    record_activity_at: number | null
-  }[]
-  return rows.flatMap((r) => {
-    const jobs = liveJobs(r.background_job_list, r.desktop_running, r.driven_at !== null)
-    if (jobs.length === 0) return []
-    const title = runDisplayTitle({ title: r.title ?? '', generatedTitle: r.generated_title, sessionTitle: r.session_title })
-    return [{ runId: r.id, goalId: r.goal_id, provider: r.provider, nativeRef: r.native_ref, title, jobs, recordActivityAt: iso(r.record_activity_at) }]
-  })
-}
-
 /** One query for the last stored final assistant message of each of `runIds` (finalAnswer's), by run id; none when it has none. */
 export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, string> {
   const out = new Map<string, string>()
@@ -1002,14 +967,14 @@ export function listPendingByGoals(db: DatabaseSync, goalIds: string[]): Map<str
 }
 
 /**
- * The folder of the goal's most recent run that is not a second opinion or review (those run in comparison folders
- * outside the work), or null when it has none.
+ * The folder of the most recent run in the goal (or taken out of it when goals were removed, former_goal_id) that is not
+ * a second opinion or review (those run in comparison folders outside the work), or null when it has none.
  */
 export function latestRunFolder(db: DatabaseSync, goalId: string): string | null {
   const row = stmt(
     db,
     `SELECT r.folder FROM runs r JOIN steps s ON s.id = r.step_id
-     WHERE r.goal_id = ? AND r.folder IS NOT NULL AND r.folder != '' AND ${mainLineStepSql('s')}
+     WHERE coalesce(r.goal_id, r.former_goal_id) = ? AND r.folder IS NOT NULL AND r.folder != '' AND ${mainLineStepSql('s')}
      ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`,
   ).get(goalId) as { folder: string } | undefined
   return row?.folder ?? null
@@ -1107,7 +1072,7 @@ const EVENT_STEP_SQL = `(SELECT json_object('type', e.type, 'name', json_extract
 /** SQL true while Orbit drives a turn on run `r`: it is active and no outside session's record is read for it. */
 const DRIVEN_TURN_SQL = `r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT coalesce(${observedSessionSql('es')}, 0)`
 
-/** Every goal-less run, newest activity first. */
+/** Every run on the board (goal_id null: not a second opinion or review kept in its goal), newest activity first. */
 export function listLooseRuns(db: DatabaseSync): LooseRun[] {
   const rows = stmt(
     db,
@@ -1149,24 +1114,6 @@ export function listLooseRuns(db: DatabaseSync): LooseRun[] {
 /** Chad is done with a goal-less run (it moves to Previous work), or not after all; false when it is no goal-less run. */
 export function setRunDone(db: DatabaseSync, runId: string, done: boolean, at = Date.now()): boolean {
   return Number(stmt(db, 'UPDATE runs SET done_at = ? WHERE id = ? AND goal_id IS NULL').run(done ? at : null, runId).changes) === 1
-}
-
-/**
- * Moves a goal-less run and its step into a goal; from then it is that goal's run like any other. Its search rows
- * follow it (search_run_upd fires on goal_id). Its card leaves the board, so it leaves its group and pins (dropCard).
- * Refuses an unknown run or goal, a run already in a goal, and the dot's run (assertGoalTakes).
- */
-export function fileLooseRun(db: DatabaseSync, runId: string, goalId: string): void {
-  transaction(db, () => {
-    const run = getRun(db, runId)
-    if (!run) throw new Error(`Unknown run ${runId}`)
-    if (run.goalId !== null) throw new Error('That run is already in a goal')
-    assertGoalTakes(run.provider, goalId)
-    if (!stmt(db, 'SELECT 1 FROM goals WHERE id = ?').get(goalId)) throw new Error(`Unknown goal ${goalId}`)
-    stmt(db, 'UPDATE runs SET goal_id = ?, done_at = NULL WHERE id = ?').run(goalId, runId)
-    stmt(db, 'UPDATE steps SET goal_id = ? WHERE id = ?').run(goalId, run.stepId)
-    dropCard(db, sessionCardKey(run.provider, run.nativeRef, run.id))
-  })
 }
 
 /**

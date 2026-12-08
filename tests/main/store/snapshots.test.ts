@@ -8,7 +8,7 @@ import { FILE_CHANGED, FILE_GONE } from '../../../src/main/context/packet'
 import { dbPath } from '../../../src/main/paths'
 import { recordVersions } from '../../../src/main/store/artifacts'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createStepAndRun } from '../../../src/main/store/runs'
 import { readSnapshotText, SNAPSHOT_TEXT_LIMIT, snapshotVersion } from '../../../src/main/store/snapshots'
 
@@ -26,7 +26,7 @@ const sha = (s: string): string => createHash('sha256').update(s).digest('hex')
 
 async function setup(content = 'hello') {
   const db = openDb(dbPath())
-  const goal = createGoal(db, { title: 'G', icon: 'rocket', color: 'blue' })
+  const goal = insertGoal(db, { title: 'G' })
   const run = createStepAndRun(db, { goalId: goal.id, instruction: 'go', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root } as Parameters<typeof createStepAndRun>[1])
   const file = join(root, 'doc.md')
   writeFileSync(file, content)
@@ -61,7 +61,7 @@ describe('snapshotVersion', () => {
 
   it("rejects another goal's version id", async () => {
     const { db, version } = await setup('hello')
-    const other = createGoal(db, { title: 'Other', icon: 'rocket', color: 'blue' })
+    const other = insertGoal(db, { title: 'Other' })
     await expect(snapshotVersion(db, other.id, version.id)).rejects.toThrow(FILE_GONE)
     await expect(snapshotVersion(db, other.id, 'no-such-version')).rejects.toThrow(FILE_GONE)
     db.close()

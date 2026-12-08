@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
-import type { FixtureSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { SearchBar } from '../../src/renderer/search/Search'
 import { SECTION_SHOWN } from '../../src/shared/search'
 import type { SiteCollection } from '../../src/shared/siteCollections'
@@ -215,7 +215,6 @@ describe('SearchBar: Show more', () => {
   })
   const answer: SearchResults = {
     sessions: Array.from({ length: SECTION_SHOWN + 3 }, (_, i) => session(i)),
-    hits: [],
     tasks: [{ id: 't1', text: 'Atlas task', state: 'open', dueOn: null }],
     sites: [],
     agents: [],
@@ -224,7 +223,7 @@ describe('SearchBar: Show more', () => {
   function renderBar() {
     const onOpenSession = vi.fn()
     const onLand = vi.fn()
-    render(<SearchBar search={async () => answer} today="2026-12-08" goals={[]} onSelect={vi.fn()} onOpenSession={onOpenSession} onLand={onLand} />)
+    render(<SearchBar search={async () => answer} today="2026-12-08" onOpenSession={onOpenSession} onLand={onLand} />)
     const input = screen.getByRole('combobox', { name: 'Search' })
     input.focus()
     fireEvent.change(input, { target: { value: 'atlas' } })

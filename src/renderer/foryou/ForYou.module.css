@@ -99,7 +99,7 @@
   overflow: hidden;
 }
 
-/* Quick add: the text takes the line; the due day and goal sit at its right. */
+/* Quick add: the text takes the line; the due day sits at its right. */
 .quickAdd {
   display: flex;
   flex-direction: column;
@@ -135,10 +135,6 @@
 .quickDate input::-webkit-calendar-picker-indicator {
   opacity: 0.5;
   cursor: pointer;
-}
-
-.quickGoal {
-  max-width: 200px;
 }
 
 .menu {
@@ -309,7 +305,7 @@
   min-width: 0;
 }
 
-/* The row's facts at its right: due day, source, goal, and Tasks' mark. */
+/* The row's facts at its right: due day, source, and Tasks' mark. */
 .meta {
   display: flex;
   align-items: center;
@@ -409,11 +405,6 @@
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
   outline-offset: var(--border-width-thick);
   border-radius: var(--border-radius-2xs);
-}
-
-.goal {
-  display: inline-flex;
-  flex: none;
 }
 
 .byForYou {

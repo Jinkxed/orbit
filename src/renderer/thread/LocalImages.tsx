@@ -9,7 +9,7 @@ import type { LocalImageRef } from '../../shared/localImages'
 import { basename } from '../../shared/text'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
-import shared from '../goal/shared.module.css'
+import shared from '../shared.module.css'
 import { OpenLink } from '../openExternal'
 import styles from './LocalImages.module.css'
 
@@ -20,7 +20,7 @@ type OpenFile = (href: string, folder: string | null) => void
 const ShowImage = createContext<(thumb: HTMLElement) => void>(() => {})
 
 /**
- * Marks a page whose thumbnails the viewer steps through (a thread, a goal's page); without one, the clicked row's.
+ * Marks a page whose thumbnails the viewer steps through (a thread); without one, the clicked row's.
  * Pages stay mounted, hidden, under Settings, so the scope is the page shown, never the whole document.
  */
 const IMAGE_SCOPE = 'data-image-scope'

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ApprovalHookSettings } from '../../src/renderer/ApprovalHookSettings'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 
 const toggle = () => screen.getByRole('button', { name: /^Claude approvals in Orbit:/ })
 const pick = (label: string) => {

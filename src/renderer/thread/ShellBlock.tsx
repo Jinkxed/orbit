@@ -56,7 +56,7 @@ export const RunBlock = memo(function RunBlock({ run, onStop }: { run: ShellRun;
 })
 
 /** A command's output as an agent's code block shows: stdout, then stderr; nothing when it printed none. */
-export function ShellOutput({ stdout, stderr }: { stdout: string; stderr: string }) {
+function ShellOutput({ stdout, stderr }: { stdout: string; stderr: string }) {
   const output = [stdout, stderr].filter(Boolean).join('\n')
   if (!output) return null
   return (

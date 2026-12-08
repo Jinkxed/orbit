@@ -7,7 +7,7 @@
 import { errorMessage } from '../../src/shared/errors.ts'
 import { CODEX_CLIENT_NAME, type CodexAdapter } from '../../src/main/providers/codex/adapter.ts'
 import { codexThreadPages, type CodexCaller } from '../../src/main/providers/codex/pages.ts'
-import { inTempFolder, tempRoots } from '../../src/main/outside/suggest.ts'
+import { inTempFolder, tempRoots } from '../../src/main/outside/folders.ts'
 import type { Thread } from '../../src/main/providers/codex/protocol/v2/Thread.ts'
 
 /**

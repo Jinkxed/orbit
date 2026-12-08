@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { allowShown, type OutsideApproval, type OutsideApprovalAnswer, type OutsideApprovalResult } from '../../shared/outsideApproval'
 import { StatusLabel } from '../board/status'
 import { PROVIDER_LABEL } from '../composer/send'
-import pending from '../goal/PendingCard.module.css'
+import pending from './PendingCard.module.css'
 import { useAnswerOnce } from '../state/useAnswerOnce'
 import styles from './OutsideApprovalCard.module.css'
 

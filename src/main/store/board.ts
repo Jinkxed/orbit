@@ -159,8 +159,8 @@ export function leaveGroup(db: DatabaseSync, key: string, now = Date.now()): voi
 }
 
 /**
- * Takes a card that left the board for good (filed under a goal, or dismissed) out of its group, which dissolves if
- * fewer than two cards remain, and unpins it.
+ * Takes a card that left the board for good (a dismissed session) out of its group, which dissolves if fewer than two
+ * cards remain, and unpins it.
  */
 export function dropCard(db: DatabaseSync, key: string, now = Date.now()): void {
   transaction(db, () => {
@@ -188,8 +188,8 @@ export function ungroup(db: DatabaseSync, groupId: string, now = Date.now()): vo
 }
 
 /**
- * Pins or unpins a card: a goal, a session or a group by its card key. A new pin goes last in the tab order; pinning a
- * pinned card keeps its time and place. A group's key must name a live group.
+ * Pins or unpins a card: a session or a group by its card key. A new pin goes last in the tab order; pinning a pinned
+ * card keeps its time and place. A group's key must name a live group.
  */
 export function setPinned(db: DatabaseSync, cardKey: string, pinned: boolean, now = Date.now()): void {
   transaction(db, () => {

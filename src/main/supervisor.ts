@@ -35,7 +35,6 @@ import {
   getRun,
   keeperStateStore,
   lastEventSeq,
-  latestRunFolder,
   lastRecoveryRecord,
   lastUserTurn,
   listEventsForRun,
@@ -61,7 +60,7 @@ import {
 } from './store/runs'
 import { afterCommit, transaction } from './store/db'
 import { waitAtMost, withDeadline } from './timeout'
-import { getGoalMeta } from './store/goals'
+import { getGoalMeta, goalFolder } from './store/goals'
 import { saveHandoff } from './store/handoffs'
 import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry } from './outbox'
 
@@ -1032,7 +1031,7 @@ export class RunSupervisor {
         fast: opts.fast === true,
         permissionProfile: opts.permissionProfile ?? 'auto',
         // A provider switch keeps working where the goal last worked.
-        folder: opts.folder ?? (goalId === null ? null : latestRunFolder(this.db, goalId)) ?? goal?.homeFolder ?? '',
+        folder: opts.folder ?? (goalId === null ? '' : goalFolder(this.db, goalId)),
         parentRef: opts.parentRef ?? null,
       })
       opts.onCreated?.(created)

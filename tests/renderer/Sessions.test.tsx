@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, DOT_PREVIEWS, sampleSeed, withDotPreview } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, DOT_PREVIEWS, sampleSeed, withDotPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { dotDisplayName } from '../../src/shared/dot'
 import { DOT_POLLING } from '../../src/renderer/board/SessionCard'
 import type { ChangeEvent } from '../../src/shared/types'
@@ -203,12 +203,11 @@ describe('Board sessions on the fixture bridge', () => {
     expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
   })
 
-  it("a run's card files and marks done through the session calls, an outside card through the outside calls", async () => {
+  it("a run's card marks done through the session calls, an outside card through the outside calls; each renames as its own kind", async () => {
     const bridge = open()
-    const runFile = vi.spyOn(bridge.sessions, 'file')
     const runDone = vi.spyOn(bridge.sessions, 'setDone')
-    const outsideFile = vi.spyOn(bridge.outside, 'file')
     const outsideDone = vi.spyOn(bridge.outside, 'setDone')
+    const rename = vi.spyOn(bridge.sessions, 'rename')
     const runCard = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
     fireEvent.click(within(runCard).getByRole('button', { name: 'Mark Docs site dark mode toggle done' }))
     await waitFor(() => expect(runDone).toHaveBeenCalledWith(expect.any(String), true))
@@ -216,11 +215,18 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.click(within(outsideCard).getByRole('button', { name: 'Mark Quick question about date math done' }))
     await waitFor(() => expect(outsideDone).toHaveBeenCalledWith('o7', true))
     expect(runDone).toHaveBeenCalledTimes(1)
-    const fileCard = await screen.findByRole('listitem', { name: 'Rename the billing webhook handlers' })
-    fireEvent.click(within(fileCard).getByRole('button', { name: 'Add Rename the billing webhook handlers to a goal' }))
-    fireEvent.click(within(fileCard).getAllByRole('menuitem')[0]!)
-    await waitFor(() => expect(runFile).toHaveBeenCalledWith('l1', expect.any(String)))
-    expect(outsideFile).not.toHaveBeenCalled()
+    const renameCard = async (title: string, next: string) => {
+      const card = await screen.findByRole('listitem', { name: title })
+      fireEvent.click(within(card).getByRole('button', { name: `Rename ${title}` }))
+      const field = within(card).getByRole('textbox', { name: 'Session name' })
+      fireEvent.change(field, { target: { value: next } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+    }
+    await renameCard('Rename the billing webhook handlers', 'Billing webhooks')
+    await waitFor(() => expect(rename).toHaveBeenCalledWith({ type: 'run', id: 'l1' }, 'Billing webhooks'))
+    await renameCard('Pull the public pricing pages into a table', 'Pricing table')
+    await waitFor(() => expect(rename).toHaveBeenLastCalledWith({ type: 'outside', id: 'o5' }, 'Pricing table'))
+    expect(rename).toHaveBeenCalledTimes(2)
   })
 
   it("the dot's card, and a task folded under it, offer no New child session, and /clear is not offered on the dot's thread", async () => {
@@ -240,15 +246,16 @@ describe('Board sessions on the fixture bridge', () => {
     expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
   })
 
-  it("the dot's card offers no Add to goal, only Rename, while another session's card offers both", async () => {
+  it("the dot's card offers Rename like every other session's card, and neither offers Add to goal", async () => {
     const name = dotDisplayName(DOT_PREVIEWS.ready!)
     render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'ready'))} />)
     const card = await screen.findByRole('listitem', { name })
-    expect(within(card).queryByRole('button', { name: `Add ${name} to a goal` })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
     fireEvent.click(within(card).getByRole('button', { name: `Rename ${name}` }))
     expect(within(card).getByRole('textbox')).toHaveValue(name)
     const other = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
-    expect(within(other).getByRole('button', { name: 'Add Docs site dark mode toggle to a goal' })).toBeInTheDocument()
+    expect(within(other).getByRole('button', { name: 'Rename Docs site dark mode toggle' })).toBeInTheDocument()
+    expect(within(other).queryByRole('button', { name: /to a goal$/ })).not.toBeInTheDocument()
   })
 
   it("the dot's card says when Orbit polls its conversation instead of hearing it live", async () => {

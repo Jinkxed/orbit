@@ -1,7 +1,5 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Row } from '../../src/renderer/composer/HandoffPreview'
-import { Files } from '../../src/renderer/goal/Files'
 import { applyAppearance, registerLevel, registerThemes, themesFor, unregisterLevel } from '../../src/renderer/theme/core'
 import { FileIcon, ICON_THEMES, register, type IconThemeData } from '../../src/renderer/theme/icons'
 import { iconFor, parseIcon } from '../../src/renderer/theme/icons/fileKind'
@@ -9,7 +7,6 @@ import { ICONS } from '../../src/renderer/theme/icons/glyphs'
 import { ToolIcon } from '../../src/renderer/thread/ToolIcon'
 import { toolView } from '../../src/renderer/thread/toolViews'
 import { checkThemeDef } from '../../src/shared/themes'
-import { run } from './helpers'
 
 const minimal = ICON_THEMES.find((t) => t.id === 'default')!.data
 const colored = ICON_THEMES.find((t) => t.id === 'colored')!.data
@@ -221,29 +218,5 @@ describe('ToolIcon', () => {
 
   it('a file call with no target falls back to its tool kind', () => {
     expect(iconOf('claude', 'Read', '')).toBe('file-text')
-  })
-})
-
-describe('where file icons show', () => {
-  it('a handoff row draws its file icon for a file, never for a decision', () => {
-    const { container } = render(
-      <ul>
-        <Row removed={false} kind="file" name="src/a.ts">
-          <span>src/a.ts</span>
-        </Row>
-        <Row removed={false} kind="decision" name="Keep the 60 day notice">
-          <span>Keep the 60 day notice</span>
-        </Row>
-      </ul>,
-    )
-    const [file, decision] = container.querySelectorAll('li')
-    expect(file!.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('file-code')
-    expect(decision!.querySelector('[data-icon]')).toBeNull()
-  })
-
-  it('the goal files list shows each file with its type icon', () => {
-    const version = (id: string, path: string) => ({ id, artifactId: `a-${id}`, goalId: 'g1', path, sha256: id, size: 1, runId: 'r1', recordedAt: '2026-11-25T10:00:00.000Z', changedSince: false })
-    const { container } = render(<Files runs={[run({ id: 'r1', goalId: 'g1', provider: 'claude', folder: '/p' })]} files={[version('v1', '/p/package.json'), version('v2', '/p/logo.svg')]} />)
-    expect([...container.querySelectorAll('[data-icon]')].map((i) => i.getAttribute('data-icon'))).toEqual(['package', 'image'])
   })
 })

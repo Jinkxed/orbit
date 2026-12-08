@@ -142,7 +142,7 @@
 }
 
 /* Left rail: a column ruled off from the content. Its width is its style (railSize.ts): as wide as Chad dragged it, or
-   folded to icons, a narrow column with room for a tab's icon and its status dot or count. */
+   folded to icons, a narrow column with room for a tab's icon and its count. */
 .rail {
   position: relative;
   display: flex;
@@ -220,14 +220,6 @@
   overflow-y: auto;
 }
 
-.railLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-lg);
-  min-width: 0;
-  max-width: 100%;
-}
-
 .railFoot {
   display: flex;
   flex-direction: column;
@@ -253,28 +245,4 @@
 .menuDisabled {
   color: var(--fg-disabled);
   cursor: default;
-}
-
-/* The strip's short status: a dot in the status color, its label in the tab's accessible name and tooltip. */
-.dot {
-  flex: none;
-  width: var(--padding-sm);
-  height: var(--padding-sm);
-  border-radius: var(--border-radius-rounded);
-}
-
-.dot[data-status='needs_you'] {
-  background: var(--fg-system-destructive);
-}
-
-.dot[data-status='working'] {
-  background: var(--fg-accent-blue);
-}
-
-.dot[data-status='ready_to_review'] {
-  background: var(--fg-system-success);
-}
-
-.dot[data-status='done'] {
-  background: var(--fg-disabled);
 }

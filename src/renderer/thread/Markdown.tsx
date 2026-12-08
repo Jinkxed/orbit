@@ -8,9 +8,9 @@ import { parseOrbitUrl, type OrbitLink } from '../../shared/orbitLinks'
 import { basename } from '../../shared/text'
 import { highlight } from './highlight'
 import { LocalImageRow } from './LocalImages'
-import { isOpenableHref, parseInline, parseMarkdown } from './parseMarkdown'
+import { isOpenableHref, parseMarkdown } from './parseMarkdown'
 import type { Block, Inline } from './parseMarkdown'
-import shared from '../goal/shared.module.css'
+import shared from '../shared.module.css'
 import { OpenLink } from '../openExternal'
 import { SessionNames, sessionLinkLabel } from '../sessionNames'
 import { useCopy } from '../state/useCopy'
@@ -183,13 +183,6 @@ function CodeBlock({ code, lang, onRun }: { code: string; lang: string; onRun: (
     </div>
   )
 }
-
-/** Inline Markdown alone (a finding's line, say), with the same code, file and link rendering as a message. */
-export const InlineMarkdown = memo(function InlineMarkdown({ text, onOpenLink, folder = null }: Pick<MarkdownProps, 'text' | 'onOpenLink' | 'folder'>) {
-  const nodes = useMemo(() => parseInline(text), [text])
-  const shellOpen = useContext(OpenLink)
-  return <span className={styles.inline}>{renderInline(nodes, { open: onOpenLink ?? shellOpen, folder })}</span>
-})
 
 /**
  * The local images a paragraph embeds or links (localImageRef), in order, inside emphasis too. A link's label holds no

@@ -11,9 +11,8 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal } from '../../../src/main/store/goals'
-import { appendEvent, createStepAndRun, fileLooseRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
-import { ensureSearchIndex, search } from '../../../src/main/store/search'
+import { insertGoal } from '../goalRow'
+import { appendEvent, createStepAndRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
@@ -44,7 +43,7 @@ afterEach(() => {
 
 const add = (over: Partial<OutsideSession> = {}): string => upsertExternalSession(db, session(over)).id
 const loose = (over: Parameters<typeof looseRun>[1] = {}) => looseRun(db, over)
-const goal = (title = 'Placeholder goal') => createGoal(db, { title, icon: 'target', color: 'fg-data-blue' }).id
+const goal = (title = 'Placeholder goal') => insertGoal(db, { title }).id
 const deps = () => ({ readHistory: (_p: Provider, ref: string) => claude.readHistory(ref) })
 
 const find = (query: string, limit?: number) => searchSessions(db, HOME, query, limit)
@@ -271,7 +270,7 @@ describe('searchSessions', () => {
     expect(find('quokkafish')[0]!.title).toBe(paddedRow.firstMessage)
   })
 
-  it('a word shorter than three characters matches too, like the goal index: every word as a substring', () => {
+  it('a word shorter than three characters matches too: every word as a substring', () => {
     const go = add({ title: 'Go live', firstMessage: 'm', folder: `${HOME}/x` })
     const hiring = add({ title: 'Hiring plan', firstMessage: 'm', folder: `${HOME}/y` })
     const run = loose({ instruction: 'Ship v2 on Friday', folder: `${HOME}/z` })
@@ -285,7 +284,7 @@ describe('searchSessions', () => {
     expect(ids('qq')).toEqual([])
   })
 
-  it('letter case folds as in the goal index: any script for a word of three characters or more', () => {
+  it('letter case folds in any script for a word of three characters or more', () => {
     const cafe = add({ title: 'CAFÉ menu redesign', firstMessage: 'm' })
     const greek = add({ title: 'Οδός Αθηνάς', firstMessage: 'm' })
     expect(ids('café')).toEqual([cafe])
@@ -324,15 +323,12 @@ describe('searchSessions', () => {
     expect(ids('_')).toEqual([odd])
   })
 
-  it('the goal index leaves sessions out, and its hits do not come back as sessions', () => {
+  it('a goal kept from before goals were removed is never a session hit, nor is a run still in one', () => {
     const g = goal('Zebracorn goal')
     const s = add({ title: 'Zebracorn session', firstMessage: 'm' })
-    expect(search(db, 'zebracorn')).toEqual([{ goalId: g, kind: 'goal', refId: g, text: 'Zebracorn goal' }])
     expect(ids('zebracorn')).toEqual([s])
-    // A run in a goal is the goal's hit, never a session.
     createStepAndRun(db, { goalId: g, instruction: 'Quokkafish in a goal', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     expect(ids('quokkafish')).toEqual([])
-    expect(search(db, 'quokkafish')).toHaveLength(1)
   })
 })
 
@@ -387,20 +383,12 @@ describe('the session index follows tracked sessions', () => {
     expect(indexed('outside', id)).toHaveLength(1)
   })
 
-  it('a session filed under a goal, dismissed, or dropped by the watcher is no longer a session hit', async () => {
-    const g = goal()
-    const filed = session({ title: 'Filed zebracorn', firstMessage: 'm' })
-    const filedId = upsertExternalSession(db, filed).id
+  it('a session dismissed, or dropped by the watcher, is no longer a session hit', async () => {
     const dismissed = add({ title: 'Dismissed zebracorn', firstMessage: 'm' })
     const dropped = session({ title: 'Dropped zebracorn', firstMessage: 'm' })
     const droppedId = upsertExternalSession(db, dropped).id
     const kept = add({ title: 'Kept zebracorn', firstMessage: 'm' })
-    expect(ids('zebracorn').sort()).toEqual([filedId, dismissed, droppedId, kept].sort())
-
-    const run = await fileOutsideSession(db, filedId, g, deps())
     expect(ids('zebracorn').sort()).toEqual([dismissed, droppedId, kept].sort())
-    // It is the goal's run now, found by the goal index.
-    expect(search(db, 'filed zebracorn')).toEqual([{ goalId: g, kind: 'run', refId: run.id, text: 'Filed zebracorn' }])
 
     dismissOutsideSession(db, dismissed)
     expect(ids('zebracorn').sort()).toEqual([droppedId, kept].sort())
@@ -413,7 +401,7 @@ describe('the session index follows tracked sessions', () => {
   it('a session continued without a goal is found as its goal-less run, still by its own first message', async () => {
     const s = session({ title: 'Named session', firstMessage: 'set up the zebracorn pipeline', folder: `${HOME}/code/pipeline` })
     const id = upsertExternalSession(db, s).id
-    const run = await fileOutsideSession(db, id, null, deps())
+    const run = await fileOutsideSession(db, id, deps())
     expect(find('zebracorn')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Named session', folder: '~/code/pipeline' })])
     expect(ids('named session')).toEqual([run.id])
     expect(indexed('outside', id)).toEqual([])
@@ -444,15 +432,14 @@ describe('the session index follows tracked sessions', () => {
     expect(find('pangolin')).toEqual([expect.objectContaining({ id: run.id, title: 'Named pangolin' })])
   })
 
-  it('a goal-less run filed into a goal is no longer a session hit', () => {
+  it('a run taken out of its goal (the launch migration does it) becomes a session hit', () => {
     const g = goal()
-    const filed = loose({ instruction: 'Filed zebracorn run' })
+    const filed = createStepAndRun(db, { goalId: g, instruction: 'Filed zebracorn run', action: null, provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
     const kept = loose({ instruction: 'Kept zebracorn run' })
-    expect(ids('zebracorn').sort()).toEqual([filed.id, kept.id].sort())
-    fileLooseRun(db, filed.id, g)
     expect(ids('zebracorn')).toEqual([kept.id])
-    expect(search(db, 'filed zebracorn')).toEqual([{ goalId: g, kind: 'run', refId: filed.id, text: 'Filed zebracorn run' }])
-    expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'loose'").get()).toEqual({ n: 1 })
+    db.prepare('UPDATE runs SET goal_id = NULL WHERE id = ?').run(filed.id)
+    expect(ids('zebracorn').sort()).toEqual([filed.id, kept.id].sort())
+    expect(db.prepare("SELECT count(*) AS n FROM session_search_index WHERE kind = 'loose'").get()).toEqual({ n: 2 })
   })
 
   it('a search matches in the text index first, then reads only the rows it matched, in one statement', () => {
@@ -497,7 +484,6 @@ describe('ensureSessionIndex', () => {
   const reopen = () => {
     db.close()
     db = openDb(dbPath())
-    ensureSearchIndex(db)
     ensureSessionIndex(db, HOME)
   }
 
@@ -531,8 +517,7 @@ describe('ensureSessionIndex', () => {
     expect(written(() => ensureSessionIndex(db, HOME))).toBe(0)
   })
 
-  it('a database from before sessions were indexed gains them when it is next opened, and keeps its goal index', () => {
-    const g = goal('Vendor zebracorn MSA')
+  it('a database from before sessions were indexed gains them when it is next opened', () => {
     const named = session({ title: null, firstMessage: 'untitled quokkafish ask', folder: '/opt/work' })
     const namedId = upsertExternalSession(db, named).id
     renameInOrbit(db, named.provider, named.nativeRef, 'Renamed narwhalbat')
@@ -540,7 +525,7 @@ describe('ensureSessionIndex', () => {
     const gone = add({ title: 'Dismissed zebracorn', firstMessage: 'm' })
     dismissOutsideSession(db, gone)
     const run = loose({ instruction: 'Ship the axolotl importer', folder: `${HOME}/code/importer` })
-    // As that Orbit left it: sessions and runs in their tables, goals indexed, no session index and nothing recorded of one.
+    // As that Orbit left it: sessions and runs in their tables, no session index and nothing recorded of one.
     db.exec('DROP TABLE session_search_fts')
     db.exec('DROP TABLE session_search_index')
     db.prepare("DELETE FROM settings WHERE key LIKE 'search.%'").run()
@@ -549,7 +534,6 @@ describe('ensureSessionIndex', () => {
     db = openDb(dbPath())
     // The schema alone indexes nothing that was already there: without the launch hook the sessions are not found.
     expect(ids('zebracorn')).toEqual([])
-    ensureSearchIndex(db)
     ensureSessionIndex(db, HOME)
     expect(find('zebracorn')).toEqual([
       { id: listed, kind: 'outside', provider: 'claude', title: 'Listed zebracorn', folder: '~/code/app', activityAt: new Date(300).toISOString() },
@@ -558,7 +542,6 @@ describe('ensureSessionIndex', () => {
     expect(find('narwhalbat')).toEqual([expect.objectContaining({ id: namedId, title: 'Renamed narwhalbat', folder: '/opt/work' })])
     expect(ids('quokkafish')).toEqual([namedId])
     expect(find('axolotl')).toEqual([expect.objectContaining({ id: run.id, kind: 'run', title: 'Ship the axolotl importer', folder: '~/code/importer' })])
-    expect(search(db, 'zebracorn')).toEqual([{ goalId: g, kind: 'goal', refId: g, text: 'Vendor zebracorn MSA' }])
 
     // The next launch finds it filled and leaves it alone, and the triggers keep it current from here.
     mark()

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { OutsideRow } from '../../src/shared/types'
 import { outsideRow } from './helpers'
 
@@ -20,7 +20,7 @@ const inFolder = () => outsideRow({ id: `f${++n}`, firstMessage: `Folder ask ${n
 const noFolder = outsideRow({ id: 'n', firstMessage: 'Nowhere ask', folder: null })
 
 async function openOn(row: OutsideRow) {
-  const bridge = createFixtureBridge({ goals: [], settings: { 'ui.selected': `session:outside:${row.id}` }, outside: [row] })
+  const bridge = createFixtureBridge({ settings: { 'ui.selected': `session:outside:${row.id}` }, outside: [row] })
   render(<App bridge={bridge} />)
   await screen.findByRole('heading', { name: row.firstMessage })
   return bridge

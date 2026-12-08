@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { ScheduleSettings } from '../../src/renderer/ScheduleSettings'
 import { WeekHoursProvider } from '../../src/renderer/usage/useWeekHours'
 import { SCHEDULE_KEY } from '../../src/shared/schedule'

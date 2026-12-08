@@ -1,35 +1,5 @@
-/* The goal composer takes the board composer's surface (SessionComposer.module.css): one rounded raised box with a
-   hairline, the text borderless inside it, the controls in a row under it. */
-.composer {
-  position: relative;
-  box-sizing: border-box;
-  width: 100%;
-  padding: var(--padding-md) var(--padding-md) var(--padding-sm);
-  background: var(--bg-elevation-1);
-  border: var(--border-width-thin) solid var(--border-primary);
-  border-radius: var(--border-radius-md);
-  transition: border-color 120ms ease;
-}
-
-.composer:hover {
-  border-color: var(--border-interactive-secondary-enabled);
-}
-
-.composer:focus-within {
-  border-color: var(--border-input-controls-primary-hover);
-}
-
-.input.input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: var(--padding-xs);
-  border: none;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  resize: none;
-}
-
+/* The model picker (ModelPicker): its anchor, its menu and that menu's rows. RunSettings borrows .missingOption for
+   its own menus' disabled rows. */
 .pickerRoot {
   position: relative;
 }

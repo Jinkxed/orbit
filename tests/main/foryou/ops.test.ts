@@ -9,7 +9,7 @@ import { readInputs, type TodoInputRow } from '../../../src/main/store/followups
 import { FOR_YOU_SYSTEM_PROMPT, batchMessage, tellMessage } from '../../../src/main/foryou/prompt'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { createGoal } from '../../../src/main/store/goals'
+import { insertGoal } from '../goalRow'
 import { createTaskGroup, dissolveTaskGroup, moveTodo, recordSend } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, listTodos } from '../../../src/main/store/todos'
 import type { ForYouOp } from '../../../src/shared/types'
@@ -285,7 +285,7 @@ describe('applyBatch', () => {
   })
 
   it('an applied batch writes one event per change with the batch id', () => {
-    const goal = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
+    const goal = insertGoal(db, { title: 'Placeholder goal' }).id
     const a = fromSession('First follow-up')
     const b = fromSession('Second follow-up')
     const c = fromSession('Third follow-up')

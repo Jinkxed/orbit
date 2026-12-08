@@ -104,7 +104,7 @@ describe("the dot's tasks on the board", () => {
     expect(row(null).parentId).toBeNull()
 
     // Continued in Orbit, the run keeps the marker and still folds under the dot.
-    const filed = await fileOutsideSession(db, made, null, { readHistory: async () => null })
+    const filed = await fileOutsideSession(db, made, { readHistory: async () => null })
     expect((db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(filed.id) as { parent_ref: string }).parent_ref).toBe(DOT_PARENT_REF)
     const runRow = looseRunRows(db, root, [], { rowByRef: boardRowsByRef(db), dot: board }).find((r) => r.id === filed.id)!
     expect(runRow.parentId).toBe(dot.id)
@@ -138,7 +138,7 @@ describe("what Orbit's updates to the dot read of a row", () => {
     const rows = outsideRows(db, root, [], { dot: null })
     expect(rows.find((r) => r.id === made)!.dotTask).toBe(true)
     expect(rows.find((r) => r.id === plain)!).not.toHaveProperty('dotTask')
-    const filed = await fileOutsideSession(db, made, null, { readHistory: async () => null })
+    const filed = await fileOutsideSession(db, made, { readHistory: async () => null })
     expect(looseRunRows(db, root, [], { dot: null }).find((r) => r.id === filed.id)!.dotTask).toBe(true)
   })
 

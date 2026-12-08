@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/orbit.fixture'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { Sites } from '../../src/renderer/sites/Sites'
 import type { SitesProps } from '../../src/renderer/sites/Sites'
@@ -157,10 +157,10 @@ describe('Sites', () => {
   })
 
   it('links a row to the session that published it, by the title main gives it, and shows nothing when no session is known', () => {
-    const fromBoard = { ref: { type: 'outside' as const, id: 'o1' }, goalId: null, title: 'Check the MSA' }
-    const fromGoal = { ref: { type: 'run' as const, id: 'r9' }, goalId: 'g1', title: 'Outline the board deck' }
+    const fromBoard = { ref: { type: 'outside' as const, id: 'o1' }, title: 'Check the MSA' }
+    const fromRun = { ref: { type: 'run' as const, id: 'r9' }, title: 'Outline the board deck' }
     const props = renderSites({
-      sites: { sites: [artifact('a1', 'Liability table', { session: fromBoard }), artifact('a2', 'Board outline', { session: fromGoal }), artifact('a3', 'Orphan')], problems: [], collections: [], collectionProblems: [] },
+      sites: { sites: [artifact('a1', 'Liability table', { session: fromBoard }), artifact('a2', 'Board outline', { session: fromRun }), artifact('a3', 'Orphan')], problems: [], collections: [], collectionProblems: [] },
     })
     const liability = within(region('Claude artifacts')).getByRole('listitem', { name: 'Liability table' })
     expect(liability).toHaveTextContent('from Check the MSA')
@@ -168,7 +168,7 @@ describe('Sites', () => {
     expect(props.onGoTo).toHaveBeenLastCalledWith(fromBoard)
     const outline = within(region('Claude artifacts')).getByRole('listitem', { name: 'Board outline' })
     fireEvent.click(within(outline).getByRole('button', { name: 'from Outline the board deck' }))
-    expect(props.onGoTo).toHaveBeenLastCalledWith(fromGoal)
+    expect(props.onGoTo).toHaveBeenLastCalledWith(fromRun)
     const orphan = within(region('Claude artifacts')).getByRole('listitem', { name: 'Orphan' })
     expect(within(orphan).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Copy link to Orphan', 'Open Orphan'])
   })
@@ -283,14 +283,18 @@ describe('useOrbit’s sites', () => {
     await broadcast({ kind: 'standing' })
     expect(list).toHaveBeenCalledTimes(3)
 
-    // Session changes (a filing, a rename, a running goal's many broadcasts) read at most once per interval, and a
+    // Session changes (a filing, a rename, a running session's many broadcasts) read at most once per interval, and a
     // stream of them never puts the read off past it.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
+      // A run kept under a goal from before goals were removed changing ('goals') names no session a row links to: it reads nothing.
+      await broadcast({ kind: 'goals', goalId: 'g1' })
+      await act(async () => vi.advanceTimersByTime(SITES_SESSION_READ_MS + 5))
+      expect(list).toHaveBeenCalledTimes(3)
       await broadcast({ kind: 'outside' })
       for (let i = 0; i < 5; i++) {
         await act(async () => vi.advanceTimersByTime(SITES_SESSION_READ_MS / 5 - 1))
-        await broadcast({ kind: 'goals', goalId: 'g1' })
+        await broadcast({ kind: 'sessions' })
       }
       expect(list).toHaveBeenCalledTimes(3)
       await act(async () => vi.advanceTimersByTime(5))
@@ -432,13 +436,14 @@ describe('the Sites tab in the app', () => {
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:run:l1'))
   })
 
-  it('a site published from a run under a goal opens that goal at the run', async () => {
+  it('a site published from a run Orbit drives opens that run’s thread', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('tab', { name: 'Sites' }))
     await waitFor(() => expect(rowNames('Claude artifacts')).toContain('Q4 board deck outline'))
     const row = within(region('Claude artifacts')).getByRole('listitem', { name: 'Q4 board deck outline' })
-    fireEvent.click(within(row).getByRole('button', { name: 'from Draft the Q4 board deck outline' }))
-    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('deck'))
+    fireEvent.click(within(row).getByRole('button', { name: 'from Draft the Q4 board deck narrative' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:run:d1'))
+    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Draft the Q4 board deck narrative'))
   })
 })

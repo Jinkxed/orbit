@@ -4,12 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import { dueLabel } from '../../shared/dates'
-import type { Goal, TaskGroup, Todo, TodoPatch } from '../../shared/types'
+import type { TaskGroup, Todo, TodoPatch } from '../../shared/types'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
 import { PROVIDER_LABEL } from '../composer/send'
 import dialogStyles from '../dialog.module.css'
-import { GoalGlyph } from '../goal/look'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
@@ -20,8 +19,6 @@ import { OriginTag, VerdictTag } from './tags'
 
 export interface TodoRowProps {
   todo: Todo
-  /** The goal it is linked to, when it is and that goal is still listed. */
-  goal: Goal | undefined
   today: string
   onUpdate(id: string, patch: TodoPatch): Promise<unknown>
   onClose(id: string): Promise<unknown>
@@ -52,7 +49,7 @@ export interface TodoRowProps {
  * One follow-up on one line: a check that closes it (or reopens it from Done this week), on an open Auto task an X beside
  * it that dismisses it (ignored, not done), its text (click to edit in place: Enter or leaving the field saves, Escape
  * cancels), then its due day (click to set, change or clear it), where it
- * came from when a session left it, its goal, a quiet "by Tasks" with Undo when Tasks made the latest change, on an
+ * came from when a session left it, a quiet "by Tasks" with Undo when Tasks made the latest change, on an
  * open task a play button that puts its text in the prompt box (shown on the row's hover or focus, like More), and
  * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
  * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
@@ -60,7 +57,6 @@ export interface TodoRowProps {
  */
 export function TodoRow({
   todo,
-  goal,
   today,
   onUpdate,
   onClose,
@@ -175,11 +171,6 @@ export function TodoRow({
             )
           )}
           {!compact && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
-          {goal && (
-            <span role="img" aria-label={`Goal: ${goal.title}`} title={goal.title} className={styles.goal}>
-              <GoalGlyph icon={goal.icon} color={goal.color} size={14} />
-            </span>
-          )}
           {todo.lastEvent?.by === 'for_you' && (
             <span className={styles.byForYou}>
               <Text variant="body-xs" tone="tertiary" as="span">

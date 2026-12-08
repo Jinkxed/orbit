@@ -10,8 +10,7 @@ import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, rena
 import { openDb } from '../../../src/main/store/db'
 import { GROUP_KEYS_MAX } from '../../../src/shared/board'
 import { upsertExternalSession } from '../../../src/main/store/external'
-import { createGoal } from '../../../src/main/store/goals'
-import { createStepAndRun, fileLooseRun, setNativeRef } from '../../../src/main/store/runs'
+import { createStepAndRun, setNativeRef } from '../../../src/main/store/runs'
 import type { Provider } from '../../../src/shared/types'
 
 let root: string
@@ -472,55 +471,37 @@ describe('a run key the run has outgrown', () => {
 })
 
 describe('a card that leaves the board for good', () => {
-  const goalId = () => createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
   const outsideSession = (nativeRef: string) =>
     upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
   /** The native ref of a claude session card key. */
   const refOf = (key: string) => key.slice('claude:'.length)
   /** Files the outside session with no provider history, expecting the claim told exactly once. */
-  const file = async (id: string, goal: string | null) => {
+  const file = async (id: string) => {
     let claims = 0
-    const run = await fileOutsideSession(db, id, goal, { readHistory: async () => null, onClaimed: () => claims++ })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null, onClaimed: () => claims++ })
     expect(claims).toBe(1)
     return run
   }
 
-  it('filed under a goal, an outside session leaves its group, dissolving it under two', async () => {
-    const id = outsideSession(refOf(A))
-    const g = makeGroup(db, [A, B], 'Billing', 100)
-    await file(id, goalId())
-    expect(boardLayout(db)).toEqual({ groups: [], groupOf: {}, pinned: [] })
-    expect(groupRow(g.id).dissolved_at).not.toBeNull()
+  it('continued in Orbit with nothing on the board, the claim is still told and no row is written', async () => {
+    await file(outsideSession(refOf(A)))
     expect(cardRows()).toEqual([])
   })
 
-  it('filed under a goal, a pinned outside session loses its pin', async () => {
-    const id = outsideSession(refOf(A))
-    setPinned(db, A, true)
-    setPinned(db, B, true)
-    await file(id, goalId())
-    expect(boardLayout(db).pinned).toEqual([B])
-  })
-
-  it('filed under a goal with nothing on the board, the claim is still told and no row is written', async () => {
-    await file(outsideSession(refOf(A)), goalId())
-    expect(cardRows()).toEqual([])
-  })
-
-  it('continued as a goal-less run, an outside session keeps its group and pin', async () => {
+  it('continued in Orbit as a run, an outside session keeps its group and pin', async () => {
     const id = outsideSession(refOf(A))
     const g = makeGroup(db, [A, B], 'Billing')
     setPinned(db, C, true)
     const before = boardLayout(db)
-    const run = await file(id, null)
+    const run = await file(id)
     expect(run.goalId).toBeNull()
     expect(boardLayout(db)).toEqual(before)
     expect(before.groupOf[A]).toBe(g.id)
 
-    // Pinned on its own, the goal-less run keeps that pin too.
+    // Pinned on its own, the run keeps that pin too.
     const other = 'claude:00000000-0000-4000-8000-0000000000c9'
     setPinned(db, other, true)
-    await file(outsideSession(refOf(other)), null)
+    await file(outsideSession(refOf(other)))
     expect(boardLayout(db).pinned).toContain(other)
   })
 
@@ -539,22 +520,5 @@ describe('a card that leaves the board for good', () => {
     dismissOutsideSession(db, pinnedOnly)
     dismissOutsideSession(db, outsideSession('00000000-0000-4000-8000-0000000000f2'))
     expect(boardLayout(db)).toEqual({ groups: [g], groupOf: { [B]: g.id, [C]: g.id }, pinned: [pinnedKey] })
-  })
-
-  it('a goal-less run filed under a goal leaves its group and pin', () => {
-    const run = looseRun()
-    setNativeRef(db, run.id, '019a0000-0000-7000-8000-0000000000aa')
-    const key = 'codex:019a0000-0000-7000-8000-0000000000aa'
-    const g = makeGroup(db, [key, A], 'Billing')
-    fileLooseRun(db, run.id, goalId())
-    expect(boardLayout(db)).toEqual({ groups: [], groupOf: {}, pinned: [] })
-    expect(groupRow(g.id).dissolved_at).not.toBeNull()
-
-    const pinnedRun = looseRun('claude')
-    setPinned(db, `run:${pinnedRun.id}`, true)
-    fileLooseRun(db, pinnedRun.id, goalId())
-    expect(cardRows()).toEqual([])
-    fileLooseRun(db, looseRun('claude').id, goalId())
-    expect(cardRows()).toEqual([])
   })
 })

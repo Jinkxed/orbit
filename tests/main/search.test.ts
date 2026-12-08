@@ -21,7 +21,6 @@ const agent: StandingAgent = {
 
 const sources = (over: Partial<SearchSources> = {}): SearchSources => ({
   sessions: () => [],
-  hits: () => [],
   todos: () => [todo({ id: 't1', text: 'Write the morning brief' })],
   sites: () => Promise.resolve({ sites: [], problems: [], collections: [], collectionProblems: [] }),
   standing: () => Promise.resolve({ agents: [agent], problems: [] }),
@@ -33,11 +32,10 @@ const boom = (message: string) => () => {
 }
 
 describe('searchEverything', () => {
-  it('answers the sessions and goal index hits, beside the tasks, sites and agents matching', async () => {
+  it('answers the sessions, beside the tasks, sites and agents matching', async () => {
     const found = await searchEverything('brief', sources())
     expect(found).toEqual({
       sessions: [],
-      hits: [],
       tasks: [{ id: 't1', text: 'Write the morning brief', state: 'open', dueOn: null }],
       sites: [],
       agents: [{ key: 'claude-desktop:brief', name: 'Morning brief', provider: 'claude', where: 'Claude scheduled tasks', lastRunAt: null }],
@@ -61,24 +59,26 @@ describe('searchEverything', () => {
     expect(found.error).toBe('Tasks could not be searched: database is locked. Sites could not be searched: saved copy unreadable.')
   })
 
-  it('names the sessions and the goal index apart, so either failing is told by its own name', async () => {
-    const found = await searchEverything('brief', sources({ sessions: boom('no session index'), hits: boom('no goal index') }))
+  it('a session index that cannot be read is named Sessions, and the others still answer', async () => {
+    const found = await searchEverything('brief', sources({ sessions: boom('no session index') }))
+    expect(found.sessions).toEqual([])
     expect(found.tasks.map((t) => t.id)).toEqual(['t1'])
-    expect(found.error).toBe('Sessions could not be searched: no session index. Goals, decisions, files and runs could not be searched: no goal index.')
+    expect(found.agents.map((a) => a.name)).toEqual(['Morning brief'])
+    expect(found.error).toBe('Sessions could not be searched: no session index.')
   })
 
   it('fails only when every kind failed', async () => {
     await expect(
-      searchEverything('brief', { sessions: boom('a'), hits: boom('e'), todos: boom('b'), sites: boom('c'), standing: boom('d') }),
+      searchEverything('brief', { sessions: boom('a'), todos: boom('b'), sites: boom('c'), standing: boom('d') }),
     ).rejects.toThrow(
-      'Sessions could not be searched: a. Goals, decisions, files and runs could not be searched: e. Tasks could not be searched: b. Sites could not be searched: c. Agents could not be searched: d.',
+      'Sessions could not be searched: a. Tasks could not be searched: b. Sites could not be searched: c. Agents could not be searched: d.',
     )
   })
 
   it('fails when every kind this launch has failed, a hub it did not make counting as none', async () => {
     await expect(
-      searchEverything('brief', { sessions: boom('a'), hits: boom('e'), todos: boom('b'), sites: () => undefined, standing: () => undefined }),
-    ).rejects.toThrow('Sessions could not be searched: a. Goals, decisions, files and runs could not be searched: e. Tasks could not be searched: b.')
+      searchEverything('brief', { sessions: boom('a'), todos: boom('b'), sites: () => undefined, standing: () => undefined }),
+    ).rejects.toThrow('Sessions could not be searched: a. Tasks could not be searched: b.')
   })
 
   it('names the failures in kind order whatever order they settle in, each a sentence', async () => {

@@ -3,21 +3,8 @@ import { Circle } from 'lucide-react'
 import { describe, expect, it, vi } from 'vitest'
 import { HostBadge } from '../../src/renderer/board/brands'
 import { CardIcon, ColumnHead, DoneCheck } from '../../src/renderer/board/status'
-import { openGoalItems } from '../../src/renderer/MenuList'
-import { goal } from './helpers'
 
 describe('shared board parts', () => {
-  it('openGoalItems lists goals that are not done and passes the picked id', () => {
-    const onPick = vi.fn()
-    const items = openGoalItems(
-      [goal({ id: 'a', title: 'Alpha' }), goal({ id: 'b', title: 'Beta', status: 'done' }), goal({ id: 'c', title: 'Gamma', status: 'working' })],
-      onPick,
-    )
-    expect(items.map((i) => i.label)).toEqual(['Alpha', 'Gamma'])
-    items[1]!.onSelect()
-    expect(onPick).toHaveBeenCalledWith('c')
-  })
-
   it('DoneCheck keeps the board defaults and takes its own icon, words and class', () => {
     const onToggle = vi.fn()
     const { rerender } = render(<DoneCheck title="Launch notes" done={false} onToggle={onToggle} />)

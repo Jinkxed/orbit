@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
-import { createGoal, listGoals } from '../../src/main/store/goals'
-import { listPendingForGoal } from '../../src/main/store/runs'
+import { insertGoal } from './goalRow'
+import { getRun, listPendingForGoal } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { RequestGoneError } from '../../src/main/providers/types'
 import { msg } from './helpers'
@@ -29,20 +29,21 @@ beforeEach(() => {
   codex = new FakeAdapter('codex')
   broadcasts = []
   sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
-  goalId = createGoal(db, { title: 'Pending goal', icon: 'rocket', color: 'blue' }).id
+  goalId = insertGoal(db, { title: 'Pending goal' }).id
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
 })
 
-const status = () => listGoals(db).find((g) => g.id === goalId)!.status
+/** Whether the run's turn runs, and how many requests wait on Chad: what its card and thread show. */
+const state = (runId: string) => ({ running: getRun(db, runId)!.status === 'running', open: listPendingForGoal(db, goalId).filter((p) => p.runId === runId && p.state === 'open').length })
 const createdAt = (id: string) => (db.prepare('SELECT created_at AS at FROM pending_requests WHERE id = ?').get(id) as { at: number }).at
 
 describe('pending requests', () => {
-  it('request.opened sets goal needs_you and broadcasts', async () => {
+  it('request.opened opens a request on the run and broadcasts', async () => {
     const run = await sup.startRun(goalId, 'codex', msg('Run the tests'))
-    expect(status()).toBe('working')
+    expect(state(run.id)).toEqual({ running: true, open: 0 })
     broadcasts.length = 0
     codex.emit(run.id, {
       type: 'request.opened',
@@ -50,7 +51,7 @@ describe('pending requests', () => {
       kind: 'approval',
       prompt: { method: 'item/commandExecution/requestApproval', params: { command: 'npm test' } },
     })
-    expect(status()).toBe('needs_you')
+    expect(state(run.id)).toEqual({ running: true, open: 1 })
     expect(broadcasts).toContain(goalId)
     expect(listPendingForGoal(db, goalId)[0]).toMatchObject({ kind: 'approval', state: 'open', providerRequestId: '7' })
   })
@@ -81,7 +82,7 @@ describe('pending requests', () => {
     const [again] = listPendingForGoal(db, goalId)
     expect(again).toMatchObject({ id: p!.id, state: 'open' })
     expect(createdAt(p!.id)).toBeGreaterThan(at)
-    expect(status()).toBe('needs_you')
+    expect(state(run.id).open).toBe(1)
     expect(claude.callsOf('answer')).toHaveLength(1)
     expect(await sup.answer(p!.id, { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
     expect(claude.callsOf('answer').at(-1)).toMatchObject({ providerRequestId: 'r1', answer: { decision: 'decline' } })
@@ -127,12 +128,12 @@ describe('pending requests', () => {
     expect(claude.callsOf('answer')).toHaveLength(0)
   })
 
-  it('goal returns to working after the request is answered', async () => {
+  it('the run waits on nothing once the request is answered, and works on', async () => {
     const run = await sup.startRun(goalId, 'claude', msg('Edit it'))
     claude.emit(run.id, { type: 'request.opened', providerRequestId: 'r1', kind: 'question', prompt: {} })
-    expect(status()).toBe('needs_you')
+    expect(state(run.id)).toEqual({ running: true, open: 1 })
     const [p] = listPendingForGoal(db, goalId)
     await sup.answer(p!.id, { kind: 'question', answers: { Q: 'A' } })
-    expect(status()).toBe('working')
+    expect(state(run.id)).toEqual({ running: true, open: 0 })
   })
 })

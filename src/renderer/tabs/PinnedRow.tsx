@@ -4,10 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent, MouseEvent, ReactNode } from 'react'
 import { CardIcon } from '../board/status'
 import { TicketMark } from '../board/TicketChip'
-import { placementLook } from '../goal/look'
+import { placementLook } from '../board/look'
 import { FamilyTabs } from '../thread/FamilyTabs'
 import type { FamilyTabsProps } from '../thread/FamilyTabs'
-import { GoalContent, goalTip } from './GoalTabs'
 import { moveTo } from './moveTo'
 import type { PinnedTab } from './pinnedTabs'
 import type { NavLabels } from '../views'
@@ -118,8 +117,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
                   tabIndex={key === focusKey ? 0 : -1}
                   draggable
                   className={styles.tab}
-                  // A goal's says its status too: the dot inside the tab shows it only in color.
-                  tooltip={p.card.kind === 'goal' ? goalTip(p.card.goal) : p.title}
+                  tooltip={p.title}
                   onClick={() => onOpen(key)}
                 >
                   <PinnedFace tab={p} active={active} iconOnly={iconOnly} />
@@ -151,13 +149,11 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
 }
 
 /**
- * A pinned tab's face: a goal as its top tab shows it (glyph, title, status dot); a session its status icon and title;
- * a group its status icon, the group mark and its label. A session's or group's status is read out after its title.
- * Icon only, the title is kept for the tab's accessible name but not shown.
+ * A pinned tab's face: a session its status icon and title; a group its status icon, the group mark and its label. Its
+ * status is read out after its title. Icon only, the title is kept for the tab's accessible name but not shown.
  */
 function PinnedFace({ tab, active, iconOnly }: { tab: PinnedTab; active: boolean; iconOnly: boolean }) {
   const { card } = tab
-  if (card.kind === 'goal') return <GoalContent goal={card.goal} emphasis={active} iconOnly={iconOnly} />
   // CardIcon reads out new output itself.
   const { spoken } = placementLook(card)
   return (

@@ -1,18 +1,17 @@
-import { familyOpens, goalPlacement, liftWorking, waitingMember } from './outside'
+import { familyOpens, liftWorking, waitingMember } from './outside'
 import type { BoardColumn, Placement, SessionFamily } from './outside'
 import { isProvider } from './types'
-import type { BoardGroup, BoardLayout, Goal, OutsideRow, Provider } from './types'
+import type { BoardGroup, BoardLayout, OutsideRow, Provider } from './types'
 
 /** A provider session as one key: `provider:nativeRef`, the form runs.parent_ref stores. */
 export const sessionRefKey = (provider: Provider, nativeRef: string): string => `${provider}:${nativeRef}`
 
 /** Board card keys: what Chad's groups and pins are stored against (BoardLayout). */
-export const goalCardKey = (goalId: string): string => `goal:${goalId}`
 export const groupCardKey = (groupId: string): string => `group:${groupId}`
 
 /**
  * A session's card key: `provider:nativeRef` when its native ref is known (the same for an outside session and the
- * goal-less run it becomes), else `run:<id>` for a run Orbit started that has none yet.
+ * run it becomes), else `run:<id>` for a run Orbit started that has none yet.
  */
 export const sessionCardKey = (provider: Provider, nativeRef: string | null, runId?: string): string => {
   if (nativeRef) return `${provider}:${nativeRef}`
@@ -22,7 +21,6 @@ export const sessionCardKey = (provider: Provider, nativeRef: string | null, run
 
 /** What a card key names. */
 export type CardKey =
-  | { kind: 'goal'; goalId: string }
   | { kind: 'group'; groupId: string }
   | { kind: 'session'; provider: Provider; nativeRef: string }
   | { kind: 'run'; runId: string }
@@ -32,7 +30,6 @@ export function parseCardKey(key: string): CardKey | null {
   // No JS line terminator anywhere: \n, \r, U+2028 or U+2029.
   const [, prefix, rest] = /^([a-z]+):([^\n\r\u2028\u2029]+)$/.exec(key) ?? []
   if (!prefix || !rest) return null
-  if (prefix === 'goal') return { kind: 'goal', goalId: rest }
   if (prefix === 'group') return { kind: 'group', groupId: rest }
   if (prefix === 'run') return { kind: 'run', runId: rest }
   return isProvider(prefix) ? { kind: 'session', provider: prefix, nativeRef: rest } : null
@@ -44,7 +41,7 @@ export const isSessionCardKey = (key: string): boolean => {
   return kind === 'session' || kind === 'run'
 }
 
-/** A key that can be pinned: a session card, `goal:…` or `group:…`. */
+/** A key that can be pinned: a session card or `group:…`. */
 export const isPinnableKey = (key: string): boolean => parseCardKey(key) !== null
 
 /** The most session cards a group holds. */
@@ -86,7 +83,6 @@ export function keptOnBoard(layout: BoardLayout): (row: OutsideRow) => boolean {
 
 /** One card on the board: where it sits, its key, its newest activity (epoch ms) and whether Chad pinned it. */
 export type BoardCard = Placement & { key: string; at: number; pinned: boolean } & (
-    | { kind: 'goal'; goal: Goal }
     | { kind: 'session'; family: SessionFamily }
     /** Its members on the board, newest first; waitingOn is the session (a member or a member's side session) that needs Chad. */
     | { kind: 'group'; group: BoardGroup; members: SessionFamily[]; waitingOn: OutsideRow | null }
@@ -118,7 +114,7 @@ function groupPlacement(members: SessionFamily[], waiting: SessionFamily | undef
 }
 
 /**
- * The board's rows with one row per card key, for sessionFamilies. An outside session and the goal-less run it became
+ * The board's rows with one row per card key, for sessionFamilies. An outside session and the run it became
  * share a key until the next reload: the run's row stays, and a side session whose parent was the outside row names
  * the run's row instead, so it stays on that card.
  */
@@ -136,18 +132,15 @@ export function oneRowPerCard(rows: OutsideRow[]): OutsideRow[] {
 }
 
 /**
- * The board's cards, sorted for their columns (byPinThenNewest): every goal; every session family (sessionFamilies'
+ * The board's cards, sorted for their columns (byPinThenNewest): every session family (sessionFamilies'
  * output over oneRowPerCard's rows, already filtered as the board shows it) on a card of its own unless its top session
  * is in one of Chad's groups; and a card for each group with a member here, lifted to its most pressing member
  * (groupPlacement). A side session is never a group member: only a family's top session is looked up. A group with no
  * member here is left out.
  */
-export function arrangeBoard(goals: Goal[], families: SessionFamily[], layout: BoardLayout, now: number): BoardCard[] {
+export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): BoardCard[] {
   const pinned = new Set(layout.pinned)
-  const cards: BoardCard[] = goals.map((goal) => {
-    const key = goalCardKey(goal.id)
-    return { ...goalPlacement(goal, now), kind: 'goal', goal, key, at: Date.parse(goal.lastActivityAt), pinned: pinned.has(key) }
-  })
+  const cards: BoardCard[] = []
   const membersOf = new Map<string, SessionFamily[]>()
   for (const family of families) {
     const key = family.row.cardKey
@@ -204,7 +197,6 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
   const held = cards.map((c): BoardCard => {
     const prev = was.get(c.key)
     if (c.kind === 'session') return { ...c, family: holdFamily(prev?.kind === 'session' ? prev.family : undefined, c.family) }
-    if (c.kind === 'goal') return c
     const prevMembers = prev?.kind === 'group' ? prev.members : []
     const prevMember = new Map(prevMembers.map((m) => [m.row.cardKey, m]))
     const members = keepPlaces(prevMembers, c.members, (m) => `${m.placement.column}|${m.row.cardKey}`)
@@ -216,10 +208,9 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
 
 /**
  * The session a click on this card opens: the one that needs Chad when there is one (a side session, or a group's
- * waiting member), else a session card's own session. Null for a goal card, and for a group with no member waiting.
+ * waiting member), else a session card's own session. Null for a group with no member waiting.
  */
 export function sessionToOpen(card: BoardCard): OutsideRow | null {
-  if (card.kind === 'goal') return null
   if (card.kind === 'session') return familyOpens(card.family)
   return card.waitingOn
 }

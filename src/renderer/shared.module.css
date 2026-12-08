@@ -1,34 +1,4 @@
-/* Sections of the goal view share the run log's rhythm: a thin rule under the heading, white page, no fills. */
-.section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--padding-lg);
-}
-
-.head {
-  padding-bottom: var(--padding-xs);
-  border-bottom: var(--border-width-thin) solid var(--border-primary);
-}
-
-.head h2 {
-  margin: 0;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--padding-lg);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* One list entry with a line under it (a file's load error). */
-.item {
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-sm);
-}
+/* Rules the thread and composer share: text kept exactly as written, in-text links, and wrapping choice lists. */
 
 /* Decision, file, agent and generated text renders exactly as written: never title-cased, and long text wraps. */
 .verbatim {
@@ -58,13 +28,6 @@
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
   outline-offset: var(--border-width-thin);
   border-radius: var(--border-radius-2xs);
-}
-
-/* Who wrote a decision: its one or two tags, kept to their own width. */
-.madeBy {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-sm);
 }
 
 /* A list of InputControlItem choices whose text wraps (an answer with its description, a review finding): each row grows

@@ -104,7 +104,6 @@ import { looksForDot, wireDot } from './dot/wiring'
 import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
 import { openDb } from './store/db'
-import { ensureSearchIndex } from './store/search'
 import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
@@ -337,22 +336,22 @@ function createWindow(): void {
           console.error(err)
         }
         console.log(`ORBIT_SMOKE db=${dbOk ? 'ok' : 'fail'}`)
-        // The goals list is an early channel, so the check waits for the launch first: it passes only when the start
-        // ran to its end.
+        // The outside sessions list is an early channel, so the check waits for the launch first: it passes only when the
+        // start ran to its end.
         let ipcOk = false
         try {
           ipcOk =
-            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => window.orbit.goals.list()).then((g) => Array.isArray(g))')) === true
+            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => window.orbit.outside.list()).then((rows) => Array.isArray(rows))')) === true
         } catch (err) {
           console.error(err)
         }
         console.log(`ORBIT_SMOKE ipc=${ipcOk ? 'ok' : 'fail'}`)
-        // The renderer mounted the goal tabs against the real bridge (polls up to 5s).
+        // The renderer mounted its navigation tabs against the real bridge (polls up to 5s).
         let uiOk = false
         try {
           uiOk =
             (await win.webContents.executeJavaScript(
-              `new Promise((resolve) => { let n = 0; const t = setInterval(() => { const ok = !!document.querySelector('[role="tablist"][aria-label="Goals"] [role="tab"]'); if (ok || ++n > 50) { clearInterval(t); resolve(ok) } }, 100) })`,
+              `new Promise((resolve) => { let n = 0; const t = setInterval(() => { const ok = !!document.querySelector('[role="tablist"][aria-label="Navigation"] [role="tab"]'); if (ok || ++n > 50) { clearInterval(t); resolve(ok) } }, 100) })`,
             )) === true
         } catch (err) {
           console.error(err)
@@ -411,7 +410,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   } catch (err) {
     console.warn(`[themes] ${themesDir()} not watched, theme file edits need a restart: ${errorMessage(err)}`)
   }
-  ensureSearchIndex(db)
   ensureSessionIndex(db, homedir())
   // Where the approval hooks live (CLAUDE_CONFIG_DIR, CODEX_HOME): set by the start, from the terminal's environment.
   let hookPaths: ApprovalHookPaths | null = null
@@ -536,8 +534,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open.
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
   })
-  // Run changes name their goal, so the renderer refetches a goal's detail only when it is the one on screen; a
-  // goal-less run's change is one 'sessions' broadcast, throttled on its own.
+  // A run kept in a goal from before goals were removed names its goal ('goals', which no page reads); every other
+  // run's change is one 'sessions' broadcast, throttled on its own.
   // A sessions change also looks again for thread records not found yet (a run that just started writes its first).
   const throttledGoal = throttleByKey((goalId) => broadcast({ kind: 'goals', goalId }), GOAL_BROADCAST_MS)
   const throttledSessions = throttle(() => {
@@ -919,7 +917,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         // Filed sessions Orbit only observes are refreshed from their records through these (read only).
         sources,
         housekeeper,
-        // Generated suggestions share after-turn housekeeping's model-call slots.
+        // Waiting checks share after-turn housekeeping's model-call slots.
         limit: (fn) => housekeeperJobs.limited(fn),
         onChange: () => {
           broadcast({ kind: 'outside' })

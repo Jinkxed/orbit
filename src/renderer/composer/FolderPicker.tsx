@@ -5,7 +5,7 @@ import { folderName, SCRATCH_LABEL } from '../board/folders'
 import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
-import shared from '../goal/shared.module.css'
+import shared from '../shared.module.css'
 import styles from './SessionComposer.module.css'
 
 export const CHOOSE_FOLDER = 'Choose folder…'

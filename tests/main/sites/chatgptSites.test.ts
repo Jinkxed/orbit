@@ -159,7 +159,7 @@ const site = (over: Partial<ChatgptSite> = {}): ChatgptSite => ({
 })
 
 describe('chatgptSitesReader', () => {
-  const sessionOf = vi.fn((_p: string, ref: string) => (ref === 'thread-1' ? { ref: { type: 'run' as const, id: 'run-1' }, goalId: 'g1', title: 'Publishing run' } : null))
+  const sessionOf = vi.fn((_p: string, ref: string) => (ref === 'thread-1' ? { ref: { type: 'run' as const, id: 'run-1' }, title: 'Publishing run' } : null))
 
   it('lists nothing before the first fetch, then the fetched Sites with their sessions, telling whether the list changed', async () => {
     const fetch = vi.fn(async () => [site(), site({ id: 'b', threadId: null })])
@@ -174,7 +174,7 @@ describe('chatgptSitesReader', () => {
         title: 'Quarterly review',
         url: 'https://quarterly-review.team.chatgpt.site/',
         updatedAt: '2026-11-25T20:20:13.632Z',
-        session: { ref: { type: 'run', id: 'run-1' }, goalId: 'g1', title: 'Publishing run' },
+        session: { ref: { type: 'run', id: 'run-1' }, title: 'Publishing run' },
       },
       expect.objectContaining({ key: 'chatgpt-sites:b', session: null }),
     ])

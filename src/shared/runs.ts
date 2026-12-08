@@ -3,9 +3,6 @@ import { isActive, liveBackgroundJobs, turnWorking, waitsOnYou } from './status'
 import { COMPARISON_ACTIONS } from './types'
 import type { CompareKind, NormalizedEvent, Provider, Run } from './types'
 
-/** How a comparison kind is named in the UI. */
-export const COMPARE_KIND_LABEL = { second_opinion: 'Second opinion', review: 'Review' } as const
-
 /** Whether a step action is a second opinion or review: a comparison run, off the main line. */
 export const isComparisonAction = (stepAction: string | null | undefined): stepAction is CompareKind =>
   (COMPARISON_ACTIONS as readonly unknown[]).includes(stepAction)

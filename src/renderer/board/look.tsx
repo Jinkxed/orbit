@@ -1,99 +1,12 @@
-import {
-  BookOpen,
-  Briefcase,
-  Calendar,
-  ChartLine,
-  Circle,
-  CircleCheck,
-  CircleDot,
-  Clock,
-  Code,
-  Compass,
-  Database,
-  FileText,
-  Flag,
-  Folder,
-  Globe,
-  Heart,
-  History,
-  Hourglass,
-  Layers,
-  Lightbulb,
-  LoaderCircle,
-  Mail,
-  MessageSquare,
-  Package,
-  PenTool,
-  Rocket,
-  Shield,
-  Star,
-  Target,
-  TriangleAlert,
-  Users,
-  Wrench,
-} from 'lucide-react'
+import { Circle, CircleCheck, CircleDot, Clock, History, Hourglass, LoaderCircle, TriangleAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { BoardColumn, Placement } from '../../shared/outside'
 import { jobNames } from '../../shared/jobs'
 import { plural } from '../../shared/text'
-import type { GoalStatus } from '../../shared/types'
+import type { StatusKind } from '../../shared/types'
 
-/** The fixed icon set a goal picks from; the key is what the goal stores. */
-export const GOAL_ICONS: { key: string; label: string; Icon: LucideIcon }[] = [
-  { key: 'target', label: 'Target', Icon: Target },
-  { key: 'rocket', label: 'Rocket', Icon: Rocket },
-  { key: 'briefcase', label: 'Briefcase', Icon: Briefcase },
-  { key: 'file-text', label: 'Document', Icon: FileText },
-  { key: 'code', label: 'Code', Icon: Code },
-  { key: 'database', label: 'Database', Icon: Database },
-  { key: 'chart-line', label: 'Chart', Icon: ChartLine },
-  { key: 'mail', label: 'Mail', Icon: Mail },
-  { key: 'calendar', label: 'Calendar', Icon: Calendar },
-  { key: 'users', label: 'People', Icon: Users },
-  { key: 'lightbulb', label: 'Idea', Icon: Lightbulb },
-  { key: 'wrench', label: 'Wrench', Icon: Wrench },
-  { key: 'shield', label: 'Shield', Icon: Shield },
-  { key: 'globe', label: 'Globe', Icon: Globe },
-  { key: 'book-open', label: 'Book', Icon: BookOpen },
-  { key: 'folder', label: 'Folder', Icon: Folder },
-  { key: 'flag', label: 'Flag', Icon: Flag },
-  { key: 'star', label: 'Star', Icon: Star },
-  { key: 'heart', label: 'Heart', Icon: Heart },
-  { key: 'compass', label: 'Compass', Icon: Compass },
-  { key: 'package', label: 'Package', Icon: Package },
-  { key: 'layers', label: 'Layers', Icon: Layers },
-  { key: 'pen-tool', label: 'Pen', Icon: PenTool },
-  { key: 'message-square', label: 'Message', Icon: MessageSquare },
-]
-
-/** Eight design-system data colors; the token name is what the goal stores. */
-export const GOAL_COLORS: { token: string; label: string }[] = [
-  { token: 'fg-data-blue', label: 'Blue' },
-  { token: 'fg-data-sky', label: 'Sky' },
-  { token: 'fg-data-emerald', label: 'Emerald' },
-  { token: 'fg-data-amber', label: 'Amber' },
-  { token: 'fg-data-orange', label: 'Orange' },
-  { token: 'fg-data-red', label: 'Red' },
-  { token: 'fg-data-lilac', label: 'Lilac' },
-  { token: 'fg-data-pink', label: 'Pink' },
-]
-
-export const DEFAULT_ICON = 'target'
-export const DEFAULT_COLOR = 'fg-data-blue'
-
-/** A stored color as a CSS value. Anything outside the palette falls back to the secondary foreground. */
-export function colorValue(token: string): string {
-  return GOAL_COLORS.some((c) => c.token === token) ? `var(--${token})` : 'var(--fg-secondary)'
-}
-
-/** The goal's icon in its color, decorative (the title beside it names the goal). */
-export function GoalGlyph({ icon, color, size = 16 }: { icon: string; color: string; size?: number }) {
-  const { Icon } = GOAL_ICONS.find((i) => i.key === icon) ?? GOAL_ICONS[0]!
-  return <Icon size={size} color={colorValue(color)} strokeWidth={2} aria-hidden focusable={false} />
-}
-
-/** A goal's status in words, wherever a goal states one (its header, its tab). */
-export const STATUS_LABEL: Record<GoalStatus, string> = {
+/** A status in words, wherever one is stated beside its icon. */
+export const STATUS_LABEL: Record<StatusKind, string> = {
   ready: 'Ready',
   working: 'Working',
   needs_you: 'Needs you',
@@ -157,7 +70,7 @@ export function placementLook({ column, unseen, background, jobs }: Pick<Placeme
  * deuteranopia and protanopia: blue and amber for the two states that ask for attention, green for new output, slate
  * for the quiet ones. Only Working moves.
  */
-export const STATUS_LOOK: Record<GoalStatus, { Icon: LucideIcon; color: string }> = {
+export const STATUS_LOOK: Record<StatusKind, { Icon: LucideIcon; color: string }> = {
   working: { Icon: LoaderCircle, color: 'var(--status-working)' },
   needs_you: { Icon: TriangleAlert, color: 'var(--status-needs-you)' },
   ready_to_review: { Icon: CircleDot, color: 'var(--status-ready-to-review)' },

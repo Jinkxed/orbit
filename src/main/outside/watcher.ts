@@ -1,5 +1,5 @@
 import { watch as fsWatch } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
@@ -10,7 +10,7 @@ import { judgeWaiting } from '../housekeeping/waiting'
 import { stmt } from '../store/db'
 import type { SessionRef } from '../store/scans'
 import {
-  getExternalSession, ownRunIds, setAppStates, setSuggestion, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
+  getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
 } from '../store/external'
 import { goalMovedOnSince } from '../store/runs'
 import { observeAppTitles, type TitleChange } from '../store/sessionTitles'
@@ -21,10 +21,10 @@ import {
   type OrbitHold, type ScanChanges,
 } from './observe'
 import { scanSessionUsage } from '../cost/scan'
-import { comparisonsRoot } from '../paths'
+import { comparisonsRoot, isInside } from '../paths'
 import { scanSessionTickets } from '../tickets/scan'
 import type { AppState, AppTitles, OutsideSession, SessionSource } from './sources/types'
-import { inTempFolder, isInside, loadFolderCandidates, loadSuggestContext, suggestByFolder, suggestGoal, tempRoots, type GoalSuggestion } from './suggest'
+import { inTempFolder, tempRoots } from './folders'
 
 /** The first scan (no cursor yet) lists sessions active this recently. */
 export const FIRST_SCAN_WINDOW_MS = 30 * 24 * 3_600_000
@@ -40,12 +40,6 @@ export const cursorKey = (provider: Provider, listingVersion = 1): string =>
   listingVersion === 1 ? `outside.cursor.${provider}` : `outside.cursor.${provider}.v${listingVersion}`
 /** Per provider: the byte offset its app's log of session names (SessionSource.appTitles) is read from next. */
 export const appTitlesKey = (provider: Provider): string => `${provider}.index.offset`
-/** Only sessions active this recently get a generated suggestion; older ones wait for Chad to pick. */
-export const SUGGEST_WINDOW_MS = 7 * 24 * 3_600_000
-/** At most this many housekeeping suggestion calls per scan, newest sessions first. */
-export const SUGGEST_PER_SCAN = 20
-/** A session housekeeping was asked about (any answer, or a failure) is asked again no sooner than this. */
-export const SUGGEST_RETRY_MS = 24 * 3_600_000
 /** At most this many housekeeping waiting checks per pass, newest records first. */
 export const WAITING_PER_SCAN = 10
 /** The store loop yields to the event loop after this many listed sessions. */
@@ -83,11 +77,11 @@ export interface WatcherDeps {
    * check, its records and its cursor rule. A provider with no source is never scanned.
    */
   sources: SessionSource[]
-  /** The housekeeper for generated suggestions and waiting checks, read per scan (null: housekeeping off). */
+  /** The housekeeper for waiting checks, read per scan (null: housekeeping off). */
   housekeeper: () => Housekeeper | null
   /** Runs one housekeeping call in the shared model-call slots (HousekeeperJobs.limited). Default: unlimited. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
-  /** New rows or new suggestions landed, or a tracked session moved (told as soon as its record was read). */
+  /** New rows landed, or a tracked session moved (told as soon as its record was read). */
   onChange: () => void
   /**
    * What rows carry from their records changed, saying which: a session's Linear tickets (a new one, or a state) or
@@ -137,7 +131,7 @@ export interface WatcherDeps {
 
 /** Why a folder is one no person works in (a comparison or a temp folder), or null. */
 const excludedFolder = (folder: string, roots: string[]): string | null =>
-  isInside(folder, comparisonsRoot()) ? 'comparison folder' : inTempFolder(folder, roots) ? 'temp folder' : null
+  isInside(resolve(comparisonsRoot()), resolve(folder)) ? 'comparison folder' : inTempFolder(folder, roots) ? 'temp folder' : null
 
 /**
  * Why a listed session is not one Chad started by hand outside Orbit, or null when it is: a session of an Orbit run
@@ -183,9 +177,7 @@ export function orbitNativeRefs(db: DatabaseSync): Set<string> {
 /**
  * Notices sessions started outside Orbit and records them as 'new' for Chad to file or dismiss; it never files. Each
  * scan lists every provider since its cursor (the last 30 days on the first scan), drops Orbit's own and automated
- * sessions, stores the rest, and suggests a goal for each new row: a folder match at once; else, after the scan, a
- * generated one for the newest unsuggested rows active in the last SUGGEST_WINDOW_MS (at most SUGGEST_PER_SCAN per
- * scan, each asked again no sooner than SUGGEST_RETRY_MS). A 'new' row whose session became Orbit's own, excluded or
+ * sessions and stores the rest. A 'new' row whose session became Orbit's own, excluded or
  * archived is removed; filed and dismissed rows are never touched. Then sessions Orbit drives are read between its
  * turns (observeOwnRuns) and filed runs Orbit only observes are refreshed from their records (observeFiledRuns). Then,
  * off the scan's path, a tracked session whose last turn completed is judged for whether it waits on Chad
@@ -201,7 +193,6 @@ export class SessionWatcher {
   private queued = new Set<Provider>()
   private watches: { close(): void }[] = []
   private debounce = new Map<Provider, NodeJS.Timeout>()
-  private suggesting: Promise<void> | null = null
   private judging: Promise<void> | null = null
   private used = new Set<Housekeeper>()
   private disposed = false
@@ -288,7 +279,7 @@ export class SessionWatcher {
     this.debounce.set(provider, timer)
   }
 
-  /** Stops scanning and every generated suggestion in flight. For quit. */
+  /** Stops scanning and every housekeeping call in flight. For quit. */
   dispose(): void {
     this.disposed = true
     this.stop()
@@ -338,11 +329,6 @@ export class SessionWatcher {
     if (failures.length) throw new Error(failures.join('; '))
   }
 
-  /** Resolves once the generated suggestions the last scan started have been tried. */
-  suggestionsSettled(): Promise<void> {
-    return this.suggesting ?? Promise.resolve()
-  }
-
   /** Resolves once the waiting checks the last scan started have been tried. */
   waitingSettled(): Promise<void> {
     return this.judging ?? Promise.resolve()
@@ -385,9 +371,8 @@ export class SessionWatcher {
       this.lastError.delete(provider)
       listed.add(provider)
       if (this.disposed) return created
-      // Loaded once per listing: excluding Orbit's sessions and matching goal folders are then pure computation.
+      // Loaded once per listing: excluding Orbit's sessions is then pure computation.
       const orbitRefs = orbitNativeRefs(this.db)
-      const candidates = loadFolderCandidates(this.db)
       for (const [i, s] of sessions.entries()) {
         if (i > 0 && i % STORE_BATCH === 0) {
           await yieldToEventLoop()
@@ -401,10 +386,7 @@ export class SessionWatcher {
           continue
         }
         const row = upsertExternalSession(this.db, s)
-        if (!row.created) continue
-        created++
-        const byFolder = suggestByFolder(candidates, s.folder)
-        if (byFolder) setSuggestion(this.db, row.id, byFolder)
+        if (row.created) created++
       }
       // The newest activity listed, excluded sessions included, capped by the source's own rule at the listing's
       // start; never backwards.
@@ -422,9 +404,6 @@ export class SessionWatcher {
     const titled = reads.flatMap((read) => this.observeAppTitles(read))
     if (titled.length > 0) this.deps.onTitleChange?.(titled)
     if (created > 0 || removed > 0 || appChanged || titled.length > 0) this.deps.onChange()
-    this.suggesting ??= this.suggest()
-      .catch((err: unknown) => this.log(`[orbit] suggesting goals for outside sessions failed: ${errorMessage(err)}`))
-      .finally(() => (this.suggesting = null))
     // Each source's app state, by native ref, so a queued turn ending carries the app's summary of the latest turn.
     const appStates = new Map(reads.flatMap(({ source, appState }) => (appState ? [[source.provider, appState] as const] : [])))
     await this.observe(listed, sources, appStates)
@@ -646,49 +625,6 @@ export class SessionWatcher {
           return hk.run(task, input)
         }),
     }
-  }
-
-  /**
-   * Generated suggestions for the newest unsuggested 'new' rows within the limits; each try is recorded first so a
-   * quit or failure never loses a row (it is simply due again later) and nothing is asked twice within the retry gap.
-   */
-  private async suggest(): Promise<void> {
-    const limited = this.limitedHousekeeper()
-    if (!limited) return
-    const now = this.now()
-    const due = stmt(
-      this.db,
-      `SELECT id FROM external_sessions
-        WHERE state = 'new' AND suggested_goal_id IS NULL AND last_activity_at >= ?
-          AND (suggestion_tried_at IS NULL OR suggestion_tried_at <= ?)
-        ORDER BY last_activity_at DESC, id LIMIT ?`,
-    ).all(now - SUGGEST_WINDOW_MS, now - SUGGEST_RETRY_MS, SUGGEST_PER_SCAN) as { id: string }[]
-    if (!due.length) return
-    // Loaded once for every session asked about in this pass.
-    const ctx = loadSuggestContext(this.db)
-    let landed = 0
-    await Promise.all(
-      due.map(async ({ id }) => {
-        const session = getExternalSession(this.db, id)
-        if (!session) return
-        stmt(this.db, 'UPDATE external_sessions SET suggestion_tried_at = ? WHERE id = ?').run(now, id)
-        let suggestion: GoalSuggestion | null
-        try {
-          suggestion = await suggestGoal(ctx, session, limited, this.log)
-        } catch (err) {
-          if (!(err instanceof HousekeepingOffError)) throw err
-          // Housekeeping went off while the call waited for its slot, so nothing was sent: it stays due once it is back on.
-          if (!this.disposed) stmt(this.db, 'UPDATE external_sessions SET suggestion_tried_at = NULL WHERE id = ? AND suggestion_tried_at = ?').run(id, now)
-          return
-        }
-        // Chad may have filed or dismissed it meanwhile; a suggestion only ever goes on a row still awaiting him.
-        if (!suggestion || this.disposed || getExternalSession(this.db, id)?.state !== 'new') return
-        setSuggestion(this.db, id, suggestion)
-        landed++
-      }),
-    )
-    // One broadcast for the pass, however many suggestions landed.
-    if (landed > 0) this.deps.onChange()
   }
 
   /**

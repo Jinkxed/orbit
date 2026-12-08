@@ -2,8 +2,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Provider, RunStatus } from '../../shared/types'
 import { stmt, transaction } from './db'
 import { RUN_SESSION_JOIN } from './external'
-import { likePattern, MIN_TRIGRAM, phrase } from './search'
 import { getSetting, setSetting } from './settings'
+
+/** The trigram tokenizer indexes 3-character substrings, so a shorter term can only be matched with LIKE. */
+const MIN_TRIGRAM = 3
+
+/** Each term as an FTS5 phrase, quotes doubled, so MATCH syntax typed by the user is only ever text. */
+const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
+const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, '\\$&')}%`
 
 /** The home folder the index's folders read from (~): session_search_rows reads this setting. */
 const HOME_KEY = 'search.home'
@@ -41,7 +47,7 @@ export type Word = readonly string[]
 
 /**
  * A tracked session a search matched, as stored: only what names, places and dates its result, so a word that matches
- * every session costs one small row each. An outside session has `lastActivityAt`; a goal-less run has the rest.
+ * every session costs one small row each. An outside session has `lastActivityAt`; a run on the board has the rest.
  */
 export interface SessionMatch {
   kind: 'outside' | 'loose'
@@ -71,11 +77,11 @@ export interface SessionMatch {
 
 /**
  * The tracked sessions whose index row holds every word, each as a substring: through the text index when every
- * spelling has the three characters a trigram needs, else by LIKE over the rows, as the goal index does (the trigram
- * path folds letter case in every script, LIKE in ASCII only). An outside session whose provider session a goal-less
- * run already has is left out: the board shows that card once, as the run, until the watcher's next scan drops the
- * session's row. In no order and uncut: the caller ranks them all, then keeps the best, so a match stays small:
- * `messageChars` is how much of a naming first message is read (what its line can show, never the whole message).
+ * spelling has the three characters a trigram needs, else by LIKE over the rows (the trigram path folds letter case in
+ * every script, LIKE in ASCII only). An outside session whose provider session a run on the board already has is left
+ * out: the board shows that card once, as the run, until the watcher's next scan drops the session's row. In no order
+ * and uncut: the caller ranks them all, then keeps the best, so a match stays small: `messageChars` is how much of a
+ * naming first message is read (what its line can show, never the whole message).
  */
 export function matchSessions(db: DatabaseSync, words: readonly Word[], messageChars: number): SessionMatch[] {
   if (words.length === 0) return []

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { CHROME_MISSING } from '../../src/renderer/ChromeSettings'
 import { ProvidersSettings } from '../../src/renderer/ProvidersSettings'
 import { HostFilter } from '../../src/renderer/board/HostFilter'

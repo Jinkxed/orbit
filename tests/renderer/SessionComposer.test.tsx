@@ -1,10 +1,16 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
 import { newDraft } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { ModelsProvider } from '../../src/renderer/state/useModels'
+import { everyAgent } from '../../src/shared/agents'
+import { CODEX_COMMANDS, ORBIT_COMMANDS } from '../../src/shared/commands'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
+import { setDiscovered } from '../../src/shared/models'
 import { FORK_CONTEXT_AS_OF, FORK_INTO_DOT } from '../../src/shared/thread'
 import type { ChildDefaults } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
@@ -107,6 +113,25 @@ describe('SessionComposer', () => {
     expect(box()).toHaveValue('Keep this')
   })
 
+  it('a double click on Send sends once, and once delivered the next message can be sent', async () => {
+    let release: () => void = () => {}
+    const onReply = vi.fn(() => new Promise<void>((r) => (release = r)))
+    render(<SessionComposer mode={{ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply }} />)
+    type('Also check the appendix')
+    const send = screen.getByRole('button', { name: 'Send' })
+    // A double click lands before React re-renders the disabled state.
+    fireEvent.click(send)
+    fireEvent.click(send)
+    expect(send).toBeDisabled()
+    expect(onReply).toHaveBeenCalledTimes(1)
+    await act(async () => release())
+    // Delivered: the text clears, and the next message can be sent.
+    await waitFor(() => expect(box()).toHaveValue(''))
+    type('One more thing')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    expect(onReply).toHaveBeenCalledTimes(1)
+  })
+
   it('shows Stop while the session works and the box is empty', () => {
     const onStop = vi.fn()
     render(<SessionComposer mode={{ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply: vi.fn(async () => {}) }} working onStop={onStop} />)
@@ -196,6 +221,194 @@ describe('SessionComposer', () => {
   })
 })
 
+describe("SessionComposer's model picker", () => {
+  const picker = () => screen.getByRole('button', { name: /^Model: / })
+  const send = () => screen.getByRole('button', { name: 'Send' })
+  /** A new-session box, its folder loaded, so a send starts at once. */
+  async function ready(mode = startMode(), wrap: (ui: JSX.Element) => JSX.Element = (ui) => ui) {
+    render(wrap(<SessionComposer mode={mode} />))
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    return mode
+  }
+
+  it('lists the picker order first, the rest under More, then Effort, and Fast last for a model that offers it', async () => {
+    await ready()
+    fireEvent.click(picker())
+    const effort = 'EffortHigh'
+    const fast = 'FastFaster replies, higher costOff'
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More', effort, fast])
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Opus 5.5',
+      'GPT-6.2 Sol',
+      'GPT-6.2 Astra',
+      'More',
+      'Fable 5.2',
+      'Sonnet 5.5',
+      'Haiku 5.5',
+      'GPT-6.1 Terra',
+      'Gemini 4 Hydrogen',
+      effort,
+      fast,
+    ])
+  })
+
+  it('Fast turns on in the model menu, stays open, carries to a model with fast mode, drops on one without, and goes with the start', async () => {
+    const mode = await ready()
+    fireEvent.click(picker())
+    const fast = () => screen.getByRole('option', { name: /^Fast/ })
+    expect(fast()).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(fast())
+    // The menu stays open for the toggle; the trigger says the speed.
+    expect(fast()).toHaveAttribute('aria-checked', 'true')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
+    // A Codex model offers fast mode too: it carries over (the effort does not, across providers).
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra · Fast')
+    // Haiku has no fast mode: the row is gone and the choice drops it.
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Haiku 5.5' }))
+    expect(picker()).toHaveAccessibleName('Model: Haiku 5.5 · High')
+    fireEvent.click(picker())
+    expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
+    // Back on Opus, Fast is off until turned on again, here from the keyboard; on, it goes with the start.
+    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
+    fireEvent.click(picker())
+    expect(fast()).toHaveAttribute('aria-checked', 'false')
+    const list = screen.getByRole('listbox', { name: 'Model' })
+    // Fast is the last row, and ArrowDown stops at the last row, wherever More is open.
+    for (let i = 0; i < 12; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
+    fireEvent.keyDown(list, { key: 'Enter' })
+    expect(fast()).toHaveAttribute('aria-checked', 'true')
+    type('Outline the deck')
+    fireEvent.click(send())
+    await waitFor(() =>
+      expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: true, text: 'Outline the deck' })),
+    )
+  })
+
+  it('a session starts on the model and at the effort picked for it', async () => {
+    const mode = await ready()
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
+    // A level pick leaves the menu open.
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    type('Think hard about the pricing draft')
+    fireEvent.click(send())
+    await waitFor(() =>
+      expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max', fast: false })),
+    )
+    await waitFor(() => expect(box()).toHaveValue(''))
+    // Another model on another provider: the one picked, at Codex's own default effort, which Orbit names none of.
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    type('Review the pricing draft')
+    fireEvent.click(send())
+    await waitFor(() =>
+      expect(mode.onStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-astra', effort: null, fast: false, text: 'Review the pricing draft' })),
+    )
+  })
+
+  it('a picked effort or Fast the model no longer offers after discovery goes to its default and off, shown and sent', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed') })
+    const mode = await ready(startMode(), (ui) => <ModelsProvider bridge={bridge}>{ui}</ModelsProvider>)
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Max · Fast')
+    // Discovery now lists Opus 5.5 with fewer levels and no fast mode.
+    act(() => bridge.setModels({ claude: [{ id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], current: true }] }))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    type('Plan the launch')
+    fireEvent.click(send())
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5', effort: 'high', fast: false, text: 'Plan the launch' })))
+  })
+
+  it('Fast greys out on Fable 5.2 under an older Claude Code, says why, and drops when Fable is picked', async () => {
+    render(
+      <ClaudeVersionProvider read={async () => '2.1.319'}>
+        <SessionComposer mode={startMode()} />
+      </ClaudeVersionProvider>,
+    )
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
+    // Fast on Opus carries nowhere it cannot run: Fable on this install drops it, even when picked before the
+    // version read lands.
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High'))
+    fireEvent.click(picker())
+    const fast = await screen.findByRole('option', { name: /^Fast.*Needs Claude Code 2\.1\.321\+$/ })
+    expect(fast).toHaveAttribute('aria-disabled', 'true')
+    expect(fast).toHaveAttribute('aria-description', 'This Mac has Claude Code 2.1.319. Update it to use fast mode here.')
+    fireEvent.click(fast)
+    expect(fast).toHaveAttribute('aria-checked', 'false')
+    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High')
+  })
+
+  it('Fast is offered on Fable 5.2 once Claude Code is new enough', async () => {
+    await ready(startMode(), (ui) => <ClaudeVersionProvider read={async () => '2.1.321'}>{ui}</ClaudeVersionProvider>)
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
+    fireEvent.click(picker())
+    await waitFor(() => expect(screen.getByRole('option', { name: /^Fast/ })).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
+    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High · Fast')
+  })
+
+  describe('Fable 5.2 as an older Claude Code lists it, without fast mode', () => {
+    const listedWithoutFast = () =>
+      setDiscovered({
+        claude: [
+          { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true, current: true },
+          { id: 'claude-fable-5-2', provider: 'claude', label: 'Fable 5.2', current: true },
+        ],
+      })
+    const pickFable = () => {
+      fireEvent.click(picker())
+      fireEvent.click(screen.getByRole('option', { name: 'More' }))
+      fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
+      fireEvent.click(picker())
+    }
+    const withVersion = (v: string) => (ui: JSX.Element) => <ClaudeVersionProvider read={async () => v}>{ui}</ClaudeVersionProvider>
+
+    it('under a Claude Code below the version it needs, the picker shows Fast greyed with that version', async () => {
+      listedWithoutFast()
+      await ready(startMode(), withVersion('2.1.319'))
+      pickFable()
+      const fast = await screen.findByRole('option', { name: /^Fast.*Needs Claude Code 2\.1\.321\+$/ })
+      expect(fast).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('under a Claude Code at that version that still lists none, the picker shows no Fast', async () => {
+      listedWithoutFast()
+      await ready(startMode(), withVersion('2.1.321'))
+      // Once the version read has landed: Effort shows, and Fast never does.
+      await act(async () => {})
+      pickFable()
+      expect(screen.getByRole('option', { name: /^Effort/ })).toBeInTheDocument()
+      expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
+    })
+  })
+
+  it('Escape or Tab closes the model picker; Escape hands focus back to the button', async () => {
+    await ready()
+    const button = picker()
+    fireEvent.click(button)
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Tab' })
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+  })
+})
+
 describe("SessionComposer's draft", () => {
   it('a box with a draft mounts again with its unsent text; one without starts empty', () => {
     const draft = newDraft()
@@ -258,6 +471,30 @@ describe('SessionComposer for a new session under a card', () => {
     const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max' }), onCancel: vi.fn() } })
     render(<SessionComposer mode={mode} />)
     expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Max' })).toBeInTheDocument()
+  })
+
+  it("a top session on a model its CLI no longer lists starts the child on the provider's available default, never the retired model", async () => {
+    setDiscovered({
+      codex: [
+        { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
+        { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', current: true },
+        { id: 'gpt-6-sol', provider: 'codex', label: 'GPT-6 Sol', current: false, retired: true },
+      ],
+    })
+    const { mode } = childMode(defaults({ model: 'gpt-6-sol', effort: 'high' }))
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: parent-app' })
+    const picker = screen.getByRole('button', { name: /^Model: / })
+    expect(picker).toHaveAccessibleName('Model: GPT-6.2 Sol · High')
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('option', { name: /^More/ }))
+    expect(screen.queryByRole('option', { name: 'GPT-6 Sol' })).toBeNull()
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    type('Review the pricing draft')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() =>
+      expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: false, text: 'Review the pricing draft' })),
+    )
   })
 
   it('starts on the top session’s model and folder, fresh, and sends with the parent', async () => {
@@ -402,6 +639,38 @@ describe("SessionComposer's / menu", () => {
     expect(mode.onStart).not.toHaveBeenCalled()
   })
 
+  it("lists the commands of the provider picked, following the picker", async () => {
+    const fetch = list()
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={startMode()} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
+    type('/')
+    await commandMenu()
+    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/vale' })
+    expect(fetch).not.toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude' }))
+  })
+
+  it("replying, a provider's own /model is completed and sent as text naming its command, never Orbit's picker", async () => {
+    const onReply = vi.fn(async () => {})
+    render(
+      <CommandList.Provider value={list([{ name: 'model', description: 'Set the model', source: 'builtin', firstWord: true }])}>
+        <SessionComposer mode={reply(onReply)} />
+      </CommandList.Provider>,
+    )
+    type('/mo')
+    expect(within(await commandMenu()).getByRole('option')).toHaveTextContent('/modelSet the modelBuilt-in')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('/model ')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/model', [], 'model'))
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
+  })
+
   it('/model is absent in reply mode', async () => {
     render(
       <CommandList.Provider value={list()}>
@@ -544,5 +813,91 @@ describe("SessionComposer's / menu", () => {
     type('/')
     await Promise.resolve()
     expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+  })
+})
+
+describe("/goal is the agent's own command, never Orbit's", () => {
+  /** A CLI's built-in, as main lists one: labeled where it comes from, and run only as a message's first word. */
+  const builtin = (name: string, description: string): SlashCommand => ({ name, description, source: 'builtin', firstWord: true })
+  const CLAUDE_COMMANDS: SlashCommand[] = [
+    builtin('goal', 'Set a goal Claude works toward'),
+    { name: 'simplify', description: 'Review changed code for reuse and simplification', source: 'claude' },
+  ]
+  const listing = (commands: SlashCommand[]) => vi.fn(async (_target: CommandTarget): Promise<CommandListing> => ({ commands, heldElsewhere: false }))
+  const commandMenu = () => screen.findByRole('listbox', { name: 'Commands' })
+  const rows = () => within(screen.getByRole('listbox', { name: 'Commands' })).getAllByRole('option').map((o) => o.textContent)
+  const SESSION = { type: 'run', id: 'r1' } as const
+  const claudeReply = (onReply: (text: string, images: unknown[], command?: string) => Promise<void>) =>
+    ({ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply, session: SESSION }) as const
+
+  it('Orbit has no goal command of its own', () => {
+    expect(Object.values(ORBIT_COMMANDS).map((c) => c.name)).not.toContain('goal')
+  })
+
+  it("in a Claude session's thread, the menu offers Claude's /goal as a built-in, and the message goes to Claude unchanged", async () => {
+    const onReply = vi.fn(async () => {})
+    // Orbit's own /clear is on offer here, so Orbit's commands are merged into this menu: /goal is still not one of them.
+    const onClear = vi.fn()
+    const fetch = listing(CLAUDE_COMMANDS)
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={claudeReply(onReply)} onClear={onClear} />
+      </CommandList.Provider>,
+    )
+    type('/goal')
+    await commandMenu()
+    expect(fetch).toHaveBeenCalledWith({ session: SESSION })
+    expect(rows()).toEqual(['/goalSet a goal Claude works towardBuilt-in'])
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('/goal ')
+    type('/goal ship the release')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    // Completed from the menu: named as the agent's own goal command, the text exactly as typed.
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/goal ship the release', [], 'goal'))
+    expect(onReply).toHaveBeenCalledTimes(1)
+    expect(onClear).not.toHaveBeenCalled()
+    await waitFor(() => expect(box()).toHaveValue(''))
+  })
+
+  it('typed without the menu, /goal goes to the agent as the plain message it is, naming no command', async () => {
+    const onReply = vi.fn(async () => {})
+    const onClear = vi.fn()
+    render(
+      <CommandList.Provider value={listing(CLAUDE_COMMANDS)}>
+        <SessionComposer mode={claudeReply(onReply)} onClear={onClear} />
+      </CommandList.Provider>,
+    )
+    type('/goal ship the release')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/goal ship the release', []))
+    expect(onReply).toHaveBeenCalledTimes(1)
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it("on Home, a new Codex session lists Codex's /goal as a built-in and starts with the message unchanged", async () => {
+    const fetch = listing(CODEX_COMMANDS.map((c) => builtin(c.name, c.description)))
+    const mode = startMode()
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={mode} />
+      </CommandList.Provider>,
+    )
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
+    type('/goal')
+    await commandMenu()
+    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/vale' })
+    const description = CODEX_COMMANDS.find((c) => c.name === 'goal')!.description
+    expect(rows()).toEqual([`/goal${description}Built-in`])
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    type('/goal ship the release')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() =>
+      expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-sol', text: '/goal ship the release', command: 'goal' })),
+    )
+    expect(mode.onStart).toHaveBeenCalledTimes(1)
+    // Orbit's /model, the only command it runs on Home, was not taken for it: no picker opened.
+    expect(screen.queryByRole('listbox', { name: 'Model' })).not.toBeInTheDocument()
   })
 })

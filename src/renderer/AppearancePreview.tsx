@@ -7,7 +7,7 @@ import board from './board/Board.module.css'
 import { SessionCard } from './board/SessionCard'
 import { ColumnHead, ColumnIcon } from './board/status'
 import { FolderPicker } from './composer/FolderPicker'
-import { BOARD_COLUMNS } from './goal/look'
+import { BOARD_COLUMNS } from './board/look'
 import { ModelPicker } from './composer/ModelPicker'
 import { PermissionPicker } from './composer/PermissionPicker'
 import { newSessionChoice } from './composer/send'
@@ -65,7 +65,6 @@ const sampleRow = (column: BoardColumn, now: number): OutsideRow => {
     firstMessage: title,
     folder: '~/work/orbit',
     lastActivityAt: at,
-    suggestion: null,
     lastTurn: column === 'working' ? 'in_progress' : 'completed',
     recordActivityAt: at,
     processRunning: column === 'working' ? true : null,
@@ -95,7 +94,6 @@ function BoardPreview() {
             <ul className={board.cards}>
               <SessionCard
                 row={row}
-                goals={[]}
                 column={column}
                 reason={row.waitingReason}
                 background={0}
@@ -103,8 +101,6 @@ function BoardPreview() {
                 done={row.markedDoneAt !== null}
                 now={now}
                 onView={noop}
-                onFile={ignore}
-                onNewGoal={noop}
                 onOpen={ignore}
                 onSetDone={ignore}
               />

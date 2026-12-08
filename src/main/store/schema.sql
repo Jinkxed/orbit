@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   suggestion_source TEXT CHECK (suggestion_source IN ('folder', 'generated')),
   state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'filed', 'dismissed')),
   run_id TEXT REFERENCES runs(id),
-  -- When housekeeping was last asked for a goal suggestion (epoch ms); null when never.
+  -- When housekeeping was last asked for a goal suggestion (epoch ms); null when never. Unused since goals went (TOOL-328).
   suggestion_tried_at INTEGER,
   -- Where it was started: 'claude' (the desktop app), 'codex_app' or 'terminal' (a CLI); null for a row listed before
   -- this was stored (read as the provider's app).
@@ -428,7 +428,7 @@ CREATE TABLE IF NOT EXISTS claude_artifacts (
 -- The folder a session works in now, when it is not the one it started in: a session started in a main checkout
 -- that moved into a worktree (Claude's EnterWorktree, or a cd that lasts), as its record's newest line names it. The
 -- git chip, the worktree badge and the worktree cleanup on done follow it; the folder the session started in stays
--- its name, where it resumes and what its goal suggestion reads. No row: it works where it started.
+-- its name and where it resumes. No row: it works where it started.
 CREATE TABLE IF NOT EXISTS session_work_folders (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
@@ -627,7 +627,7 @@ CREATE TABLE IF NOT EXISTS board_groups (
 );
 
 -- One row per board card Chad arranged, by its card key (src/shared/board.ts): `provider:nativeRef` or `run:<id>` for
--- a session, `goal:<id>`, `group:<id>`. group_id is the live group a session card is in; pinned_at is when Chad pinned
+-- a session, `group:<id>`. group_id is the live group a session card is in; pinned_at is when Chad pinned
 -- it and pin_position its place in the pinned tabs (a new pin goes last; Chad can reorder). A row with neither a group
 -- nor a pin is removed.
 CREATE TABLE IF NOT EXISTS board_cards (
@@ -638,87 +638,25 @@ CREATE TABLE IF NOT EXISTS board_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_board_cards_group ON board_cards(group_id);
 
--- Search over goal titles, decisions, file paths and run titles. The triggers keep search_index in step with the
--- tables; rebuildSearchIndex (search.ts) refills it when it is empty at launch. search_index is the keyed content
--- table, so a trigger finds the rows it replaces by (kind, ref_id) through an index; search_fts indexes its text and
--- follows it row by row (by rowid). Trigram matches any 3+ character substring.
-CREATE TABLE IF NOT EXISTS search_index (
-  id INTEGER PRIMARY KEY,
-  goal_id TEXT,
-  kind TEXT,
-  ref_id TEXT,
-  text TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_search_index_ref ON search_index(kind, ref_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
-  text, content = 'search_index', content_rowid = 'id', tokenize = 'trigram'
-);
-
-CREATE TRIGGER IF NOT EXISTS search_fts_ins AFTER INSERT ON search_index BEGIN
-  INSERT INTO search_fts (rowid, text) VALUES (new.id, new.text);
-END;
-CREATE TRIGGER IF NOT EXISTS search_fts_del AFTER DELETE ON search_index BEGIN
-  INSERT INTO search_fts (search_fts, rowid, text) VALUES ('delete', old.id, old.text);
-END;
-
--- What the index holds, defined once: rebuildSearchIndex copies it whole, each trigger copies one ref's rows. A run is
--- indexed under its title and, when different, its generated title (one row each, same ref_id). Dropped first so a
--- reapplied schema replaces it.
-DROP VIEW IF EXISTS search_rows;
-CREATE VIEW search_rows (goal_id, kind, ref_id, text) AS
-  SELECT id, 'goal', id, title FROM goals
-  UNION ALL SELECT goal_id, 'decision', id, text FROM decisions WHERE state != 'dismissed'
-  UNION ALL SELECT goal_id, 'file', id, path FROM artifacts
-  UNION ALL SELECT goal_id, 'run', id, title FROM runs WHERE title IS NOT NULL AND title != ''
-  UNION ALL SELECT goal_id, 'run', id, generated_title FROM runs
-    WHERE generated_title IS NOT NULL AND generated_title != '' AND generated_title IS NOT title;
-
-CREATE TRIGGER IF NOT EXISTS search_goal_ins AFTER INSERT ON goals BEGIN
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'goal' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_goal_upd AFTER UPDATE OF title ON goals BEGIN
-  DELETE FROM search_index WHERE kind = 'goal' AND ref_id = old.id;
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'goal' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_goal_del AFTER DELETE ON goals BEGIN
-  DELETE FROM search_index WHERE kind = 'goal' AND ref_id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS search_decision_ins AFTER INSERT ON decisions BEGIN
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'decision' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_decision_upd AFTER UPDATE OF text, state ON decisions BEGIN
-  DELETE FROM search_index WHERE kind = 'decision' AND ref_id = old.id;
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'decision' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_decision_del AFTER DELETE ON decisions BEGIN
-  DELETE FROM search_index WHERE kind = 'decision' AND ref_id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS search_artifact_ins AFTER INSERT ON artifacts BEGIN
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'file' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_artifact_upd AFTER UPDATE OF path ON artifacts BEGIN
-  DELETE FROM search_index WHERE kind = 'file' AND ref_id = old.id;
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'file' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_artifact_del AFTER DELETE ON artifacts BEGIN
-  DELETE FROM search_index WHERE kind = 'file' AND ref_id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS search_run_ins AFTER INSERT ON runs BEGIN
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'run' AND ref_id = new.id;
-END;
--- Dropped and recreated, like search_rows, so a database made before goal_id joined the list gets it (filing a run moves its rows).
+-- The goal search index (goal titles, decisions, file paths and run titles) went with goals (TOOL-328): its triggers,
+-- view and tables are dropped. It held only copies of other tables' text, rebuilt from them, so nothing is lost.
+DROP TRIGGER IF EXISTS search_fts_ins;
+DROP TRIGGER IF EXISTS search_fts_del;
+DROP TRIGGER IF EXISTS search_goal_ins;
+DROP TRIGGER IF EXISTS search_goal_upd;
+DROP TRIGGER IF EXISTS search_goal_del;
+DROP TRIGGER IF EXISTS search_decision_ins;
+DROP TRIGGER IF EXISTS search_decision_upd;
+DROP TRIGGER IF EXISTS search_decision_del;
+DROP TRIGGER IF EXISTS search_artifact_ins;
+DROP TRIGGER IF EXISTS search_artifact_upd;
+DROP TRIGGER IF EXISTS search_artifact_del;
+DROP TRIGGER IF EXISTS search_run_ins;
 DROP TRIGGER IF EXISTS search_run_upd;
-CREATE TRIGGER search_run_upd AFTER UPDATE OF title, generated_title, goal_id ON runs BEGIN
-  DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
-  INSERT INTO search_index (goal_id, kind, ref_id, text) SELECT * FROM search_rows WHERE kind = 'run' AND ref_id = new.id;
-END;
-CREATE TRIGGER IF NOT EXISTS search_run_del AFTER DELETE ON runs BEGIN
-  DELETE FROM search_index WHERE kind = 'run' AND ref_id = old.id;
-END;
+DROP TRIGGER IF EXISTS search_run_del;
+DROP VIEW IF EXISTS search_rows;
+DROP TABLE IF EXISTS search_fts;
+DROP TABLE IF EXISTS search_index;
 
 -- Messages Orbit holds for a run (kind 'run', key the run id) or an outside session not yet filed (kind 'outside', key its
 -- id) until they may go: behind a slash command, or until the session is quiet where it runs. A row goes once the run

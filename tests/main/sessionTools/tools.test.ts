@@ -18,8 +18,8 @@ import { type SessionRef, setScan } from '../../../src/main/store/scans'
 import { recordSources } from '../outside/fakeSources'
 import { openDb } from '../../../src/main/store/db'
 import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, fileLooseRun, getRun, openPending } from '../../../src/main/store/runs'
-import { createGoal } from '../../../src/main/store/goals'
+import { appendEvent, getRun, openPending } from '../../../src/main/store/runs'
+import { insertGoal, putInGoal } from '../goalRow'
 import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { DEFAULT_MODEL, defaultEffort, supportsFast } from '../../../src/shared/models'
@@ -147,7 +147,7 @@ describe('start_side_session', () => {
 
   it('a goal\'s run is told its side session shows as a card of its own', async () => {
     const parent = await session()
-    fileLooseRun(db, parent.id, createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id)
+    putInGoal(db, parent.id, insertGoal(db, { title: 'Placeholder goal' }).id)
     await expect(start(parent.id, { prompt: 'x' })).resolves.toMatch(/shows on Orbit's board as a card of its own/)
     const loose = await session()
     await expect(start(loose.id, { prompt: 'x' })).resolves.toMatch(/shows under this session in Orbit/)

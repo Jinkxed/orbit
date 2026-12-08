@@ -141,14 +141,6 @@
   border-radius: var(--border-radius-2xs);
 }
 
-.cardTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-lg);
-  max-width: 100%;
-  min-width: 0;
-}
-
 /* Every card's title is one line; the full text is its tooltip. */
 .titleLine {
   min-width: 0;
@@ -279,12 +271,6 @@
   min-width: 0;
 }
 
-.menu {
-  left: auto;
-  right: 0;
-  min-width: 200px;
-}
-
 .statusLabel {
   display: inline-flex;
   align-items: center;
@@ -322,22 +308,9 @@
   color: var(--fg-primary);
 }
 
-/* A goal card's actions, right-aligned under its text like a session card's. */
-.goalActions {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--gap-xs);
-}
-
 /* A Needs you card's reason chip keeps its words whole beside the line it leads. */
 .reason {
   flex-shrink: 0;
-}
-
-/* On a goal card it leads the actions row, at the left like a session card's foot. */
-.goalReason {
-  margin-right: auto;
 }
 
 /* A board drawn without the shell's host filter (used on its own): the filter at its top right. */

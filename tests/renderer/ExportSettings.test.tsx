@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ExportSettings } from '../../src/renderer/ExportSettings'
-import { createFixtureBridge } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 
 const group = () => within(screen.getByRole('group', { name: 'Export' }))
 const note = (label: string) => group().getByRole('note', { name: `Where ${label} are saved` })
