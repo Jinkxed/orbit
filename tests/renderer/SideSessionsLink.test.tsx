@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SideSessionsLink } from '../../src/renderer/thread/SideSessionsLink'
 import type { Placement, SessionFamily } from '../../src/shared/outside'
@@ -40,12 +40,13 @@ const family: SessionFamily = {
   waitingOn: null,
 }
 
-function setup(activeId = 'p') {
+function setup(activeId = 'p', of: SessionFamily = family) {
   const onView = vi.fn()
   const onOpen = vi.fn()
-  render(<SideSessionsLink family={family} activeId={activeId} now={NOW} onView={onView} onOpen={onOpen} />)
+  const onSetDone = vi.fn(async (_row: OutsideRow, _done: boolean) => {})
+  render(<SideSessionsLink family={of} activeId={activeId} now={NOW} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />)
   const link = screen.getByRole('button', { name: '2 side sessions: show them' })
-  return { link, onView, onOpen, list: () => screen.queryByRole('list', { name: 'Sessions on this card' }) }
+  return { link, onView, onOpen, onSetDone, list: () => screen.queryByRole('list', { name: 'Sessions on this card' }) }
 }
 
 const titles = (list: HTMLElement) => within(list).getAllByRole('listitem').map((li) => within(li).getAllByRole('button')[0]!.textContent)
@@ -68,6 +69,36 @@ describe('SideSessionsLink', () => {
     expect(within(list()!).getByText('5m ago')).toBeInTheDocument()
     fireEvent.click(within(list()!).getByRole('button', { name: 'Open Placeholder quiet child in Claude' }))
     expect(onOpen).toHaveBeenCalledWith('c2')
+  })
+
+  it("shows each listed session's own done check, lit when done, and marks only the one clicked", async () => {
+    const doneChild = { ...family.children[1]!, placement: { ...at('previous'), done: true } }
+    const { link, list, onSetDone } = setup('c1', { ...family, children: [family.children[0]!, doneChild] })
+    fireEvent.click(link)
+    const shown = within(list()!)
+    expect(shown.getByRole('button', { name: 'Mark Placeholder parent done' })).toHaveAttribute('aria-pressed', 'false')
+    expect(shown.getByRole('button', { name: 'Mark Placeholder quiet child done' })).toHaveAttribute('aria-pressed', 'true')
+    // The session on screen is not listed: its own check is the thread's.
+    expect(shown.queryByRole('button', { name: 'Mark Placeholder waiting child done' })).toBeNull()
+    fireEvent.click(shown.getByRole('button', { name: 'Mark Placeholder parent done' }))
+    await waitFor(() => expect(onSetDone).toHaveBeenCalledTimes(1))
+    expect(onSetDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'p' }), true)
+  })
+
+  it('a failed mark from a list opened by hover says why there, the list kept open past the pointer leaving', async () => {
+    vi.useFakeTimers()
+    const { link, list, onSetDone } = setup()
+    let fail: (err: Error) => void = () => {}
+    onSetDone.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    const root = link.parentElement!
+    fireEvent.pointerEnter(root)
+    act(() => vi.advanceTimersByTime(300))
+    fireEvent.click(within(list()!).getByRole('button', { name: 'Mark Placeholder quiet child done' }))
+    fireEvent.pointerLeave(root)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(list()).not.toBeNull()
+    await act(async () => fail(new Error('store is locked')))
+    expect(screen.getByRole('alert')).toHaveTextContent('store is locked')
   })
 
   it('on a side session, the list leads with the top session and leaves out the one on screen', () => {

@@ -116,15 +116,20 @@
   margin-left: auto;
 }
 
-/* A row's icon actions (a group member's): quiet until the row is hovered or focused, like a card's. */
+/* A row's icon actions (a side session's done check, a group member's): quiet until the row is hovered or focused, each
+   on its own, like a card's; a pressed one (a done check) stays at full strength. */
 .actions {
   display: flex;
   flex-shrink: 0;
   gap: var(--gap-xs);
+}
+
+.actions > * {
   opacity: 0.55;
 }
 
-.row:hover .actions,
-.row:focus-within .actions {
+.row:hover .actions > *,
+.row:focus-within .actions > *,
+.actions > :is([aria-pressed='true'], :has([aria-pressed='true'])) {
   opacity: 1;
 }

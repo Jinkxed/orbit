@@ -63,7 +63,7 @@ My calls: grandchildren fold under the top visible ancestor (one level of childr
 
 - A row is a child when its `parentId` names a row that is placed on the Board (`sessionPlacement` not null). It attaches to its top placed ancestor (cycle-safe walk).
 - A child that is itself off the Board (30 days quiet) is dropped from the family.
-- A family's placement: Needs you if any child is in Needs you (not done, the waiting child named), else Working if the parent or any child is Working (last seen working only when every working member is), else Recent work if Chad marked the parent done but a child has worked since, else the parent's own. Its activity time is the newest of the family: it sorts by it and the card's age shows it. The card's done check always reflects the parent's own done mark.
+- A family's placement: Needs you if any child is in Needs you (not done, the waiting child named), else Working if the parent or any child is Working (last seen working only when every working member is), else Recent work while any child is still in Recent work (not marked done, not aged out) though the parent sits in Previous work, else the parent's own: a card stays in Recent until every session on it is marked done or ages out (Chad, 2026-12-08). Its activity time is the newest of the family: it sorts by it and the card's age shows it. Each session's done is its own (TOOL-336): the card's check is the parent's, and each child row has its own.
 - A child whose parent is not placed stays its own card.
 
 ### Card

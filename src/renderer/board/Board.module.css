@@ -266,16 +266,21 @@
   flex-shrink: 0;
 }
 
-/* Icon actions: quiet until the card is hovered or focused. */
+/* Icon actions: quiet until the card is hovered or focused, each control on its own. A pressed one (a done check, a
+   pinned pin) stays at full strength, so its state reads without hovering. */
 .iconActions {
   display: flex;
   gap: var(--gap-xs);
   margin-left: auto;
+}
+
+.iconActions > * {
   opacity: 0.55;
 }
 
-.card:hover .iconActions,
-.card:focus-within .iconActions {
+.card:hover .iconActions > *,
+.card:focus-within .iconActions > *,
+.iconActions > :is([aria-pressed='true'], :has([aria-pressed='true'])) {
   opacity: 1;
 }
 

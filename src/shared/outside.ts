@@ -252,7 +252,7 @@ export function liftWorking(working: Placement[]): Pick<Placement, 'background' 
  * Every tracked session on the board (sessionPlacement not null, a row `keep` holds staying past PREVIOUS_MS), with its side sessions folded under it: a session
  * whose parent chain reaches a session on the board is a child of the topmost one, not a card of its own. A child whose
  * parent is not on the board (or not tracked, or in a parent cycle) is its own card. A card sits in Needs you when it or
- * a child waits on Chad (waitingMember picks which one it names, opens and takes its reason from), else Working when it or any child works (in background, with their jobs summed, only when every working one is), else Recent · Idle when Chad marked it done but a child has worked since, else where its own placement
+ * a child waits on Chad (waitingMember picks which one it names, opens and takes its reason from), else Working when it or any child works (in background, with their jobs summed, only when every working one is), else Recent · Idle when a child is still there (not marked done, not aged out) though the session itself sits in Previous work, else where its own placement
  * puts it.
  */
 export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: OutsideRow) => boolean): SessionFamily[] {
@@ -287,9 +287,9 @@ export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: Ou
     // Among equally explicit reasons the session itself comes first, then its side sessions newest first.
     const waiting = waitingMember([{ row, placement }, ...children])
     const working = [placement, ...children.map((c) => c.placement)].filter((p) => p.column === 'working')
-    // Marked done: only side sessions that worked after the mark bring the family back; earlier ones were finished with it.
-    const doneAt = placement.done && row.markedDoneAt ? Date.parse(row.markedDoneAt) : null
-    const recent = doneAt === null ? [] : children.filter((c) => c.placement.column === 'recent' && workedAt(c.row) > doneAt)
+    // Each session's done is its own (Chad, 2026-12-08): while any side session is still in Recent (not marked done, not
+    // aged out), the card stays in Recent, however its top session sits (marked done, or quiet longer).
+    const recent = placement.column === 'previous' ? children.filter((c) => c.placement.column === 'recent') : []
     const family: Placement = waiting
       ? needsYouPlacement(waiting.placement.reason, lifted('needs_you'))
       : working.length

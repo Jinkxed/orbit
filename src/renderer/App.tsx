@@ -391,6 +391,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     now={now}
                     onView={viewRow}
                     onOpen={(id) => void orbit.openOutside(id)}
+                    onSetDone={orbit.setRowDone}
                   />
                 ) : undefined
               }

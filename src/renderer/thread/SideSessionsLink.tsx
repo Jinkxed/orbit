@@ -4,6 +4,7 @@ import { familyMembers } from '../../shared/outside'
 import type { SessionFamily } from '../../shared/outside'
 import type { OutsideRow } from '../../shared/types'
 import { SideRows, sideCount } from '../board/SessionCard'
+import { useAction } from '../state/useAction'
 import sideStyles from '../board/sideSessions.module.css'
 import dialogStyles from '../dialog.module.css'
 import styles from './SideSessionsLink.module.css'
@@ -21,17 +22,20 @@ export interface SideSessionsLinkProps {
   onView(row: OutsideRow): void
   /** Opens a session in its app (the row's out-arrow). */
   onOpen(id: string): void
+  /** Marks one listed session done, or not: only that session, as its check on the card does. */
+  onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
 }
 
 /**
  * "+N side sessions" beside the open session's title in the top strip, for a card with side sessions (nothing for one
  * without). Resting the pointer on it opens a list of the card's other sessions, as the board card lists them (status,
- * title, age, and the out-arrow to its app); leaving closes it. A click keeps it open until a press outside or Escape.
- * On a side session the list starts with the top session, so the card's whole family is one hop away. Picking a title
- * opens that thread.
+ * title, age, the out-arrow to its app, and its own done check, lit green once done); leaving closes it. A click keeps
+ * it open until a press outside or Escape. On a side session the list starts with the top session, so the card's whole
+ * family is one hop away. Picking a title opens that thread.
  */
-export function SideSessionsLink({ family, activeId, now, onView, onOpen }: SideSessionsLinkProps) {
+export function SideSessionsLink({ family, activeId, now, onView, onOpen, onSetDone }: SideSessionsLinkProps) {
   const menu = useDropdown()
+  const { run, busy, error } = useAction()
   // Opened by a click: it stays when the pointer leaves. Every opening sets it, so a stale value never matters.
   const kept = useRef(false)
   const timer = useRef<number | undefined>(undefined)
@@ -85,14 +89,24 @@ export function SideSessionsLink({ family, activeId, now, onView, onOpen }: Side
             <SideRows
               rows={others}
               now={now}
-              busy={false}
+              busy={busy}
               onView={(row) => {
                 menu.setOpen(false)
                 onView(row)
               }}
               onOpen={onOpen}
+              onSetDone={(row, done) => {
+                // Marking keeps the list open as a click on the link does, so a failure stays in view to read.
+                kept.current = true
+                void run(() => onSetDone(row, done))
+              }}
             />
           </ul>
+          {error && (
+            <Text variant="body-sm" tone="system-destructive" role="alert">
+              {error}
+            </Text>
+          )}
         </DropdownMenu>
       )}
     </div>

@@ -180,8 +180,9 @@ export function SessionCard({
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
   const at = activeAt ?? activityAt(row)
-  // A session Chad is done with is never highlighted as fresh, however recent.
-  const fresh = !done && now - Date.parse(at) < FRESH_MS
+  // A card Chad is done with (in Previous work) is never highlighted as fresh, however recent; one a side session still
+  // holds in Recent is, though its top session is done.
+  const fresh = column !== 'previous' && now - Date.parse(at) < FRESH_MS
   // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
   const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : formatAgo(at, now)
@@ -387,8 +388,8 @@ export function FoldToggle({
 }
 
 /**
- * Side sessions as compact rows (SessionRow), newest first. Given onSetDone (on a card), each has its own done check:
- * marking one done marks only it, never its card's top session or another side session.
+ * A card's sessions as compact rows (SessionRow): its side sessions on the card, or the card's other sessions (its top
+ * one too) in the title's list. Given onSetDone, each has its own done check: marking one done marks only it.
  */
 export function SideRows({
   rows,
