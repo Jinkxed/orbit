@@ -558,6 +558,81 @@ describe('PinnedRow', () => {
     expect(p.onMove).toHaveBeenCalledTimes(2)
   })
 
+  it('while a pin is dragged the row holds still (no sideways autoscroll); a drop or a drag let go elsewhere frees it', () => {
+    render(<PinnedRow {...props()} />)
+    const row = pinRow().parentElement!
+    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+    expect(row).not.toHaveAttribute('data-dragging')
+    fireEvent.dragStart(pinTab('Alpha'), { dataTransfer })
+    expect(row).toHaveAttribute('data-dragging')
+    fireEvent.dragOver(pinTab('Xray'), { dataTransfer })
+    fireEvent.drop(pinTab('Xray'), { dataTransfer })
+    expect(row).not.toHaveAttribute('data-dragging')
+    fireEvent.dragStart(pinTab('Xray'), { dataTransfer })
+    expect(row).toHaveAttribute('data-dragging')
+    fireEvent.dragEnd(pinTab('Xray'), { dataTransfer })
+    expect(row).not.toHaveAttribute('data-dragging')
+  })
+
+  it('a pin that leaves the row mid-drag (its dragend never reaches the row) frees the row', () => {
+    const p = props()
+    const view = render(<PinnedRow {...p} />)
+    const row = pinRow().parentElement!
+    fireEvent.dragStart(pinTab('Alpha'), { dataTransfer: { setData: vi.fn(), effectAllowed: '', dropEffect: '' } })
+    expect(row).toHaveAttribute('data-dragging')
+    // Unpinned elsewhere while held: the dragged tab unmounts.
+    view.rerender(<PinnedRow {...p} pins={pins.filter((t) => t.card.key !== 'claude:a')} />)
+    expect(row).not.toHaveAttribute('data-dragging')
+  })
+
+  describe('the open tab is brought into view', () => {
+    const original = Element.prototype.scrollIntoView
+    const shown: string[] = []
+    beforeEach(() => {
+      shown.length = 0
+      Element.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) {
+        shown.push(this.getAttribute('data-pin') ?? this.id)
+      })
+    })
+    afterEach(() => {
+      Element.prototype.scrollIntoView = original
+    })
+
+    it('when it is selected and when the pins reorder, not while nothing is open', () => {
+      const view = render(<PinnedRow {...props()} />)
+      expect(shown).toEqual([])
+      view.rerender(<PinnedRow {...props()} selected="group:x" />)
+      expect(shown).toEqual(['group:x'])
+      // Moved to the front (a drop or the menu): the row follows it there.
+      view.rerender(<PinnedRow {...props()} selected="group:x" pins={[pins[2], pins[0], pins[1]]} />)
+      expect(shown).toEqual(['group:x', 'group:x'])
+    })
+
+    it("in a thread of a card with sessions, the open session's tab after the pins", () => {
+      const families = sessionFamilies([session('b', 'Bravo'), session('b1', 'Bravo side', { parentId: 'b' })], NOW)
+      const card = { family: families[0], activeId: 'b1', onSelect: vi.fn() }
+      const view = render(<PinnedRow {...props()} card={card} />)
+      expect(shown).toEqual(['session-thread-tab-b1'])
+      view.rerender(<PinnedRow {...props()} card={{ ...card, activeId: 'b' }} />)
+      expect(shown).toEqual(['session-thread-tab-b1', 'session-thread-tab-b'])
+    })
+
+    it("in a thread of a pinned group's member, the open session's tab, not the group's", () => {
+      const families = sessionFamilies([session('x1', 'Xray one'), session('x2', 'Xray two'), session('x1s', 'Xray side', { parentId: 'x1' })], NOW)
+      const card = { family: families.find((f) => f.row.id === 'x1')!, activeId: 'x1', onSelect: vi.fn() }
+      const view = render(<PinnedRow {...props()} selected="group:x" card={card} />)
+      expect(shown).toEqual(['session-thread-tab-x1'])
+      view.rerender(<PinnedRow {...props()} selected="group:x" card={{ ...card, activeId: 'x1s' }} />)
+      expect(shown).toEqual(['session-thread-tab-x1', 'session-thread-tab-x1s'])
+    })
+
+    it('when the labels change width (icons to names)', () => {
+      const view = render(<PinnedRow {...props()} selected="group:x" labels="icons" />)
+      view.rerender(<PinnedRow {...props()} selected="group:x" labels="text" />)
+      expect(shown).toEqual(['group:x', 'group:x'])
+    })
+  })
+
   it('a pinned session or group tab reads out its status after its title', () => {
     const asking: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'group:x', 'claude:b'] }
     const rows = [session('a', 'Alpha', { needsYou: true }), session('x1', 'Xray one', { lastTurn: 'in_progress' }), session('x2', 'Xray two'), session('b', 'Bravo')]

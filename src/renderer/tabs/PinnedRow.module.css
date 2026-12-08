@@ -25,6 +25,13 @@
   scrollbar-width: none;
 }
 
+/* While a pinned tab is dragged: a scroller Chromium could autoscroll would slide every tab along under a drag held near
+   its edge, carrying the open tab out of sight. Hidden overflow keeps the scroll position and takes no autoscroll. A tab
+   out of view is then no drop target; its menu's Move left and Move right still reach it. */
+.row[data-dragging] {
+  overflow: hidden;
+}
+
 /* One tablist in the row: the pinned tabs, or the card's sessions (FamilyTabs composes this and .tab; titles are TabTitle's). */
 .list {
   display: flex;

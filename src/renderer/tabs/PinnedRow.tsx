@@ -49,7 +49,13 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
   const iconOnly = labels === 'icons'
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
+  // The pinned tab being dragged; while there is one, the row holds still (its data-dragging, PinnedRow.module.css).
   const dragging = useRef<string | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const drag = (key: string | null) => {
+    dragging.current = key
+    rowRef.current?.toggleAttribute('data-dragging', key !== null)
+  }
   const cardId = card?.family.row.id
   const pins = cardId === undefined ? allPins : allPins.filter((p) => !(p.card.kind === 'session' && p.card.family.row.id === cardId))
   const keys = pins.map((p) => p.card.key)
@@ -59,6 +65,20 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
     onMove(key, moved[moved.indexOf(key) + 1] ?? null)
   }
   const focusKey = selected !== null && keys.includes(selected) ? selected : keys[0]
+
+  // The row scrolls when its tabs do not fit: the open tab is always brought into view, when it opens, when the pins
+  // reorder around it and when the labels change width. That is the card's open session when it has tabs (they follow
+  // the pins, so last), over a pinned group standing for the card. `container`: only the row scrolls (Chromium 140+).
+  const order = keys.join('\n')
+  useEffect(() => {
+    const open = rowRef.current?.querySelectorAll('[role="tab"][aria-selected="true"]')
+    open?.[open.length - 1]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
+  }, [selected, card?.activeId, order, labels])
+
+  // A pin that leaves the row while dragged takes its dragend with it (a detached tab's events never reach the row).
+  useEffect(() => {
+    if (dragging.current !== null && !keys.includes(dragging.current)) drag(null)
+  }, [order]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handlers = {
     onContextMenu: (e: MouseEvent) => {
@@ -71,7 +91,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
       setMenu({ key, x: fromKeyboard ? tab.left : e.clientX, y: fromKeyboard ? tab.bottom : e.clientY })
     },
     onDragStart: (e: DragEvent) => {
-      dragging.current = keyAt(e.target)
+      drag(keyAt(e.target))
       if (dragging.current) e.dataTransfer.effectAllowed = 'move'
     },
     onDragOver: (e: DragEvent) => {
@@ -80,15 +100,13 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
     onDrop: (e: DragEvent) => {
       const target = keyAt(e.target)
       const from = dragging.current
-      dragging.current = null
+      drag(null)
       if (!from || !target || from === target) return
       e.preventDefault()
       move(from, keys.indexOf(target))
     },
     // A drag let go anywhere else ends here too, so a later drag from outside the row moves no pin.
-    onDragEnd: () => {
-      dragging.current = null
-    },
+    onDragEnd: () => drag(null),
   }
 
   // A menu whose pin has left the row (unpinned, or its card is on screen) closes, so it never reopens on its own.
@@ -102,7 +120,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
 
   return (
     <div className={styles.bar} data-labels={labels}>
-      <div className={styles.row}>
+      <div ref={rowRef} className={styles.row}>
         {pins.length > 0 && (
           <div role="tablist" aria-label="Pinned" aria-orientation="horizontal" className={styles.list} onKeyDown={rovingFocus} {...handlers}>
             {pins.map((p) => {
