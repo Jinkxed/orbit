@@ -13,6 +13,7 @@ import { FILE_TOO_LARGE, FILES_TOO_LARGE, IMAGE_TOO_LARGE, MAX_FILE_BYTES, MAX_I
 import type { Attachment, ImageMediaType } from '../../src/shared/attachments'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread } from '../../src/shared/thread'
+import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, NormalizedEvent, OrbitBridge, Run, RunEvent } from '../../src/shared/types'
 import { goal, imageUrl, memorySettings, pasteFiles, run } from './helpers'
 
@@ -503,6 +504,7 @@ describe('sending attached images', () => {
 const RUN_REF: SessionRef = { type: 'run', id: 'r1' }
 
 function threadData(over: Partial<SessionThread> = {}): SessionThread {
+  const { stoppable, shell } = PROVIDER_TRAITS[over.provider ?? 'claude']
   return {
     ref: RUN_REF,
     provider: 'claude',
@@ -512,6 +514,8 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     folder: '~/work/vale',
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
+    stoppable,
+    shell,
     thread: { items: [{ kind: 'user', id: 'u1', text: 'Fix the header', at: null }] },
     run: run({ id: 'r1', goalId: null, provider: 'claude' }),
     pending: [],

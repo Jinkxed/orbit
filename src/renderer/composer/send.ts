@@ -12,7 +12,7 @@ export type SendAction =
   | { kind: 'continue'; runId: string }
   | ({ kind: 'start'; handoff?: HandoffRequest } & AgentChoice)
 
-export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
+export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', dot: 'dot' }
 
 /** A new session's starting choice: the preferred agent on its default model and effort, at standard speed unless `fast`. */
 export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice => choiceForModel(DEFAULT_MODEL[preferred].model, fast)

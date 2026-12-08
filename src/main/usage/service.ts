@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { errorMessage } from '../../shared/errors'
-import { PROVIDERS, type Provider } from '../../shared/types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from '../../shared/types'
 import type { ProviderUsage, UsageSnapshot } from '../../shared/usage'
 import { createProviderReader } from '../providerReader'
 import { failed, type ParsedUsage } from './parse'
@@ -14,13 +14,16 @@ export const USAGE_REFRESH_MS = 5 * 60_000
 export const TURN_REFRESH_DELAY_MS = 30_000
 
 export interface UsageServiceDeps {
-  /** The providers to read: installed and not hidden. Asked on every refresh, so hiding one takes effect at once. */
-  visible(): Provider[]
+  /**
+   * The providers to read: installed and not hidden. Asked on every refresh, so hiding one takes effect at once. Only
+   * agent CLIs have usage: the dot has none.
+   */
+  visible(): CliProvider[]
   /**
    * Reads one provider's usage. A rejection becomes that provider's error; the others are unaffected. The signal aborts
    * when the service stops, so a CLI still running is stopped and its scratch folder removed.
    */
-  fetchers: Record<Provider, (signal: AbortSignal) => Promise<ParsedUsage>>
+  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<ParsedUsage>>
   /** Called when the snapshot changes: once per refresh that changed any reading or checked time, once per push. */
   onChange(): void
   /**
@@ -85,10 +88,10 @@ export function readsUsage(env: NodeJS.ProcessEnv, smoke: boolean): boolean {
  */
 export function createUsageService(deps: UsageServiceDeps): UsageService {
   const now = deps.now ?? Date.now
-  const readings = new Map<Provider, ProviderUsage>()
+  const readings = new Map<CliProvider, ProviderUsage>()
   let turnTimer: ReturnType<typeof setTimeout> | undefined
   /** Providers whose turns ended since the last turn refresh. */
-  const turnProviders = new Set<Provider>()
+  const turnProviders = new Set<CliProvider>()
   const reader = createProviderReader<ParsedUsage>({
     fetchers: deps.fetchers,
     land: (provider, outcome) => store(provider, outcome.status === 'fulfilled' ? outcome.value : failed(errorMessage(outcome.reason))),
@@ -99,11 +102,13 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   })
 
   const visibleSet = () => new Set(deps.visible())
+  /** Whether usage is read for `provider` now: an agent CLI among the visible ones. */
+  const among = (visible: ReadonlySet<CliProvider>, provider: Provider): provider is CliProvider => isCliProvider(provider) && visible.has(provider)
 
   function snapshot(): UsageSnapshot {
     const visible = visibleSet()
     const out: UsageSnapshot = {}
-    for (const p of PROVIDERS) {
+    for (const p of CLI_PROVIDERS) {
       const reading = readings.get(p)
       if (reading && visible.has(p)) out[p] = reading
     }
@@ -115,7 +120,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
    * reading keeps that reading, its checked time too, with the failure as `error`; a good call replaces it whole.
    */
   function store(provider: Provider, parsed: ParsedUsage): boolean {
-    if (reader.stopped || !visibleSet().has(provider)) return false
+    if (reader.stopped || !among(visibleSet(), provider)) return false
     const last = readings.get(provider)
     const reading: ProviderUsage =
       parsed.state === 'error' && last?.state === 'ok'
@@ -132,12 +137,12 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   /** Reads these providers, with one change call when any reading or checked time changed. */
-  async function readAll(providers: Provider[], full = false): Promise<void> {
+  async function readAll(providers: CliProvider[], full = false): Promise<void> {
     if ((await reader.read(providers, full)).changed && !reader.stopped) deps.onChange()
   }
 
   /** Forgets every provider no longer visible, with one change call when any went; returns the visible set. */
-  function dropHidden(): Set<Provider> {
+  function dropHidden(): Set<CliProvider> {
     const visible = visibleSet()
     let dropped = false
     for (const p of [...readings.keys()]) {
@@ -149,7 +154,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
 
   async function refresh(providers?: Provider[]): Promise<UsageSnapshot> {
     const visible = dropHidden()
-    await readAll((providers ?? PROVIDERS).filter((p) => visible.has(p)), !providers)
+    await readAll((providers ?? CLI_PROVIDERS).filter((p) => among(visible, p)), !providers)
     return snapshot()
   }
 
@@ -160,7 +165,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   function turnEnded(provider: Provider): void {
-    if (reader.stopped) return
+    if (reader.stopped || !isCliProvider(provider)) return
     turnProviders.add(provider)
     if (turnTimer !== undefined) return
     turnTimer = setTimeout(() => {

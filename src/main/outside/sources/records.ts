@@ -76,7 +76,7 @@ export async function sessionRecords(
  * `.jsonl` path its state keeps even once it compressed the rollout to `.jsonl.zst` (most of the subagent threads on
  * Chad's machine exist only compressed, 2026-12-07).
  */
-async function recordOnDisk(path: string): Promise<SessionRecords['records'][number]> {
+export async function recordOnDisk(path: string): Promise<SessionRecords['records'][number]> {
   for (const at of [path, path + COMPRESSED_SUFFIX]) {
     try {
       const { size, mtimeMs } = await stat(at)

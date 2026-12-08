@@ -2,7 +2,7 @@ import type { AgentPresence, DetectedAgents } from './agents'
 import { isRecord } from './guards'
 import { compareVersions, parseModelId } from './modelFamilies'
 import { isObserved } from './outside'
-import { PROVIDERS } from './types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider, PROVIDERS } from './types'
 import type { AgentChoice, Provider, Run } from './types'
 
 export interface ModelInfo {
@@ -29,17 +29,22 @@ export interface ModelInfo {
   retired?: true
 }
 
-/** The models each provider's CLI said the account can use, by provider; a provider not read yet is absent. */
-export type DiscoveredModels = Partial<Record<Provider, ModelInfo[]>>
+/**
+ * The models each provider's CLI said the account can use, by provider; a provider not read yet is absent. Only the
+ * agent CLIs are read: the dot keeps its one built-in entry.
+ */
+export type DiscoveredModels = Partial<Record<CliProvider, ModelInfo[]>>
 
 /**
  * The efforts each provider's CLI takes, lowest first, as they listed them on 2026-12-03: `claude --help` (--effort),
  * Codex's model/list (supportedReasoningEfforts, the same on every model in the catalog), agy's thought_level options.
+ * The dot takes none: ChatGPT runs it as it chooses.
  */
 export const PROVIDER_EFFORTS: Record<Provider, readonly string[]> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   gemini: ['low', 'medium', 'high', 'xhigh'],
+  dot: [],
 }
 
 const EFFORT_LABEL: Record<string, string> = {
@@ -54,9 +59,12 @@ const EFFORT_LABEL: Record<string, string> = {
 /** An effort's name in pickers and run headers ("Extra high"); one Orbit does not know shows as is. */
 export const effortLabel = (effort: string): string => EFFORT_LABEL[effort] ?? effort
 
+/** The dot's one model id: a dot run has no model to choose. */
+export const DOT_MODEL = 'dot'
+
 /**
  * The built-in list: what the catalog holds before any CLI was asked, and the ids that always resolve, so a run on one
- * never goes unknown whatever discovery lists later.
+ * never goes unknown whatever discovery lists later. The dot's entry is only ever this one: no CLI lists it.
  */
 export const SEED_CATALOG: ModelInfo[] = [
   { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', fast: true },
@@ -67,6 +75,8 @@ export const SEED_CATALOG: ModelInfo[] = [
   { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', fast: true },
   { id: 'gpt-6.1-terra', provider: 'codex', label: 'GPT-6.1 Terra', fast: true },
   { id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' },
+  // The ChatGPT dot's one conversation. Never among pickerRows: the picker shows it from the dot's status.
+  { id: DOT_MODEL, provider: 'dot', label: 'dot' },
 ]
 
 const SEED_BY_ID = new Map(SEED_CATALOG.map((m) => [m.id, m]))
@@ -123,7 +133,7 @@ export function setDiscovered(models: DiscoveredModels): void {
   live = build(
     PROVIDERS.flatMap((provider) => {
       const seed = SEED_CATALOG.filter((m) => m.provider === provider)
-      const found = models[provider]
+      const found = isCliProvider(provider) ? models[provider] : undefined
       if (!found) return seed
       const ids = new Set(found.map((m) => m.id))
       return [
@@ -246,11 +256,11 @@ export function assertEffort(model: string, effort: string | null | undefined): 
 }
 
 /**
- * Whether Orbit controls a run's settings mid-session: an Orbit run on a catalog model. A session another app started
- * keeps the model, effort and speed that app gave it, and a model outside the catalog has nothing to check a change
- * against.
+ * Whether Orbit controls a run's settings mid-session: an Orbit run on an agent CLI's catalog model. A session another
+ * app started keeps the model, effort and speed that app gave it, a model outside the catalog has nothing to check a
+ * change against, and the dot has none to change.
  */
-export const controllable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && findModel(run.model) !== undefined
+export const controllable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && isCliProvider(findModel(run.model)?.provider)
 
 /** Whether a run's effort can change mid-session: a controllable run on a model that takes efforts. */
 export const effortChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => controllable(run) && effortsFor(run.model).length > 0
@@ -318,6 +328,7 @@ export const DEFAULT_MODEL: Record<Provider, { model: string; effort?: string }>
   claude: { model: 'claude-opus-5-5', effort: 'high' },
   codex: { model: 'gpt-6.2-sol' },
   gemini: { model: 'gemini-4-hydrogen', effort: 'high' },
+  dot: { model: DOT_MODEL },
 }
 
 /**
@@ -334,7 +345,7 @@ export function availableDefault(provider: Provider): string {
 export const GEMINI_FASTEST: { model: string; effort: string } = { model: 'gemini-4-hydrogen', effort: 'low' }
 
 /** The families whose current model tops the picker, in order; a new version takes its family's place. */
-const TOP_FAMILIES: readonly (readonly [Provider, string])[] = [
+const TOP_FAMILIES: readonly (readonly [CliProvider, string])[] = [
   ['claude', 'opus'],
   ['codex', 'sol'],
   ['codex', 'astra'],
@@ -347,7 +358,7 @@ const MORE_FIRST = ['fable', 'sonnet', 'haiku']
  * The models `models` gives each provider, in picker order: on top the current Opus, Sol and Astra, and under More every
  * other, by provider then in providerCatalog order (Claude's current Fable, Sonnet and Haiku first).
  */
-function inPickerOrder(models: (provider: Provider) => readonly ModelInfo[]): { top: string[]; more: string[] } {
+function inPickerOrder(models: (provider: CliProvider) => readonly ModelInfo[]): { top: string[]; more: string[] } {
   const top = TOP_FAMILIES.flatMap(([provider, family]) => {
     const model = models(provider).find((m) => m.current !== false && live.family.get(m.id) === family)
     return model ? [model.id] : []
@@ -356,7 +367,7 @@ function inPickerOrder(models: (provider: Provider) => readonly ModelInfo[]): { 
     const i = m.provider === 'claude' ? MORE_FIRST.indexOf(live.family.get(m.id) ?? '') : -1
     return i < 0 ? MORE_FIRST.length : i
   }
-  const more = PROVIDERS.flatMap((provider) =>
+  const more = CLI_PROVIDERS.flatMap((provider) =>
     models(provider)
       .filter((m) => !top.includes(m.id))
       .sort((a, b) => Number(a.current === false) - Number(b.current === false) || rank(a) - rank(b))
@@ -381,9 +392,11 @@ export function defaultCompareChoice(source: Provider, detected?: DetectedAgents
   return { provider, model, effort: defaultEffort(model), fast: false }
 }
 
-function compareProvider(source: Provider, detected?: DetectedAgents | null): Provider {
+/** Always an agent CLI: a dot session's second opinion runs on one (Claude when nothing else decides). */
+function compareProvider(source: Provider, detected?: DetectedAgents | null): CliProvider {
   if (!detected) return source === 'claude' ? 'codex' : 'claude'
-  const others = PROVIDERS.filter((p) => p !== source)
+  const others = CLI_PROVIDERS.filter((p) => p !== source)
   const among = (presence: AgentPresence) => others.find((p) => detected[p] === presence)
-  return among('installed') ?? (detected[source] === 'installed' ? source : among('unknown')) ?? source
+  const own = isCliProvider(source) ? source : null
+  return among('installed') ?? (own && detected[own] === 'installed' ? own : among('unknown')) ?? own ?? 'claude'
 }

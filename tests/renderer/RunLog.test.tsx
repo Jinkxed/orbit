@@ -88,7 +88,7 @@ describe('RunLog recovery', () => {
       fireEvent.click(again)
     })
     expect(onResolveDelivery).toHaveBeenCalledTimes(1)
-    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'resend')
+    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'resend', 2)
     expect(again).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled()
     await act(async () => release())
@@ -103,7 +103,7 @@ describe('RunLog recovery', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     })
     expect(onResolveDelivery).toHaveBeenCalledTimes(1)
-    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'dismiss')
+    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'dismiss', 2)
   })
 
   it('a failed resolve shows its error and offers the actions again', async () => {
@@ -168,7 +168,7 @@ describe('RunLog recovery', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     })
-    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'dismiss')
+    expect(onResolveDelivery).toHaveBeenCalledWith('r1', 'dismiss', 3)
   })
 
   it('a recovered message is labeled', () => {

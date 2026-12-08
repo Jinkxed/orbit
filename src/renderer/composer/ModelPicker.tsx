@@ -1,12 +1,39 @@
 import { Dropdown, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, useDropdown } from '@orbit/design-system'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { agentLabel, choiceForModel, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
+import { foundMissing, isHiddenProvider } from '../../shared/agents'
+import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot'
+import { agentLabel, choiceForModel, DOT_MODEL, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
+import { HOST_COLOR, HostMark } from '../board/brands'
 import { useAgents } from '../state/useAgents'
+import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { useClaudeVersion } from './claudeVersion'
 import styles from './Composer.module.css'
+
+/**
+ * The ChatGPT dot's row in a new session's picker: its name while found, "Unavailable" while it failed (named when its
+ * name is known), absent otherwise (off, no dot, still looking, or not yet read).
+ */
+export function dotRow(status: DotStatus | null): { label: string; unavailable: boolean } | null {
+  if (status?.state === 'ready' || status?.state === 'error') return { label: dotDisplayName(status), unavailable: status.state === 'error' }
+  return null
+}
+
+/**
+ * Whether a provider's models show in the picker (`listed`), and for one that shows but cannot be picked, what its row
+ * says (`count`) and why (`why`, read by assistive tech).
+ */
+interface Availability {
+  listed: boolean
+  unavailable?: { count: string; why?: string | undefined }
+}
+
+/** A model row's props while its provider is unavailable: dimmed, saying so and why, and not pickable. */
+const unavailableProps = (u: Availability['unavailable']) =>
+  u ? { count: u.count, 'aria-disabled': true, ...(u.why ? { 'aria-description': u.why } : {}), className: styles.missingOption } : {}
 
 const MORE = '__more__'
 const EFFORT = '__effort__'
@@ -19,9 +46,11 @@ const LEVEL = `${EFFORT}:`
  * and its default effort, see choiceForModel). Under the models, an Effort row opens to the model's levels (effortsFor);
  * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
  * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
- * an update shows without a restart). A model whose agent is not installed shows dimmed, says so, and cannot be picked;
- * a hidden provider's models are not listed at all. A session already running (its provider fixed) shows RunSettings
- * instead.
+ * an update shows without a restart). Each provider's availability decides its rows: a model whose agent is not
+ * installed shows dimmed, says so, and cannot be picked; a hidden provider's models are not listed at all. The board's
+ * new-session picker (`offerOneConversation`) ends the top group with the ChatGPT dot under its own name (dotRow),
+ * dimmed as Unavailable while it has failed, or while it is the pick and cannot start (dotUnavailable): a dot pick is
+ * never swapped for another agent. A session already running (its provider fixed) shows RunSettings instead.
  */
 export function ModelPicker({
   choice,
@@ -29,6 +58,7 @@ export function ModelPicker({
   disabled,
   note,
   openRequest,
+  offerOneConversation = false,
 }: {
   choice: AgentChoice
   onChange(next: AgentChoice): void
@@ -37,24 +67,45 @@ export function ModelPicker({
   note?: string
   /** A new value opens the menu (the composer's `/model`); the value it mounts with does not. */
   openRequest?: number
+  /**
+   * Offers the providers that keep one conversation of their own (PROVIDER_TRAITS.oneConversation): only a new
+   * top-level session's picker, since a child session or a goal's step never runs on one. The ChatGPT dot's row shows
+   * while it is found or failed (dotRow).
+   */
+  offerOneConversation?: boolean
 }) {
   const { model: value, effort, fast } = choice
-  const shown = note ? `${agentLabel(value, fast, effort)} ${note}` : agentLabel(value, fast, effort)
+  const dot = useDot().status
+  // The dot's row: while found or failed (dotRow), and whatever its state while it is the pick, so a pick never vanishes
+  // from under the trigger; then it says why it cannot start (dotUnavailable).
+  const dotShown = dotRow(dot) ?? (offerOneConversation && value === DOT_MODEL ? { label: dotDisplayName(dot), unavailable: true } : null)
+  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(value, fast, effort)
+  const shown = note ? `${named} ${note}` : named
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
-  // Only a provider detection found missing is marked; one not yet detected, or whose lookup failed, is offered as
-  // before. A hidden provider (in effect) is left out.
   const { detected, hidden } = useAgents()
-  const providerOf = (row: string): Provider | undefined => findModel(row)?.provider
-  const listed = (row: string) => {
-    const provider = providerOf(row)
-    return provider === undefined || !hidden.includes(provider)
+  // A hidden provider (in effect) is left out, and so is one keeping one conversation where it is not offered, or the
+  // dot while it has no row. Only a provider detection found missing is marked; one not yet detected, or whose lookup
+  // failed, is offered as before.
+  const availability = (provider: Provider): Availability => {
+    if (isHiddenProvider(hidden, provider)) return { listed: false }
+    if (PROVIDER_TRAITS[provider].oneConversation && !offerOneConversation) return { listed: false }
+    if (provider === 'dot') {
+      if (!dotShown) return { listed: false }
+      return dotShown.unavailable ? { listed: true, unavailable: { count: 'Unavailable', why: dotUnavailable(dot) ?? undefined } } : { listed: true }
+    }
+    return foundMissing(detected, provider) ? { listed: true, unavailable: { count: 'Not installed' } } : { listed: true }
   }
+  const rowAvailability = (row: string): Availability => {
+    const provider = findModel(row)?.provider
+    return provider === undefined ? { listed: true } : availability(provider)
+  }
+  const listed = (row: string) => rowAvailability(row).listed
   // The models Chad's checklist shows, and the chosen one whether shown or not, read again when discovery changes the
-  // catalog (useModels' version).
+  // catalog (useModels' version). The dot's model ends the top group: pickerRows lists only the agent CLIs' models.
   const { shown: checked, version } = useModels()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog pickerRows reads
   const picker = useMemo(() => pickerRows(checked, value), [checked, value, version])
-  const top = picker.top.filter(listed)
+  const top = [...picker.top, DOT_MODEL].filter(listed)
   const rest = picker.more.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   const [effortOpen, setEffortOpen] = useState(false)
@@ -73,10 +124,6 @@ export function ModelPicker({
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const notInstalled = (row: string) => {
-    const provider = providerOf(row)
-    return provider !== undefined && detected?.[provider] === 'missing'
-  }
 
   // The one renderer rule for fast on a model this install cannot run it on (carried over by a pick, or picked before
   // the version read landed): it drops. Main gates it too, for starts that never pass a picker.
@@ -100,7 +147,7 @@ export function ModelPicker({
   }, [open])
 
   const pick = (row: string) => {
-    if (notInstalled(row)) return
+    if (rowAvailability(row).unavailable) return
     if (row === MORE) {
       setMoreOpen((o) => !o)
       return
@@ -219,8 +266,19 @@ export function ModelPicker({
                 <MenuOption
                   key={row}
                   id={`${listId}-${i}`}
-                  label={label(row)}
-                  {...(notInstalled(row) ? { count: 'Not installed', 'aria-disabled': true, className: styles.missingOption } : {})}
+                  label={
+                    row === DOT_MODEL && dotShown ? (
+                      <span className={styles.dotLabel}>
+                        <span className={styles.dotMark} style={dotShown.unavailable ? undefined : { color: HOST_COLOR.dot }}>
+                          <HostMark provider="dot" size={10} />
+                        </span>
+                        {dotShown.label}
+                      </span>
+                    ) : (
+                      label(row)
+                    )
+                  }
+                  {...unavailableProps(rowAvailability(row).unavailable)}
                   level={top.includes(row) ? 0 : 1}
                   selected={row === value}
                   active={i === active}

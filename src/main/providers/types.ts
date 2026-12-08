@@ -242,7 +242,8 @@ export interface ProviderAdapter {
    * for the run.
    */
   interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void>
-  answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void>
+  /** Answers an open request. `prompt` is the request's prompt as stored when it opened (what Chad saw). */
+  answer(runId: string, providerRequestId: string, answer: RequestAnswer, prompt?: unknown): Promise<void>
   stop(runId: string): Promise<void>
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void
   /**
@@ -348,6 +349,14 @@ export interface ProviderAdapter {
  */
 export class RequestGoneError extends Error {
   override readonly name = 'RequestGoneError'
+}
+
+/**
+ * The request changed since its card showed it (a dot confirmation ChatGPT changed): nothing was sent, and the adapter
+ * already opened the new version on the same request, so the caller leaves it open and says it changed.
+ */
+export class ConfirmationChangedError extends Error {
+  override readonly name = 'ConfirmationChangedError'
 }
 
 /** How the Codex app-server refuses a thread another process (the Codex app) holds open. */

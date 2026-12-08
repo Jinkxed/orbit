@@ -4,10 +4,11 @@
  * only place that knows its store; the tab renders these records and never branches on provider.
  */
 
+import type { SessionRef } from './thread'
 import type { BackgroundJob, Provider } from './types'
 
-/** Where a standing agent was read from. */
-export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' | 'codex-cloud'
+/** Where a standing agent was read from: a provider's store, or (`dot`) the ChatGPT dot Orbit keeps connected. */
+export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' | 'codex-cloud' | 'dot'
 
 /** How one run of a standing agent ended, or that it still runs or waits on Chad. */
 export type AgentRunResult = 'running' | 'needs-you' | 'ok' | 'failed' | 'skipped'
@@ -23,8 +24,8 @@ export interface AgentRun {
   opens: boolean
 }
 
-/** Where a standing agent stands now, as a row says it. */
-export type StandingState = 'scheduled' | 'paused' | 'running' | 'needs-you' | 'failed' | 'done'
+/** Where a standing agent stands now, as a row says it. `idle`: always on, with nothing under way (the dot). */
+export type StandingState = 'scheduled' | 'paused' | 'running' | 'needs-you' | 'failed' | 'done' | 'idle'
 
 /** How fresh Orbit's knowledge of a standing agent is. */
 export type Freshness =
@@ -50,8 +51,10 @@ export interface StandingAgent {
   nextRunAt: string | null
   /** Its recent runs, newest first, at most STANDING_RUNS_MAX; empty when the source keeps no history. */
   runs: AgentRun[]
-  /** It can be opened (its page or latest run in the provider's app, or on the web). */
+  /** It can be opened (its page or latest run in the provider's app, or on the web, or `session` in Orbit). */
   opens: boolean
+  /** Its session in Orbit, when it is one (the dot's run): Open goes there rather than to an app or the web. */
+  session?: SessionRef
   freshness: Freshness
 }
 

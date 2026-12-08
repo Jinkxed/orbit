@@ -36,7 +36,7 @@ let home: string
 function setup(hooks?: HousekeeperJobs) {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, hooks)
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, hooks)
   deps = { db, supervisor: sup, jobs: hooks ?? { artifactsSettled: async () => {} } }
 }
 

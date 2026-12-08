@@ -169,6 +169,7 @@ export function Composer({ goalId, lastRun, busy, onSend, onStop, onPreviewHando
             // Continuing the run: its model is fixed, its effort and speed are not.
             <RunSettings agent={agent} disabled={sending} />
           ) : (
+            // A goal's runs are agent CLI sessions: the dot is one conversation of its own, never a goal's run.
             <ModelPicker
               choice={shown}
               onChange={setPicked}

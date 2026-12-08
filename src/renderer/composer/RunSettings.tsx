@@ -1,6 +1,7 @@
 import { Button, Dropdown, HoverTooltip, Text, useDropdown } from '@orbit/design-system'
 import { Zap } from 'lucide-react'
 import { useState } from 'react'
+import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedModels, modelLabel, supportsFast, switchableModels } from '../../shared/models'
 import type { OrbitBridge, Run } from '../../shared/types'
@@ -133,7 +134,7 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
 function RunModelPicker({ model, models, disabled, onPick }: { model: string; models: readonly string[]; disabled?: boolean; onPick(model: string): void }) {
   const { detected, hidden } = useAgents()
   const provider = findModel(model)?.provider
-  const listed = provider && !hidden.includes(provider) ? models : []
+  const listed = provider && !isHiddenProvider(hidden, provider) ? models : []
   if (listed.length < 2) {
     return (
       <Text variant="body-sm" tone="tertiary" as="span" className={composer.fact}>
@@ -141,7 +142,7 @@ function RunModelPicker({ model, models, disabled, onPick }: { model: string; mo
       </Text>
     )
   }
-  const missing = provider !== undefined && detected?.[provider] === 'missing'
+  const missing = provider !== undefined && foundMissing(detected, provider)
   const items = listed.map((id) => ({
     label: modelLabel(id),
     selected: id === model,

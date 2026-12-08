@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { MODELS_REFRESH_MS, createModelService, loadModels, type ModelService } from '../../../src/main/models/service'
 import { findModel, setDiscovered, type ModelInfo } from '../../../src/shared/models'
-import type { Provider } from '../../../src/shared/types'
+import type { CliProvider } from '../../../src/shared/types'
 
 const luna: ModelInfo = { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', current: true }
 const sol: ModelInfo = { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', current: true, fast: true }
@@ -29,7 +29,7 @@ let service: ModelService | null = null
 
 function make(
   overrides: {
-    visible?: Provider[]
+    visible?: CliProvider[]
     claude?: Fetcher
     codex?: Fetcher
     gemini?: Fetcher
@@ -40,7 +40,7 @@ function make(
   } = {},
 ) {
   const fetchers = { claude: overrides.claude ?? fetcher([opus]), codex: overrides.codex ?? fetcher([sol, luna]), gemini: overrides.gemini ?? fetcher([hydrogen]) }
-  let visible: Provider[] = overrides.visible ?? ['claude', 'codex', 'gemini']
+  let visible: CliProvider[] = overrides.visible ?? ['claude', 'codex', 'gemini']
   const onChange = vi.fn()
   service = createModelService({
     visible: () => visible,
@@ -51,7 +51,7 @@ function make(
     now: overrides.now,
   })
   if (overrides.started ?? true) service.start()
-  return { service, fetchers, onChange, setVisible: (v: Provider[]) => (visible = v) }
+  return { service, fetchers, onChange, setVisible: (v: CliProvider[]) => (visible = v) }
 }
 
 const saved = () => JSON.parse(readFileSync(file, 'utf8')) as unknown

@@ -5,7 +5,9 @@ import type { RequestAnswer } from './types'
 export function isValidAnswer(a: unknown): a is RequestAnswer {
   if (!a || typeof a !== 'object') return false
   const x = a as Record<string, unknown>
-  if (x['kind'] === 'approval') return (APPROVAL_DECISIONS as readonly unknown[]).includes(x['decision'])
+  if (x['kind'] === 'approval') {
+    return (APPROVAL_DECISIONS as readonly unknown[]).includes(x['decision']) && (x['version'] === undefined || typeof x['version'] === 'string')
+  }
   if (x['kind'] === 'question') {
     const answers = x['answers']
     return !!answers && typeof answers === 'object' && Object.values(answers).every((v) => typeof v === 'string')

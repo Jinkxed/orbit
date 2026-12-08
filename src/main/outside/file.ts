@@ -1,5 +1,7 @@
+import { homedir } from 'node:os'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey, sessionRefKey } from '../../shared/board'
+import { DOT_PARENT_REF } from '../../shared/dot'
 import type { SessionCost } from '../../shared/cost'
 import { errorMessage } from '../../shared/errors'
 import { isObserved, LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
@@ -9,7 +11,7 @@ import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
-import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
+import type { BackgroundJob, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
@@ -70,12 +72,82 @@ export function boardRowsByRef(db: DatabaseSync): Map<string, string> {
   return new Map(rows.map((r) => [sessionRefKey(r.provider, r.ref), r.id]))
 }
 
-/** How board rows are built: the rows by provider session (built once per board read), and open approvals. */
+/**
+ * The ChatGPT dot's delegated tasks as the board shows them (DotTasks): the ones still running are background jobs on
+ * the dot's run's row, and a local Codex thread whose id is one of its tasks is its side session, folded under it.
+ */
+export interface DotBoard {
+  /** The dot's room: its run's native ref. */
+  roomId: string
+  /** Its tasks still running. */
+  jobs: BackgroundJob[]
+  /** Every task it delegated, by thread id. */
+  taskIds: ReadonlySet<string>
+}
+
+/**
+ * How board rows are built: the rows by provider session (built once per board read), open approvals, and the dot's
+ * tasks while the dot is connected.
+ */
 export interface BoardRowOptions {
   rowByRef?: Map<string, string>
   /** Whether a tool approval of this session is open in Orbit (it needs Chad too); absent, none is. */
   waiting?: (provider: Provider, nativeRef: string) => boolean
+  dot?: DotBoard | null
+  /**
+   * Every task id the dot named this launch, whatever its connection: a row of one is the dot's own work (dotTask) even
+   * while the dot is not connected (`dot` null).
+   */
+  dotTaskIds?: ReadonlySet<string>
 }
+
+/**
+ * Whether a session is the dot's own work (OutsideRow.dotTask): one its listing names as the dot's (`parentKey`
+ * DOT_PARENT_REF), a thread whose id is one of the dot's tasks (`taskIds`), or one folded under a dot's row (`parentId`
+ * among `dotRows`). The dot's own row is not one.
+ */
+function dotOwnWork(
+  provider: Provider,
+  nativeRef: string | null,
+  parentKey: string | null,
+  parentId: string | null,
+  { dotRows, taskIds }: { dotRows: ReadonlySet<string>; taskIds: (ref: string) => boolean },
+): boolean {
+  if (provider === 'dot') return false
+  return parentKey === DOT_PARENT_REF || (parentId !== null && dotRows.has(parentId)) || (nativeRef !== null && taskIds(nativeRef))
+}
+
+/** What dotOwnWork reads of one board read: the dot's rows, and the dot's task ids (this launch's and its current ones). */
+function dotWorkOf(rowByRef: Map<string, string>, dot: DotBoard | null | undefined, launch: ReadonlySet<string> | undefined) {
+  const dotRows = new Set([...rowByRef].flatMap(([key, id]) => (key.startsWith(sessionRefKey('dot', '')) ? [id] : [])))
+  return { dotRows, taskIds: (ref: string) => launch?.has(ref) === true || dot?.taskIds.has(ref) === true }
+}
+
+/** An outside session's recorded parent ref as a parent key: its provider's session, or the dot's marker as it is. */
+const parentKeyOf = (provider: Provider, parentRef: string): string => (parentRef === DOT_PARENT_REF ? DOT_PARENT_REF : sessionRefKey(provider, parentRef))
+
+/**
+ * The row id of a session's parent while the parent is on the board, else null. `parentKey` is the parent's session key,
+ * or DOT_PARENT_REF for a dot's local task. A Codex session that is one of the dot's tasks (the only parent across
+ * providers) has the dot's run's row: a local task names the dot when listed, and the room's task ids cover the rest.
+ */
+function parentRowId(
+  dot: DotBoard | null | undefined,
+  rowByRef: Map<string, string>,
+  provider: Provider,
+  nativeRef: string | null,
+  parentKey: string | null,
+): string | null {
+  const own = parentKey && parentKey !== DOT_PARENT_REF ? rowByRef.get(parentKey) : undefined
+  if (own) return own
+  if (!dot || provider !== 'codex' || !nativeRef) return null
+  if (parentKey !== DOT_PARENT_REF && !dot.taskIds.has(nativeRef)) return null
+  return rowByRef.get(sessionRefKey('dot', dot.roomId)) ?? null
+}
+
+/** The dot's running tasks when `run` is the dot's run on its room and some are running: that row's jobs. Else null. */
+const dotJobs = (dot: DotBoard | null | undefined, run: Pick<Run, 'provider' | 'nativeRef'>): BackgroundJob[] | null =>
+  dot && run.provider === 'dot' && run.nativeRef === dot.roomId && dot.jobs.length > 0 ? dot.jobs : null
 
 /**
  * A row's needsYou and waitingReason with an approval the permission hook holds for its session folded in: it waits
@@ -90,22 +162,26 @@ function waitingFields(approval: boolean, reason: NeedsYouReason | undefined, wa
 /**
  * The sessions awaiting Chad, newest activity first, as the filing list shows them. A row opens in its provider's app
  * when its source has a link for it, and resumes in a terminal by the command its source gives (`sources` are the
- * watcher's). A side session names its parent's row while the parent is on the board too. A session's own name
- * (session_titles, joined in the same read) comes before the title its listing gave.
+ * watcher's). A side session names its parent's row while the parent is on the board too (a Codex thread that is one of
+ * the dot's tasks, the dot's: parentRowId). A session's own name (session_titles, joined in the same read) comes before
+ * the title its listing gave.
  */
 export function outsideRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
+  { rowByRef = boardRowsByRef(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const costs = costsBySession(db)
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
+  const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   return listExternalSessions(db, 'new').map((s) => {
     const at = workFolderIn(work, s.provider, s.nativeRef, s.folder)
     const { url, resume } = openWays(sources, s)
+    const parentKey = s.parentRef && parentKeyOf(s.provider, s.parentRef)
+    const parentId = parentRowId(dot, rowByRef, s.provider, s.nativeRef, parentKey)
     return {
       id: s.id,
       kind: 'outside',
@@ -126,7 +202,8 @@ export function outsideRows(
       ...(s.step ? { step: s.step } : {}),
       seenAt: iso(s.seenAt),
       markedDoneAt: iso(s.markedDoneAt),
-      parentId: (s.parentRef && rowByRef.get(sessionRefKey(s.provider, s.parentRef))) || null,
+      parentId,
+      ...(dotOwnWork(s.provider, s.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
       ...costField(rowCost(costs, s.provider, s.nativeRef)),
@@ -141,29 +218,41 @@ export function outsideRows(
  * while a request is open; seen unless its output is new since he looked (a run with no output has nothing to see).
  * It opens in its app and resumes in a terminal by its source's rules (a Codex thread opens in the Codex app; a Claude
  * run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its thread view folds under that
- * card's row while it is on the board. While its turn runs it shows that turn's latest step: its record's while Orbit only
- * observes it, else Orbit's own events' (LooseRun.eventStep).
+ * card's row while it is on the board (a Codex run that is one of the dot's tasks, under the dot's: parentRowId). While its
+ * turn runs it shows that turn's latest step: its record's while Orbit only observes it, else Orbit's own events'
+ * (LooseRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
  */
 export function looseRunRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), waiting }: BoardRowOptions = {},
+  { rowByRef = boardRowsByRef(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const costs = costsBySession(db)
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
+  const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   return listLooseRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
+    const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const step = run.outside?.step ?? eventStep(event, turnStartedAt)
     const { url, resume } = runOpenWays(sources, run)
-    const { lastActivityAt, recordActivityAt } = runActivity(run)
+    const activity = runActivity(run)
+    const { lastActivityAt } = activity
+    // The dot's running tasks count from their last read, so its card works in background while they run however long
+    // ago the dot last spoke.
+    const tasks = dotJobs(dot, run)
+    const jobs = tasks ?? run.outside?.jobs
+    const read = tasks ? Math.max(...tasks.map((j) => (j.activity ? Date.parse(j.activity.at) : 0))) : 0
+    const recordActivityAt =
+      read > (activity.recordActivityAt === null ? 0 : Date.parse(activity.recordActivityAt)) ? new Date(read).toISOString() : activity.recordActivityAt
     return {
       id: run.id,
       kind: 'run',
       provider: run.provider,
       title: looseRunTitle(run, instruction),
+      ...(looseRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
       firstMessage: firstLine(instruction),
       ...folderFields(run.folder, home, 'background', at),
@@ -178,9 +267,10 @@ export function looseRunRows(
       ...waitingFields(run.nativeRef !== null && (waiting?.(run.provider, run.nativeRef) ?? false), waitingReason),
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,
-      parentId: (parentRef && rowByRef.get(parentRef)) || null,
+      parentId,
+      ...(dotOwnWork(run.provider, run.nativeRef, parentRef, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
-      ...(run.outside?.jobs.length ? { jobs: run.outside.jobs } : {}),
+      ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
       ...costField(runCost(costs, run)),
@@ -192,6 +282,22 @@ export function looseRunRows(
 /** A goal-less run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
 export const looseRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
   runDisplayTitle(run, firstLine(instruction) || run.title)
+
+/** Whether looseRunTitle falls back to the instruction: the run has neither a session title nor a generated one. */
+export const looseRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle'>): boolean => (run.sessionTitle ?? run.generatedTitle ?? null) === null
+
+/**
+ * The board's rows as the board reads them, from one rows-by-ref read: the outside sessions' (outsideRows) and the
+ * goal-less runs' (looseRunRows), or only one kind (`only`). Its lists and the dot's updates build them here alike.
+ */
+export function boardRows(
+  db: DatabaseSync,
+  sources: SessionLinks[],
+  { home = homedir(), only, ...opts }: BoardRowOptions & { home?: string; only?: 'outside' | 'runs' } = {},
+): OutsideRow[] {
+  const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db) }
+  return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : looseRunRows(db, home, sources, options))]
+}
 
 /**
  * A goal-less run's activity as its row carries it. The record is not read while Orbit runs a turn, so Orbit's own
@@ -255,7 +361,8 @@ export async function fileOutsideSession(db: DatabaseSync, id: string, goalId: s
       nativeRef: s.nativeRef,
       status: 'idle',
       // A side session continued in Orbit stays under the session that started it.
-      parentRef: goalId === null && s.parentRef ? sessionRefKey(s.provider, s.parentRef) : null,
+      // A dot's local task keeps the dot marker as it is (the board resolves it to the dot's row).
+      parentRef: goalId === null && s.parentRef ? parentKeyOf(s.provider, s.parentRef) : null,
     })
     if (!markFiled(db, id, run.id)) throw new Error(`Outside session ${id} changed while filing`)
     // Under a goal it leaves the board; as a goal-less run it keeps its card, group and pin.

@@ -101,7 +101,7 @@ function mcpLabel(name: string): string | null {
 }
 
 /** Each provider's tools by name. */
-const KNOWN_TOOLS: Record<Provider, Record<string, KnownTool>> = { claude: CLAUDE_TOOLS, codex: CODEX_TOOLS, gemini: GEMINI_TOOLS }
+const KNOWN_TOOLS: Record<Provider, Record<string, KnownTool>> = { claude: CLAUDE_TOOLS, codex: CODEX_TOOLS, gemini: GEMINI_TOOLS, dot: {} }
 
 /** A tool call as its provider's app shows it. */
 export function toolView(provider: Provider, call: ThreadToolCall): ToolView {

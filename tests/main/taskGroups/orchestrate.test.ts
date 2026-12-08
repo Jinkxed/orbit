@@ -52,7 +52,7 @@ beforeEach(() => {
   mkdirSync(work)
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
-  const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+  const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   sessions = { db, supervisor: sup, sources: [], home: root, log: () => {}, folderChecks: answering }
   logs.length = 0
 })
@@ -578,7 +578,7 @@ describe('sendGroup', () => {
       }
     }
     const refusing = new Refusing('claude')
-    sessions = { ...sessions, supervisor: new RunSupervisor(db, { claude: refusing, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}) }
+    sessions = { ...sessions, supervisor: new RunSupervisor(db, { claude: refusing, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}) }
     const ok = task('Fine')
     const bad = task('Fails to start')
     const g = grouped('G', ok, bad)

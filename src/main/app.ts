@@ -11,7 +11,7 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
 import { chromeFor, chromeInstalled } from './chrome'
-import type { Provider } from '../shared/types'
+import type { CliProvider, Provider } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
@@ -52,7 +52,8 @@ import { allCleanup, QuitTeardown } from './quitTeardown'
 import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
-import { broadcast, notifyTodos, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
 import { isExecutable } from './providers/common'
 import { claudeCloudStanding } from './standing/claudeCloud'
@@ -95,6 +96,9 @@ import { ClaudeAdapter } from './providers/claude/adapter'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { QUIT_LET_GO_MS, QUIT_MS, type ProviderAdapter } from './providers/types'
+import { DotAdapter } from './providers/dot/adapter'
+import { dotSource } from './providers/dot/source'
+import { looksForDot, wireDot } from './dot/wiring'
 import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
 import { openDb } from './store/db'
@@ -103,11 +107,11 @@ import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
-import { drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn, storedItemIds } from './store/runs'
+import { dotRunOf, drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
 import { getSetting } from './store/settings'
 import { tellTitleChanges } from './store/sessionTitles'
-import { combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
+import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { throttle, throttleByKey } from './throttle'
 import { waitAtMost } from './timeout'
 import { registerVoiceIpc, sendVoice } from './voice/ipc'
@@ -204,6 +208,10 @@ let watcherStopped: Promise<void> | undefined
 let usage: UsageService | undefined
 let models: ModelService | undefined
 let stopCodexLimits: (() => void) | undefined
+/** The ChatGPT dot (experimental): its lookup, its sync and its sign-in reads end with Orbit. */
+let dotWiring: ReturnType<typeof wireDot> | undefined
+/** Stops the dot hearing Orbit's broadcasts (its updates, its Agents entry), when Orbit quits. */
+let stopDotListening: (() => void) | undefined
 
 /**
  * One session's open approvals changed: its thread views re-read and the board shows it once. A session Orbit has
@@ -452,6 +460,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   claude = claudeAdapter
   codex = codexAdapter
   gemini = geminiAdapter
+  // The ChatGPT dot (experimental): a provider with no CLI, reached through its room once the dot service finds it (below).
+  // It is not among `adapters` below: nothing of it runs on this Mac, so nothing of it ends with Orbit.
+  // Its confirmations an earlier launch left open are read back when its run attaches, and reconciled with ChatGPT.
+  const dot = new DotAdapter({
+    dataRoot: orbitHome(),
+    openRequests: (runId) => listOpenPendingForRun(db, runId),
+    // Only the dot's newest run on its room resumes onto it: an earlier one never takes its typing or confirmations.
+    currentRun: (roomId) => dotRunOf(db, roomId)?.id ?? null,
+  })
   // Phone access (TOOL-305), off unless Chad turned it on: each Claude session connects to Remote Control on its own,
   // and Codex's one connection for this Mac rides Orbit's app-server, started only while the setting is on. Each
   // provider follows its stored setting from launch, and each change of it (onSetting, below).
@@ -476,7 +493,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // Each provider's usage, read from its own CLI: only installed providers Chad has not hidden (nothing before the first
   // detection), refreshed every five minutes and after a provider's turn ends; Codex also pushes its rate limits live.
   // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
-  const visibleProviders = (): Provider[] => {
+  const visibleProviders = (): CliProvider[] => {
     const detected = agents.current()
     return detected ? installedAgents(detected) : []
   }
@@ -570,14 +587,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     log: (message) => console.error(message),
   })
   // The composer's `/` menu (the supervisor is made next; the catalog asks it only once a menu opens).
-  const commands = commandCatalog(db, { claude, codex, gemini }, () => supervisor)
+  const commands = commandCatalog(db, { claude, codex, gemini, dot }, () => supervisor)
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
-    { claude, codex, gemini },
+    { claude, codex, gemini, dot },
     broadcastGoal,
-    combineHooks(jobs, forYou, {
+    // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
+    combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
       onCardMoved: () => broadcast({ kind: 'board' }),
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
@@ -651,6 +669,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     claudeSource({ signalsDir: claudeSignalsDir(), readHistory: (nativeRef) => supervisor.readHistory('claude', nativeRef), live: (ids) => live.refresh(ids) }),
     codexSource({ codex, readHistory: (nativeRef) => supervisor.readHistory('codex', nativeRef) }),
     geminiSource({ readHistory: (nativeRef) => supervisor.readHistory('gemini', nativeRef) }),
+    dotSource({ dataRoot: orbitHome(), readHistory: (nativeRef) => supervisor.readHistory('dot', nativeRef) }),
   ]
   // The Agents tab's standing agents, each read only from its own store, and Codex Cloud from its last fetch, kept in the
   // hub, which tells the windows only when a source's read changed. Claude desktop's tasks are read again at each session
@@ -663,12 +682,36 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     const bin = codexBinPath()
     return isExecutable(bin) ? bin : null
   }
+  // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
+  // Its updates watch the board's rows as the board reads them (the same arguments ipc.ts lists them with), and hear
+  // every broadcast change; its Agents entry is read again when its run or its state changes.
+  const dotParts = wireDot({
+    db,
+    adapter: dot,
+    codex: codexAdapter,
+    codexBinary,
+    version: app.getVersion(),
+    dataRoot: orbitHome(),
+    broadcast,
+    allowed: looksForDot(process.env),
+    rows: () => boardRows(db, sources, { waiting: approvals ? (provider, ref) => approvals!.waiting(provider, ref) : undefined, dot: dotParts.board(), dotTaskIds: dotParts.taskIds() }),
+    standingChanged: () => void standing?.invalidate('dot'),
+  })
+  dotWiring = dotParts
+  // A Codex sign-in change (signed in, out, or as someone else) decides the dot again: the account may have its own dot.
+  const stopBroadcasts = onBroadcast((e) => dotParts.onChange(e))
+  const stopAccountChanges = codexAdapter.onAccountChange(() => dotParts.accountChanged())
+  stopDotListening = () => {
+    stopBroadcasts()
+    stopAccountChanges()
+  }
   const hub = standingHub(
     [
       claudeDesktopStanding({ appState: () => claudeAppState }),
       claudeCloudStanding(db),
       codexAppStanding(),
       codexCloudStanding({ codexBinary }),
+      dotParts.standing,
     ],
     { onChange: () => broadcast({ kind: 'standing' }) },
   )
@@ -753,6 +796,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // reaches its provider's sessions at once: off disconnects running ones.
     onSetting: (key) => {
       visibilitySetting(key)
+      dotParts.onSettingChanged(key)
       for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
     },
     remoteControl: {
@@ -761,13 +805,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       pair: () => codexRemoteControl.pair(),
     },
     // Check again reads usage and models again too, for the providers it found (the renderer hears usage and models
-    // changes).
+    // changes), and looks for the dot again (Codex may have been signed in meanwhile).
     onAgentsChecked: () => {
       void usageService.refresh()
       void modelService.refresh()
+      void dotParts.service.refresh()
     },
     // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
+    dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },
   })
   registerUsageIpc(usageService, hours, ready)
   registerModelsIpc(modelService)
@@ -815,6 +861,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         usage?.start()
         models?.start()
       })
+    // The ChatGPT dot is looked for now, with the terminal's PATH in (it reads the sign-in through Codex). Only a launch
+    // on the real data root, or one that asks (ORBIT_DOT=1), reaches chatgpt.com: in tests, smoke and checks it reads off.
+    void dotWiring?.service.refresh()
     // Orbit's approval hooks (Chad's call: on by default, each off in Settings): the scripts are written under
     // ORBIT_HOME/hooks, then each provider's entries are installed in or removed from its user settings (Claude's
     // settings.json, Codex's hooks.json, which Chad trusts once in Codex), where the environment puts them.
@@ -1012,6 +1061,9 @@ app.on('before-quit', (event) => {
   }
   speech?.cancelAll()
   gemini?.dispose()
+  // The dot's sync, its socket and any sign-in read under way stop.
+  stopDotListening?.()
+  dotWiring?.dispose()
   // Stops following Orbit's Codex server; the server keeps its phone connection while it runs turns past the quit.
   codexRemote?.dispose()
   // Housekeeping children and their temp folders go too; a scan still pending is redone at the next launch. The

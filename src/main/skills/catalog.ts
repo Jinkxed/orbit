@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { CODEX_COMMANDS, commandCall, EVERY_FOLDER_SCOPES, SLASH_NAME, type CommandListing, type CommandTarget, type ReportedCommand, type SlashCall, type SlashCommand } from '../../shared/commands'
 import { errorMessage } from '../../shared/errors'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { SCRATCH } from '../../shared/thread'
 import { isProvider, type Provider } from '../../shared/types'
 import type { InjectSkills, ProviderAdapter } from '../providers/types'
@@ -75,6 +76,8 @@ export class CommandCatalog {
   private async listing(target: CommandTarget, settle: boolean): Promise<{ listing: CommandListing; stale: boolean }> {
     const { provider, folder, runId, heldElsewhere } = await this.deps.resolve(target)
     if (heldElsewhere) return { listing: { commands: [], heldElsewhere: true }, stale: false }
+    // A provider that takes no slash commands or skills (the dot): a message to it is text.
+    if (!PROVIDER_TRAITS[provider].commands) return { listing: { commands: [], heldElsewhere: false }, stale: false }
     const adapter = this.deps.adapters[provider]
     const home = this.deps.home ?? homedir()
     const saved = savedBuiltins(this.deps.db, provider)

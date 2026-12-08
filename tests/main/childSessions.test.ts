@@ -17,9 +17,9 @@ import { createStepAndRun, fileLooseRun, getRun } from '../../src/main/store/run
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
-import { FORK_MID_TURN, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
+import { FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, PARENT_NOT_STARTED, SCRATCH } from '../../src/shared/thread'
 import type { SessionRef, ThreadItem } from '../../src/shared/thread'
-import type { Provider } from '../../src/shared/types'
+import type { CliProvider, Provider } from '../../src/shared/types'
 import type { UserMessage } from '../../src/shared/attachments'
 import { fakeSource } from './outside/fakeSources'
 
@@ -51,9 +51,9 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   gemini = new FakeAdapter('gemini')
-  sup = new RunSupervisor(db, { claude, codex, gemini }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
   mkdirSync(join(root, 'records'))
-  const source = (provider: Provider) =>
+  const source = (provider: CliProvider) =>
     fakeSource(provider, {
       recordPath: async (ref) => (existsSync(recordOf(ref)) ? recordOf(ref) : null),
       parseThread: (lines) => ({ items: lines.map((l) => JSON.parse(l.text) as ThreadItem), taskCalls: [] }),
@@ -164,7 +164,7 @@ describe('a fresh child session', () => {
     })
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: starting.id }, fork: false } }))).rejects.toThrow(PARENT_NOT_STARTED)
     expect(runCount()).toBe(n + 1)
-    expect((await childDefaults(deps, { type: 'run', id: starting.id })).forkBlocked).toEqual({ claude: PARENT_NOT_STARTED, codex: PARENT_NOT_STARTED, gemini: PARENT_NOT_STARTED })
+    expect((await childDefaults(deps, { type: 'run', id: starting.id })).forkBlocked).toEqual({ claude: PARENT_NOT_STARTED, codex: PARENT_NOT_STARTED, gemini: PARENT_NOT_STARTED, dot: FORK_INTO_DOT })
   })
 
   it('an outside side session folds under its recorded parent once that parent is a goal-less run', async () => {
@@ -360,11 +360,11 @@ describe('childDefaults', () => {
       fast: false,
       effort: null,
       folder,
-      forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE },
+      forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT },
       live: false,
     })
     setThread(parent.nativeRef!, PARENT_THREAD)
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT })
   })
 
   it('a fast run hands its speed to a child; an outside session never does', async () => {
@@ -395,7 +395,7 @@ describe('childDefaults', () => {
     const parent = outsideSession('codex', ref)
     const d = await childDefaults(deps, { type: 'outside', id: parent })
     expect(d).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model, folder })
-    expect(d.forkBlocked).toEqual({ codex: null, claude: FORK_UNREADABLE, gemini: FORK_UNREADABLE })
+    expect(d.forkBlocked).toEqual({ codex: null, claude: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT })
   })
 
   it('an outside Claude session mid-turn cannot fork yet', async () => {
@@ -405,7 +405,7 @@ describe('childDefaults', () => {
 
   it('a Gemini run forks natively into Gemini at once (its record need not read), not mid-turn, and into Claude and Codex once its record reads', async () => {
     const parent = await parentRun('gemini')
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: null })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: null, dot: FORK_INTO_DOT })
     const geminiFork = input({ provider: 'gemini', model: DEFAULT_MODEL.gemini.model, parent: { ref: { type: 'run', id: parent.id }, fork: true } })
     const before = gemini.calls.length
     const child = await startSession(deps, geminiFork)
@@ -423,7 +423,7 @@ describe('childDefaults', () => {
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(parent.id)
 
     setThread(parent.nativeRef!, PARENT_THREAD)
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT })
     await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
     expect(claude.callsOf('start').at(-1)!.firstMessage).toContain('Last answer: Placeholder last answer')
   })

@@ -84,6 +84,7 @@ describe('Settings page', () => {
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
+      Experimental: (p) => within(p).queryByRole('group', { name: 'Experimental' }),
       'Supported features': (p) => within(p).queryByRole('table', { name: 'Supported features' }),
     }
     for (const name of [...SECTIONS].reverse()) {

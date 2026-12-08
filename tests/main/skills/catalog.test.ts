@@ -34,7 +34,7 @@ let root: string
 let home: string
 let folder: string
 let db: DatabaseSync
-let adapters: { claude: FakeAdapter; codex: FakeAdapter; gemini: FakeAdapter }
+let adapters: { claude: FakeAdapter; codex: FakeAdapter; gemini: FakeAdapter; dot: FakeAdapter }
 let resolved: ResolvedTarget
 let resolve: ReturnType<typeof vi.fn<(target: CommandTarget) => Promise<ResolvedTarget>>>
 let catalog: CommandCatalog
@@ -56,7 +56,7 @@ beforeEach(() => {
   mkdirSync(folder)
   db = openDb(dbPath())
   refresh.mockClear()
-  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }
+  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
   resolved = { provider: 'claude', folder, runId: 'run-1', heldElsewhere: false }
   resolve = vi.fn(async () => resolved)
   catalog = new CommandCatalog({ db, adapters, resolve, home })

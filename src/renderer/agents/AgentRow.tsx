@@ -94,13 +94,32 @@ function OpenButton({ label, disabled, onClick }: { label: string; disabled: boo
   )
 }
 
+/** The arrow that goes to a session in Orbit, as Running now's rows have it. */
+function GoToButton({ label, onClick }: { label: string; onClick(): void }) {
+  return (
+    <HoverTooltip content="Go to session" focusable={false} className={styles.action}>
+      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowRight />} aria-label={label} onClick={onClick} />
+    </HoverTooltip>
+  )
+}
+
 /**
  * One standing agent on one line, its cells in the page's columns: the brand mark and name, the schedule in words, On or
  * Paused, the last run's result and time, the next run (or how old Orbit's knowledge of it is), and Open when it
- * opens. Clicking the name unfolds its recent runs under it, each with its time, result and Open. A failed Open shows
- * why under the row.
+ * opens (an agent that is a session in Orbit goes to it there instead). Clicking the name unfolds its recent runs under
+ * it, each with its time, result and Open. A failed Open shows why under the row.
  */
-export function AgentRow({ agent, now, onOpen }: { agent: StandingAgent; now: number; onOpen(key: string, runId?: string): Promise<unknown> }) {
+export function AgentRow({
+  agent,
+  now,
+  onOpen,
+  onGoTo,
+}: {
+  agent: StandingAgent
+  now: number
+  onOpen(key: string, runId?: string): Promise<unknown>
+  onGoTo(target: Pick<RunningJob, 'ref' | 'goalId'>): void
+}) {
   const [open, setOpen] = useState(false)
   const { run, busy, error } = useAction()
   // One run is the row's own last run: unfolding would only repeat it.
@@ -149,7 +168,13 @@ export function AgentRow({ agent, now, onOpen }: { agent: StandingAgent; now: nu
             agent.nextRunAt && `Next ${nextWords(agent.nextRunAt, now)}`
           )}
         </Cell>
-        {agent.opens ? <OpenButton label={`Open ${agent.name}`} disabled={busy} onClick={() => void run(() => onOpen(agent.key))} /> : <span />}
+        {agent.session ? (
+          <GoToButton label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session!, goalId: null })} />
+        ) : agent.opens ? (
+          <OpenButton label={`Open ${agent.name}`} disabled={busy} onClick={() => void run(() => onOpen(agent.key))} />
+        ) : (
+          <span />
+        )}
       </div>
       {open && (
         <ul className={styles.runs} aria-label={`Recent runs of ${agent.name}`}>
@@ -221,9 +246,7 @@ export function RunningRow({ job, now, onGoTo }: { job: RunningJob; now: number;
           <RunningCell startedAt={job.startedAt} now={now} />
         </span>
         <span />
-        <HoverTooltip content="Go to session" focusable={false} className={styles.action}>
-          <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowRight />} aria-label={`Go to session ${job.session}`} onClick={() => onGoTo(job)} />
-        </HoverTooltip>
+        <GoToButton label={`Go to session ${job.session}`} onClick={() => onGoTo(job)} />
       </div>
     </li>
   )

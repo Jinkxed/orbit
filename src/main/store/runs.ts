@@ -5,6 +5,7 @@ import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thr
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { startedIn } from '../../shared/outside'
+import { DOT_NOT_IN_GOALS, PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isFinalAnswer, runDisplayTitle } from '../../shared/runs'
 import type { GoalRunJobs } from '../../shared/standing'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
@@ -241,7 +242,14 @@ export function runTitle(instruction: string): string {
   return `${(space > 0 ? head.slice(0, space) : head).join('').trimEnd()}…`
 }
 
+/** Refuses a goal to a provider of one conversation (the dot): its run is a session on the board, never a goal's. */
+function assertGoalTakes(provider: Provider, goalId: string | null): void {
+  if (goalId !== null && PROVIDER_TRAITS[provider].oneConversation) throw new Error(DOT_NOT_IN_GOALS)
+}
+
+/** A step and its run, refused under a goal for a provider of one conversation (assertGoalTakes). */
 export function createStepAndRun(db: DatabaseSync, input: NewStepAndRun): Run {
+  assertGoalTakes(input.provider, input.goalId)
   const stepId = randomUUID()
   const runId = input.runId ?? randomUUID()
   const now = Date.now()
@@ -525,18 +533,23 @@ export function lastUserMessage(db: DatabaseSync, runId: string, bound: { uptoSe
   return e ? (e.handoff?.instruction ?? splitShellBlocks(e.text).text) : null
 }
 
+/** What Orbit stored about a run's last turn (StoredTurn), with that last user message's sequence number (null: none). */
+export interface StoredUserTurn extends StoredTurn {
+  lastUserSeq: number | null
+}
+
 /**
  * What Orbit stored about the run's last turn, for reconciling after a restart: the full text the agent received
  * with the last user message, when it was stored, and whether any event other than run.started or a heartbeat was
  * stored after it.
  */
-export function lastUserTurn(db: DatabaseSync, runId: string): StoredTurn {
+export function lastUserTurn(db: DatabaseSync, runId: string): StoredUserTurn {
   const row = stmt(
     db,
     `SELECT seq, at, payload FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
      ORDER BY seq DESC LIMIT 1`,
   ).get(runId) as { seq: number; at: number; payload: string } | undefined
-  if (!row) return { lastUserText: null, lastUserAt: null, hasLaterEvent: false, isFirst: false }
+  if (!row) return { lastUserText: null, lastUserAt: null, hasLaterEvent: false, isFirst: false, lastUserSeq: null }
   const e = JSON.parse(row.payload) as NormalizedEvent
   // A resume emits run.started and a live CLI heartbeats before it reads anything: neither proves the message arrived,
   // and neither does Orbit's own note on the record after a restart.
@@ -553,6 +566,7 @@ export function lastUserTurn(db: DatabaseSync, runId: string): StoredTurn {
     lastUserAt: iso(row.at),
     hasLaterEvent: later !== undefined,
     isFirst: earlier === undefined,
+    lastUserSeq: Number(row.seq),
   }
 }
 
@@ -597,20 +611,38 @@ export function lastRecoveryRecord(db: DatabaseSync, runId: string): RecoveryRec
   return e.type === 'recovery.record' ? e.record : null
 }
 
+/** An open uncertain delivery: its event, and that event's sequence number, which names it. */
+export interface OpenDelivery {
+  seq: number
+  event: Extract<NormalizedEvent, { type: 'delivery.uncertain' }>
+}
+
 /**
  * The run's open uncertain delivery, or null: its newest `delivery.uncertain` event, unless a `delivery.resolved`
  * or a user message came after it (the rule of openDeliveryIndex in shared/runs).
  */
-export function openDelivery(db: DatabaseSync, runId: string): Extract<NormalizedEvent, { type: 'delivery.uncertain' }> | null {
+export function openDelivery(db: DatabaseSync, runId: string): OpenDelivery | null {
   const row = stmt(
     db,
-    `SELECT payload FROM events WHERE run_id = ?
+    `SELECT seq, payload FROM events WHERE run_id = ?
        AND (type IN ('delivery.uncertain', 'delivery.resolved') OR (type = 'message' AND json_extract(payload, '$.role') = 'user'))
      ORDER BY seq DESC LIMIT 1`,
-  ).get(runId) as { payload: string } | undefined
+  ).get(runId) as { seq: number; payload: string } | undefined
   if (!row) return null
-  const e = JSON.parse(row.payload) as NormalizedEvent
-  return e.type === 'delivery.uncertain' ? e : null
+  const event = JSON.parse(row.payload) as NormalizedEvent
+  return event.type === 'delivery.uncertain' ? { seq: Number(row.seq), event } : null
+}
+
+/**
+ * The run's open uncertain delivery (openDelivery) with the recorded message it is about, which Send again sends and the
+ * thread shows: the one it names, else (an event stored before deliveries named theirs) the run's last before it.
+ */
+export function openDeliveryMessage(
+  db: DatabaseSync,
+  runId: string,
+): (OpenDelivery & { message: Extract<NormalizedEvent, { type: 'message' }> | null }) | null {
+  const open = openDelivery(db, runId)
+  return open && { ...open, message: lastUserEvent(db, runId, { uptoSeq: open.event.messageSeq ?? open.seq }) }
 }
 
 /** The run's last stored final assistant message, with its sequence number; null when it has none. */
@@ -729,12 +761,34 @@ export function setRunStatus(
 }
 
 /**
- * Puts a run back exactly as it was before a move that reached nothing (a refused resume): status, error and end time,
- * with no other effect (no request expires, as a move to an ended status would).
+ * The events that move a run's status (Supervisor.record's switch: keep the two in step), besides an answer of the
+ * agent's (a message not Chad's).
  */
-export function restoreRun(db: DatabaseSync, runId: string, was: { status: RunStatus; error: string | null; endedAt: string | null }): void {
+const MOVING_EVENTS = ['run.started', 'turn.started', 'turn.completed', 'run.failed', 'tool.started'] as const
+
+/**
+ * Puts a run back exactly as it was before a move that reached nothing (a refused resume): status, error and end time,
+ * with no other effect (no request expires, as a move to an ended status would). `unmovedSince`, the sequence of the
+ * first send's own message for sends that reached nothing: only while nothing moved the run since, so it is still
+ * running with no event after that message that starts, ends or fails a turn or is the agent's answer (Chad's own
+ * messages since are those sends', so they move nothing). Answers whether it was put back.
+ */
+export function restoreRun(
+  db: DatabaseSync,
+  runId: string,
+  was: { status: RunStatus; error: string | null; endedAt: string | null },
+  { unmovedSince }: { unmovedSince?: number } = {},
+): boolean {
   const ended = was.endedAt === null ? null : Date.parse(was.endedAt)
-  stmt(db, 'UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?').run(was.status, was.error, ended, runId)
+  const sql = 'UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?'
+  if (unmovedSince === undefined) return Number(stmt(db, sql).run(was.status, was.error, ended, runId).changes) === 1
+  const res = stmt(
+    db,
+    `${sql} AND status = 'running'
+       AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = ? AND seq > ?
+         AND (type IN (${sqlList(MOVING_EVENTS)}) OR (type = 'message' AND json_extract(payload, '$.role') IS NOT 'user')))`,
+  ).run(was.status, was.error, ended, runId, runId, unmovedSince)
+  return Number(res.changes) === 1
 }
 
 /** Sets only the run's error: its status, end time and open requests stay as they are. */
@@ -1100,13 +1154,14 @@ export function setRunDone(db: DatabaseSync, runId: string, done: boolean, at = 
 /**
  * Moves a goal-less run and its step into a goal; from then it is that goal's run like any other. Its search rows
  * follow it (search_run_upd fires on goal_id). Its card leaves the board, so it leaves its group and pins (dropCard).
- * Refuses an unknown run or goal, and a run already in a goal.
+ * Refuses an unknown run or goal, a run already in a goal, and the dot's run (assertGoalTakes).
  */
 export function fileLooseRun(db: DatabaseSync, runId: string, goalId: string): void {
   transaction(db, () => {
     const run = getRun(db, runId)
     if (!run) throw new Error(`Unknown run ${runId}`)
     if (run.goalId !== null) throw new Error('That run is already in a goal')
+    assertGoalTakes(run.provider, goalId)
     if (!stmt(db, 'SELECT 1 FROM goals WHERE id = ?').get(goalId)) throw new Error(`Unknown goal ${goalId}`)
     stmt(db, 'UPDATE runs SET goal_id = ?, done_at = NULL WHERE id = ?').run(goalId, runId)
     stmt(db, 'UPDATE steps SET goal_id = ? WHERE id = ?').run(goalId, run.stepId)
@@ -1125,6 +1180,14 @@ export function drivenNow(db: DatabaseSync, provider: Provider, nativeRef: strin
       `SELECT 1 FROM runs r WHERE r.provider = ? AND r.native_ref = ? AND ${DRIVEN_ACTIVE_SQL} LIMIT 1`,
     ).get(provider, nativeRef) !== undefined
   )
+}
+
+/** The dot's one run on room `roomId` (its newest, should there be more), or null when none was started on it. */
+export function dotRunOf(db: DatabaseSync, roomId: string): Run | null {
+  const row = stmt(db, `${RUN_SELECT} WHERE r.provider = 'dot' AND r.native_ref = ? AND r.goal_id IS NULL ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`).get(roomId) as unknown as
+    | RunRow
+    | undefined
+  return row ? toRun(row) : null
 }
 
 /**

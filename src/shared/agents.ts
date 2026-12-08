@@ -1,11 +1,12 @@
-import { isProvider, PROVIDERS, type Provider } from './types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
 
-/** The setting that holds the preferred agent: a Provider, chosen at setup or in Settings > General. */
+/** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > General. */
 export const AGENT_PREFERRED_KEY = 'agent.preferred'
 
 /** What detection found for one agent CLI. `unknown`: the lookup failed, so it says nothing either way. */
 export type AgentPresence = 'installed' | 'missing' | 'unknown'
-export type DetectedAgents = Record<Provider, AgentPresence>
+/** What detection found for each agent CLI. The dot is not a CLI: detection never covers it, so it is never installed. */
+export type DetectedAgents = Record<CliProvider, AgentPresence>
 
 /** Every agent at one presence: all unknown stands for a detection that failed. */
 export const everyAgent = (p: AgentPresence): DetectedAgents => ({ claude: p, codex: p, gemini: p })
@@ -16,18 +17,18 @@ export interface AgentDetection {
   preferred: string | null
 }
 
-/** The setting that holds the providers Chad hid (Settings > Providers): a JSON array of Provider. */
+/** The setting that holds the providers Chad hid (Settings > Providers): a JSON array of agent CLIs (CliProvider). */
 export const HIDDEN_KEY = 'providers.hidden'
 
 /** The hidden providers as stored, in stored order: unset, unreadable or non-array JSON hides nothing; unknown values drop. */
-export function parseHidden(raw: string | null): Provider[] {
+export function parseHidden(raw: string | null): CliProvider[] {
   let value: unknown
   try {
     value = JSON.parse(raw ?? '[]')
   } catch {
     return []
   }
-  return Array.isArray(value) ? [...new Set(value.filter(isProvider))] : []
+  return Array.isArray(value) ? [...new Set(value.filter(isCliProvider))] : []
 }
 
 /**
@@ -35,7 +36,7 @@ export function parseHidden(raw: string | null): Provider[] {
  * (Orbit always has an agent to run, so hiding every installed one hides none). Before detection answers, the stored
  * set. Every surface that shows or leaves out a provider (pickers, Settings, the host filter) reads this one set.
  */
-export function effectiveHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): Provider[] {
+export function effectiveHidden(detected: DetectedAgents | null, hidden: readonly CliProvider[]): CliProvider[] {
   if (!detected || hidden.length === 0) return [...hidden]
   return installedAgents(detected).some((p) => !hidden.includes(p)) ? [...hidden] : []
 }
@@ -45,9 +46,9 @@ export function effectiveHidden(detected: DetectedAgents | null, hidden: readonl
  * pickers and auto-pick treat it as not installed. Everything that decides from detection reads it through here. With
  * nothing hidden in effect it answers `detected` itself.
  */
-export function withHidden(detected: DetectedAgents, hidden: readonly Provider[]): DetectedAgents
-export function withHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): DetectedAgents | null
-export function withHidden(detected: DetectedAgents | null, hidden: readonly Provider[]): DetectedAgents | null {
+export function withHidden(detected: DetectedAgents, hidden: readonly CliProvider[]): DetectedAgents
+export function withHidden(detected: DetectedAgents | null, hidden: readonly CliProvider[]): DetectedAgents | null
+export function withHidden(detected: DetectedAgents | null, hidden: readonly CliProvider[]): DetectedAgents | null {
   const hiding = effectiveHidden(detected, hidden)
   if (!detected || hiding.length === 0) return detected
   const shown = { ...detected }
@@ -55,19 +56,25 @@ export function withHidden(detected: DetectedAgents | null, hidden: readonly Pro
   return shown
 }
 
-/** The installed agents, in PROVIDERS order. */
-export const installedAgents = (d: DetectedAgents): Provider[] => PROVIDERS.filter((p) => d[p] === 'installed')
+/** Whether detection found `provider` missing. The dot is never detected, so it never is. */
+export const foundMissing = (d: DetectedAgents | null, provider: Provider): boolean => isCliProvider(provider) && d?.[provider] === 'missing'
+
+/** Whether `provider` is among the hidden ones. Only an agent CLI can be hidden (Settings > Providers). */
+export const isHiddenProvider = (hidden: readonly CliProvider[], provider: Provider): boolean => isCliProvider(provider) && hidden.includes(provider)
+
+/** The installed agents, in CLI_PROVIDERS order. */
+export const installedAgents = (d: DetectedAgents): CliProvider[] => CLI_PROVIDERS.filter((p) => d[p] === 'installed')
 
 /** Whether setup is due at launch, and what it should show. */
 export type SetupState =
   /** No detection yet, or undecidable while something is unknown. */
   | { kind: 'pending' }
   /** The stored preferred agent is not missing. */
-  | { kind: 'ready'; agent: Provider }
+  | { kind: 'ready'; agent: CliProvider }
   /** Exactly one installed, none unknown, preferred unset or missing: use it without asking. */
-  | { kind: 'auto'; agent: Provider }
+  | { kind: 'auto'; agent: CliProvider }
   /** Two or more installed and no usable preferred agent; `stale` is a stored one that is now missing. */
-  | { kind: 'choose'; installed: Provider[]; stale: Provider | null }
+  | { kind: 'choose'; installed: CliProvider[]; stale: CliProvider | null }
   /** Nothing installed. */
   | { kind: 'none' }
 
@@ -77,11 +84,11 @@ export type SetupState =
  */
 export function setupState(d: DetectedAgents | null, preferred: string | null): SetupState {
   if (!d) return { kind: 'pending' }
-  const stored = isProvider(preferred) ? preferred : null
+  const stored = isCliProvider(preferred) ? preferred : null
   if (stored && d[stored] !== 'missing') return { kind: 'ready', agent: stored }
   const installed = installedAgents(d)
   if (installed.length >= 2) return { kind: 'choose', installed, stale: stored }
-  if (PROVIDERS.some((p) => d[p] === 'unknown')) return { kind: 'pending' }
+  if (CLI_PROVIDERS.some((p) => d[p] === 'unknown')) return { kind: 'pending' }
   return installed[0] ? { kind: 'auto', agent: installed[0] } : { kind: 'none' }
 }
 
@@ -94,9 +101,9 @@ export const setupAsking = (s: SetupState): SetupAsking | null => (s.kind === 'c
  * The agent defaults follow: the stored one unless it is missing, else the first installed, else the first unknown
  * (provisionally, while its lookup is unresolved), else Claude. Never a missing one while another is not known missing.
  */
-export function preferredAgent(d: DetectedAgents | null, preferred: string | null): Provider {
-  if (isProvider(preferred) && d?.[preferred] !== 'missing') return preferred
-  return (d && (installedAgents(d)[0] ?? PROVIDERS.find((p) => d[p] === 'unknown'))) ?? 'claude'
+export function preferredAgent(d: DetectedAgents | null, preferred: string | null): CliProvider {
+  if (isCliProvider(preferred) && d?.[preferred] !== 'missing') return preferred
+  return (d && (installedAgents(d)[0] ?? CLI_PROVIDERS.find((p) => d[p] === 'unknown'))) ?? 'claude'
 }
 
 /**
@@ -104,11 +111,11 @@ export function preferredAgent(d: DetectedAgents | null, preferred: string | nul
  * the missing one named as `stale` (its stored value is kept, so reinstalling restores it). A stored agent that is the
  * preferred one is never stale: there is nothing else to run instead.
  */
-export function agentFor(stored: Provider | null, preferred: Provider, d: DetectedAgents | null): { agent: Provider; stale: Provider | null } {
+export function agentFor(stored: CliProvider | null, preferred: CliProvider, d: DetectedAgents | null): { agent: CliProvider; stale: CliProvider | null } {
   if (stored && stored !== preferred && d?.[stored] === 'missing') return { agent: preferred, stale: stored }
   return { agent: stored ?? preferred, stale: null }
 }
 
 /** A picker's options: the agents in `list` not found missing, plus `current` (shown even when missing). */
-export const runnable = <P extends Provider>(list: readonly P[], current: string | null, d: DetectedAgents | null): P[] =>
+export const runnable = <P extends CliProvider>(list: readonly P[], current: string | null, d: DetectedAgents | null): P[] =>
   list.filter((p) => p === current || d?.[p] !== 'missing')

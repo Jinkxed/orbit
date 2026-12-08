@@ -27,6 +27,7 @@ import { SetupPage } from './setup/SetupPage'
 import { setupAsking, setupState } from '../shared/agents'
 import { Covered, SetupCovers } from './state/covered'
 import { AgentsProvider, useAgents } from './state/useAgents'
+import { DotProvider } from './state/useDot'
 import { ModelsProvider } from './state/useModels'
 import { useOrbit } from './state/useOrbit'
 import { useToday } from './state/useToday'
@@ -46,6 +47,7 @@ import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
 import { BOARD, goalView, HAS_COMPOSER, sessionView, viewKey } from './views'
 import { inertWhen } from './inert'
+import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import styles from './App.module.css'
 
 /** The fixture bridge marks itself; checked here so the fixture module stays out of the production bundle. */
@@ -66,20 +68,23 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
     // needs a recent enough CLI).
     <ClaudeVersionProvider read={bridge.claudeVersion}>
       <AgentsProvider bridge={bridge}>
-        {/* Pickers and Settings read the models main discovered, and Chad's checklist of them, from one place. */}
-        <ModelsProvider bridge={bridge}>
-          {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
-              from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
-          <CommandList.Provider value={bridge.commands.list}>
-            <FileList.Provider value={bridge.files.list}>
-              <WeekHoursProvider bridge={bridge}>
-                <UsageProvider bridge={bridge}>
-                  <Shell bridge={bridge} />
-                </UsageProvider>
-              </WeekHoursProvider>
-            </FileList.Provider>
-          </CommandList.Provider>
-        </ModelsProvider>
+        {/* The new-session pickers, setup and Settings > Experimental read the ChatGPT dot's status through it. */}
+        <DotProvider bridge={bridge}>
+          {/* Pickers and Settings read the models main discovered, and Chad's checklist of them, from one place. */}
+          <ModelsProvider bridge={bridge}>
+            {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
+                from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
+            <CommandList.Provider value={bridge.commands.list}>
+              <FileList.Provider value={bridge.files.list}>
+                <WeekHoursProvider bridge={bridge}>
+                  <UsageProvider bridge={bridge}>
+                    <Shell bridge={bridge} />
+                  </UsageProvider>
+                </WeekHoursProvider>
+              </FileList.Provider>
+            </CommandList.Provider>
+          </ModelsProvider>
+        </DotProvider>
       </AgentsProvider>
     </ClaudeVersionProvider>
   )
@@ -475,8 +480,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             sideCosts={sideCosts}
                             onBack={() => void orbit.select(BOARD)}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
-                            // New Child Session starts under the card's top session, so it joins this card's tabs.
-                            parent={family ? { type: family.row.kind, id: family.row.id } : null}
+                            // New Child Session starts under the card's top session, so it joins this card's tabs. A card
+                            // whose top keeps one conversation of its own (the dot) takes none: no button, no `/clear`.
+                            parent={family && !PROVIDER_TRAITS[family.row.provider].oneConversation ? { type: family.row.kind, id: family.row.id } : null}
                             onStarted={(ref, title, voice) => {
                               if (family) setJoining({ id: ref.id, top: family.row.id, title })
                               void orbit.select(sessionView(ref), voice ? { voice } : null)

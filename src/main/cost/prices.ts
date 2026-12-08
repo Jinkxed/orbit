@@ -17,7 +17,7 @@
  * unpriced, never guessed (`codex-auto-review` has no published price, so it stays out).
  */
 import type { SessionCost } from '../../shared/cost'
-import type { Provider } from '../../shared/types'
+import type { CliProvider } from '../../shared/types'
 import { hasTokens, type Tokens, type UsageBucket, type Variant } from './types'
 
 /** USD per million tokens by category. null: the model has no such category (nothing is billed for it by that name). */
@@ -82,7 +82,7 @@ const OPUS_4 = anthropic(5, 6.25, 10, 0.5, 25)
 const SONNET_4 = anthropic(3, 3.75, 6, 0.3, 15)
 
 /** Each provider's models by normalized id (normalizeModel). Adding a model is one line. */
-const PRICES: Record<Provider, Record<string, ModelPrice>> = {
+const PRICES: Record<CliProvider, Record<string, ModelPrice>> = {
   claude: {
     'claude-fable-5-2': anthropic(8, 10, 16, 0.2, 40, { fast: FAST }),
     'claude-fable-5-1': anthropic(10, 12.5, 20, 0.25, 50),
@@ -126,7 +126,7 @@ export function normalizeModel(model: string): string {
 }
 
 /** The table's own entry for a model, never an inherited property: an id like `constructor` is unpriced, not a crash. */
-const priceOf = (provider: Provider, model: string): ModelPrice | undefined => {
+const priceOf = (provider: CliProvider, model: string): ModelPrice | undefined => {
   const table = PRICES[provider]
   const id = normalizeModel(model)
   return Object.hasOwn(table, id) ? table[id] : undefined
@@ -154,7 +154,7 @@ function tokenCost(tokens: Tokens, r: Rates): number | null {
  * and `us` multiply every token category on top, so fast and long together are the long rates doubled. Web searches
  * are a per-search fee outside every multiplier.
  */
-export function priceBucket(provider: Provider, bucket: UsageBucket): number | null {
+export function priceBucket(provider: CliProvider, bucket: UsageBucket): number | null {
   const price = priceOf(provider, bucket.model)
   if (!price) return null
   let r = price.base
@@ -178,7 +178,7 @@ export function priceBucket(provider: Provider, bucket: UsageBucket): number | n
 const MODE_NAME: Record<Variant, string> = { fast: 'fast mode', us: 'US inference', long: 'long context' }
 
 /** The model alone when the table has no price for it, else the model with the modes of this bucket it cannot price. */
-function unpricedName(provider: Provider, bucket: UsageBucket): string {
+function unpricedName(provider: CliProvider, bucket: UsageBucket): string {
   if (priceBucket(provider, { ...bucket, variant: '' }) === null) return bucket.model
   const modes = (bucket.variant.split(',') as Variant[]).filter((v) => priceBucket(provider, { ...bucket, variant: v }) === null)
   return modes.length ? `${bucket.model} (${modes.map((v) => MODE_NAME[v]).join(', ')})` : bucket.model
@@ -190,7 +190,7 @@ function unpricedName(provider: Provider, bucket: UsageBucket): string {
  * mode ("claude-opus-4-6 (fast mode)"), so a model whose other work is counted is not read as left out whole. Whether
  * the records are all read (SessionCost.partial) is the store's to say, from their scans.
  */
-export function sessionCost(rows: readonly { provider: Provider; bucket: UsageBucket }[]): Omit<SessionCost, 'partial'> {
+export function sessionCost(rows: readonly { provider: CliProvider; bucket: UsageBucket }[]): Omit<SessionCost, 'partial'> {
   let usd = 0
   const unpriced = new Set<string>()
   for (const { provider, bucket } of rows) {

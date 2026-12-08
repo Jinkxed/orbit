@@ -9,7 +9,8 @@ import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/ou
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { SessionCost } from '../../src/shared/cost'
-import type { ChangeEvent, OrbitBridge, PendingRequest } from '../../src/shared/types'
+import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
+import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach } from '../../src/shared/types'
 import { attachedFiles } from './attached'
 import { pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
@@ -19,6 +20,7 @@ const RUN_REF: SessionRef = { type: 'run', id: 'r1' }
 const OUTSIDE_REF: SessionRef = { type: 'outside', id: 'o1' }
 
 function thread(over: Partial<SessionThread> = {}): SessionThread {
+  const { stoppable, shell } = PROVIDER_TRAITS[over.provider ?? 'claude']
   return {
     ref: RUN_REF,
     provider: 'claude',
@@ -28,6 +30,8 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
     folder: '~/work/vale',
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
+    stoppable,
+    shell,
     thread: {
       items: [
         { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
@@ -72,14 +76,22 @@ function fakeBridge(first: SessionThread) {
       stopShell: vi.fn(async () => {}),
       warmShell: vi.fn(async () => {}),
       retryHeld: vi.fn(async (_ref: SessionRef) => {}),
-      rename: vi.fn(async (_ref: SessionRef, _title: string) => ({ orbitOnly: false })),
+      rename: vi.fn(async (_ref: SessionRef, _title: string): Promise<RenameReach> => ({ orbitOnly: false })),
     },
     pending: { answer: vi.fn(async () => ({ ok: true as const })) },
     approvals: {
       answer: vi.fn(async (): Promise<OutsideApprovalResult> => ({ ok: true })),
       full: vi.fn(async (): Promise<string | null> => null),
     },
-    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), setFast: vi.fn(async () => {}), setEffort: vi.fn(async () => {}), setModel: vi.fn(async () => {}) },
+    runs: {
+      interrupt: vi.fn(async () => {}),
+      markSeen: vi.fn(async () => {}),
+      setFast: vi.fn(async () => {}),
+      setEffort: vi.fn(async () => {}),
+      setModel: vi.fn(async () => {}),
+      resolveDelivery: vi.fn(async (_runId: string, _action: string, _seq?: number) => ({ ok: true })),
+    },
+    attachments: { url: (path: string) => `orbit-attachment://${path}` },
     outside: { open: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
     openLink: vi.fn(async (_href: string, _folder: string | null) => {}),
@@ -632,6 +644,39 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.sessions.retryHeld).toHaveBeenCalledWith(RUN_REF))
   })
 
+  it("shows a dot message that was not sent, with its file, and Send again resends that delivery", async () => {
+    const image = { mediaType: 'image/png' as const, path: '/data/attachments/a.png' }
+    const { fake, set, emit } = show(
+      thread({ provider: 'dot', run: run({ id: 'r1', goalId: null, provider: 'dot' }), delivery: { seq: 7, text: 'Book lunch for Friday', images: [image], canResend: true } }),
+    )
+    const notSent = await screen.findByRole('region', { name: 'Not sent' })
+    expect(within(notSent).getByText('Book lunch for Friday')).toBeInTheDocument()
+    expect(within(notSent).getByText('Orbit cannot confirm this was delivered')).toBeInTheDocument()
+    expect(within(notSent).getByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', 'orbit-attachment:///data/attachments/a.png')
+    fireEvent.click(within(notSent).getByRole('button', { name: 'Send again' }))
+    await waitFor(() => expect(fake.runs.resolveDelivery).toHaveBeenCalledWith('r1', 'resend', 7))
+    // Settled, the thread reloads without it.
+    set(thread({ provider: 'dot', run: run({ id: 'r1', goalId: null, provider: 'dot' }) }))
+    act(() => emit({ kind: 'thread', key: sessionKey(RUN_REF) }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Not sent' })).toBeNull())
+  })
+
+  it('Dismiss on a not-sent message names its delivery, and one only Dismiss can settle offers no Send again', async () => {
+    const { fake } = show(thread({ delivery: { seq: 4, text: 'Shorter', images: [], canResend: false } }))
+    const notSent = await screen.findByRole('region', { name: 'Not sent' })
+    expect(within(notSent).queryByRole('button', { name: 'Send again' })).toBeNull()
+    fireEvent.click(within(notSent).getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(fake.runs.resolveDelivery).toHaveBeenCalledWith('r1', 'dismiss', 4))
+  })
+
+  it('says why Send again failed under the not-sent message', async () => {
+    const { fake } = show(thread({ delivery: { seq: 4, text: 'Shorter', images: [], canResend: true } }))
+    fake.runs.resolveDelivery.mockRejectedValueOnce(new Error("Your dot isn't connected"))
+    const notSent = await screen.findByRole('region', { name: 'Not sent' })
+    fireEvent.click(within(notSent).getByRole('button', { name: 'Send again' }))
+    expect(await within(notSent).findByRole('alert')).toHaveTextContent("Your dot isn't connected")
+  })
+
   it("shows what waits behind a slash command in Orbit's run as waiting for the turn before it", async () => {
     show(thread({ held: [{ text: '/compact', images: [], shells: [], error: null }] }))
     const held = await screen.findByRole('region', { name: 'Held reply' })
@@ -886,6 +931,92 @@ describe('ThreadView', () => {
     await screen.findByRole('heading', { name: 'Busy one' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(fake.runs.interrupt).toHaveBeenCalledWith('r1'))
+  })
+
+  describe('the ChatGPT dot', () => {
+    /** The composer's folder fact: the folder's name, titled with its path. */
+    const folderFacts = () => screen.queryAllByTitle('~/work/vale').map((el) => el.textContent).filter((t) => t === 'vale')
+    const dotThread = (over: Partial<SessionThread> = {}) =>
+      thread({
+        provider: 'dot',
+        title: 'Pip',
+        // Like main: the dot runs nowhere on this Mac, so it has no folder.
+        folder: null,
+        run: run({ id: 'r1', goalId: null, provider: 'dot', model: 'dot', effort: null, status: 'running' }),
+        ...over,
+      })
+
+    it('a working dot run offers no Stop (ChatGPT has Pause), where a working Claude run does', async () => {
+      const { fake, view } = show(dotThread({ working: true, status: { text: 'Working', tone: 'tertiary' } }))
+      await screen.findByRole('heading', { name: 'Pip' })
+      expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+      // Send stands in its place, and a reply still goes into the dot's conversation.
+      fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'And the Friday one?' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(RUN_REF, 'And the Friday one?', []))
+      expect(fake.runs.interrupt).not.toHaveBeenCalled()
+      view.unmount()
+
+      show(thread({ title: 'Claude one', working: true, status: { text: 'Working', tone: 'tertiary' } }))
+      await screen.findByRole('heading', { name: 'Claude one' })
+      expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    })
+
+    it('has no `!cmd` shell mode and no Run on a shell block: their output would post into the dot', async () => {
+      const t = dotThread({ thread: { items: [{ kind: 'assistant', id: 'a', text: '```sh\npnpm build\n```', at: null }] } })
+      const { fake } = show(t)
+      expect(await screen.findByRole('button', { name: 'Copy code' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument()
+      const box = screen.getByRole('combobox', { name: 'Message' })
+      fireEvent.change(box, { target: { value: '! ls' } })
+      expect(screen.queryByText("Runs as a shell command in this session's folder; your next message carries its output")).not.toBeInTheDocument()
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(RUN_REF, '! ls', []))
+      expect(fake.sessions.shell).not.toHaveBeenCalled()
+      expect(fake.sessions.warmShell).not.toHaveBeenCalled()
+    })
+
+    it('shows no model menu, effort picker or fast toggle: the dot by name (ChatGPT dot before its status is read), and no folder', async () => {
+      show(dotThread())
+      await screen.findByRole('heading', { name: 'Pip' })
+      expect(screen.queryByRole('button', { name: /^Model: / })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Effort: / })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Fast mode' })).toBeNull()
+      expect(screen.getByText('ChatGPT dot')).toBeInTheDocument()
+      expect(screen.queryByText('dot', { exact: true })).toBeNull()
+      expect(folderFacts()).toEqual([])
+    })
+
+    it('offers no terminal: the dot runs nowhere on this Mac (main refuses one with TERMINAL_NOT_LOCAL)', async () => {
+      const { view } = show(dotThread())
+      await screen.findByRole('heading', { name: 'Pip' })
+      // Hidden in place (the buttons beside it never move), out of reach of the pointer, the keyboard and screen readers.
+      expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+      const terminal = document.querySelector('button[aria-label="Terminal"]')
+      expect(terminal).toHaveAttribute('aria-hidden', 'true')
+      expect(terminal).toHaveAttribute('tabindex', '-1')
+      expect(screen.queryByRole('region', { name: /terminal/i })).toBeNull()
+      view.unmount()
+      // A session with a folder offers it.
+      show(thread({ title: 'Claude one' }))
+      await screen.findByRole('heading', { name: 'Claude one' })
+      expect(screen.getByRole('button', { name: 'Terminal' })).toBeInTheDocument()
+    })
+
+    it("another session's reply box still names its model and folder", async () => {
+      show(thread({ title: 'Claude one' }))
+      await screen.findByRole('heading', { name: 'Claude one' })
+      expect(folderFacts()).toEqual(['vale'])
+    })
+  })
+
+  it("shows the files an agent's message carries by name, after its words", async () => {
+    show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'The booking request is attached.', at: null, files: ['Venue booking.docx', 'Floor plan.pdf'] }] } }))
+    const message = (await screen.findByText('The booking request is attached.')).closest('li')!
+    const chips = within(message).getByRole('list', { name: 'Sent files' })
+    expect(within(chips).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Venue booking.docx', 'Floor plan.pdf'])
+    // After the words, not before.
+    expect(message.textContent!.indexOf('attached')).toBeLessThan(message.textContent!.indexOf('Venue booking.docx'))
   })
 
   it('a run with a loop scheduled offers Stop between its turns, and Stop goes to the run', async () => {
@@ -1733,7 +1864,7 @@ describe('ThreadView rename', () => {
     await waitFor(() => expect(fake.sessions.rename).toHaveBeenCalledTimes(1))
     expect(screen.queryByText(SYNC_TEXT)).toBeNull()
     // One kept in Orbit says so.
-    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true })
+    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true, why: 'this session is not in Claude desktop' })
     field = await openEdit()
     fireEvent.change(field, { target: { value: 'Second name' } })
     fireEvent.keyDown(field, { key: 'Enter' })
@@ -1746,9 +1877,9 @@ describe('ThreadView rename', () => {
     await waitFor(() => expect(screen.queryByText(SYNC_TEXT)).toBeNull())
   })
 
-  it('a Gemini rename kept in Orbit names Gemini, not Claude desktop', async () => {
+  it("says the why main gave for a rename kept in Orbit (Gemini's, not Claude desktop's)", async () => {
     const { fake } = show(thread({ provider: 'gemini' }))
-    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true })
+    fake.sessions.rename.mockResolvedValueOnce({ orbitOnly: true, why: PROVIDER_TRAITS.gemini.renameStaysInOrbit! })
     const field = await openEdit()
     fireEvent.change(field, { target: { value: 'Second name' } })
     fireEvent.keyDown(field, { key: 'Enter' })

@@ -20,6 +20,7 @@ import { isMissing } from '../fsErrors'
 import { parseJsonObject, readJsonObjectSync } from '../jsonl'
 import { pidAlive } from '../outside/liveness'
 import { orbitHome } from '../paths'
+import { coalesced } from '../serial'
 import { retryWhile } from '../timeout'
 import { ASK_METHODS, requestKey } from '../providers/codex/requests'
 import {
@@ -226,8 +227,6 @@ class CodexWatch {
   /** Requests already notified, by thread and item: the server sends a pending one again after every resume. */
   private readonly notified = new Set<string>()
   private watching = -1
-  private ticking: Promise<void> | null = null
-  private again = false
   /** Stopping the server, whose connection then closes. */
   private stopping = false
   private done = false
@@ -297,25 +296,23 @@ class CodexWatch {
    * (a status change or the next poll asks again). A tick asked for during one runs once more after.
    */
   private tick(): Promise<void> {
-    if (this.done) return Promise.resolve()
-    if (this.ticking) {
-      this.again = true
-      return this.ticking
-    }
-    this.ticking = (async () => {
-      do {
-        this.again = false
-        if (await this.orbitRunning()) continue
+    return this.done ? Promise.resolve() : this.ticks()
+  }
+
+  private readonly ticks = coalesced(
+    async () => {
+      try {
+        if (await this.orbitRunning()) return
         const listed = await this.readThreads()
         await this.notifyDue()
         // Stopped only once every loaded thread is known.
         if (listed) await this.settle()
-      } while (this.again && !this.done)
-    })()
-      .catch((err: unknown) => this.deps.log(`watching failed: ${errorMessage(err)}`))
-      .finally(() => (this.ticking = null))
-    return this.ticking
-  }
+      } catch (err) {
+        this.deps.log(`watching failed: ${errorMessage(err)}`)
+      }
+    },
+    { stopped: () => this.done },
+  )
 
   /**
    * Lists the loaded threads and reads each one's status, resuming the ones with a turn running. False when the listing

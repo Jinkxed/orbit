@@ -1,16 +1,16 @@
 import { agentFor, type DetectedAgents } from './agents'
-import { isProvider, PROVIDERS, type Provider } from './types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider } from './types'
 
 /** The setting main reads per housekeeping job: a backend name, or 'off'. Unset means the preferred agent. */
 export const HOUSEKEEPING_KEY = 'housekeeping.backend'
 export const HOUSEKEEPING_OFF = 'off'
-/** The providers housekeeping runs on: every one Orbit drives. */
-export const HOUSEKEEPING_BACKENDS = PROVIDERS
+/** The providers housekeeping runs on: every agent CLI (never the dot). */
+export const HOUSEKEEPING_BACKENDS = CLI_PROVIDERS
 export type HousekeepingBackend = (typeof HOUSEKEEPING_BACKENDS)[number]
 /** Each backend by the model it runs (main's HOUSEKEEPING_MODELS): Haiku, Terra, and Gemini 4 Hydrogen, low effort. */
 export const MODEL_NAME: Record<HousekeepingBackend, string> = { claude: 'Haiku', codex: 'Terra', gemini: 'Hydrogen' }
 
-export const isHousekeepingBackend = isProvider
+export const isHousekeepingBackend = isCliProvider
 
 /**
  * What the housekeeping setting means, for main and the Settings row alike. `shown` is the row's value: the stored
@@ -19,9 +19,9 @@ export const isHousekeepingBackend = isProvider
  */
 export function housekeepingChoice(
   stored: string | null,
-  preferred: Provider,
+  preferred: CliProvider,
   detected: DetectedAgents | null,
-): { shown: Provider | typeof HOUSEKEEPING_OFF; runs: Provider | null; stale: Provider | null } {
+): { shown: CliProvider | typeof HOUSEKEEPING_OFF; runs: CliProvider | null; stale: CliProvider | null } {
   if (stored !== null && !isHousekeepingBackend(stored)) return { shown: HOUSEKEEPING_OFF, runs: null, stale: null }
   const { agent, stale } = agentFor(stored, preferred, detected)
   return { shown: stored ?? preferred, runs: agent, stale }

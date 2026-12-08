@@ -1,10 +1,10 @@
-import { useCallback } from 'react'
+import { useMemo } from 'react'
 import { DropdownSelect, Text } from '@orbit/design-system'
 import { CHROME_KEYS, type ChromeProvider } from '../shared/chrome'
-import { ON_OFF_OPTIONS, onUnlessOff } from '../shared/onOff'
+import { ON_OFF_OPTIONS, readOnOff } from '../shared/onOff'
 import type { OrbitBridge } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
-import { PROVIDER_NAME } from './providerNames'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import styles from './Settings.module.css'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
@@ -18,7 +18,7 @@ export const CHROME_MISSING = 'Google Chrome is not installed, so sessions start
  */
 export function ChromeLine({ provider, settings, installed }: { provider: ChromeProvider; settings: OrbitBridge['settings']; installed: boolean | null }) {
   const key = CHROME_KEYS[provider]
-  const read = useCallback(async (s: OrbitBridge['settings']): Promise<string> => (onUnlessOff(await s.get(key)) ? 'on' : 'off'), [key])
+  const read = useMemo(() => readOnOff(key), [key])
   const { value, ready, write, error } = useSettingsChoice(settings, 'on', read)
   return (
     <>

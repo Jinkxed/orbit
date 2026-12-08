@@ -2,7 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { ReactNode } from 'react'
 import { AGENT_PREFERRED_KEY, effectiveHidden, everyAgent, HIDDEN_KEY, parseHidden, preferredAgent, withHidden } from '../../shared/agents'
 import type { DetectedAgents } from '../../shared/agents'
-import type { OrbitBridge, Provider } from '../../shared/types'
+import type { CliProvider, OrbitBridge } from '../../shared/types'
 
 export interface Agents {
   /**
@@ -16,25 +16,25 @@ export interface Agents {
    * The providers hidden in effect (effectiveHidden): the ones Chad hid (`providers.hidden`), kept current as the setting
    * changes, or none when hiding them would leave no installed provider. The one set every surface shows or leaves out by.
    */
-  hidden: Provider[]
+  hidden: CliProvider[]
   /**
    * The hidden set as stored (`providers.hidden`), before the keep-one-visible fallback (effectiveHidden) is applied.
    * A change to the hidden set starts from this, so a provider shown only by the fallback keeps Chad's stored choice.
    */
-  storedHidden: Provider[]
+  storedHidden: CliProvider[]
   /** The agent defaults follow (preferredAgent): the stored one unless missing, else installed, else unknown, else Claude. */
-  preferred: Provider
+  preferred: CliProvider
   /** The stored `agent.preferred`, as stored: read at once, then as detection answers it (after any auto-pick). */
   stored: string | null
   /** Runs detection again (setup's Check again), answering what it found with hidden providers missing. Rejects when it fails. */
   refresh(): Promise<DetectedAgents>
   /** Stores the preferred agent. Rejects when the write fails, and then nothing changes. */
-  setPreferred(p: Provider): Promise<void>
+  setPreferred(p: CliProvider): Promise<void>
   /**
    * Stores the hidden set (Settings > Providers), shown everywhere at once (pickers, setup, the host filter, Settings)
    * before the write lands. Rejects when the write fails, and then the stored set shows again.
    */
-  setHidden(next: Provider[]): Promise<void>
+  setHidden(next: CliProvider[]): Promise<void>
 }
 
 /** Outside a provider (a control rendered on its own): nothing detected, so every default is today's Claude one. */
@@ -53,7 +53,7 @@ const NO_DETECTION: Agents = {
 const AgentsContext = createContext<Agents>(NO_DETECTION)
 
 /** The hidden set as stored; a read that fails hides nothing. */
-const readHidden = (bridge: Pick<OrbitBridge, 'settings'>): Promise<Provider[]> =>
+const readHidden = (bridge: Pick<OrbitBridge, 'settings'>): Promise<CliProvider[]> =>
   bridge.settings.get(HIDDEN_KEY).then(parseHidden, () => [])
 
 /**
@@ -65,7 +65,7 @@ const readHidden = (bridge: Pick<OrbitBridge, 'settings'>): Promise<Provider[]> 
 export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge, 'agents' | 'settings' | 'onChange'>; children: ReactNode }) {
   const [state, setState] = useState<{ raw: DetectedAgents | null; stored: string | null }>({ raw: null, stored: null })
   // Null until the first read answers.
-  const [hidden, setHiddenState] = useState<Provider[] | null>(null)
+  const [hidden, setHiddenState] = useState<CliProvider[] | null>(null)
 
   useEffect(() => {
     let live = true
@@ -95,14 +95,14 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     return withHidden(detected, hiddenNow)
   }, [bridge])
   const setPreferred = useCallback(
-    async (p: Provider) => {
+    async (p: CliProvider) => {
       await bridge.settings.set(AGENT_PREFERRED_KEY, p)
       setState((s) => ({ ...s, stored: p }))
     },
     [bridge],
   )
   const setHidden = useCallback(
-    async (next: Provider[]) => {
+    async (next: CliProvider[]) => {
       setHiddenState(next)
       try {
         await bridge.settings.set(HIDDEN_KEY, JSON.stringify(next))

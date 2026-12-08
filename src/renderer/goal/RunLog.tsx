@@ -3,10 +3,9 @@ import { Fragment, memo, useMemo } from 'react'
 import { agentLabel, modelLabel } from '../../shared/models'
 import { isObserved, OUTSIDE_PLACE } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
-import { CLOSED_WHILE_ACTIVE, isComparisonAction, isFinalAnswer, openDeliveryIndex, resumeCommand, runState, START_NEW_RUN } from '../../shared/runs'
+import { CLOSED_WHILE_ACTIVE, isComparisonAction, isFinalAnswer, openDeliveryIndex, resumeCommand, runState } from '../../shared/runs'
 import { formatTime, formatWhen, isActive } from '../../shared/status'
 import type { DeliveryAction, RecoveryRecord, Run, RunEvent, RunOutside } from '../../shared/types'
-import { useAction } from '../state/useAction'
 import { PROVIDER_LABEL } from '../composer/send'
 import { SentAttachments } from '../thread/SentAttachments'
 import { ShellOutput } from '../thread/ShellBlock'
@@ -16,6 +15,7 @@ import { useModels } from '../state/useModels'
 import { shellsOf } from '../../shared/thread'
 import type { ImageUrl } from '../thread/SentAttachments'
 import type { CompareLoad } from './comparing'
+import { DeliveryActions } from './DeliveryActions'
 import { GeneratedLine } from './Generated'
 import styles from './GoalView.module.css'
 import shared from './shared.module.css'
@@ -157,8 +157,11 @@ export interface RunLogProps {
   onReview?(run: Run): void
   /** The comparison preview loading or failed, keyed `opinion:<runId>` or `review:<runId>`. */
   compareLoad?: CompareLoad | null
-  /** Chad's choice on a run's open uncertain delivery; resolves or rejects to the run log, which shows the error. */
-  onResolveDelivery?(runId: string, action: DeliveryAction): Promise<unknown>
+  /**
+   * Chad's choice on a run's open uncertain delivery, named by its event's `deliverySeq`; resolves or rejects to the run
+   * log, which shows the error.
+   */
+  onResolveDelivery?(runId: string, action: DeliveryAction, deliverySeq: number): Promise<unknown>
   /** Where an image Chad sent loads from, to show it under his message. */
   imageUrl: ImageUrl
 }
@@ -246,6 +249,7 @@ export function RunLog({ runs, events, now = Date.now(), onSecondOpinion, onRevi
                 <DeliveryUncertain
                   key={`${l.runId}-${l.seq}`}
                   runId={run.id}
+                  seq={l.seq}
                   text={l.event.type === 'delivery.uncertain' ? l.event.text : ''}
                   canResend={!(l.event.type === 'delivery.uncertain' && l.event.resend === 'none')}
                   onResolve={onResolveDelivery}
@@ -360,16 +364,17 @@ export function ResumeCommand({ command, lead = 'Or in a terminal:' }: { command
  */
 function DeliveryUncertain({
   runId,
+  seq,
   text,
   canResend,
   onResolve,
 }: {
   runId: string
+  seq: number
   text: string
   canResend: boolean
   onResolve?: RunLogProps['onResolveDelivery']
 }) {
-  const { run, busy, error } = useAction()
   return (
     <div className={styles.user}>
       <Text variant="body-sm" tone="secondary">
@@ -378,28 +383,7 @@ function DeliveryUncertain({
       <Text variant="body-sm" tone="tertiary" className={styles.quoteLine} title={text}>
         {`\u201c${text}\u201d`}
       </Text>
-      {!canResend && (
-        <Text variant="body-sm" tone="secondary">
-          {START_NEW_RUN}
-        </Text>
-      )}
-      {onResolve && (
-        <HStack gap="gap-sm">
-          {canResend && (
-            <Button hierarchy="ghost" size="xs" disabled={busy} onClick={() => void run(() => onResolve(runId, 'resend'))}>
-              Send again
-            </Button>
-          )}
-          <Button hierarchy="ghost" size="xs" disabled={busy} onClick={() => void run(() => onResolve(runId, 'dismiss'))}>
-            Dismiss
-          </Button>
-        </HStack>
-      )}
-      {error && (
-        <Text variant="body-sm" tone="system-destructive" role="alert">
-          {error}
-        </Text>
-      )}
+      <DeliveryActions canResend={canResend} onResolve={onResolve && ((action) => onResolve(runId, action, seq))} />
     </div>
   )
 }

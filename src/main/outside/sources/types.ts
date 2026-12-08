@@ -1,7 +1,7 @@
 import type { BackgroundJob, Provider, StartedIn } from '../../../shared/types'
 import type { ProviderHistory } from '../../providers/types'
 import type { ExternalSession } from '../../store/external'
-import type { ThreadParser } from '../thread/tail'
+import type { ThreadParser, ThreadRecord } from '../thread/tail'
 
 /** A session started outside Orbit, as its provider's own record lists it. Times are epoch ms. */
 export interface OutsideSession {
@@ -140,6 +140,11 @@ export interface SessionSource {
   subRecords?(recordPath: string, nativeRef: string): Promise<string[]>
   /** A record's lines as the thread view's messages and tool calls; pure. */
   parseThread: ThreadParser
+  /**
+   * Reads the thread of the record at `path` itself, in place of readThreadRecord's folded windows: for a record whose
+   * later lines replace earlier ones (the dot's mirror). Null when the record is gone. Absent: readThreadRecord reads it.
+   */
+  readRecord?(path: string): Promise<ThreadRecord | null>
   /**
    * How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. `ofRun`: the
    * session is a run's (runOpenWays), which its app may take over by link even when it has no record of it yet.

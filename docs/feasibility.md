@@ -40,14 +40,17 @@ Gotchas found:
 
 ## Kora (Chad's ChatGPT dot)
 
-Dots are OpenAI's always-on agents and run on OpenAI's cloud computer. OpenAI's help page documents no API, MCP server, webhook, or email/@handle inbox for a dot, and nothing that lets the Codex CLI or app-server drive one. Kora's own conversation is not stored on this Mac.
+Dots are OpenAI's always-on personal agents. Each user has one, with one continuous conversation (a messaging "room") held on OpenAI's side; nothing of it is stored on this Mac. As of 2026-12-07 OpenAI documents no public dot API, inbound webhook or dot email address.
 
-Routes that do exist:
-- Kora to the Mac: tested 2026-11-25. Kora ran a local command on this Mac successfully (Chad confirmed), but it left no trace the cockpit can read: no new thread in `~/.codex/state_5.sqlite`, no new rollout in `~/.codex/sessions`, nothing new in the Codex desktop catalog (`~/.codex/sqlite/codex.db` `local_thread_catalog`). Kora's local commands go through the ChatGPT desktop app's own local-access channel, and the record stays in Kora's cloud conversation. If Kora explicitly starts a Codex task (rather than running a command) it may still land locally; not tested.
-- Cockpit to Kora: only through Kora's external channels, Slack (if connected) or the iMessage/RCS beta. Each message would be an outward write through Slack or Messages, not a local call.
-- Dots can also start Codex cloud tasks; those live in OpenAI's cloud, not `~/.codex`.
+What is known, with dates:
+- Kora to the Mac (read from the installed ChatGPT.app, 2026-12-07): the ChatGPT desktop app runs a Local Work executor, `codex exec-server --remote https://codex-cloud-environments.chatgpt.com/api`, that registers the Mac as an execution environment. The dot's thread runs in OpenAI's cloud and only its commands run here, which is why Kora's local command on 2026-11-25 left nothing in `~/.codex`. The executor exits with the ChatGPT app, so this route needs the app open and the Mac online.
+- Dot-created local tasks (seen 2026-12-07): a task the dot creates through the executor lands as a local Codex thread in `~/.codex` with `thread_source` `cloud_threads.create` and originator `Codex Desktop`. Codex's default thread listing hid it; since TOOL-306 Orbit reads Codex's thread database directly, so these threads show in Orbit as outside sessions.
+- Orbit to Kora (probed 2026-12-07 against Chad's account): the dot's room is reachable through ChatGPT's private messaging API on `chatgpt.com/backend-api` with the Codex sign-in's token (from `codex app-server` `getAuthStatus` with `includeToken`). `tbo/primary` finds the dot, `messaging/rooms/{room}/messages` reads and posts, the elicitation endpoints answer confirmations, `ws.chatgpt.com` signals changes, and `codex-cloud-backend.chatgpt.com` reports the status of tasks the dot starts. The interface is unpublished and can change or be blocked at any time.
+- Dots also start Codex cloud tasks; those live in OpenAI's cloud, not `~/.codex`.
 
-Sources: help.openai.com/en/articles/20001530-getting-started-with-your-dot; composio.dev and emergent.sh dot guides (secondary).
+Orbit bridges the room as an experimental feature (TOOL-311, spec `docs/superpowers/specs/2026-12-07-dot-bridge-design.md`): the dot as one long-lived session, its confirmations, its tasks, and batched updates. It is a scoped exception to TOOL-303; ChatGPT chat stays unsupported.
+
+Sources: research report `~/Documents/orbit-research/reports/Keeping a dot current on Orbit.md` (2026-12-07); help.openai.com/en/articles/20001530-getting-started-with-your-dot; learn.chatgpt.com/docs/dots/computers-and-apps.md.
 
 ## Not the bridge
 

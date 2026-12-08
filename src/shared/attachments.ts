@@ -78,6 +78,11 @@ export interface UserMessage {
    * Candidates only: Codex hands over each that names one of its skills. Absent: none, or a message Orbit built.
    */
   mentions?: string[]
+  /**
+   * Orbit's id for posting it, for a provider that posts with one (the dot): its idempotency token, so Send again of a
+   * post that may have landed reuses it and never posts twice. Set by the supervisor, never by the renderer.
+   */
+  requestId?: string
 }
 
 /** The message with the `/name` words its text holds now (Chad's own words, before any context joins them). */

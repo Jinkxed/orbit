@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
+import { matchesHost } from '../../src/renderer/board/HostFilter'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
 import { EMPTY_LAYOUT, keptOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
@@ -885,6 +886,36 @@ describe('Board host filter', () => {
     expect(screen.getByRole('button', { name: 'Google only' })).toHaveAttribute('aria-pressed', 'true')
     expect(shown('Gemini session')).toBe(true)
     expect(shown('Claude session') || shown('Codex session')).toBe(false)
+  })
+
+  it('the ChatGPT dot has no mark of its own: its session and the goals it ran in show under OpenAI, not Anthropic', () => {
+    const withDot = [...sessions, row('s4', 'dot', 'Pip')]
+    const dotGoals = [...filterGoals, goal({ id: 'pip', title: 'Dot goal', providers: ['dot'], lastActivityAt: recent })]
+    render(<BoardOf goals={dotGoals} onOpen={vi.fn()} outside={withDot} now={NOW} />)
+    const hosts = within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button')
+    expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only'])
+    fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
+    expect(['Pip', 'Dot goal', 'Codex session'].every(shown)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
+    expect(shown('Pip') || shown('Dot goal')).toBe(false)
+  })
+
+  it('a host the filter no longer offers (the dot, stored by a build that had it) starts unfiltered', () => {
+    localStorage.setItem('orbit.board.host', 'dot')
+    show()
+    expect(titles()).toHaveLength(6)
+    expect(within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button').every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true)
+  })
+})
+
+describe('matchesHost', () => {
+  it('every host with no filter; a host its own work; OpenAI the dot too', () => {
+    expect(matchesHost(null, 'dot')).toBe(true)
+    expect(matchesHost('claude', 'claude')).toBe(true)
+    expect(matchesHost('claude', 'codex')).toBe(false)
+    expect(matchesHost('codex', 'dot')).toBe(true)
+    expect(matchesHost('claude', 'dot')).toBe(false)
+    expect(matchesHost('gemini', 'dot')).toBe(false)
   })
 })
 

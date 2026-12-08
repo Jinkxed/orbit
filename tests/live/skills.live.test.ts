@@ -792,7 +792,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
     const db = openDb(dbPath())
     // Idle children are kept far past the window watched below, so a tick could fire if the loop were still there.
     const claude = new ClaudeAdapter({ injectSkills: injectFor('claude'), idleTimeoutMs: 20 * MIN })
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const turnStarts: number[] = []
     let runId = ''
     claude.onEvent((id, e) => {
@@ -906,7 +906,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
     const folder = temp('orbit-live-skills-race-')
     const db = openDb(dbPath())
     const claude = new ClaudeAdapter({ injectSkills: injectFor('claude'), idleTimeoutMs: 20 * MIN })
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     let runId = ''
     let nativeRef = ''
     // Every claude process on the session, sampled while the test runs: the most seen at once.

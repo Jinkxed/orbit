@@ -5,7 +5,7 @@
  */
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
-import { PROVIDERS } from '../../shared/types'
+import { CLI_PROVIDERS } from '../../shared/types'
 import type { RequestId } from '../providers/jsonrpc'
 import { SESSION_TOOLS_SERVER } from './launch'
 import { FENCED_PROVIDERS } from './fence'
@@ -68,7 +68,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'The side session\'s first message: its whole task, self-contained.' },
-        provider: { type: 'string', enum: [...PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
+        provider: { type: 'string', enum: [...CLI_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
         model: { type: 'string', description: 'A model id of that provider. Default: this session\'s model, or the provider\'s default.' },
         folder: { type: 'string', description: 'The absolute folder it works in. Default: this session\'s folder.' },
       },

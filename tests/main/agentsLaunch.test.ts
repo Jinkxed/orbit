@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyAutoPick, createAgents, readPreferredAgent, readSetupState } from '../../src/main/agents'
+import { applyAutoPick, createAgents, providerShown, readPreferredAgent, readSetupState } from '../../src/main/agents'
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
@@ -152,5 +152,24 @@ describe('hidden providers', () => {
     const agents = createAgents(db, { current: () => found, detect: async () => found })
     expect((await agents.detect()).detected).toEqual(found)
     expect(agents.current()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+  })
+})
+
+describe('the dot', () => {
+  it('is never auto-picked or kept as the preferred agent, even when stored as one', () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'dot')
+    expect(readPreferredAgent(db, only('gemini'))).toBe('gemini')
+    expect(applyAutoPick(db, only('gemini'))).toBe('gemini')
+    expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('gemini')
+  })
+
+  it('can always take what Orbit held for it: it is neither detected nor hidden', () => {
+    setSetting(db, HIDDEN_KEY, JSON.stringify(['codex', 'dot']))
+    const before = providerShown(db, { current: () => null })
+    expect(before('dot')).toBe(true)
+    expect(before('codex')).toBe(false)
+    const after = providerShown(db, { current: () => everyAgent('missing') })
+    expect(after('dot')).toBe(true)
+    expect(after('claude')).toBe(false)
   })
 })

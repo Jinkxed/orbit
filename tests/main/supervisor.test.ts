@@ -50,7 +50,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   broadcasts = []
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => broadcasts.push(g))
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
   goalId = createGoal(db, { title: 'Test goal', icon: 'rocket', color: 'blue' }).id
 })
 afterEach(() => {
@@ -105,7 +105,7 @@ describe('RunSupervisor', () => {
 
   it('a notice, a speed change or an effort change tells the run\'s thread view (onThreadChanged), whatever goal the run is in', async () => {
     const changed: string[] = []
-    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onThreadChanged: (run) => void changed.push(run.id) })
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onThreadChanged: (run) => void changed.push(run.id) })
     const run = await s.startRun(goalId, 'claude', msg('Go'), { model: 'claude-opus-5-5' })
     claude.emit(run.id, { type: 'speed.standard', message: 'standard for now', temporary: true })
     s.setFast(run.id, true)
@@ -215,7 +215,7 @@ describe('RunSupervisor', () => {
   it('effort changes run one at a time: each refusal goes back to the effort in force when it began, and the views hear it', async () => {
     const changed: string[] = []
     const views: string[] = []
-    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => void views.push(String(g)), {
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => void views.push(String(g)), {
       onThreadChanged: (run) => void changed.push(run.id),
     })
     const refusals: ((err: Error) => void)[] = []
@@ -651,7 +651,7 @@ describe('RunSupervisor', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     // Own adapters: the beforeEach supervisor would otherwise also handle (and complete) the same events.
     const own = new FakeAdapter('claude')
-    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
       onRunStarted: (r) => {
         heard.push(`started:${r.status}`)
         throw new Error('boom')
@@ -676,7 +676,7 @@ describe('RunSupervisor', () => {
   it("tells onCardMoved when a run's native ref takes its pinned card to a new key, and only then", async () => {
     const moved: string[] = []
     const own = new FakeAdapter('claude')
-    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
       onCardMoved: (r) => moved.push(r.id),
     })
     // The card is pinned under run:<id> before the ref arrives (an adapter that says no run.started).
@@ -702,7 +702,7 @@ describe('RunSupervisor', () => {
   it('hooks get the last event sequence of the turn that ended; a run.failed on an idle run ends no turn', async () => {
     const heard: string[] = []
     const own = new FakeAdapter('claude')
-    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+    const hooked = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
       onTurnEnded: (r, seq) => heard.push(`ended:${r.status}:${seq}`),
       onTurnCompleted: (r, seq) => heard.push(`completed:${r.status}:${seq}`),
     })
@@ -999,7 +999,7 @@ describe('RunSupervisor', () => {
     // A Stop under way when Orbit closed is over at the next launch.
     db.prepare('UPDATE runs SET stopping_at = 1 WHERE id = ?').run(run.id)
     expect(getRun(db, run.id)?.stopping).toBe(true)
-    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     expect(getRun(db, run.id)).not.toHaveProperty('stopping')
   })
 
@@ -1078,7 +1078,7 @@ describe('RunSupervisor', () => {
 
   it('a Stop whose adapter call throws clears Stopping and tells the thread', async () => {
     const changed: string[] = []
-    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onThreadChanged: (r) => void changed.push(r.id) })
+    const s = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onThreadChanged: (r) => void changed.push(r.id) })
     const run = await s.startRun(goalId, 'claude', msg('Do it'))
     vi.spyOn(claude, 'interrupt').mockRejectedValue(new Error('Placeholder failure'))
     changed.length = 0
@@ -1265,7 +1265,7 @@ describe('models', () => {
   it('catalog, defaults and picker order', () => {
     expect(catalog().map((m) => m.id)).toEqual([
       'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2',
-      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gemini-4-hydrogen',
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gemini-4-hydrogen', 'dot',
     ])
     expect(DEFAULT_MODEL.codex.model).toBe('gpt-6.2-sol')
     expect(DEFAULT_MODEL.gemini).toEqual({ model: 'gemini-4-hydrogen', effort: 'high' })
@@ -1395,7 +1395,7 @@ describe('Final review: restart reconciliation', () => {
     db.prepare("UPDATE runs SET status = 'starting' WHERE id = ?").run(starting.id)
 
     // Simulated relaunch: a fresh supervisor and fresh adapters on the same database.
-    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     await sup2.reconcileAfterRestart()
 
     for (const id of [running.id, starting.id]) {
@@ -1415,7 +1415,7 @@ describe('Final review: restart reconciliation', () => {
     expect(getRun(db, run.id)!.status).toBe('idle')
 
     const claude2 = new FakeAdapter('claude')
-    const sup2 = new RunSupervisor(db, { claude: claude2, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: claude2, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     await sup2.reconcileAfterRestart()
     await sup2.continueRun(run.id, msg('one more thing'))
 
@@ -1458,7 +1458,7 @@ describe('Final review: missing folder', () => {
 
 describe('the folders runs get into (onFolderReached)', () => {
   const supervisorReaching = (reached: (folder: string) => void): RunSupervisor =>
-    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, { onFolderReached: (run) => reached(run.folder) })
+    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onFolderReached: (run) => reached(run.folder) })
 
   it('a run that starts or continues in its folder records it; one whose folder is gone records nothing', async () => {
     const reached: string[] = []
@@ -1774,7 +1774,7 @@ describe('an older keeper generation output', () => {
   it('is stored as history only: the run keeps its status, no hook hears it, and the next turn gets no output from it', async () => {
     const ended: string[] = []
     const own = new FakeAdapter('claude')
-    const watched = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, { onTurnEnded: () => ended.push('ended') })
+    const watched = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onTurnEnded: () => ended.push('ended') })
     const run = await watched.startRun(goalId, 'claude', msg('Draft'))
     own.emit(run.id, { type: 'turn.completed' })
     ended.length = 0
@@ -1796,7 +1796,7 @@ describe('an older keeper generation output', () => {
 describe("a subagent's files.written", () => {
   it('is stored for its paths only: a background agent writing after the turn ended leaves the run idle', async () => {
     const own = new FakeAdapter('claude')
-    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const run = await s.startRun(goalId, 'claude', msg('Draft'))
     own.emit(run.id, { type: 'turn.completed' })
     const write: NormalizedEvent = { type: 'files.written', paths: ['/repo/notes.md'] }
@@ -1816,7 +1816,7 @@ describe('events of a kept line, stored inside its commit', () => {
     const own = new FakeAdapter('claude')
     const told: string[] = []
     const note = (what: string) => told.push(`${what}${db.isTransaction ? ' (in transaction)' : ''}`)
-    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => note('broadcast'), {
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => note('broadcast'), {
       onTurnEnded: () => note('ended'),
       onTurnCompleted: () => note('completed'),
     })
@@ -1843,7 +1843,7 @@ describe('events of a kept line, stored inside its commit', () => {
     const own = new FakeAdapter('claude')
     const broadcasts: number[] = []
     let broken = false
-    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {
       if (!broken) return
       broadcasts.push(broadcasts.length + 1)
       throw new Error('renderer gone')
@@ -2033,7 +2033,7 @@ describe('slash commands', () => {
     // Adapters of its own: the file's supervisor would otherwise hear the turn events first.
     claude = new FakeAdapter('claude')
     codex = new FakeAdapter('codex')
-    cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, (g) => broadcasts.push(g))
+    cmd = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g))
   })
 
   it('startRun sends a typed command as one, and records it on the first message', async () => {
@@ -2160,7 +2160,7 @@ describe('slash commands', () => {
     }
     await cmd.interrupt(run.id)
     expect(duringInterrupt).not.toContain('delivery.uncertain')
-    expect(listEventsForRun(db, run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/review' })
+    expect(listEventsForRun(db, run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/review', messageSeq: expect.any(Number) })
   })
 
   it('a turn that completes while a Stop is under way releases nothing: what waited is dropped once the Stop resolves', async () => {
@@ -2172,7 +2172,7 @@ describe('slash commands', () => {
     expect(claude.callsOf('send')).toEqual([])
     expect(listEventsForRun(db, run.id).slice(-2)).toEqual([
       { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
     ])
     expect(cmd.heldCount()).toBe(0)
   })
@@ -2189,9 +2189,9 @@ describe('slash commands', () => {
     const tail = listEventsForRun(db, run.id).filter((e) => (e.type === 'message' && e.role === 'user') || e.type === 'delivery.uncertain')
     expect(tail.slice(-4)).toEqual([
       expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
       { type: 'message', role: 'user', text: 'and then this', final: true },
-      { type: 'delivery.uncertain', text: 'and then this' },
+      { type: 'delivery.uncertain', text: 'and then this', messageSeq: expect.any(Number) },
     ])
     expect(cmd.appHolds(getRun(db, run.id)!.nativeRef!)).toBe(true)
   })
@@ -2244,9 +2244,9 @@ describe('slash commands', () => {
     const tail = listEventsForRun(db, run.id).filter((e) => (e.type === 'message' && e.role === 'user') || e.type === 'delivery.uncertain')
     expect(tail.slice(-4)).toEqual([
       expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
       { type: 'message', role: 'user', text: 'and then this', final: true },
-      { type: 'delivery.uncertain', text: 'and then this' },
+      { type: 'delivery.uncertain', text: 'and then this', messageSeq: expect.any(Number) },
     ])
     expect(cmd.heldCount()).toBe(0)
   })
@@ -2332,7 +2332,7 @@ describe('slash commands', () => {
 
   it('the quit guard hears what waits: counted while it waits, told when it is dropped, forgotten for a run continued elsewhere', async () => {
     const heldChanged = vi.fn()
-    const counted = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, {}, { heldChanged })
+    const counted = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, { heldChanged })
     const run = await counted.startRun(null, 'claude', msg('Work on it'), { folder: root })
     await counted.continueRun(run.id, t('/compact'))
     await counted.continueRun(run.id, t('and then this'))
@@ -2355,14 +2355,14 @@ describe('slash commands', () => {
     // The event that made it so drops it as not sent, and tells the quit guard.
     counted.continuedElsewhere(other.id)
     expect(heldChanged).toHaveBeenCalled()
-    expect(listEventsForRun(db, other.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/compact' })
+    expect(listEventsForRun(db, other.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) })
     expect(counted.heldFor(other.id)).toEqual([])
   })
 
   it('counting what waits never re-enters the quit guard, which asks for the count again when told (K8)', async () => {
     let counting = 0
     let nested = 0
-    const counted: RunSupervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}, {}, {
+    const counted: RunSupervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, {
       // As the quit guard does (turnEnded): told, it asks for the count.
       heldChanged: () => {
         if (counting > 0) nested++
@@ -2444,7 +2444,7 @@ describe('slash commands', () => {
     const events = listEventsForRun(db, run.id)
     expect(events.slice(-2)).toEqual([
       { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
     ])
     // A later turn end sends nothing.
     claude.emit(run.id, { type: 'turn.completed' })
@@ -2467,9 +2467,9 @@ describe('slash commands', () => {
     expect(claude.callsOf('send')).toEqual([])
     expect(listEventsForRun(db, run.id).slice(-4)).toEqual([
       { type: 'message', role: 'user', text: '/compact', final: true, command: { name: 'compact', args: '' } },
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
       { type: 'message', role: 'user', text: '/review', final: true, command: { name: 'review', args: '' } },
-      { type: 'delivery.uncertain', text: '/review' },
+      { type: 'delivery.uncertain', text: '/review', messageSeq: expect.any(Number) },
     ])
     expect(getRun(db, run.id)!.status).toBe('interrupted')
   })
@@ -2497,9 +2497,9 @@ describe('slash commands', () => {
     expect(claude.callsOf('send')).toEqual([])
     expect(notSent()).toEqual([
       expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
       expect.objectContaining({ type: 'message', role: 'user', text: '/review' }),
-      { type: 'delivery.uncertain', text: '/review' },
+      { type: 'delivery.uncertain', text: '/review', messageSeq: expect.any(Number) },
     ])
     expect(cmd.heldCount()).toBe(0)
     expect(getRun(db, run.id)!.status).toBe('interrupted')
@@ -2512,8 +2512,8 @@ describe('slash commands', () => {
     claude.emit(run.id, { type: 'run.failed', message: 'CLI crashed' })
     await vi.waitFor(() => expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain')).toHaveLength(2))
     expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain')).toEqual([
-      { type: 'delivery.uncertain', text: '/compact' },
-      { type: 'delivery.uncertain', text: '/review' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
+      { type: 'delivery.uncertain', text: '/review', messageSeq: expect.any(Number) },
     ])
     expect(claude.callsOf('send')).toEqual([])
   })
@@ -2551,14 +2551,14 @@ describe('held messages across a restart', () => {
   beforeEach(() => {
     claude = new FakeAdapter('claude')
     codex = new FakeAdapter('codex')
-    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   })
 
   /** Orbit gone mid-turn and back: new adapters and a new supervisor on the same data, its launch check run. */
   const relaunch = async ({ setup, ...options }: SupervisorOptions & { setup?: (a: { claude: FakeAdapter; codex: FakeAdapter }) => void } = {}) => {
     const next = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex') }
     setup?.(next)
-    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, options)
+    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, options)
     await sup2.reconcileAfterRestart()
     return { sup2, ...next }
   }
@@ -2633,7 +2633,7 @@ describe('held messages across a restart', () => {
     expect(codex3.callsOf('send')).toEqual([])
     expect(userAndUncertain(other.id).slice(-4)).toEqual(['user /review', 'not sent /review', 'user then this', 'not sent then this'])
     // Send again sends the last.
-    expect(await new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {}).resolveDelivery(other.id, 'resend')).toEqual({ ok: true })
+    expect(await new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}).resolveDelivery(other.id, 'resend')).toEqual({ ok: true })
     expect(codex.callsOf('send').at(-1)).toMatchObject({ text: 'then this' })
 
     // A run that is gone: what waited for it is forgotten.
@@ -2709,7 +2709,7 @@ describe('held messages wait for what a launch must know first', () => {
   beforeEach(() => {
     claude = new FakeAdapter('claude')
     codex = new FakeAdapter('codex')
-    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    first = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     adapters.length = 0
     supervisors.length = 0
   })
@@ -2721,7 +2721,7 @@ describe('held messages wait for what a launch must know first', () => {
     const next = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex') }
     setup?.(next)
     adapters.push(next)
-    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini') }, () => {}, {}, options)
+    const sup2 = new RunSupervisor(db, { ...next, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, options)
     supervisors.push(sup2)
     await sup2.reconcileAfterRestart()
     return { sup2, ...next }

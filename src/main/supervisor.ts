@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -6,17 +7,20 @@ import type { HeldReply } from '../shared/thread'
 import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
 import { SOURCE_LABEL } from '../shared/commands'
+import { DOT_NOT_IN_GOALS, PROVIDER_TRAITS } from '../shared/providerTraits'
 import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
+import { isCliProvider } from '../shared/types'
 import type { AnswerResult, HandoffRequest, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { contextItems, renderContext } from '../shared/handoffText'
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
-import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_STARTED } from '../shared/terminal'
+import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
+import { promptVersion } from '../shared/pendingPrompt'
 import { packetForSend, sourceRun } from './context/packet'
 import { discardKeeper, listKeepers } from './keeper/client'
-import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from './providers/types'
+import { assertNotStopped, ConfirmationChangedError, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
 import { clearDrivenJobs, markContinuedElsewhere, markDriven, unmarkDriven } from './store/external'
@@ -34,11 +38,11 @@ import {
   lastEventSeq,
   latestRunFolder,
   lastRecoveryRecord,
-  lastUserEvent,
   lastUserTurn,
   listEventsForRun,
   markRecoveryChecked,
   openDelivery,
+  openDeliveryMessage,
   openPending,
   reopenPending,
   runsToReconcile,
@@ -54,6 +58,7 @@ import {
   setRunError,
   setRunStatus,
   touch,
+  type StoredUserTurn,
 } from './store/runs'
 import { afterCommit, transaction } from './store/db'
 import { waitAtMost, withDeadline } from './timeout'
@@ -146,6 +151,22 @@ export function combineHooks(...hooks: RunHooks[]): RunHooks {
   }
 }
 
+/**
+ * Hooks told only of runs whose provider's turns Orbit analyzes (PROVIDER_TRAITS): Tasks and the housekeeper's model
+ * jobs never hear of the dot's, whose conversation is ChatGPT's own and each of whose messages would cost a model call.
+ */
+export function analyzedOnly(hooks: RunHooks): RunHooks {
+  const analyzed = (run: Run) => PROVIDER_TRAITS[run.provider].analyzed
+  return {
+    onRunStarted: (run) => analyzed(run) && hooks.onRunStarted?.(run),
+    onTurnEnded: (run, uptoSeq) => analyzed(run) && hooks.onTurnEnded?.(run, uptoSeq),
+    onTurnCompleted: (run, uptoSeq) => analyzed(run) && hooks.onTurnCompleted?.(run, uptoSeq),
+    onCardMoved: (run) => analyzed(run) && hooks.onCardMoved?.(run),
+    onThreadChanged: (run) => analyzed(run) && hooks.onThreadChanged?.(run),
+    onFolderReached: (run) => analyzed(run) && hooks.onFolderReached?.(run),
+  }
+}
+
 /** A turn a status move ended, to announce once its writes commit. */
 interface TurnEnd {
   runId: string
@@ -163,7 +184,15 @@ interface RestartCheck {
   outcome: Reconciled
   /** The record as found; an unreadable one (a read that failed or timed out) is not a check and is retried. */
   record: RecoveryRecord
-  stored: StoredTurn
+  stored: StoredUserTurn
+}
+
+/**
+ * A send to a provider that runs nowhere on this Mac (remoteSendBegins). `settle()`, once per send, answers how the run
+ * was before the first of the sends on their way, and that send's message, when it was the last of them; else null.
+ */
+interface RemoteSend {
+  settle(): { was: Run; fromSeq: number } | null
 }
 
 /**
@@ -180,6 +209,37 @@ export const markQuit = (db: DatabaseSync, at = Date.now()): void => setSetting(
 
 /** What a start, send or continue hears once a quit is under way: nothing new starts while the runs are let go. */
 export const QUITTING = 'Orbit is quitting'
+
+/**
+ * A message the run recorded whose send then failed, for a provider that runs nowhere on this Mac (the dot): its log
+ * says it was not sent, and its files stay with that record (isRecorded). The message is the send's failure.
+ */
+export class NotSentError extends Error {}
+
+/** The refusals of sends whose message the run recorded first (markRecorded). */
+const recordedRefusals = new WeakSet<object>()
+
+/** Marks `err`, a send's refusal, as one that came after the run recorded the message. Answers `err`. */
+function markRecorded(err: unknown): unknown {
+  if (typeof err === 'object' && err !== null) recordedRefusals.add(err)
+  return err
+}
+
+/**
+ * A continueRun refusal that came after the run recorded the message: its log shows the message and says it was not
+ * sent, so the message's files stay with that record.
+ */
+export const isRecorded = (err: unknown): boolean => typeof err === 'object' && err !== null && recordedRefusals.has(err)
+
+/**
+ * `message` as a provider that runs nowhere on this Mac (the dot) is posted it, with its id (the post's idempotency
+ * token): the one it first went with (Send again), else a new one. Unchanged for a provider that runs here.
+ */
+const withRequestId = (provider: Provider, message: UserMessage): UserMessage =>
+  PROVIDER_TRAITS[provider].local ? message : { ...message, requestId: message.requestId ?? randomUUID() }
+
+/** A message event's `requestId` field: the id it was posted with (withRequestId), when it has one. */
+const requestIdField = (message: { requestId?: string }): { requestId?: string } => (message.requestId ? { requestId: message.requestId } : {})
 
 export { STOP_UNDER_WAY }
 
@@ -343,6 +403,8 @@ export class RunSupervisor {
    * send that lands, and stale after APP_HELD_MS (the app may have let go; a send it refuses again holds it again).
    */
   private readonly appHeld = new Map<string, number>()
+  /** Per run, its sends to a provider that runs nowhere on this Mac still on their way, and how the run was before them. */
+  private readonly remoteSends = new Map<string, { was: Run; fromSeq: number; count: number }>()
 
   constructor(
     private db: DatabaseSync,
@@ -395,7 +457,12 @@ export class RunSupervisor {
     // A run whose process still runs out of reach (its keeper refused, spoke another protocol, or did not answer in
     // time) is not settled from its record: its turn goes on. It keeps its status, and its error says so (markAway).
     const away = new Map(outcomes.flatMap((o) => (o.away === null ? [] : [[o.run.id, o.away] as const])))
-    const left = runs.filter((r) => !back.has(r.id) && !away.has(r.id))
+    // A run of a provider that runs nowhere on this Mac (the dot) went on where it runs while Orbit was closed: it is idle
+    // (its sync brings what came meanwhile, and its adapter its confirmations), never read as cut short by the quit. One
+    // that never reached its conversation (its start was cut short before it had a room) has nothing that went on: it
+    // is settled as any start cut short.
+    const elsewhere = (r: Run) => !PROVIDER_TRAITS[r.provider].local && r.nativeRef !== null
+    const left = runs.filter((r) => !back.has(r.id) && !away.has(r.id) && !elsewhere(r))
     const lines = keeperStateStore(this.db)
     const [checks] = await Promise.all([
       Promise.all(left.map((run) => this.reconcileOne(run))),
@@ -416,6 +483,10 @@ export class RunSupervisor {
       for (const [id, hold] of away) setRunError(this.db, id, hold.message)
       return runs.map((run) => {
         if (away.has(run.id)) return null
+        if (elsewhere(run)) {
+          markRecoveryChecked(this.db, run.id)
+          return isActive(run.status) ? this.transition(run, 'idle') : null
+        }
         const check = checkOf.get(run.id)
         if (check) return this.settleAfterRestart(run, check)
         // An interrupted run its keeper gave back: what its turn did came through as events, so no later launch reads
@@ -786,7 +857,8 @@ export class RunSupervisor {
       // The run's first message is sent again as a fresh start; a later one needs the session holding the turns
       // before it, so with no record it cannot be sent again at all.
       const resend = stored.isFirst ? 'fresh' : record === 'missing' ? 'none' : undefined
-      this.recordUncertain(run.id, outcome.text, resend)
+      // An uncertain delivery is of the stored last user message, so there is one.
+      this.recordUncertain(run.id, outcome.text, { resend, messageSeq: stored.lastUserSeq! })
     }
     // A run an earlier launch already interrupted keeps its status and error; its turn end was announced then.
     return this.transition(run, 'interrupted', { error: CLOSED_WHILE_ACTIVE })
@@ -831,6 +903,7 @@ export class RunSupervisor {
     this.assertOpen()
     const run = this.requireRun(runId)
     const adapter = this.adapters[run.provider]
+    if (!isCliProvider(run.provider)) throw new Error(TERMINAL_NOT_LOCAL)
     if (!adapter.terminalLaunch) throw new Error(`${AGENT_TERMINAL_TITLE[run.provider]} has no terminal Orbit can open on a session`)
     if (!run.nativeRef) throw new Error(TERMINAL_NOT_STARTED)
     // A filed session whose record never named its model runs on the provider's default, as a takeover does.
@@ -917,20 +990,24 @@ export class RunSupervisor {
   /**
    * Starts a run in a goal, or with goalId null a goal-less run (a session from the board's composer): that one has no
    * goal folder to fall back on, so `opts.folder` is required, absolute and existing, checked before anything is
-   * written; and it cannot start from a handoff, which reads a goal's record. The message's text is the step's
+   * written (unless its provider runs nowhere on this Mac, so has none: the dot); and it cannot start from a handoff,
+   * which reads a goal's record. A provider of one conversation (the dot) never runs a goal's step. The message's text is the step's
    * instruction; its images (already saved, acceptMessage) go with the first message. Rejects only before that message
    * is recorded: a start that fails after it is recorded on the run.
    */
   async startRun(goalId: string | null, provider: Provider, message: UserMessage, opts: StartOptions = {}): Promise<Run> {
     this.assertOpen()
+    if (PROVIDER_TRAITS[provider].oneConversation && goalId !== null) throw new Error(DOT_NOT_IN_GOALS)
     this.checkMessage(provider, message)
     const instruction = message.text
     const goal = goalId === null ? null : getGoalMeta(this.db, goalId)
     if (goalId !== null && !goal) throw new Error(`Unknown goal ${goalId}`)
     if (goalId === null) {
-      if (!opts.folder) throw new Error('A session needs a folder to work in')
-      if (!isAbsolute(opts.folder)) throw new Error(`The folder must be an absolute path: ${opts.folder}`)
-      assertFolder(opts.folder)
+      if (PROVIDER_TRAITS[provider].local) {
+        if (!opts.folder) throw new Error('A session needs a folder to work in')
+        if (!isAbsolute(opts.folder)) throw new Error(`The folder must be an absolute path: ${opts.folder}`)
+        assertFolder(opts.folder)
+      }
       if (opts.handoff) throw new Error('A handoff needs a goal')
     }
     if (opts.forkFrom && opts.forkFrom.provider !== provider) throw new Error('A session forks only into its own provider')
@@ -941,7 +1018,7 @@ export class RunSupervisor {
     // Everything a handoff can reject is checked before any row is written.
     const handoff = opts.handoff && goalId !== null ? await this.prepareHandoff(goalId, opts.handoff) : null
     const context = handoff ? renderContext(handoff.packet, handoff.removed) : null
-    const firstMessage = opts.firstMessage ?? (context ? `${instruction}\n\n${context}` : instruction)
+    const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? (context ? `${instruction}\n\n${context}` : instruction) })
     const run = transaction(this.db, () => {
       const created = createStepAndRun(this.db, {
         goalId,
@@ -966,31 +1043,32 @@ export class RunSupervisor {
     })
     // The first user message is what the agent receives: the instruction, plus the packet on a handoff, or the
     // prepared first message, with the message's images.
-    appendEvent(this.db, run.id, {
+    const seq = appendEvent(this.db, run.id, {
       type: 'message',
       role: 'user',
-      text: firstMessage,
+      text: firstMessage.text,
       final: true,
       ...withImages(message.images),
       ...(opts.forkFrom ? { forkedFrom: opts.forkFrom.nativeRef } : {}),
       ...(handoff && context ? { handoff: { instruction, context, items: contextItems(handoff.packet, handoff.removed) } } : {}),
       ...withCommand(message),
+      ...requestIdField(firstMessage),
     })
     this.broadcast(goalId)
     this.notify('onRunStarted', run)
     // The adapter emits run.started while start() is pending, so native_ref is stored before start resolves; the
     // explicit write in launch covers adapters that do not.
     const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
-    await this.launch(run, cfg, { ...message, text: firstMessage })
+    await this.launch(run, cfg, firstMessage, seq)
     return getRun(this.db, run.id)!
   }
 
   /**
-   * Starts the run's session with its first message (recorded already), as startRun and startFresh do. A first message
+   * Starts the run's session with its first message (recorded already, as event `seq`), as startRun and startFresh do. A first message
    * that calls a command is on its way like a direct one (sendEntry): what is sent while the run starts waits behind
    * it, and goes once the run is idle (a failed start, or one a Stop came to, drops it).
    */
-  private async launch(run: Run, cfg: RunConfig, message: UserMessage): Promise<void> {
+  private async launch(run: Run, cfg: RunConfig, message: UserMessage, seq: number): Promise<void> {
     const entry = message.command ? this.outbox.push(run.id, message, { stored: false }) : undefined
     const handle = this.outbox.sendSignal(run.id, entry)
     let ended: TurnEnd | null = null
@@ -1002,7 +1080,7 @@ export class RunSupervisor {
       const now = this.requireRun(run.id)
       if (now.status === 'starting') this.transition(now, 'running')
     } catch (err) {
-      ended = this.startFailed(run.id, message.text, err)
+      ended = this.startFailed(run.id, message.text, seq, err)
     } finally {
       handle.done()
     }
@@ -1017,12 +1095,12 @@ export class RunSupervisor {
 
   /**
    * A run's start (startRun, startFresh) did not go: the run fails, except when a Stop kept its first message (`text`,
-   * as recorded) from the session. Then nothing reached it, and the log says so with an uncertain delivery that Send
+   * as recorded, event `seq`) from the session. Then nothing reached it, and the log says so with an uncertain delivery that Send
    * again starts fresh; the Stop settles the run, or, when none is under way, the run is interrupted here.
    */
-  private startFailed(runId: string, text: string, err: unknown): TurnEnd | null {
+  private startFailed(runId: string, text: string, seq: number, err: unknown): TurnEnd | null {
     if (!(err instanceof StoppedBeforeSendError)) return this.fail(this.requireRun(runId), err)
-    this.recordUncertain(runId, text, 'fresh')
+    this.recordUncertain(runId, text, { resend: 'fresh', messageSeq: seq })
     const now = this.requireRun(runId)
     return !this.outbox.stopping(runId) && isActive(now.status) ? this.transition(now, 'interrupted') : null
   }
@@ -1224,10 +1302,13 @@ export class RunSupervisor {
       return this.startFresh(run, withUnsent(unsent, message), undefined, unsent[0]?.forkedFrom, entry)
     }
     const steer = isActive(run.status)
+    // A provider that runs nowhere on this Mac (the dot) posts it with an id of its own, stored with the message: the one
+    // it was first posted with when this is Send again, so a post that did land is never posted twice.
+    const posted = withRequestId(run.provider, message)
     // Sent while a turn runs, it is steered or queued into that turn rather than starting one (the card's step stays).
     // An entry's row goes in the same commit: a crash never leaves it both recorded and waiting to go again.
-    transaction(this.db, () => {
-      appendEvent(this.db, runId, {
+    const recordedSeq = transaction(this.db, () => {
+      const seq = appendEvent(this.db, runId, {
         type: 'message',
         role: 'user',
         text: message.text,
@@ -1235,14 +1316,19 @@ export class RunSupervisor {
         ...withImages(message.images),
         ...(steer ? { steer: true as const } : {}),
         ...withCommand(message),
+        ...requestIdField(posted),
       })
       if (entry) this.outbox.recorded(entry)
+      return seq
     })
-    // Continuing reopens a failed or interrupted run.
-    this.transition(run, 'running', { error: null, allowTerminal: true })
-    this.broadcast(run.goalId)
+    let remote: RemoteSend | null = null
     let touched = false
     try {
+      // Begun inside the try, so a failure from here on (even reopening the run) settles it.
+      remote = PROVIDER_TRAITS[run.provider].local ? null : this.remoteSendBegins(run, recordedSeq)
+      // Continuing reopens a failed or interrupted run.
+      this.transition(run, 'running', { error: null, allowTerminal: true })
+      this.broadcast(run.goalId)
       this.enterFolder(run)
       touched = true
       // A session taken back from another process: a child of Orbit's still holding it never saw what was written
@@ -1257,28 +1343,16 @@ export class RunSupervisor {
       }
       // A Stop begun while the session was resumed (under way or done by now): the message must not reach the session.
       assertNotStopped(signal)
-      await adapter.send(runId, message, signal)
+      await adapter.send(runId, posted, signal)
       if (run.nativeRef) this.appHeld.delete(run.nativeRef)
+      remote?.settle()
     } catch (err) {
-      // Refused for a Stop (here, or by the adapter while it prepared the session): nothing reached the session, and the
-      // Stop settles the run's state itself. The message was recorded above, so the log says it was not sent, Send
-      // again can send it, and its files stay (StoppedBeforeSendError).
-      if (err instanceof StoppedBeforeSendError) {
-        this.recordUncertain(runId, message.text)
-        this.broadcast(run.goalId)
-        throw err
-      }
-      // Another process holds the session (the Codex app has the thread open), so the resume was refused and nothing
-      // reached it: the run goes back to how it was, observed again if it was taken over, and the caller says why.
-      if (err instanceof WriterHeldError) {
-        if (run.provider === 'codex' && run.nativeRef) this.appHeld.set(run.nativeRef, Date.now())
-        // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
-        // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it.
-        if (entry || message.command) this.recordUncertain(runId, message.text)
-        undoTakeover()
-        restoreRun(this.db, runId, run)
-        this.broadcast(run.goalId)
-        throw err
+      // Every refusal from here comes after the run recorded the message: the log says it was not sent, Send again can
+      // send it, and its files stay with that record (isRecorded).
+      try {
+        this.sendRefused(err, { run, message, recordedSeq, remote, entry, undoTakeover })
+      } catch (refused) {
+        throw markRecorded(refused)
       }
       if (!touched) undoTakeover()
       const ended = this.fail(this.requireRun(runId), err)
@@ -1289,6 +1363,57 @@ export class RunSupervisor {
       // after the failure is recorded so a stop's own events never replace the error. A Codex thread keeps its
       // mapping: a turn that started despite a timed-out turn/start still records its output into this run.
       if (touched && takenOver && run.provider === 'claude') await adapter.stop(runId).catch(() => {})
+    }
+  }
+
+  /**
+   * A recorded send (deliver's message, event `recordedSeq`) that failed: throws the refusal its caller hears when the
+   * failure is one, having settled the run for it; returns when the failure is the run's to record (deliver fails it).
+   */
+  private sendRefused(
+    err: unknown,
+    { run, message, recordedSeq, remote, entry, undoTakeover }: {
+      run: Run
+      message: UserMessage
+      recordedSeq: number
+      remote: RemoteSend | null
+      entry: OutboxEntry | undefined
+      undoTakeover: () => void
+    },
+  ): void {
+    const unsent = { messageSeq: recordedSeq }
+    // Refused for a Stop (here, or by the adapter while it prepared the session): nothing reached the session, and the
+    // Stop settles the run's state itself. The log says the message was not sent (StoppedBeforeSendError).
+    if (err instanceof StoppedBeforeSendError) {
+      remote?.settle()
+      this.recordUncertain(run.id, message.text, unsent)
+      this.broadcast(run.goalId)
+      throw err
+    }
+    // Another process holds the session (the Codex app has the thread open), so the resume was refused and nothing
+    // reached it: the run goes back to how it was, observed again if it was taken over, and the caller says why.
+    if (err instanceof WriterHeldError) {
+      if (run.provider === 'codex' && run.nativeRef) this.appHeld.set(run.nativeRef, Date.now())
+      // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
+      // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it.
+      if (entry || message.command) this.recordUncertain(run.id, message.text, unsent)
+      undoTakeover()
+      restoreRun(this.db, run.id, run)
+      this.broadcast(run.goalId)
+      throw err
+    }
+    // A provider that runs nowhere on this Mac (the dot) keeps its conversation where it runs: a send that did not go
+    // ends nothing there. Once no other send to it is on its way, the run goes back to how it was before the first of
+    // them unless something the dot did since moved it (its confirmations and turns still reach it); the log says the
+    // message was not sent, and the caller says why (NotSentError).
+    if (remote) {
+      const before = remote.settle()
+      transaction(this.db, () => {
+        if (before) restoreRun(this.db, run.id, before.was, { unmovedSince: before.fromSeq })
+        this.recordUncertain(run.id, message.text, unsent)
+      })
+      this.broadcast(run.goalId)
+      throw new NotSentError(errorMessage(err), { cause: err })
     }
   }
 
@@ -1335,12 +1460,14 @@ export class RunSupervisor {
   }
 
   /**
-   * Chad's choice on the run's open uncertain delivery: 'resend' sends its message again once, whole as stored (text,
-   * images, handoff and command), resuming the session, or starting the run fresh when no session holds it; 'dismiss' only
-   * records the choice. The resolution is stored before anything is sent, so a repeat or concurrent call finds
-   * nothing open and is a no-op ({ ok: false }).
+   * Chad's choice on the run's open uncertain delivery: 'resend' sends its message again once (the one it names, which a
+   * later message that went does not replace), whole as stored (text, images, handoff and command) and posted with the
+   * id it first went with (so a dot post that did land is not posted twice), resuming the session, or starting the run
+   * fresh when no session holds it; 'dismiss' only records the choice. `deliverySeq`, the delivery event the choice was
+   * made on: when another is open now, nothing happens. The resolution is stored before anything is sent, so a repeat
+   * or concurrent call finds nothing open and is a no-op ({ ok: false }).
    */
-  async resolveDelivery(runId: string, action: 'resend' | 'dismiss'): Promise<{ ok: boolean }> {
+  async resolveDelivery(runId: string, action: 'resend' | 'dismiss', deliverySeq?: number): Promise<{ ok: boolean }> {
     if (action === 'resend') {
       this.assertOpen()
       this.outbox.assertOpen(runId)
@@ -1349,17 +1476,17 @@ export class RunSupervisor {
     // Claim synchronously: the read, the checks and the append share one transaction and no await sits between them.
     // A send that cannot start throws before the append, leaving the delivery open so it can still be dismissed.
     const open = transaction(this.db, () => {
-      const delivery = openDelivery(this.db, runId)
-      if (delivery === null) return null
-      if (action === 'resend' && delivery.resend === 'none') throw new Error(START_NEW_RUN)
-      if (action === 'resend' && delivery.resend !== 'fresh') this.assertResumable(run)
-      // An open delivery is the run's last user message (one after it would have closed it): that message goes again.
-      const sent = lastUserEvent(this.db, runId)!
+      const open = openDeliveryMessage(this.db, runId)
+      if (open === null || (deliverySeq !== undefined && open.seq !== deliverySeq)) return null
+      const { resend } = open.event
+      if (action === 'resend' && resend === 'none') throw new Error(START_NEW_RUN)
+      if (action === 'resend' && resend !== 'fresh') this.assertResumable(run)
       appendEvent(this.db, runId, { type: 'delivery.resolved' })
-      return { resend: delivery.resend, sent }
+      // The message it is about goes again (a delivery is always of a recorded message).
+      return { resend, sent: open.message! }
     })
     if (open === null) return { ok: false }
-    const message: UserMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent) }
+    const message: UserMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent), ...requestIdField(open.sent) }
     if (action === 'dismiss') this.broadcast(run.goalId)
     else if (open.resend === 'fresh') await this.startFresh(run, message, open.sent.handoff, open.sent.forkedFrom)
     else await this.continueRun(runId, message)
@@ -1380,9 +1507,10 @@ export class RunSupervisor {
     forkedFrom: string | undefined,
     entry?: OutboxEntry,
   ): Promise<void> {
+    const posted = withRequestId(run.provider, message)
     // An outbox entry's row goes in the same commit as the message, as deliver records one.
-    transaction(this.db, () => {
-      appendEvent(this.db, run.id, {
+    const seq = transaction(this.db, () => {
+      const seq = appendEvent(this.db, run.id, {
         type: 'message',
         role: 'user',
         text: message.text,
@@ -1391,13 +1519,15 @@ export class RunSupervisor {
         ...(forkedFrom ? { forkedFrom } : {}),
         ...(handoff ? { handoff } : {}),
         ...withCommand(message),
+        ...requestIdField(posted),
       })
       if (entry) this.outbox.recorded(entry)
+      return seq
     })
     this.transition(run, 'starting', { error: null, allowTerminal: true })
     this.broadcast(run.goalId)
     const { nativeRef: _old, ...base } = this.configFor(run)
-    await this.launch(run, forkedFrom ? { ...base, forkFrom: forkedFrom } : base, message)
+    await this.launch(run, forkedFrom ? { ...base, forkFrom: forkedFrom } : base, posted, seq)
   }
 
   /**
@@ -1454,15 +1584,28 @@ export class RunSupervisor {
     if (isTerminal(run.status) && !run.nativeRef) throw new Error(`Run ${run.id} has no native session to resume`)
   }
 
-  /** Delivers an answer to the CLI exactly once. A repeat, or a request that can no longer be answered, is a no-op. */
+  /**
+   * Delivers an answer to the CLI exactly once. A repeat, or a request that can no longer be answered, is a no-op. A
+   * request that has versions (a dot confirmation) is answered only while it holds the version the answer names, the one
+   * its card showed: one that changed since, here or on the provider's side (ConfirmationChangedError), is refused as
+   * 'changed', sending nothing, and stays open for its card to show again.
+   */
   async answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult> {
-    const pending = getPending(this.db, pendingId)
-    if (!pending) return { ok: false, reason: 'not_found' }
-    if (pending.state === 'expired') return { ok: false, reason: 'expired' }
-    await this.takeBack(this.requireRun(pending.runId))
+    const found = getPending(this.db, pendingId)
+    if (!found) return { ok: false, reason: 'not_found' }
+    if (found.state === 'expired') return { ok: false, reason: 'expired' }
+    await this.takeBack(this.requireRun(found.runId))
     // Claim first: a second or concurrent call sees a non-open row and is a no-op.
     if (!answerPending(this.db, pendingId)) return { ok: false, reason: 'already_answered' }
+    // The row as claimed, read in the same step: the version that is answered is the one it holds now.
+    const pending = getPending(this.db, pendingId)!
     const run = this.requireRun(pending.runId)
+    const version = promptVersion(pending.prompt)
+    if (version !== null && (answer.kind !== 'approval' || answer.version !== version)) {
+      reopenPending(this.db, pendingId)
+      this.broadcast(run.goalId)
+      return { ok: false, reason: 'changed' }
+    }
     // An outside session's requests are answered in the app that holds them, never by Orbit.
     if (isObserved(run)) {
       expirePendingById(this.db, pendingId)
@@ -1470,13 +1613,20 @@ export class RunSupervisor {
       return { ok: false, reason: 'expired' }
     }
     try {
-      await this.adapters[run.provider].answer(run.id, pending.providerRequestId, answer)
+      await this.adapters[run.provider].answer(run.id, pending.providerRequestId, answer, pending.prompt)
     } catch (err) {
       // The provider closed the request itself: it can never be answered, so offering it again would only fail.
       if (err instanceof RequestGoneError) {
         expirePendingById(this.db, pendingId)
         this.broadcast(run.goalId)
         return { ok: false, reason: 'expired' }
+      }
+      // Changed on the provider's side (a dot confirmation ChatGPT changed): the same refusal as a stale version here. The
+      // adapter already reopened the row with the new version (request.opened); it is reopened only should it not be.
+      if (err instanceof ConfirmationChangedError) {
+        if (getPending(this.db, pendingId)?.state !== 'open') reopenPending(this.db, pendingId)
+        this.broadcast(run.goalId)
+        return { ok: false, reason: 'changed' }
       }
       reopenPending(this.db, pendingId)
       this.broadcast(run.goalId)
@@ -1882,8 +2032,8 @@ export class RunSupervisor {
     transaction(this.db, () => {
       for (const entry of [...entries]) {
         const { message } = entry
-        appendEvent(this.db, run.id, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images), ...withCommand(message) })
-        this.recordUncertain(run.id, message.text)
+        const seq = appendEvent(this.db, run.id, { type: 'message', role: 'user', text: message.text, final: true, ...withImages(message.images), ...withCommand(message) })
+        this.recordUncertain(run.id, message.text, { messageSeq: seq })
         this.outbox.remove(run.id, entry)
       }
     })
@@ -1904,9 +2054,34 @@ export class RunSupervisor {
     this.notify('onThreadChanged', run)
   }
 
-  /** Records that `text` may not have reached the run's session: its log says it was not sent, and Send again can send it. */
-  private recordUncertain(runId: string, text: string, resend?: 'fresh' | 'none'): void {
-    appendEvent(this.db, runId, { type: 'delivery.uncertain', text, ...(resend ? { resend } : {}) })
+  /**
+   * Records that `text` may not have reached the run's session: its log says it was not sent, and Send again can send it.
+   * `messageSeq`, the recorded message it is about, which Send again sends (with the id it was first posted with, if any).
+   */
+  private recordUncertain(runId: string, text: string, { resend, messageSeq }: { resend?: 'fresh' | 'none'; messageSeq: number }): void {
+    appendEvent(this.db, runId, { type: 'delivery.uncertain', text, ...(resend ? { resend } : {}), messageSeq })
+  }
+
+  /**
+   * A send to a provider that runs nowhere on this Mac (the dot) begins, `run` as it was before it and `seq` its recorded
+   * message. Sends that overlap share one record of how the run was before the first of them, so a failure restores that,
+   * never the running state an earlier send set. `settle()`, once per send (later calls do nothing), answers that record
+   * when it was the last send on its way, else null.
+   */
+  private remoteSendBegins(run: Run, seq: number): RemoteSend {
+    const open = this.remoteSends.get(run.id) ?? { was: run, fromSeq: seq, count: 0 }
+    open.count++
+    this.remoteSends.set(run.id, open)
+    let settled = false
+    return {
+      settle: () => {
+        if (settled) return null
+        settled = true
+        if (--open.count > 0) return null
+        this.remoteSends.delete(run.id)
+        return { was: open.was, fromSeq: open.fromSeq }
+      },
+    }
   }
 
   private handle(runId: string, e: NormalizedEvent): void {
@@ -1939,8 +2114,12 @@ export class RunSupervisor {
     })
   }
 
-  /** assertFolder for a run starting or resuming, then onFolderReached: Orbit got into its folder. */
+  /**
+   * assertFolder for a run starting or resuming, then onFolderReached: Orbit got into its folder. A provider that runs
+   * nowhere on this Mac (the dot) has no folder to enter.
+   */
   private enterFolder(run: Run): void {
+    if (!PROVIDER_TRAITS[run.provider].local) return
     assertFolder(run.folder)
     this.notify('onFolderReached', run)
   }
@@ -1970,7 +2149,9 @@ export class RunSupervisor {
       this.transition(run, 'running', { error: null, allowTerminal: true })
       return null
     }
-    // Late events never override failed, completed or interrupted; they are only recorded.
+    // Late events never override failed, completed or interrupted; they are only recorded. The events that move the
+    // status here are store/runs's MOVING_EVENTS (and the agent's messages), which restoreRun's unmoved check reads:
+    // keep the two in step.
     if (!isTerminal(run.status)) {
       switch (e.type) {
         case 'run.failed':

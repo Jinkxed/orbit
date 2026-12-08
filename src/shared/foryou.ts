@@ -1,6 +1,6 @@
 import { agentFor, type DetectedAgents } from './agents'
 import { availableDefault, effortAllowed, findModel, GEMINI_FASTEST } from './models'
-import { isProvider, PROVIDERS, type Provider } from './types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider } from './types'
 
 /** The setting that holds the Tasks mode. Unset or unknown reads as the default. */
 export const FOR_YOU_MODE_KEY = 'foryou.mode'
@@ -24,8 +24,8 @@ export const FOR_YOU_PROVIDER_KEY = 'foryou.provider'
 /** The setting that holds the Tasks session's model; unset, or another provider's model, reads as the provider's default. */
 export const FOR_YOU_MODEL_KEY = 'foryou.model'
 
-/** The providers Tasks runs on: every one Orbit drives. */
-export const FOR_YOU_PROVIDERS = PROVIDERS
+/** The providers Tasks runs on: every agent CLI (never the dot). */
+export const FOR_YOU_PROVIDERS = CLI_PROVIDERS
 export type ForYouProvider = (typeof FOR_YOU_PROVIDERS)[number]
 
 /**
@@ -49,7 +49,7 @@ export function forYouEffort(provider: ForYouProvider, model: string): string | 
 }
 
 /** Whether a stored value names a provider Tasks can run on. */
-export const isForYouProvider = isProvider
+export const isForYouProvider = isCliProvider
 
 export interface ForYouChoice {
   /** The provider Tasks runs on, and its model. */
@@ -58,7 +58,7 @@ export interface ForYouChoice {
   /** What Settings shows: the stored provider (the preferred agent when unset) and its model, kept while stale. */
   shown: { provider: ForYouProvider; model: string }
   /** A stored provider found missing, which runs on the preferred agent instead; null otherwise. */
-  stale: Provider | null
+  stale: CliProvider | null
 }
 
 /**
@@ -67,7 +67,7 @@ export interface ForYouChoice {
  * stored one when it is among that provider's catalog models and not retired (its CLI no longer lists it), else the
  * provider's Tasks default, else, when that is retired too, the provider's available default (availableDefault).
  */
-export function forYouChoice(stored: { provider: string | null; model: string | null }, preferred: Provider, detected: DetectedAgents | null): ForYouChoice {
+export function forYouChoice(stored: { provider: string | null; model: string | null }, preferred: CliProvider, detected: DetectedAgents | null): ForYouChoice {
   const kept = isForYouProvider(stored.provider) ? stored.provider : null
   const { agent, stale } = agentFor(kept, preferred, detected)
   const model = stored.model === null ? undefined : findModel(stored.model)

@@ -2,13 +2,29 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { CODEX_ARCHIVED_CHECK, codexSource, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
-import { readThread } from '../../../../src/main/outside/thread/tail'
+import { describe, expect, it, vi } from 'vitest'
+import { CODEX_ARCHIVED_CHECK, codexSource, DOT_ROLLOUT_MISS_MS, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
+import { COMPRESSED_SUFFIX, readThread } from '../../../../src/main/outside/thread/tail'
+import { rolloutThreadSource } from '../../../../src/main/providers/codex/rollout'
 import type { Thread } from '../../../../src/main/providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../../../src/main/providers/codex/protocol/v2/ThreadListParams'
 import type { ThreadListResponse } from '../../../../src/main/providers/codex/protocol/v2/ThreadListResponse'
 import { runSourceContract } from './contract'
+import { DOT_PARENT_REF, DOT_THREAD_SOURCE } from '../../../../src/shared/dot'
+
+/** Every folder readdir was asked to list, so a test can count the walks of the rollout folders. */
+const listed = vi.hoisted(() => [] as string[])
+vi.mock('node:fs/promises', async (actual) => {
+  const fsp = await actual<typeof import('node:fs/promises')>()
+  const readdir = ((dir: string, ...rest: unknown[]) => {
+    listed.push(String(dir))
+    return (fsp.readdir as (...a: unknown[]) => unknown)(dir, ...rest)
+  }) as typeof fsp.readdir
+  return { ...fsp, readdir, default: { ...fsp, readdir } }
+})
+
+/** How many times the `sessions` folder under `home` has been listed: once per walk of the rollout folders. */
+const walks = (home: string) => listed.filter((dir) => dir === join(home, 'sessions')).length
 
 const thread = (id: string, updatedAt: number): Thread =>
   ({
@@ -78,8 +94,18 @@ runSourceContract('the Codex source', () => {
 })
 
 describe('codexSource', () => {
-  it('lists under version 2, so an install that listed before relists the first-scan window and finds the agent-started threads the old listing missed', () => {
-    expect(make().listingVersion).toBe(2)
+  it('lists under version 3, so an install that listed before relists the first-scan window: the agent-started threads the old listing missed, and the dot marker on threads a dot created', () => {
+    expect(make().listingVersion).toBe(3)
+  })
+
+  it('a thread a ChatGPT dot created names the dot as its parent', async () => {
+    const codex = fakeCodex()
+    codex.threads.push({ ...thread('made-by-dot', 2_000), threadSource: DOT_THREAD_SOURCE }, { ...thread('typed', 1_000), threadSource: 'user' })
+    const listed = await make(codex).list(0, {})
+    expect(listed.map((s) => [s.nativeRef, s.parentRef])).toEqual([
+      ['made-by-dot', DOT_PARENT_REF],
+      ['typed', null],
+    ])
   })
 
   it('a sub-agent thread names its parent thread; any other names none', async () => {
@@ -136,6 +162,208 @@ describe('codexSource', () => {
 })
 
 describe('codexSource thread', () => {
+  it("a ChatGPT-app thread whose rollout says a dot created it names the dot as its parent (thread/list leaves threadSource out)", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const meta = (id: string, threadSource: string) =>
+        JSON.stringify({ type: 'session_meta', payload: { id, originator: 'Codex Desktop', source: 'vscode', thread_source: threadSource, base_instructions: 'x'.repeat(40_000) } }) + '\n'
+      const dotMade = '019a0000-0000-7000-8000-0000000000d1'
+      const typed = '019a0000-0000-7000-8000-0000000000d2'
+      writeFileSync(join(day, `rollout-2026-12-07T15-18-49-${dotMade}.jsonl`), meta(dotMade, DOT_THREAD_SOURCE))
+      writeFileSync(join(day, `rollout-2026-12-07T15-19-49-${typed}.jsonl`), meta(typed, 'user'))
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(dotMade, 3_000), originator: 'Codex Desktop' }, { ...thread(typed, 2_000), originator: 'Codex Desktop' })
+      const listed = await codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home } }).list(0, {})
+      expect(listed.map((s) => [s.nativeRef, s.parentRef])).toEqual([
+        [dotMade, DOT_PARENT_REF],
+        [typed, null],
+      ])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("reads a ChatGPT-app thread's rollout for its source once: a second listing of the source keeps the answer without reading it again", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const meta = (id: string, threadSource: string) =>
+        JSON.stringify({ type: 'session_meta', payload: { id, originator: 'Codex Desktop', source: 'vscode', thread_source: threadSource } }) + '\n'
+      const dotMade = '019a0000-0000-7000-8000-0000000000d3'
+      const typed = '019a0000-0000-7000-8000-0000000000d4'
+      const dotRollout = join(day, `rollout-2026-12-07T15-18-49-${dotMade}.jsonl`)
+      const typedRollout = join(day, `rollout-2026-12-07T15-19-49-${typed}.jsonl`)
+      writeFileSync(dotRollout, meta(dotMade, DOT_THREAD_SOURCE))
+      writeFileSync(typedRollout, meta(typed, 'user'))
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(dotMade, 3_000), originator: 'Codex Desktop' }, { ...thread(typed, 2_000), originator: 'Codex Desktop' })
+      const env = { CODEX_HOME: home }
+      const source = codexSource({ codex, readHistory: async () => null, env })
+      const parents = async (s = source) => (await s.list(0, {})).map((x) => [x.nativeRef, x.parentRef])
+      const expected = [
+        [dotMade, DOT_PARENT_REF],
+        [typed, null],
+      ]
+      expect(await parents()).toEqual(expected)
+      // Each rollout now says the opposite: only answers kept from the first listing still give the first answers.
+      writeFileSync(dotRollout, meta(dotMade, 'user'))
+      writeFileSync(typedRollout, meta(typed, DOT_THREAD_SOURCE))
+      expect(await parents()).toEqual(expected)
+      // Another source keeps none of this one's answers: it reads the rollouts as they are now.
+      expect(await parents(codexSource({ codex, readHistory: async () => null, env }))).toEqual([
+        [dotMade, null],
+        [typed, DOT_PARENT_REF],
+      ])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("walks the rollout folders once for a listing of ChatGPT-app threads whose rollouts are compressed, reads a listed thread's own path without looking for it, and a second listing walks nothing", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const meta = (id: string) => JSON.stringify({ type: 'session_meta', payload: { id, thread_source: DOT_THREAD_SOURCE } }) + '\n'
+      const codex = fakeCodex()
+      // Compressed rollouts, a dot's even: each would have to be decompressed to tell, so none is taken for a dot's.
+      const compressed = Array.from({ length: 6 }, (_, i) => `019a0000-0000-7000-8000-0000000001${String(i).padStart(2, '0')}`)
+      compressed.forEach((id, i) => {
+        writeFileSync(join(day, `rollout-2026-12-07T15-18-49-${id}.jsonl.zst`), meta(id))
+        codex.threads.push({ ...thread(id, 2_000 + i), originator: 'Codex Desktop' })
+      })
+      // A thread whose rollout the listing names, outside the folders: it is read where the listing says.
+      const pathed = '019a0000-0000-7000-8000-0000000001aa'
+      const own = join(home, `rollout-2026-12-07T15-18-49-${pathed}.jsonl`)
+      writeFileSync(own, meta(pathed))
+      codex.threads.push({ ...thread(pathed, 3_000), originator: 'Codex Desktop', path: own })
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home } })
+      const first = await source.list(0, {})
+      expect(first.map((s) => [s.nativeRef, s.parentRef])).toEqual([[pathed, DOT_PARENT_REF], ...[...compressed].reverse().map((id) => [id, null])])
+      expect(walks(home)).toBe(1)
+      expect(await source.list(0, {})).toEqual(first)
+      expect(walks(home)).toBe(1)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a ChatGPT-app thread with no rollout yet is looked for again only once DOT_ROLLOUT_MISS_MS passed (one walk for a listing), and named once it is found', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const id = '019a0000-0000-7000-8000-0000000001bb'
+      const codex = fakeCodex()
+      // Two threads with no rollout: one listing still walks the folders once for both.
+      codex.threads.push({ ...thread(id, 2_000), originator: 'Codex Desktop' }, { ...thread('019a0000-0000-7000-8000-0000000001bc', 1_000), originator: 'Codex Desktop' })
+      let now = 1_000_000
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home }, now: () => now })
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null, null])
+      expect(walks(home)).toBe(1)
+      // The listings meanwhile (every few seconds) walk nothing: the miss is remembered.
+      now += DOT_ROLLOUT_MISS_MS - 1
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null, null])
+      expect(walks(home)).toBe(1)
+      // Its rollout is written: once the miss is old, the next listing finds it and reads that a dot made it.
+      writeFileSync(join(day, `rollout-2026-12-07T15-18-49-${id}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id, thread_source: DOT_THREAD_SOURCE } }) + '\n')
+      now += 1
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([DOT_PARENT_REF, null])
+      expect(walks(home)).toBe(2)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a ChatGPT-app thread listed by the .jsonl path of a rollout since compressed beside it is decided from that, with no walk', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const id = '019a0000-0000-7000-8000-0000000001dd'
+      const listedPath = join(day, `rollout-2026-12-07T15-18-49-${id}.jsonl`)
+      writeFileSync(listedPath + COMPRESSED_SUFFIX, JSON.stringify({ type: 'session_meta', payload: { id, thread_source: DOT_THREAD_SOURCE } }) + '\n')
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(id, 2_000), originator: 'Codex Desktop', path: listedPath })
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home } })
+      // Compressed, it would have to be decompressed to tell: decided as not a dot's, found beside the listed path.
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null])
+      expect(walks(home)).toBe(0)
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null])
+      expect(walks(home)).toBe(0)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a ChatGPT-app thread whose listed rollout path is stale (the file moved) is found where it is now', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const archived = join(home, 'archived_sessions')
+      mkdirSync(archived, { recursive: true })
+      mkdirSync(join(home, 'sessions'), { recursive: true })
+      const id = '019a0000-0000-7000-8000-0000000001cc'
+      const name = `rollout-2026-12-07T15-18-49-${id}.jsonl`
+      writeFileSync(join(archived, name), JSON.stringify({ type: 'session_meta', payload: { id, thread_source: DOT_THREAD_SOURCE } }) + '\n')
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(id, 2_000), originator: 'Codex Desktop', path: join(home, 'sessions', '2026', '12', '07', name) })
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home } })
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([DOT_PARENT_REF])
+      // Decided: a later listing neither reads nor walks again.
+      expect(await source.list(0, {})).toHaveLength(1)
+      expect(walks(home)).toBe(1)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a ChatGPT-app thread whose source could not be read (its first line not yet whole) is read again by the next listing', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const dotMade = '019a0000-0000-7000-8000-0000000000d5'
+      const rollout = join(day, `rollout-2026-12-07T15-18-49-${dotMade}.jsonl`)
+      writeFileSync(rollout, '{"type":"session_meta","payload":{"thread_so')
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(dotMade, 3_000), originator: 'Codex Desktop' })
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home } })
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null])
+      writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: dotMade, thread_source: DOT_THREAD_SOURCE } }) + '\n')
+      // Read again where it was found, with no second walk.
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([DOT_PARENT_REF])
+      expect(walks(home)).toBe(1)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a ChatGPT-app thread whose first line runs past the read limit is decided as not the dot\'s, and never read again', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
+    try {
+      const day = join(home, 'sessions', '2026', '12', '07')
+      mkdirSync(day, { recursive: true })
+      const id = '019a0000-0000-7000-8000-0000000000d6'
+      const rollout = join(day, `rollout-2026-12-07T15-18-49-${id}.jsonl`)
+      writeFileSync(rollout, `${JSON.stringify({ payload: { base_instructions: 'x'.repeat(1 << 20), thread_source: DOT_THREAD_SOURCE } })}\n`)
+      const codex = fakeCodex()
+      codex.threads.push({ ...thread(id, 3_000), originator: 'Codex Desktop' })
+      let now = 1_000_000
+      const source = codexSource({ codex, readHistory: async () => null, env: { CODEX_HOME: home }, now: () => now })
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null])
+      // Decided: a short first line written since is never read, however long after.
+      writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id, thread_source: DOT_THREAD_SOURCE } }) + '\n')
+      now += DOT_ROLLOUT_MISS_MS
+      expect((await source.list(0, {})).map((s) => s.parentRef)).toEqual([null])
+      expect(walks(home)).toBe(1)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('reads a thread from its rollout under the sessions folder, and names the rollout as its record', async () => {
     const home = mkdtempSync(join(tmpdir(), 'orbit-codex-source-'))
     try {
@@ -230,4 +458,55 @@ describe('codexSource subRecords', () => {
   it('lists none when the session spawned none', async () => {
     expect(await descendants([]).source.subRecords!(OWN, 'session')).toEqual([])
   })
+})
+
+describe('rolloutThreadSource', () => {
+  const withDir = async (fn: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-codex-thread-source-'))
+    try {
+      await fn(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('reads the source from a first line longer than one read chunk, and nothing past it', () =>
+    withDir(async (dir) => {
+      const path = join(dir, 'rollout.jsonl')
+      const first = JSON.stringify({ type: 'session_meta', payload: { base_instructions: 'x'.repeat(200_000), thread_source: DOT_THREAD_SOURCE } })
+      writeFileSync(path, `${first}\nnot json\n`)
+      expect(await rolloutThreadSource(path)).toBe(DOT_THREAD_SOURCE)
+    }))
+
+  it('reads a first line with no newline after it whole', () =>
+    withDir(async (dir) => {
+      const path = join(dir, 'rollout.jsonl')
+      writeFileSync(path, JSON.stringify({ payload: { thread_source: 'user' } }))
+      expect(await rolloutThreadSource(path)).toBe('user')
+    }))
+
+  it('is null when the first line names no source', () =>
+    withDir(async (dir) => {
+      const path = join(dir, 'rollout.jsonl')
+      writeFileSync(path, `${JSON.stringify({ type: 'session_meta', payload: { id: 'x' } })}\n`)
+      expect(await rolloutThreadSource(path)).toBeNull()
+    }))
+
+  it('is null for a first line that runs past the read limit: it can never be told, so it names none', () =>
+    withDir(async (dir) => {
+      const long = join(dir, 'long.jsonl')
+      writeFileSync(long, `${JSON.stringify({ payload: { base_instructions: 'x'.repeat(1 << 20), thread_source: DOT_THREAD_SOURCE } })}\n`)
+      expect(await rolloutThreadSource(long)).toBeNull()
+    }))
+
+  it('is unknown for a first line that is not JSON, a compressed rollout, and a missing one', () =>
+    withDir(async (dir) => {
+      const broken = join(dir, 'broken.jsonl')
+      writeFileSync(broken, '{"payload":{"thread_source":"user"\n{}\n')
+      const compressed = join(dir, 'rollout.jsonl.zst')
+      writeFileSync(compressed, `${JSON.stringify({ payload: { thread_source: DOT_THREAD_SOURCE } })}\n`)
+      expect(await rolloutThreadSource(broken)).toBeUndefined()
+      expect(await rolloutThreadSource(compressed)).toBeUndefined()
+      expect(await rolloutThreadSource(join(dir, 'gone.jsonl'))).toBeUndefined()
+    }))
 })

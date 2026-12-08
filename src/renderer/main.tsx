@@ -14,12 +14,19 @@ import { registerLevels } from './theme/levels'
 async function boot() {
   // Fixture data only outside Electron (no preload bridge) and only when asked for; the build drops this branch otherwise.
   if (!window.orbit && import.meta.env.VITE_ORBIT_FIXTURES === '1') {
-    const { createFixtureBridge, sampleSeed, withAgentPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/goals.fixture')
+    const { createFixtureBridge, sampleSeed, withAgentPreview, withDotPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/goals.fixture')
     const params = new URLSearchParams(window.location.search)
     // `?agents=choose|none|one|stale` opens on that agent state, for setup and the Settings rows that follow it;
     // `?tasks=groups` adds task groups in every state to the Tasks tab; `?phone=in-use|pair|unavailable` turns remote
-    // control on with that phone state, for its lines in Settings > Providers.
-    const seed = withPhonePreview(withTaskGroupsPreview(withAgentPreview(sampleSeed(), params.get('agents')), params.get('tasks')), params.get('phone'))
+    // control on with that phone state, for its lines in Settings > Providers; `?dot=ready|polling|error|none|looking`
+    // puts the ChatGPT dot in that state, for the new-session picker and Settings > Experimental, and while found
+    // (ready, polling) adds its pinned run, its thread and a confirmation Approve answers; `?dot=asks` is ready with a
+    // confirmation answered in ChatGPT instead, `?dot=changed` with one that changed under an answer, `?dot=notsent`
+    // with a reply whose post failed (not sent, with Send again).
+    const seed = withDotPreview(
+      withPhonePreview(withTaskGroupsPreview(withAgentPreview(sampleSeed(), params.get('agents')), params.get('tasks')), params.get('phone')),
+      params.get('dot'),
+    )
     window.orbit = createFixtureBridge(seed, { simulate: true })
   }
   // The chosen themes go on before the first paint, so a light theme never flashes the default dark.

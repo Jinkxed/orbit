@@ -5,17 +5,18 @@ import type { CSSProperties, ReactNode } from 'react'
 import { installedAgents } from '../../shared/agents'
 import type { AgentPresence, SetupAsking } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
-import { PROVIDERS } from '../../shared/types'
-import type { Provider } from '../../shared/types'
+import { CLI_PROVIDERS } from '../../shared/types'
+import type { CliProvider } from '../../shared/types'
 import { OpenExternal } from '../openExternal'
 import { SettingsError } from '../HousekeepingPicker'
-import { PROVIDER_NAME } from '../providerNames'
+import { PROVIDER_NAME } from '../../shared/providerNames'
 import { useAgents } from '../state/useAgents'
+import { useDot } from '../state/useDot'
 import { saveFailed } from '../state/useSettingsChoice'
 import styles from './SetupPage.module.css'
 
 /** What each agent is, as installed, and where to get it. */
-const AGENT: Record<Provider, { what: string; install: string }> = {
+const AGENT: Record<CliProvider, { what: string; install: string }> = {
   claude: { what: 'Claude Code', install: 'https://claude.com/claude-code' },
   codex: { what: 'Codex, in the ChatGPT app', install: 'https://openai.com/chatgpt/download' },
   gemini: { what: 'Antigravity', install: 'https://antigravity.google/download' },
@@ -23,7 +24,8 @@ const AGENT: Record<Provider, { what: string; install: string }> = {
 
 /**
  * The first-run page, over the content area before the board. Choose: the installed agents as radios (the first one
- * picked to begin), the others dimmed with Install; Continue stores the pick as the preferred agent and the board
+ * picked to begin), the others dimmed with Install; with ChatGPT picked, whether Chad already has a ChatGPT dot (Yes or
+ * No, answered before Continue). Continue stores the dot's answer, then the pick as the preferred agent, and the board
  * opens. None: every agent with Install. Both offer Check again, which runs detection again.
  */
 export function SetupPage({ state }: { state: SetupAsking }) {
@@ -39,19 +41,25 @@ export function SetupPage({ state }: { state: SetupAsking }) {
   )
 }
 
-function Choose({ installed, stale }: { installed: Provider[]; stale: Provider | null }) {
+function Choose({ installed, stale }: { installed: CliProvider[]; stale: CliProvider | null }) {
   const { detected, setPreferred } = useAgents()
-  const [picked, setPicked] = useState<Provider>(installed[0]!)
+  const [picked, setPicked] = useState<CliProvider>(installed[0]!)
   // A Check again can change the list under the pick: one no longer installed falls back to the first.
   const choice = installed.includes(picked) ? picked : installed[0]!
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const others = PROVIDERS.filter((p) => !installed.includes(p))
+  const others = CLI_PROVIDERS.filter((p) => !installed.includes(p))
+  // Picking ChatGPT asks whether Chad already has a ChatGPT dot; Continue waits for the answer and stores it.
+  const { setEnabled: setDot } = useDot()
+  const [hasDot, setHasDot] = useState<boolean | null>(null)
+  const asksDot = choice === 'codex'
 
   const save = async () => {
     setSaving(true)
     setError(null)
     try {
+      // The dot's answer first: storing the preferred agent ends setup.
+      if (asksDot && hasDot !== null) await setDot(hasDot)
       await setPreferred(choice)
     } catch (err) {
       setError(saveFailed(err))
@@ -90,13 +98,51 @@ function Choose({ installed, stale }: { installed: Provider[]; stale: Provider |
           <AgentRow key={p} provider={p} presence={detected?.[p] ?? 'unknown'} indent index={installed.length + i} />
         ))}
       </div>
+      {asksDot && <DotQuestion answer={hasDot} onAnswer={setHasDot} />}
       <CheckAgain before={installed} nothingNew="No other agents found.">
-        <Button hierarchy="primary" size="sm" disabled={saving} onClick={() => void save()}>
+        <Button hierarchy="primary" size="sm" disabled={saving || (asksDot && hasDot === null)} onClick={() => void save()}>
           Continue
         </Button>
       </CheckAgain>
       {error && <SettingsError error={error} />}
     </>
+  )
+}
+
+/** The question picking ChatGPT asks: Yes turns the dot on (dot.enabled 'on'), No turns it off. */
+export const DOT_QUESTION = 'Do you already have a ChatGPT dot?'
+
+/** Yes and No under DOT_QUESTION, as radios like the agents'; neither is picked until Chad answers. */
+function DotQuestion({ answer, onAnswer }: { answer: boolean | null; onAnswer(has: boolean): void }) {
+  const options = [
+    { has: true, label: 'Yes' },
+    { has: false, label: 'No' },
+  ]
+  return (
+    <div className={styles.question}>
+      <Text variant="body-sm" tone="secondary">
+        {DOT_QUESTION}
+      </Text>
+      <div className={styles.list}>
+        <RadioGroup aria-label={DOT_QUESTION} className={styles.radios}>
+          {options.map(({ has, label }) => (
+            <InputControlItem
+              key={label}
+              variant="radio"
+              className={styles.choice}
+              aria-label={label}
+              label={
+                <Text as="span" variant="body-emphasis-sm" tone="primary">
+                  {label}
+                </Text>
+              }
+              state={answer === has ? 'selected' : 'enabled'}
+              onToggle={() => onAnswer(has)}
+            />
+          ))}
+        </RadioGroup>
+      </div>
+    </div>
   )
 }
 
@@ -108,7 +154,7 @@ function NoneFound() {
         sign in to it, then check again.
       </Text>
       <div className={styles.list}>
-        {PROVIDERS.map((p, i) => (
+        {CLI_PROVIDERS.map((p, i) => (
           <AgentRow key={p} provider={p} presence="missing" index={i} />
         ))}
       </div>
@@ -124,8 +170,8 @@ function NoneFound() {
  * or the board); a failed one says why. With every agent already in `before` there is nothing left to find: only
  * `children`.
  */
-function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; before: Provider[]; nothingNew: string }) {
-  const unfound = PROVIDERS.some((p) => !before.includes(p))
+function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; before: CliProvider[]; nothingNew: string }) {
+  const unfound = CLI_PROVIDERS.some((p) => !before.includes(p))
   const { refresh } = useAgents()
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<string | null>(null)
@@ -166,7 +212,7 @@ function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; be
 }
 
 /** An agent's name over what it is. */
-function Name({ provider, dimmed = false }: { provider: Provider; dimmed?: boolean }) {
+function Name({ provider, dimmed = false }: { provider: CliProvider; dimmed?: boolean }) {
   return (
     <span className={styles.name}>
       <Text as="span" variant="body-emphasis-sm" tone={dimmed ? 'tertiary' : 'primary'}>
@@ -183,7 +229,7 @@ function Name({ provider, dimmed = false }: { provider: Provider; dimmed?: boole
  * An agent that cannot be picked: dimmed, with Install when it is missing, or a note when its lookup failed. Indented
  * under radios so the names line up.
  */
-function AgentRow({ provider, presence, indent = false, index }: { provider: Provider; presence: AgentPresence; indent?: boolean; index: number }) {
+function AgentRow({ provider, presence, indent = false, index }: { provider: CliProvider; presence: AgentPresence; indent?: boolean; index: number }) {
   const open = useContext(OpenExternal)
   const name = PROVIDER_NAME[provider]
   return (

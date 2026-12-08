@@ -1,16 +1,16 @@
 import { Table, Text } from '@orbit/design-system'
 import { memo } from 'react'
 import { effortLabel, fastUnavailable, PROVIDER_EFFORTS, providerCatalog } from '../shared/models'
-import { PROVIDERS, type Provider } from '../shared/types'
+import { PROVIDER_NAME } from '../shared/providerNames'
+import { CLI_PROVIDERS, type CliProvider } from '../shared/types'
 import { useClaudeVersion } from './composer/claudeVersion'
-import { PROVIDER_NAME } from './providerNames'
 import styles from './Settings.module.css'
 import { useModels } from './state/useModels'
 
-/** A feature and how it works with each provider: Yes, or a short qualifier where it differs. */
+/** A feature and how it works with each agent CLI: Yes, or a short qualifier where it differs. The dot is in EXPERIMENTAL. */
 interface Feature {
   name: string
-  support: Record<Provider, string>
+  support: Record<CliProvider, string>
 }
 
 const both = { claude: 'Yes', codex: 'Yes' }
@@ -24,7 +24,7 @@ const pathOnly = "Yes; only a path into another app's session"
  * newer one. A model whose fast mode needs a newer Claude Code counts while this Mac's is older, or not known
  * (`claudeVersion` null, as on the website), however that one lists it; at or past that version, as the CLI lists it.
  */
-function fastModels(provider: Provider, claudeVersion: string | null): string {
+function fastModels(provider: CliProvider, claudeVersion: string | null): string {
   const models = providerCatalog(provider).filter((m) => m.current !== false)
   const fast = models.filter((m) => m.fast || (m.fastSince && (claudeVersion === null || fastUnavailable(m.id, claudeVersion) !== null)))
   if (fast.length === 0) return 'No'
@@ -33,7 +33,7 @@ function fastModels(provider: Provider, claudeVersion: string | null): string {
 }
 
 /** The provider's efforts as a range, lowest to highest: "Low to Max". */
-function effortRange(provider: Provider): string {
+function effortRange(provider: CliProvider): string {
   const efforts = PROVIDER_EFFORTS[provider]
   return `${effortLabel(efforts[0]!)} to ${effortLabel(efforts.at(-1)!)}`
 }
@@ -79,6 +79,11 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Voice', support: { claude: 'Turn by turn', codex: 'Live in Orbit sessions, else turn by turn', gemini: 'Turn by turn, not yet tried' } },
 ]
 
+/** What Orbit does on trial, outside the per-agent table: it may change or stop working. */
+export const EXPERIMENTAL: string[] = [
+  "ChatGPT dot: your dot as one ongoing session, with its confirmations, the tasks it starts, and batched updates on your sessions for its notes. Uses ChatGPT's unpublished interface, so it may stop working.",
+]
+
 /** What Orbit does not do, so nobody has to ask. */
 export const NOT_SUPPORTED: string[] = [
   'Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork',
@@ -93,9 +98,9 @@ export const NOT_SUPPORTED: string[] = [
 ]
 
 /**
- * The Supported features section of Settings: a per-provider table of what works, on the models discovered now, then
- * what Orbit does not do. Memoized: it takes no props, and Settings keeps every section mounted through each App
- * update; a catalog change (useModels) still renders it again.
+ * The Supported features section of Settings: a per-provider table of what works, on the models discovered now, what
+ * is experimental, then what Orbit does not do. Memoized: it takes no props, and Settings keeps every section mounted
+ * through each App update; a catalog change (useModels) still renders it again.
  */
 export const SupportedFeatures = memo(function SupportedFeatures() {
   useModels()
@@ -105,7 +110,7 @@ export const SupportedFeatures = memo(function SupportedFeatures() {
       <Table aria-label="Supported features" paddingY="padding-sm" headerPaddingY="padding-xs" className={styles.features}>
         <Table.Head>
           <Table.Row>
-            {['Feature', ...PROVIDERS.map((p) => PROVIDER_NAME[p])].map((label) => (
+            {['Feature', ...CLI_PROVIDERS.map((p) => PROVIDER_NAME[p])].map((label) => (
               <Table.HeaderCell key={label}>
                 <Text variant="body-sm" tone="secondary">
                   {label}
@@ -120,7 +125,7 @@ export const SupportedFeatures = memo(function SupportedFeatures() {
               <Table.HeaderCell scope="row">
                 <Text variant="body-sm">{f.name}</Text>
               </Table.HeaderCell>
-              {PROVIDERS.map((p) => (
+              {CLI_PROVIDERS.map((p) => (
                 <Table.Cell key={p}>
                   <Text variant="body-sm">{f.support[p]}</Text>
                 </Table.Cell>
@@ -129,11 +134,21 @@ export const SupportedFeatures = memo(function SupportedFeatures() {
           ))}
         </Table.Body>
       </Table>
+      <List title="Experimental" items={EXPERIMENTAL} />
+      <List title="Not supported" items={NOT_SUPPORTED} />
+    </>
+  )
+})
+
+/** A titled list under the table. */
+function List({ title, items }: { title: string; items: string[] }) {
+  return (
+    <>
       <Text variant="body-emphasis-sm" as="h3">
-        Not supported
+        {title}
       </Text>
-      <ul aria-label="Not supported" className={styles.unsupported}>
-        {NOT_SUPPORTED.map((item) => (
+      <ul aria-label={title} className={styles.unsupported}>
+        {items.map((item) => (
           <li key={item}>
             <Text variant="body-sm">{item}</Text>
           </li>
@@ -141,4 +156,4 @@ export const SupportedFeatures = memo(function SupportedFeatures() {
       </ul>
     </>
   )
-})
+}

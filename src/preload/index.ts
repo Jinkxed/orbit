@@ -32,7 +32,7 @@ const orbit: OrbitBridge = {
     setEffort: (runId, effort) => ipcRenderer.invoke('orbit:runs:setEffort', runId, effort),
     setModel: (runId, model) => ipcRenderer.invoke('orbit:runs:setModel', runId, model),
     interrupt: (runId) => ipcRenderer.invoke('orbit:runs:interrupt', runId),
-    resolveDelivery: (runId, action) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action),
+    resolveDelivery: (runId, action, deliverySeq) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action, deliverySeq),
     listForGoal: (goalId) => ipcRenderer.invoke('orbit:runs:listForGoal', goalId),
     events: (goalId, afterCursor) => ipcRenderer.invoke('orbit:runs:events', goalId, afterCursor),
     markSeen: (runId) => ipcRenderer.invoke('orbit:runs:markSeen', runId),
@@ -60,6 +60,10 @@ const orbit: OrbitBridge = {
   },
   chrome: {
     installed: () => ipcRenderer.invoke('orbit:chrome:installed'),
+  },
+  dot: {
+    status: () => ipcRenderer.invoke('orbit:dot:status'),
+    refresh: () => ipcRenderer.invoke('orbit:dot:refresh'),
   },
   storage: {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),

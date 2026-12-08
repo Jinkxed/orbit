@@ -5,7 +5,7 @@ import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
 import { newDraft } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
-import { FORK_CONTEXT_AS_OF } from '../../src/shared/thread'
+import { FORK_CONTEXT_AS_OF, FORK_INTO_DOT } from '../../src/shared/thread'
 import type { ChildDefaults } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
 
@@ -237,7 +237,7 @@ describe('SessionComposer for a new session under a card', () => {
     fast: false,
     effort: null,
     folder: '/Users/me/work/parent-app',
-    forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null },
+    forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null, dot: FORK_INTO_DOT },
     live: false,
     ...over,
   })
@@ -316,7 +316,7 @@ describe('SessionComposer for a new session under a card', () => {
   })
 
   it('a native fork from a working parent is off, so it never shows the context note', async () => {
-    const { mode } = childMode(defaults({ live: true, forkBlocked: { claude: null, codex: "Fork once this session's turn ends", gemini: null } }))
+    const { mode } = childMode(defaults({ live: true, forkBlocked: { claude: null, codex: "Fork once this session's turn ends", gemini: null, dot: FORK_INTO_DOT } }))
     render(<SessionComposer mode={mode} />)
     await screen.findByRole('button', { name: 'Folder: parent-app' })
     expect(screen.getByText("Fork once this session's turn ends")).toBeInTheDocument()
@@ -473,7 +473,7 @@ describe("SessionComposer's / menu", () => {
   })
 
   it('a child forked across providers has no menu: its first message is never read as a command (A4)', async () => {
-    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', forkBlocked: { claude: null, codex: 'no', gemini: null }, live: false } as const
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', forkBlocked: { claude: null, codex: 'no', gemini: null, dot: FORK_INTO_DOT }, live: false } as const
     const fetch = list()
     const mode = startMode({ child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })
     render(

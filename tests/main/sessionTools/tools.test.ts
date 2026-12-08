@@ -27,7 +27,8 @@ import { isObserved } from '../../../src/shared/outside'
 import { runDisplayTitle, runState } from '../../../src/shared/runs'
 import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
 import { PARENT_NOT_STARTED } from '../../../src/shared/thread'
-import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
+import type { BackgroundJob, CliProvider, Provider, Run } from '../../../src/shared/types'
+import { DOT_PARENT_REF } from '../../../src/shared/dot'
 
 let root: string
 let folder: string
@@ -44,7 +45,7 @@ beforeEach(() => {
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
-  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }
+  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
   const sup = new RunSupervisor(db, adapters, () => {})
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
   start = sessionToolHandlers(deps, NO_USAGE_READ).start
@@ -342,8 +343,8 @@ describe('the folder a side session works in', () => {
 })
 
 describe('the provider a side session runs on', () => {
-  const MODEL: Record<Provider, string> = { claude: 'claude-opus-5-5', codex: DEFAULT_MODEL.codex.model, gemini: DEFAULT_MODEL.gemini.model }
-  const parentOn = (provider: Provider, permissionProfile = 'auto') => session({ provider, model: MODEL[provider], effort: null, permissionProfile })
+  const MODEL: Record<CliProvider, string> = { claude: 'claude-opus-5-5', codex: DEFAULT_MODEL.codex.model, gemini: DEFAULT_MODEL.gemini.model }
+  const parentOn = (provider: CliProvider, permissionProfile = 'auto') => session({ provider, model: MODEL[provider], effort: null, permissionProfile })
 
   it('any provider\'s auto session starts a side session on any provider, on its own auto profile', async () => {
     for (const from of ['claude', 'codex', 'gemini'] as const) {
@@ -528,6 +529,12 @@ describe('the live side session cap', () => {
     expect(topOf(db, underMid)).toBe(`claude:${topRef}`)
     expect(liveCount(underMid)).toBe(2)
     expect(topOf(db, underTop)).toBe(`claude:${topRef}`)
+  })
+
+  it("a ChatGPT dot's local task is its own top: the dot marker is no session to count under", () => {
+    const ref = '00000000-0000-4000-8000-0000000000d1'
+    upsertExternalSession(db, { provider: 'codex', nativeRef: ref, folder, title: 'Made by the dot', firstMessage: 'x', lastActivityAt: Date.now(), parentRef: DOT_PARENT_REF })
+    expect(topOf(db, { provider: 'codex', nativeRef: ref })).toBe(`codex:${ref}`)
   })
 })
 

@@ -17,7 +17,7 @@ import { markFiled, setMarkedDone, setObservedRecord, upsertExternalSession } fr
 import { createGoal } from '../../../src/main/store/goals'
 import { createStepAndRun, getRun } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
-import { combineHooks, type RunHooks } from '../../../src/main/supervisor'
+import { analyzedOnly, combineHooks, type RunHooks } from '../../../src/main/supervisor'
 import { FOR_YOU_ENABLED_AT_KEY, FOR_YOU_MODE_KEY } from '../../../src/shared/foryou'
 import type { Run } from '../../../src/shared/types'
 
@@ -421,6 +421,23 @@ describe('Orbit runs', () => {
     const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
     hooks.onTurnCompleted!(newRun(null), 1)
     expect(readHistory).not.toHaveBeenCalled()
+  })
+
+  it("the ChatGPT dot's turns never feed Tasks: its record is not read, nothing is queued or marked", async () => {
+    const readHistory = vi.fn(async () => record([turn(61), turn(62)]))
+    // As the app wires them: the hooks hear only of runs whose turns Orbit analyzes.
+    const hooks = analyzedOnly(forYouRunHooks(db, { readHistory, log: vi.fn() }))
+    const created = createStepAndRun(db, { goalId: null, instruction: 'Placeholder note', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder })
+    db.prepare("UPDATE runs SET native_ref = 'room-1' WHERE id = ?").run(created.id)
+    const run = getRun(db, created.id)!
+    hooks.onRunStarted!(run)
+    hooks.onTurnCompleted!(run, 1)
+    // The hooks ask for a run's record before they return, and queue only once it is read: no read now is no read ever.
+    expect(readHistory).not.toHaveBeenCalled()
+    // Even read directly, its record queues nothing and leaves no mark.
+    expect(queueTurnEndings(db, { kind: 'run', id: run.id, provider: 'dot', nativeRef: 'room-1', title: 'Pip', folder, goalId: null }, record([turn(63)]))).toBe(0)
+    expect(inputs()).toEqual([])
+    expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
   })
 
   it('a history read that fails is logged and queues nothing', async () => {

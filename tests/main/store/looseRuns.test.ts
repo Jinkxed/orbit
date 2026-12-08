@@ -12,11 +12,12 @@ import { getExternalSession, upsertExternalSession } from '../../../src/main/sto
 import { createGoal, listGoals } from '../../../src/main/store/goals'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  appendEvent, closePendingByProviderId, fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
+  appendEvent, closePendingByProviderId, createStepAndRun, fileLooseRun, getRun, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, openPending,
   drivenActiveCount, drivenNow, runsNeedingScan, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { search } from '../../../src/main/store/search'
 import { isObserved } from '../../../src/shared/outside'
+import { DOT_NOT_IN_GOALS } from '../../../src/shared/providerTraits'
 import type { Provider } from '../../../src/shared/types'
 import { HOME, looseRun } from '../outside/builders'
 import { REAL_SOURCES } from '../outside/fakeSources'
@@ -119,6 +120,19 @@ describe('goal-less runs in the store', () => {
     expect(() => fileLooseRun(db, run.id, goal('Other'))).toThrow(/already in a goal/)
     expect(getRun(db, run.id)!.goalId).toBe(g)
   })
+
+  it("refuses to move the dot's run into a goal, or to start or file one of its runs there, changing nothing", () => {
+    const g = goal()
+    const run = loose({ provider: 'dot', folder: '' })
+    expect(() => fileLooseRun(db, run.id, g)).toThrow(DOT_NOT_IN_GOALS)
+    expect(getRun(db, run.id)!.goalId).toBeNull()
+    expect(listForGoal(db, g)).toEqual([])
+    // Any other path into a goal (an outside session filed under one) is refused where the run is made.
+    expect(() =>
+      createStepAndRun(db, { goalId: g, instruction: 'x', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' }),
+    ).toThrow(DOT_NOT_IN_GOALS)
+    expect(listForGoal(db, g)).toEqual([])
+  })
 })
 
 describe('looseRunRows', () => {
@@ -131,6 +145,8 @@ describe('looseRunRows', () => {
       kind: 'run',
       provider: 'claude',
       title: 'Placeholder working ask with a second line',
+      // No session or generated title: the card shows its instruction, which is no title.
+      instructionTitle: true,
       sync: null,
       firstMessage: 'Placeholder working ask with a second line',
       folder: '~/projects/app',

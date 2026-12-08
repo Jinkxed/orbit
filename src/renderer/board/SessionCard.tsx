@@ -1,9 +1,10 @@
 import { Button, HoverTooltip, Input, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, ChevronRight, FolderPlus } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, FolderPlus, Pencil } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatElapsed } from '../../shared/jobs'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
@@ -26,6 +27,12 @@ import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
 import { useSecond } from '../state/useNow'
 import { stepLine } from '../thread/toolViews'
+
+/**
+ * What the dot's card says while its realtime socket is down and Orbit reads its conversation every minute instead
+ * (spec item 5): new messages can take that long to show.
+ */
+export const DOT_POLLING = 'Not live, checking every minute'
 
 /** The parts as one run of text, a middle dot between each, empty parts left out. */
 function dotted(parts: ReactNode[]): ReactNode {
@@ -131,6 +138,11 @@ export interface SessionCardProps {
   dragProps?: HTMLAttributes<HTMLLIElement>
   /** A dragged card held over it would be taken. */
   dropActive?: boolean
+  /**
+   * It is the card of a provider keeping one conversation of its own (the dot), read over a socket that is down, so
+   * Orbit reads its conversation every minute instead: the card says so (the board reads the dot's state once).
+   */
+  polling?: boolean
 }
 
 /**
@@ -141,7 +153,7 @@ export interface SessionCardProps {
  * prices (costLines) once its record's usage is read. The card body opens its thread in Orbit, or the side session's
  * when one waits on Chad; the out-arrow beside it opens it in its own app. The actions are icons (Pin, Add to goal,
  * Mark done) that name themselves on hover and to screen readers. Every control is its own button: none nests. Rename,
- * in the Add to goal menu, turns the title into a field (Enter or leaving it saves, Escape cancels). The card drags
+ * in the Add to goal menu (its own pencil on the dot's card, which never goes into a goal), turns the title into a field (Enter or leaving it saves, Escape cancels). The card drags
  * onto another session card to group the two, or onto a group card to join it.
  */
 export function SessionCard({
@@ -168,6 +180,7 @@ export function SessionCard({
   onPin = async () => {},
   dragProps,
   dropActive = false,
+  polling = false,
 }: SessionCardProps) {
   const { run, busy, error } = useAction()
   const line = rowTitle(row)
@@ -179,7 +192,7 @@ export function SessionCard({
   // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
   const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : formatAgo(at, now)
-  const status = [placementLook({ column, unseen, background, jobs }).note, when].filter(Boolean).join(' · ')
+  const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   // The card's cost is its own and its side sessions' together.
@@ -261,14 +274,19 @@ export function SessionCard({
         </Text>
         <div className={styles.iconActions}>
           <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
-          <AddToGoal
-            title={line}
-            goals={goals}
-            disabled={busy}
-            onPick={(goalId) => void run(() => onFile(row, goalId))}
-            onNewGoal={() => onNewGoal(row)}
-            onRename={onRename && edit.begin}
-          />
+          {PROVIDER_TRAITS[row.provider].oneConversation ? (
+            // The dot's one conversation never goes into a goal: its card keeps only Rename.
+            onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />
+          ) : (
+            <AddToGoal
+              title={line}
+              goals={goals}
+              disabled={busy}
+              onPick={(goalId) => void run(() => onFile(row, goalId))}
+              onNewGoal={() => onNewGoal(row)}
+              onRename={onRename && edit.begin}
+            />
+          )}
           <DoneCheck title={line} done={done} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
         </div>
       </div>
@@ -462,6 +480,15 @@ export function SessionRow({
       </div>
       {below}
     </li>
+  )
+}
+
+/** A pencil that turns the card's title into a field: the dot's card, which never goes into a goal, renames here. */
+function RenameButton({ title, disabled, onRename }: { title: string; disabled: boolean; onRename(): void }) {
+  return (
+    <HoverTooltip content="Rename" focusable={false}>
+      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Pencil />} aria-label={`Rename ${title}`} disabled={disabled} onClick={onRename} />
+    </HoverTooltip>
   )
 }
 

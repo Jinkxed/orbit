@@ -35,6 +35,9 @@ question, or nothing yet), and lets you answer, continue or start work in any of
 the official `claude`, `codex` and `agy` tools signed in to your own accounts, so there are no API keys, no new account
 and no Orbit server, and each session stays where its own tool saves it.
 
+As an experiment, your ChatGPT dot can join the board as one ongoing session. It works through ChatGPT's unpublished
+interface on your Codex sign-in, so it may stop working.
+
 The [website](https://jinkxed.github.io/orbit/) shows it in action: [every feature](https://jinkxed.github.io/orbit/features.html),
 including what it supports per agent and where your data lives, and the [themes](https://jinkxed.github.io/orbit/themes.html),
 including how to add your own.

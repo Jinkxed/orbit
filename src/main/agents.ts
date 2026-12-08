@@ -11,12 +11,12 @@ import {
   setupState,
   withHidden,
 } from '../shared/agents'
-import type { Provider } from '../shared/types'
+import { type CliProvider, isCliProvider, type Provider } from '../shared/types'
 import { codexBinPath } from './providers/codex/binary'
 import { childPath, findOnPath, isExecutable } from './providers/common'
 import { getSetting, setSetting } from './store/settings'
 
-/** Which agent CLIs are on this Mac. Detection runs once and is cached; `detect(true)` runs it again (Check again). */
+/** Which agent CLIs are on this Mac (never the dot, which is not a CLI). Detection runs once and is cached; `detect(true)` runs it again (Check again). */
 export interface AgentDetector {
   /** The last finished detection, or null before the first one finishes. */
   current(): DetectedAgents | null
@@ -82,7 +82,7 @@ export function createAgentDetector(
  * After detection: with exactly one agent installed and not hidden, and no usable preferred one (setupState `auto`),
  * stores it as the preferred agent and returns it. Every other state writes nothing (null): a choice is the setup page's.
  */
-export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents): Provider | null {
+export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents): CliProvider | null {
   const state = readSetupState(db, detected)
   if (state.kind !== 'auto') return null
   setSetting(db, AGENT_PREFERRED_KEY, state.agent)
@@ -116,15 +116,17 @@ export function createAgents(db: DatabaseSync, detector: AgentDetector = createA
 }
 
 /** The providers Chad hid, read from the store on every call so a change applies at once. */
-export const readHidden = (db: DatabaseSync): Provider[] => parseHidden(getSetting(db, HIDDEN_KEY))
+export const readHidden = (db: DatabaseSync): CliProvider[] => parseHidden(getSetting(db, HIDDEN_KEY))
 
 /**
  * Whether a provider can take what Orbit held for it (outbox.ts): not missing in the last detection, hidden ones read
- * as missing; before a detection finishes, not hidden.
+ * as missing; before a detection finishes, not hidden. The dot is not detected or hidden, so it always can (its own
+ * failures show on its thread).
  */
 export const providerShown =
   (db: DatabaseSync, agents: Pick<Agents, 'current'>) =>
   (provider: Provider): boolean => {
+    if (!isCliProvider(provider)) return true
     const detected = agents.current()
     return detected ? detected[provider] !== 'missing' : !readHidden(db).includes(provider)
   }
@@ -137,5 +139,5 @@ export const readSetupState = (db: DatabaseSync, detected: DetectedAgents | null
   setupState(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))
 
 /** The agent defaults follow (preferredAgent), from the stored preferred agent and `detected`, hidden ones read as missing. */
-export const readPreferredAgent = (db: DatabaseSync, detected: DetectedAgents | null): Provider =>
+export const readPreferredAgent = (db: DatabaseSync, detected: DetectedAgents | null): CliProvider =>
   preferredAgent(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))

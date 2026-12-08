@@ -35,7 +35,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   goalId = createGoal(db, { title: 'Pricing model', icon: 'rocket', color: 'blue' }).id
   file = join(root, 'tiers.md')
 })
@@ -263,7 +263,7 @@ describe('handoff preview waits for artifact scans', () => {
     })
     // Its own adapter: the shared one also feeds the hookless supervisor from beforeEach.
     const own = new FakeAdapter('claude')
-    const s = new RunSupervisor(db, { claude: own, codex, gemini: new FakeAdapter('gemini') }, () => {}, jobs)
+    const s = new RunSupervisor(db, { claude: own, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, jobs)
     const run = await s.startRun(goalId, 'claude', msg('Draft the pricing tiers'), { folder: root })
     writeFileSync(file, 'tiers v1')
     own.emit(run.id, { type: 'turn.completed' })

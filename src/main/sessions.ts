@@ -16,8 +16,9 @@ import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
 import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
-import { FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
-import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, WaitingMessage } from '../shared/thread'
+import { PROVIDER_TRAITS } from '../shared/providerTraits'
+import { FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
+import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, UndeliveredMessage, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
@@ -26,25 +27,29 @@ import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { scratchRoot } from './paths'
+import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
-import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import { WriterHeldError } from './providers/types'
+import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { getRun, latestRunFolder, listOpenPendingForRun, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
+import { dotRunOf, getRun, latestRunFolder, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { gitProgressOf } from './store/gitProgress'
+import { runCardKey, setPinned } from './store/board'
+import { observeAppTitle } from './store/sessionTitles'
 import { workFolderOf } from './store/workFolders'
 import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { getGoalMeta } from './store/goals'
-import { assertFolder, QUITTING, type RunSupervisor } from './supervisor'
+import { assertFolder, isRecorded, QUITTING, type RunSupervisor } from './supervisor'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
@@ -84,6 +89,10 @@ export interface SessionsDeps {
   waitingFor?: (runId: string) => HeldReply[]
   /** Whether a provider can take a held reply now (not hidden, not missing); without it, every one can. */
   providerShown?: (provider: Provider) => boolean
+  /** The ChatGPT dot while it is ready: its room and name. Without it, or null, a session with the dot is refused. */
+  dot?: () => { roomId: string; name: string } | null
+  /** The board's layout changed (the dot's new run pinned): the windows read it again. */
+  boardChanged?: () => void
 }
 
 /** What replying needs to know about live Claude sessions, and how a reply reaches one. */
@@ -282,6 +291,7 @@ export async function startSession(
   onCreated?: (run: Run) => void,
 ): Promise<Run> {
   const s = parseNewSession(input)
+  if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
   const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider) : null
@@ -314,6 +324,46 @@ export async function startSession(
       throw err
     }
   })
+}
+
+/** What a session with the dot under another session says: the dot keeps its one conversation. */
+export const DOT_NO_PARENT = "Your dot keeps one conversation of its own; it can't start under another session"
+
+/** The dot's starts, one at a time per database, so two at once never make two runs. */
+const oneDotStartAtATime = serialByKey<DatabaseSync>()
+
+/**
+ * A new session with the dot: its one conversation, so never a second run. A message goes into the dot's run on its
+ * room when there is one (continued, as a reply is); else it starts that run (with no folder: the dot runs nowhere on
+ * this Mac), named after the dot and pinned. Either way it answers the dot's run. Refused while the dot is not ready,
+ * and under a parent.
+ */
+async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNewSession>): Promise<Run> {
+  if (s.parent) throw new Error(DOT_NO_PARENT)
+  const dot = deps.dot?.() ?? null
+  if (!dot) throw new Error(DOT_NOT_CONNECTED)
+  const message = await acceptMessage(s.text, s.images)
+  const go = async (): Promise<Run> => {
+    const existing = dotRunOf(deps.db, dot.roomId)
+    if (existing) {
+      await deps.supervisor.continueRun(existing.id, message)
+      return getRun(deps.db, existing.id) ?? existing
+    }
+    const run = await deps.supervisor.startRun(null, s.provider, message, { model: s.model, permissionProfile: s.permissionProfile })
+    // Only a run that reached the room is the dot's: one whose start failed shows its failure, and the next message
+    // starts the dot's run again. Named here as it is made; the dot's wiring names a run it finds at connect (adopt).
+    if (run.nativeRef) {
+      observeAppTitle(deps.db, s.provider, run.nativeRef, dot.name, true)
+      const key = runCardKey(deps.db, run.id)
+      if (key) {
+        setPinned(deps.db, key, true)
+        deps.boardChanged?.()
+      }
+    }
+    return getRun(deps.db, run.id) ?? run
+  }
+  // Continuing the dot's run records the message first: a send refused after that keeps its files (isRecorded).
+  return oneDotStartAtATime(deps.db, () => sendOrDiscard(message, go, isRecorded))
 }
 
 /**
@@ -369,9 +419,10 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
 /**
  * Why a new `provider` session may not fork from the parent now, without reading anything: on the parent's own
  * provider the fork is native, so not mid-turn (it would copy a half-written turn); a parent still starting has
- * nothing to fork.
+ * nothing to fork. Nothing forks into the dot (its one conversation).
  */
 function forkBlockedNow(p: ParentFacts, provider: Provider): string | null {
+  if (PROVIDER_TRAITS[provider].oneConversation) return FORK_INTO_DOT
   if (!p.nativeRef) return PARENT_NOT_STARTED
   if (p.provider !== provider) return null
   return p.live ? FORK_MID_TURN : null
@@ -415,13 +466,14 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
   const known = findModel(p.model ?? undefined)?.provider === p.provider ? p.model : null
   let read: Promise<boolean> | null = null
   const readable = () => (read ??= threadOf(deps, p.provider, p.nativeRef!).then(Boolean))
-  const [model, claude, codex, gemini] = await Promise.all([
+  const [model, claude, codex, gemini, dot] = await Promise.all([
     known ?? (p.nativeRef ? recordedModel(deps, p.provider, p.nativeRef) : DEFAULT_MODEL[p.provider].model),
     forkBlockedReason(p, 'claude', readable),
     forkBlockedReason(p, 'codex', readable),
     forkBlockedReason(p, 'gemini', readable),
+    forkBlockedReason(p, 'dot', readable),
   ])
-  return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini }, live: p.live }
+  return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini, dot }, live: p.live }
 }
 
 /** A goal-less run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
@@ -474,7 +526,8 @@ async function readRecord(deps: SessionsDeps, provider: Provider, nativeRef: str
   if (!source) return { record: null, missing: false }
   try {
     const path = await source.recordPath(nativeRef)
-    return path ? { record: await readThreadRecord(path, source.parseThread, deps.home), missing: false } : { record: null, missing: true }
+    if (!path) return { record: null, missing: true }
+    return { record: await (source.readRecord ? source.readRecord(path) : readThreadRecord(path, source.parseThread, deps.home)), missing: false }
   } catch (err) {
     ;(deps.log ?? console.warn)(`[orbit] thread read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`)
     return { record: null, missing: false }
@@ -790,6 +843,7 @@ const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
 
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean): Promise<SessionThread> {
   const { db, home } = deps
+  const traits = PROVIDER_TRAITS[run.provider]
   const at = workFolderOf(db, run.provider, run.nativeRef, run.folder)
   const ways = runOpenWays(deps.sources, run)
   const { record, missing } = run.nativeRef ? await readRecord(deps, run.provider, run.nativeRef) : { record: null, missing: true }
@@ -822,10 +876,14 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     title: runTitle(db, run),
     sync: run.sessionSync,
     renamable: run.nativeRef !== null,
-    ...folderFields(run.folder, home, threadAccess(deps, at, opened), at),
+    // A provider that runs nowhere on this Mac (the dot) has no folder, whatever an older run of it recorded.
+    ...folderFields(traits.local ? run.folder : null, home, threadAccess(deps, at, opened), at),
     status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
     working: isActive(run.status) && !isObserved(run),
+    stoppable: traits.stoppable,
+    shell: traits.shell,
     thread,
+    ...undeliveredField(db, run.id),
     queued,
     run,
     pending: listOpenPendingForRun(db, run.id),
@@ -849,6 +907,14 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   }
 }
 
+
+/** `{ delivery }`, the run's message Orbit cannot confirm was delivered, as its thread shows it; nothing when none is open. */
+function undeliveredField(db: DatabaseSync, runId: string): { delivery?: UndeliveredMessage } {
+  const open = openDeliveryMessage(db, runId)
+  if (!open) return {}
+  const { seq, event, message } = open
+  return { delivery: { seq, text: message?.text ?? event.text, images: message?.images ?? [], canResend: event.resend !== 'none' } }
+}
 
 /**
  * What the thread view shows for one session. An outside session already filed (replied to, or filed under a goal)
@@ -876,6 +942,8 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     ...folderFields(s.folder, deps.home, threadAccess(deps, at, opened), at),
     status: outsideStatus(s, approvals.length > 0, now),
     working: false,
+    stoppable: PROVIDER_TRAITS[s.provider].stoppable,
+    shell: PROVIDER_TRAITS[s.provider].shell,
     thread,
     queued,
     run: null,
@@ -906,9 +974,17 @@ const shellsKeyOf = (db: DatabaseSync, resolved: ResolvedSession): string => {
 /** Where the shell commands of the session a ref names are kept (shellsKeyOf). Rejects an unknown session. */
 export const shellKey = (deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): string => shellsKeyOf(deps.db, resolveSession(deps.db, ref))
 
-/** The folder a session's shell commands run in: its run's, else its record's. Rejects when unknown or gone. */
+/** Why a shell command is refused beside a session whose provider runs none (PROVIDER_TRAITS). */
+export const SHELL_NOT_HERE = "Shell commands don't run beside your dot: their output would go into its conversation"
+
+/**
+ * The folder a session's shell commands run in: its run's, else its record's. Rejects when unknown or gone, and for a
+ * provider that runs no shell commands (the dot: their output would post into its conversation).
+ */
 export function sessionFolder(deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): string {
   const resolved = resolveSession(deps.db, ref)
+  const { provider } = 'run' in resolved ? resolved.run : resolved.outside
+  if (!PROVIDER_TRAITS[provider].shell) throw new Error(SHELL_NOT_HERE)
   const folder = 'run' in resolved ? resolved.run.folder : resolved.outside.folder
   if (!folder) throw new Error("Orbit does not know this session's folder, so it cannot run a command there")
   assertFolder(folder)
@@ -927,9 +1003,9 @@ async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMe
   try {
     await deps.supervisor.continueRun(runId, message)
   } catch (err) {
-    // A Stop's refusal after the run recorded the reply: its images stay with that record.
-    if (err instanceof StoppedBeforeSendError) throw new RecordedReplyError(err.message)
-    if (!(err instanceof WriterHeldError)) throw err
+    // A refusal after the run recorded the reply (a Stop's, a dot's send that failed) keeps its images with that record;
+    // the app holding the thread is handled below.
+    if (!(err instanceof WriterHeldError)) throw isRecorded(err) ? new RecordedReplyError(errorMessage(err)) : err
     // The run recorded the reply before the hold refused the resume (that refusal is how Orbit learns the app holds
     // the thread): a refusal from here on keeps its images. A command queued on the thread would reach the model as
     // text, so it goes no further (the supervisor recorded that it was not sent).

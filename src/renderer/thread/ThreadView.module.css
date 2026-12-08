@@ -149,6 +149,11 @@
   justify-content: flex-end;
 }
 
+/* The files an agent's message carries, under its words with the gap a sent message keeps between its parts. */
+.agentFiles {
+  margin-top: var(--gap-sm);
+}
+
 /* Chad's words as he typed them, in the composer's background, hairline and corners (keep in step with
    SessionComposer.module.css .surface), in the text theme's user color through Text's --text-color (tone="inherit"). */
 .userText {

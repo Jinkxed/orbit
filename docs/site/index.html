@@ -234,6 +234,24 @@
             <span class="tag"><span class="vh">Why: </span>Your sites</span>
           </li>
           <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>ChatGPT dot messaging</strong><span><code>chatgpt.com/backend-api</code>: finds your dot, reads its conversation, and sends what you write to it, the files you attach and your answers to its confirmations; while its updates are on, also the titles of sessions that need you or are done, never their messages</span></div>
+            <p class="when"><span class="vh">When: </span>Only while the ChatGPT dot is on in Settings › Experimental, using your Codex sign-in. The dot is on unless you turn it off, so with Codex signed in Orbit asks whether your account has a dot at launch, when the Codex sign-in changes, when you turn the dot on, when ChatGPT says the dot's conversation changed, on its own after an error (after 30 seconds, then twice as long each time, up to 10 minutes), and when you click Check again in Settings › Providers or Try again beside the dot</p>
+            <span class="tag"><span class="vh">Why: </span>ChatGPT dot</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>ChatGPT dot live updates</strong><span><code>ws.chatgpt.com</code>: a socket that says when the dot's conversation changes or the dot is typing. Orbit sends it a connect that sets your account's presence to background, a subscription to ChatGPT's messaging topic, and keep-alive pings. Events for your other ChatGPT conversations reach Orbit too; it drops them unread</span></div>
+            <p class="when"><span class="vh">When: </span>Only while the ChatGPT dot is on in Settings › Experimental, using your Codex sign-in, once your dot is found</p>
+            <span class="tag"><span class="vh">Why: </span>ChatGPT dot</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>ChatGPT dot tasks</strong><span><code>codex-cloud-backend.chatgpt.com</code>: reads the status of tasks the dot starts; Orbit sends only their ids</span></div>
+            <p class="when"><span class="vh">When: </span>Only while the ChatGPT dot is on in Settings › Experimental, using your Codex sign-in, while a task the dot started is still running</p>
+            <span class="tag"><span class="vh">Why: </span>ChatGPT dot</span>
+          </li>
+          <li>
             <span class="tile"><svg aria-hidden="true"><use href="#i-server"/></svg></span>
             <div class="dest"><strong>Your site-hosting MCP servers</strong><span>through <code>claude</code> (<code>mcp_call</code>) or <code>codex app-server</code></span></div>
             <p class="when"><span class="vh">When: </span>When you open or refresh the Sites tab, and when you change a site's title or address there</p>

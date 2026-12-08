@@ -4,7 +4,8 @@ import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
-import { findRollout } from '../../providers/codex/rollout'
+import { findRollout, rolloutFinder, rolloutThreadSource } from '../../providers/codex/rollout'
+import { isCompressedRecord } from '../thread/tail'
 import { codexSubagentJobs, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
 import type { ProviderHistory } from '../../providers/types'
 import type { Thread } from '../../providers/codex/protocol/v2/Thread'
@@ -14,8 +15,11 @@ import type { ThreadSourceKind } from '../../providers/codex/protocol/v2/ThreadS
 import { codexIndexPath, readCodexIndex } from '../codexIndex'
 import { watchedLastTurn } from '../observe'
 import { parseCodexThread } from '../thread/codex'
+import { recordOnDisk } from './records'
 import type { OutsideSession, SessionSource } from './types'
 import { nonEmpty } from './util'
+import { mapLimited } from '../../skills/common'
+import { DOT_PARENT_REF, DOT_THREAD_SOURCE } from '../../../shared/dot'
 import { CODEX_PAGE_SIZE, codexThreadPages, type CodexCaller } from '../../providers/codex/pages'
 
 /** The link that opens a Codex thread in the Codex app; null for an id that is not a plain one. */
@@ -54,12 +58,22 @@ function exclusion(t: Thread, kind: string): string | null {
  * at the first thread older than `since`, at a repeated cursor, or after CODEX_MAX_PAGES pages. Ephemeral threads
  * and threads with no first message (empty preview) are skipped; Orbit's own and non-interactive threads are listed as
  * excluded. A `cli` thread was started in a terminal. The app-server keeps whole seconds, so `since` is compared in whole seconds: a thread updated in the
- * cursor's own second is listed again (the store folds the repeat) rather than missed.
+ * cursor's own second is listed again (the store folds the repeat) rather than missed. A thread a ChatGPT dot created
+ * names the dot as its parent (madeByDot); `looks` keeps what the rollouts said of it, by thread id, so the listings of
+ * one source read each rollout once it has said, a thread with no rollout is walked for once per DOT_ROLLOUT_MISS_MS
+ * (by `now`), and one listing walks the rollout folders at most once (rolloutFinder).
  */
-export async function listCodexSessions(codex: CodexCaller, since: number, env: NodeJS.ProcessEnv = process.env): Promise<OutsideSession[]> {
+export async function listCodexSessions(
+  codex: CodexCaller,
+  since: number,
+  env: NodeJS.ProcessEnv = process.env,
+  looks: RolloutLooks = newLooks(),
+  now: () => number = Date.now,
+): Promise<OutsideSession[]> {
   const sinceSec = Math.floor(since / 1000)
   const cwd = codexCwdFilter(env)
   const sessions: OutsideSession[] = []
+  const find = rolloutFinder(env)
   const params: Omit<ThreadListParams, 'cursor'> = {
     limit: CODEX_PAGE_SIZE,
     sortKey: 'updated_at',
@@ -72,9 +86,11 @@ export async function listCodexSessions(codex: CodexCaller, since: number, env: 
     ...(cwd ? { cwd } : {}),
   }
   for await (const page of codexThreadPages(codex, params)) {
-    for (const t of page) {
-      if (t.updatedAt < sinceSec) return sessions
-      if (t.ephemeral || !t.preview.trim()) continue
+    const older = page.findIndex((t) => t.updatedAt < sinceSec)
+    const listed = (older === -1 ? page : page.slice(0, older)).filter((t) => !t.ephemeral && t.preview.trim())
+    const at = now()
+    const byDot = await mapLimited(listed, ROLLOUT_READS, (t) => madeByDot(t, find, looks, at))
+    listed.forEach((t, i) => {
       const kind = sourceKind(t.source)
       sessions.push({
         provider: 'codex',
@@ -86,13 +102,82 @@ export async function listCodexSessions(codex: CodexCaller, since: number, env: 
         startedAt: t.createdAt * 1000,
         startedIn: startedIn('codex', undefined, kind),
         excluded: exclusion(t, kind),
-        parentRef: t.parentThreadId,
+        parentRef: byDot[i] ? DOT_PARENT_REF : t.parentThreadId,
       })
-    }
+    })
+    if (older !== -1) return sessions
   }
   return sessions
 }
 
+/** The originator the ChatGPT app records on threads it starts, a dot's local tasks among them. */
+const CHATGPT_APP_ORIGINATOR = 'Codex Desktop'
+
+/** How many of a listing page's rollouts are found and read for their thread source at once. */
+const ROLLOUT_READS = 4
+
+/** How long a look that found no rollout for a ChatGPT-app thread stands before the folders are walked for it again. */
+export const DOT_ROLLOUT_MISS_MS = 10 * 60_000
+
+/**
+ * What the rollouts said of ChatGPT-app threads' sources, kept across one source's listings (madeByDot): the decided
+ * answers (`sources`, null: names none or can never be told), where an undecided thread's rollout was found (`paths`),
+ * and when a look found none (`missed`).
+ */
+export interface RolloutLooks {
+  sources: Map<string, string | null>
+  paths: Map<string, string>
+  missed: Map<string, number>
+}
+
+const newLooks = (): RolloutLooks => ({ sources: new Map(), paths: new Map(), missed: new Map() })
+
+/**
+ * Whether a ChatGPT dot created the thread on this Mac (thread source cloud_threads.create). thread/list leaves
+ * threadSource out (thread/read has it), so for a thread the ChatGPT app started it is read from the rollout's first
+ * line, its session_meta (rolloutThreadSource), at the rollout rolloutOf finds. A thread's source never changes, so a
+ * decided answer is kept in `looks.sources` (null: names none, or can never be told, as a first line past the read
+ * limit) and the rollout is not looked for again: a source read from a first line, or a compressed rollout (a finished
+ * thread's, which would have to be decompressed), kept as not a dot's. A thread whose first line did not read (not yet
+ * whole) is read again by the next listing where it was found; one with no rollout yet is looked for again once
+ * DOT_ROLLOUT_MISS_MS passed since a look found none (`now`). Any other thread is not a dot's.
+ */
+async function madeByDot(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number): Promise<boolean> {
+  if (t.threadSource === DOT_THREAD_SOURCE) return true
+  if (t.threadSource || t.originator !== CHATGPT_APP_ORIGINATOR) return false
+  const { sources } = looks
+  if (!sources.has(t.id)) {
+    const path = await rolloutOf(t, find, looks, now)
+    const source = !path ? undefined : isCompressedRecord(path) ? null : await rolloutThreadSource(path)
+    if (source !== undefined) {
+      sources.set(t.id, source)
+      looks.paths.delete(t.id)
+    }
+  }
+  return sources.get(t.id) === DOT_THREAD_SOURCE
+}
+
+/**
+ * Where an undecided thread's rollout is: the path the listing names, or the one found for it before, while either is on
+ * disk (plain or compressed beside it: recordOnDisk); else the one `find` finds, unless a look found none within
+ * DOT_ROLLOUT_MISS_MS, so a thread with no rollout costs one walk of the folders per DOT_ROLLOUT_MISS_MS, not one per
+ * listing. What it finds is kept until the thread is decided.
+ */
+async function rolloutOf(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number): Promise<string | null> {
+  for (const known of [t.path, looks.paths.get(t.id)]) {
+    if (!known) continue
+    const onDisk = await recordOnDisk(known)
+    if (onDisk.size !== null) return onDisk.path
+  }
+  const missedAt = looks.missed.get(t.id)
+  if (missedAt !== undefined && now - missedAt < DOT_ROLLOUT_MISS_MS) return null
+  const path = await find(t.id)
+  if (path) {
+    looks.missed.delete(t.id)
+    looks.paths.set(t.id, path)
+  } else looks.missed.set(t.id, now)
+  return path
+}
 
 /**
  * Test only: ORBIT_OUTSIDE_CODEX_CWD (folders joined by the path delimiter) restricts the Codex listing to threads
@@ -173,15 +258,19 @@ export function codexSource(deps: {
   codex: CodexCaller
   readHistory: (nativeRef: string) => Promise<ProviderHistory | null>
   env?: NodeJS.ProcessEnv
+  /** The clock a look that found no rollout is timed by (DOT_ROLLOUT_MISS_MS), for tests. */
+  now?: () => number
 }): SessionSource {
   // Paths are read from `env` when used, never when built: the launch builds this before the terminal's environment
   // (CODEX_HOME) is in.
   const env = deps.env ?? process.env
+  // What the rollouts said of each thread's source, by thread id, for every listing of this source (madeByDot).
+  const looks = newLooks()
   return {
     provider: 'codex',
     // 2: threads an agent started (a ChatGPT dot's tasks among them) are found; the rollout-scanning listing missed them.
-    listingVersion: 2,
-    list: (since) => listCodexSessions(deps.codex, since, env),
+    listingVersion: 3,
+    list: (since) => listCodexSessions(deps.codex, since, env, looks, deps.now),
     // The app-server keeps whole seconds, so a cursor never takes the listing start's partial second.
     cursorCap: (listStart) => Math.floor(listStart / 1000) * 1000,
     folders: () => [codexSessionsDir(env)],

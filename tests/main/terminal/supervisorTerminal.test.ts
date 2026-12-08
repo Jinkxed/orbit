@@ -27,7 +27,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   codex.terminalShares = true
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
 })
 afterEach(() => {
   db.close()

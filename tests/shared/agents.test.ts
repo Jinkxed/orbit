@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { agentFor, type DetectedAgents, effectiveHidden, everyAgent, installedAgents, parseHidden, preferredAgent, runnable, setupState, withHidden } from '../../src/shared/agents'
+import {
+  agentFor,
+  type DetectedAgents,
+  effectiveHidden,
+  everyAgent,
+  foundMissing,
+  installedAgents,
+  isHiddenProvider,
+  parseHidden,
+  preferredAgent,
+  runnable,
+  setupState,
+  withHidden,
+} from '../../src/shared/agents'
 import { housekeepingChoice } from '../../src/shared/housekeeping'
-import { PROVIDERS } from '../../src/shared/types'
+import { CLI_PROVIDERS, isCliProvider, PROVIDERS } from '../../src/shared/types'
 
 const d = (claude: DetectedAgents['claude'], codex: DetectedAgents['codex'], gemini: DetectedAgents['gemini']): DetectedAgents => ({
   claude,
@@ -10,7 +23,7 @@ const d = (claude: DetectedAgents['claude'], codex: DetectedAgents['codex'], gem
 })
 
 describe('installedAgents', () => {
-  it('lists the installed providers in PROVIDERS order', () => {
+  it('lists the installed providers in CLI_PROVIDERS order', () => {
     expect(installedAgents(d('missing', 'installed', 'installed'))).toEqual(['codex', 'gemini'])
     expect(installedAgents(d('installed', 'unknown', 'missing'))).toEqual(['claude'])
   })
@@ -122,9 +135,9 @@ describe('agentFor', () => {
 
 describe('runnable', () => {
   it('lists the agents not found missing, plus the current one even when missing', () => {
-    expect(runnable(PROVIDERS, null, d('installed', 'missing', 'unknown'))).toEqual(['claude', 'gemini'])
-    expect(runnable(PROVIDERS, 'codex', d('installed', 'missing', 'unknown'))).toEqual(['claude', 'codex', 'gemini'])
-    expect(runnable(PROVIDERS, 'off', null)).toEqual(['claude', 'codex', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, null, d('installed', 'missing', 'unknown'))).toEqual(['claude', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, 'codex', d('installed', 'missing', 'unknown'))).toEqual(['claude', 'codex', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, 'off', null)).toEqual(['claude', 'codex', 'gemini'])
   })
 })
 
@@ -189,7 +202,7 @@ describe('withHidden', () => {
     const shown = withHidden(everyAgent('installed'), ['codex'])
     expect(preferredAgent(shown, 'codex')).toBe('claude')
     expect(setupState(withHidden(d('installed', 'installed', 'missing'), ['codex']), null)).toEqual({ kind: 'auto', agent: 'claude' })
-    expect(runnable(PROVIDERS, null, shown)).toEqual(['claude', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, null, shown)).toEqual(['claude', 'gemini'])
   })
 })
 
@@ -208,5 +221,35 @@ describe('effectiveHidden', () => {
 
   it('is the hidden set as stored before detection answers', () => {
     expect(effectiveHidden(null, ['codex'])).toEqual(['codex'])
+  })
+})
+
+describe('the dot is never an agent CLI', () => {
+  it('is a provider, but not an agent CLI', () => {
+    expect(PROVIDERS).toContain('dot')
+    expect(CLI_PROVIDERS).toEqual(['claude', 'codex', 'gemini'])
+    expect(isCliProvider('dot')).toBe(false)
+    expect(isCliProvider('codex')).toBe(true)
+  })
+
+  it('is never detected: detection covers the three CLIs only', () => {
+    expect(everyAgent('installed')).toEqual({ claude: 'installed', codex: 'installed', gemini: 'installed' })
+    expect(foundMissing(everyAgent('missing'), 'dot')).toBe(false)
+    expect(foundMissing(everyAgent('missing'), 'codex')).toBe(true)
+    expect(foundMissing(null, 'codex')).toBe(false)
+  })
+
+  it('is never the default agent or a setup choice, even when stored as one', () => {
+    expect(preferredAgent(d('missing', 'installed', 'missing'), 'dot')).toBe('codex')
+    expect(preferredAgent(null, 'dot')).toBe('claude')
+    expect(setupState(d('installed', 'installed', 'missing'), 'dot')).toEqual({ kind: 'choose', installed: ['claude', 'codex'], stale: null })
+    expect(setupState(d('missing', 'installed', 'missing'), 'dot')).toEqual({ kind: 'auto', agent: 'codex' })
+    expect(setupState(everyAgent('missing'), 'dot')).toEqual({ kind: 'none' })
+  })
+
+  it('is never hidden: a stored dot drops from the hidden set', () => {
+    expect(parseHidden('["dot","codex"]')).toEqual(['codex'])
+    expect(isHiddenProvider(['codex'], 'dot')).toBe(false)
+    expect(isHiddenProvider(['codex'], 'codex')).toBe(true)
   })
 })

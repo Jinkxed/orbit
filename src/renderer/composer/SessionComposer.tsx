@@ -11,12 +11,15 @@ import type { Attachment } from '../../shared/attachments'
 import { EMPTY_COMMAND, shellCommand } from '../../shared/shell'
 import { FORK_CONTEXT_AS_OF, SCRATCH } from '../../shared/thread'
 import type { ChildDefaults, NewSession, SessionRef } from '../../shared/thread'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isPermissionProfile } from '../../shared/types'
 import type { AgentChoice, OrbitBridge, PermissionProfile, Provider } from '../../shared/types'
 import { folderName } from '../board/folders'
 import { errorMessage } from '../../shared/errors'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
+import { dotDisplayName, dotUnavailable } from '../../shared/dot'
+import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { SettingsError } from '../HousekeepingPicker'
 import { useSettingsChoice } from '../state/useSettingsChoice'
@@ -175,8 +178,15 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
   useEffect(() => {
     if (forkBlocked) setHow('fresh')
   }, [forkBlocked])
+  // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
+  // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
+  const traits = PROVIDER_TRAITS[picks.choice.provider]
+  const dot = useDot().status
+  // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
+  const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
+  const folder = traits.local ? picks.folder : SCRATCH
   const newSession = (text: string, images: Attachment[], command?: string): NewSession => ({
-    ...picks.choice, folder: picks.folder!, permissionProfile: picks.permission, text,
+    ...picks.choice, folder: folder!, permissionProfile: picks.permission, text,
     ...withImages(images),
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
     ...(command === undefined ? {} : { command }),
@@ -188,9 +198,9 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
     <ComposerShell
       {...shell}
       action={action}
-      blocked={blocked ?? (picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
-      canSend={picks.folder !== null}
+      canSend={folder !== null}
       settingsError={picks.error}
       lead={
         <>
@@ -204,7 +214,7 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
               </Button>
             </HStack>
           )}
-          {folderCheck.suggested && picks.folder && (
+          {folderCheck.suggested && picks.folder && traits.local && (
             <HStack gap="gap-sm" align="center" justify="between" className={styles.lead} role="status">
               <Text variant="body-sm" tone="secondary" as="span">
                 This reads like work in {folderName(folderCheck.suggested)}
@@ -223,9 +233,9 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
         </>
       }
       commands={{
-        target: picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: traits.local && picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
-        files: picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
       }}
       onSend={(text, images, command) => folderCheck.start(newSession(text, images, command))}
@@ -233,20 +243,25 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
       resend={folderCheck.resend}
       pickers={
         <>
-          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} />
-          <FolderPicker
-            value={picks.folder}
-            recent={picks.recent}
-            disabled={sending}
-            onChange={picks.setFolder}
-            onChoose={() =>
-              void action.run(async () => {
-                const picked = await mode.chooseFolder()
-                if (picked) picks.setFolder(picked)
-              })
-            }
-          />
-          <PermissionPicker value={picks.permission} disabled={sending} onChange={picks.setPermission} />
+          {/* A child session never runs on a provider that keeps one conversation of its own (the dot). */}
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} />
+          {traits.local && (
+            <>
+              <FolderPicker
+                value={picks.folder}
+                recent={picks.recent}
+                disabled={sending}
+                onChange={picks.setFolder}
+                onChoose={() =>
+                  void action.run(async () => {
+                    const picked = await mode.chooseFolder()
+                    if (picked) picks.setFolder(picked)
+                  })
+                }
+              />
+              <PermissionPicker value={picks.permission} disabled={sending} onChange={picks.setPermission} />
+            </>
+          )}
           {child && (
             <ToggleGroup
               aria-label="Start from"
@@ -565,11 +580,16 @@ function ComposerShell({
   )
 }
 
-/** A reply's fixed model (or provider, when the model is unknown) and folder, as quiet words. */
+/**
+ * A reply's fixed model (or provider, when the model is unknown) and folder, as quiet words. The ChatGPT dot shows by its
+ * own name, and has no folder.
+ */
 function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
+  const dot = mode.provider === 'dot'
+  const dotName = dotDisplayName(useDot().status)
   // The model's name follows the catalog: one discovered later shows its name, not its id.
   useModels()
-  const model = mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
+  const model = dot ? dotName : mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
   return (
     <>
       {mode.agent ? (
@@ -616,7 +636,8 @@ function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof u
       const letGo = same && pending.suggested === null
       // The same message sent again, from the box or a button, is still the spoken start it was.
       const voice = said ?? (same ? pending.voice : undefined)
-      if (mode.checkFolder && !letGo) {
+      // A provider that runs nowhere on this Mac (the dot) has no folder to be wrong about.
+      if (mode.checkFolder && !letGo && PROVIDER_TRAITS[input.provider].local) {
         let suggested: string | null
         try {
           suggested = await mode.checkFolder(input.folder, input.text)

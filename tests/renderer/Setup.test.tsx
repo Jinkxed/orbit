@@ -4,7 +4,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
+import { DOT_ENABLED_KEY } from '../../src/shared/dot'
 import { holdDetection } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
 
@@ -51,12 +53,75 @@ describe('First-run setup', () => {
     await welcome()
     fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
     expect(screen.getByRole('radio', { name: 'ChatGPT' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await board()
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
     expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
     // The board composer, mounted under setup, starts a new session on the agent just chosen.
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
+  })
+
+  it('picking ChatGPT asks whether there is a ChatGPT dot: Continue waits for the answer, and Yes stores the dot on', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    // Not asked with Claude picked.
+    expect(screen.queryByRole('radiogroup', { name: DOT_QUESTION })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    const question = screen.getByRole('radiogroup', { name: DOT_QUESTION })
+    expect(screen.getByText(DOT_QUESTION)).toBeInTheDocument()
+    expect(within(question).getAllByRole('radio').map((r) => [r.getAttribute('aria-label'), r.getAttribute('aria-checked')])).toEqual([
+      ['Yes', 'false'],
+      ['No', 'false'],
+    ])
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    fireEvent.click(within(question).getByRole('radio', { name: 'Yes' }))
+    expect(within(question).getByRole('radio', { name: 'Yes' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await bridge.settings.get(DOT_ENABLED_KEY)).toBe('on')
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+  })
+
+  it('No stores the dot off', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await bridge.settings.get(DOT_ENABLED_KEY)).toBe('off')
+  })
+
+  it('an answer given, then Claude picked: the question goes and Continue stores nothing about the dot', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Yes' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude' }))
+    expect(screen.queryByRole('radiogroup', { name: DOT_QUESTION })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await bridge.settings.get(DOT_ENABLED_KEY)).toBeNull()
+    expect(await bridge.settings.get('agent.preferred')).toBe('claude')
+  })
+
+  it("the dot's answer failing to save keeps the page, says why, and stores no preferred agent", async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => (key === DOT_ENABLED_KEY ? Promise.reject(new Error('disk full')) : set(key, value))
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Yes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    expect(await bridge.settings.get('agent.preferred')).toBeNull()
   })
 
   it('a failed write keeps the page and says why', async () => {
@@ -164,7 +229,7 @@ describe('First-run setup', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(detect).toHaveBeenLastCalledWith(true))
     expect(await screen.findByText('No other agents found.')).toBeInTheDocument()
-    expect(screen.getAllByRole('radio')).toHaveLength(2)
+    expect(within(screen.getByRole('radiogroup', { name: 'Default agent' })).getAllByRole('radio')).toHaveLength(2)
 
     found = everyAgent('installed')
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))

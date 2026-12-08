@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { errorMessage } from '../../shared/errors'
 import { isRecord, isStrings } from '../../shared/guards'
 import { type DiscoveredModels, type ModelInfo, setDiscovered } from '../../shared/models'
-import { PROVIDERS, type Provider } from '../../shared/types'
+import { CLI_PROVIDERS, type CliProvider } from '../../shared/types'
 import { writePrivateJson } from '../fsAtomic'
 import { readJsonObjectSync } from '../jsonl'
 import { createProviderReader } from '../providerReader'
@@ -12,12 +12,12 @@ export const MODELS_REFRESH_MS = 24 * 60 * 60_000
 
 export interface ModelServiceDeps {
   /** The providers to read: installed and not hidden. Asked on every refresh, so hiding one takes effect at once. */
-  visible(): Provider[]
+  visible(): CliProvider[]
   /**
    * Reads one provider's models. A rejection (or no models at all) keeps that provider's last list; the others are
    * unaffected. The signal aborts when the service stops, so a CLI still running is stopped.
    */
-  fetchers: Record<Provider, (signal: AbortSignal) => Promise<ModelInfo[]>>
+  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<ModelInfo[]>>
   /** Where the lists, and when they were last read in full, are saved across launches (`models.json` in the data root). */
   file: string
   /** Called as each read that changed a provider's list lands, once that list is applied and saved. Never after stop. */
@@ -40,7 +40,7 @@ export interface ModelService {
    * Reads the models again for `providers` (default all) among the visible ones. A provider already being read is not
    * read twice: the call waits on the read in flight. Never rejects.
    */
-  refresh(providers?: Provider[]): Promise<DiscoveredModels>
+  refresh(providers?: CliProvider[]): Promise<DiscoveredModels>
   /** The hidden providers changed: a provider just shown is read now. Never rejects. */
   visibilityChanged(): Promise<DiscoveredModels>
   /**
@@ -70,7 +70,7 @@ export interface ModelService {
 }
 
 /** A saved entry as ModelInfo, or null when it is not one of `provider`'s models. */
-function savedModel(provider: Provider, v: unknown): ModelInfo | null {
+function savedModel(provider: CliProvider, v: unknown): ModelInfo | null {
   if (!isRecord(v) || v['provider'] !== provider || typeof v['id'] !== 'string' || !v['id'] || typeof v['label'] !== 'string') return null
   const efforts = v['efforts']
   return {
@@ -109,7 +109,7 @@ export function loadModels(file: string, now = Date.now()): SavedModels {
   if (!isRecord(raw)) return { lists: {}, readAt: 0 }
   const claudeVersion = typeof raw['claudeVersion'] === 'string' && raw['claudeVersion'] ? raw['claudeVersion'] : undefined
   const lists: DiscoveredModels = {}
-  for (const p of PROVIDERS) {
+  for (const p of CLI_PROVIDERS) {
     const ids = new Set<string>()
     const list = (Array.isArray(raw[p]) ? raw[p] : []).flatMap((v: unknown): ModelInfo[] => {
       const model = savedModel(p, v)
@@ -160,7 +160,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
   /** Each version's one read this launch (claudeVersionSeen), in flight or settled, keyed by version. */
   const claudeReadFor = new Map<string, Promise<DiscoveredModels>>()
   /** The providers visible as of the last full read, start or visibility change: what visibilityChanged compares against. */
-  let shown = new Set<Provider>()
+  let shown = new Set<CliProvider>()
   const reader = createProviderReader<ModelInfo[]>({
     fetchers: {
       ...deps.fetchers,
@@ -188,7 +188,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
    * it to the catalog, saves it and tells the window, at once. A failed read, or one that listed nothing, keeps the last
    * list and logs why.
    */
-  function keep(provider: Provider, outcome: PromiseSettledResult<ModelInfo[]>): boolean {
+  function keep(provider: CliProvider, outcome: PromiseSettledResult<ModelInfo[]>): boolean {
     if (!answered(outcome)) {
       const why = outcome.status === 'rejected' ? errorMessage(outcome.reason) : 'it listed no models'
       console.warn(`[orbit] could not read ${provider}'s models; keeping the last list: ${why}`)
@@ -225,7 +225,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
    * Reads these providers (each publishes as it lands, keep). A full read that one of its own reads answered then
    * saves when it started; one where every read failed saves nothing, so it is tried again.
    */
-  async function readAll(providers: Provider[], full = false): Promise<void> {
+  async function readAll(providers: CliProvider[], full = false): Promise<void> {
     const startedAt = now()
     const { outcomes } = await reader.read(providers)
     if (!full || reader.stopped || !Object.values(outcomes).some(answered)) return
@@ -233,10 +233,10 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
     save()
   }
 
-  async function refresh(providers?: Provider[]): Promise<DiscoveredModels> {
+  async function refresh(providers?: CliProvider[]): Promise<DiscoveredModels> {
     const visible = deps.visible()
     if (!providers && !reader.stopped) shown = new Set(visible)
-    await readAll((providers ?? PROVIDERS).filter((p) => visible.includes(p)), !providers)
+    await readAll((providers ?? CLI_PROVIDERS).filter((p) => visible.includes(p)), !providers)
     return lists
   }
 

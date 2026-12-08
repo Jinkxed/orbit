@@ -5,15 +5,15 @@ import type { AgentPresence } from '../shared/agents'
 import { isChromeProvider } from '../shared/chrome'
 import { errorMessage } from '../shared/errors'
 import { isRemoteControlProvider } from '../shared/remoteControl'
-import { PROVIDERS } from '../shared/types'
-import type { OrbitBridge, Provider } from '../shared/types'
+import { CLI_PROVIDERS } from '../shared/types'
+import type { CliProvider, OrbitBridge } from '../shared/types'
 import { severityOf } from '../shared/usage'
 import type { ProviderUsage, UsageWindow } from '../shared/usage'
 import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import { ModelsSettings } from './ModelsSettings'
-import { PROVIDER_NAME } from './providerNames'
 import { RemoteControlLine } from './RemoteControlSettings'
 import styles from './Settings.module.css'
 import { useAgents } from './state/useAgents'
@@ -61,7 +61,7 @@ export function ProvidersSettings({
 
   const installed = raw ? installedAgents(raw) : []
   /** Hiding `p` would leave no installed provider shown: it is installed and hiding it too would hide nothing in effect (effectiveHidden). */
-  const lastShown = (p: Provider) => installed.includes(p) && effectiveHidden(raw, [...hidden, p]).length === 0
+  const lastShown = (p: CliProvider) => installed.includes(p) && effectiveHidden(raw, [...hidden, p]).length === 0
 
   /**
    * Stores the hidden set with `provider` shown or hidden, starting from the stored set rather than the one in effect, so
@@ -69,9 +69,9 @@ export function ProvidersSettings({
    * fallback would show anyway (every other installed one is stored hidden) shows the other installed ones instead: the
    * click is the newer choice, and stored choices for providers not installed stay.
    */
-  const setShown = (provider: Provider, show: boolean) => {
+  const setShown = (provider: CliProvider, show: boolean) => {
     setError(null)
-    let next = PROVIDERS.filter((p) => (p === provider ? !show : storedHidden.includes(p)))
+    let next = CLI_PROVIDERS.filter((p) => (p === provider ? !show : storedHidden.includes(p)))
     if (!show && installed.includes(provider) && !effectiveHidden(raw, next).includes(provider)) {
       next = next.filter((p) => p === provider || !installed.includes(p))
     }
@@ -93,7 +93,7 @@ export function ProvidersSettings({
   return (
     <>
       <div role="group" aria-label="Providers" className={styles.group}>
-        {PROVIDERS.map((p) => {
+        {CLI_PROVIDERS.map((p) => {
           const name = PROVIDER_NAME[p]
           const presence = raw?.[p]
           const shown = !hidden.includes(p)

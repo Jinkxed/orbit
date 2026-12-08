@@ -1,3 +1,4 @@
+import { isRecord } from './guards'
 import { capitalize } from './text'
 import { acpEditPath, firstTargetString } from './toolTarget'
 import type { PendingRequest } from './types'
@@ -29,6 +30,13 @@ export type PromptView =
        * when a session grant is not offered.
        */
       sessionScope: string | null
+      /** The words on its accept and decline buttons: Allow and Deny (ALLOW_DENY), or the dot's Approve and Decline. */
+      decisions: { accept: string; decline: string }
+      /**
+       * Why accepting cannot answer it from Orbit, said under its buttons, whose accept is then off; absent when it can.
+       * A ChatGPT dot's confirmation that asks for more than a yes is answered in ChatGPT (declining still answers it).
+       */
+      acceptBlocked?: string
     }
   | { kind: 'question'; questions: QuestionView[] }
 
@@ -43,7 +51,7 @@ export interface DetailLine {
 
 type Json = Record<string, unknown>
 
-const asObject = (v: unknown): Json => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {})
+const asObject = (v: unknown): Json => (isRecord(v) ? v : {})
 const asString = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 
 function options(raw: unknown): QuestionView['options'] {
@@ -79,6 +87,9 @@ function questions(
   return out
 }
 
+/** An agent CLI's approval buttons' words. */
+const ALLOW_DENY = { accept: 'Allow', decline: 'Deny' }
+
 function claudeApproval(prompt: Json): PromptView {
   const tool = asString(prompt['tool_name']) ?? 'tool'
   const target = firstTargetString(asObject(prompt['input']))
@@ -90,6 +101,7 @@ function claudeApproval(prompt: Json): PromptView {
     reason: asString(prompt['description']),
     // The adapter stores the session rule's text (such as "Edit(//path)"); the card shows it verbatim.
     sessionScope: asString(prompt['sessionScope']),
+    decisions: ALLOW_DENY,
   }
 }
 
@@ -136,6 +148,7 @@ function codexApproval(prompt: Json): PromptView {
       cwd: null,
       reason: asString(params['reason']),
       sessionScope: grantRoot ? `Writes under ${grantRoot}` : 'These file changes',
+      decisions: ALLOW_DENY,
     }
   }
   if (method === 'item/permissions/requestApproval') {
@@ -146,6 +159,7 @@ function codexApproval(prompt: Json): PromptView {
       cwd: asString(params['cwd']),
       reason: asString(params['reason']),
       sessionScope: 'These permissions',
+      decisions: ALLOW_DENY,
     }
   }
   const command = asString(params['command'])
@@ -158,6 +172,7 @@ function codexApproval(prompt: Json): PromptView {
     // Probed against the app-server (docs/feasibility.md, Approvals): acceptForSession allows this exact command
     // string again for the thread, and any other command still asks. So the scope is the command itself.
     sessionScope: command ?? 'This command',
+    decisions: ALLOW_DENY,
   }
 }
 
@@ -220,12 +235,80 @@ function geminiApproval(prompt: Json): PromptView {
     cwd: null,
     reason: asString(input['toolSummary']),
     sessionScope: null,
+    decisions: ALLOW_DENY,
   }
 }
 
-/** Turns a stored pending prompt (Claude, Codex or Gemini shape) into what the card renders. */
+/** A detail row's value as shown: text as is, a number or yes/no as written, anything else as its JSON. */
+const shownValue = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : (JSON.stringify(v) ?? '')
+
+/** What a dot confirmation's card says when it replaced the version Chad answered: that one was not sent. */
+export const DOT_CONFIRMATION_CHANGED = 'This confirmation changed; look at it again'
+
+/**
+ * A ChatGPT dot's confirmation, stored as `{ dot: { title?, message, details, fingerprint, acceptContent?, changed? } }`:
+ * its title (else "Confirm"), its message, then each detail row's label over its exact value, answered Approve or
+ * Decline, never for the session. `fingerprint` is the version shown, which an answer must still match. `acceptContent`
+ * is present only when a plain yes answers it; without it, Approve is off and the card says to answer it in ChatGPT
+ * (acceptBlocked). `changed` marks the version that replaced one Chad answered while it changed, so the card says why
+ * it is back (DOT_CONFIRMATION_CHANGED). A shape this does not recognise is shown raw rather than hidden behind an
+ * Approve button.
+ */
+function dotApproval(raw: unknown): PromptView {
+  const dot = asObject(raw)
+  const details: DetailLine[] = []
+  const message = asString(dot['message'])
+  if (message) details.push({ label: message })
+  if (Array.isArray(dot['details'])) {
+    for (const row of dot['details'].map(asObject)) {
+      const label = asString(row['label'])
+      const value = 'value' in row ? shownValue(row['value']) : ''
+      if (label || value) details.push({ ...(label ? { label } : {}), ...(value ? { code: value } : {}) })
+    }
+  }
+  if (details.length === 0) details.push({ code: JSON.stringify(raw) ?? String(raw) })
+  return {
+    kind: 'approval',
+    title: asString(dot['title']) ?? 'Confirm',
+    details,
+    cwd: null,
+    reason: dot['changed'] === true ? DOT_CONFIRMATION_CHANGED : null,
+    sessionScope: null,
+    decisions: { accept: 'Approve', decline: 'Decline' },
+    ...(isRecord(dot['acceptContent']) ? {} : { acceptBlocked: 'Answer this one in ChatGPT' }),
+  }
+}
+
+/** `value` as JSON with every object's keys in order, so the same content always reads the same. */
+const stableJson = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(stableJson).join(',')}]`
+    : isRecord(value)
+      ? `{${Object.keys(value)
+          .filter((k) => value[k] !== undefined)
+          .sort()
+          .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
+          .join(',')}}`
+      : (JSON.stringify(value) ?? 'null')
+
+/**
+ * The version of a request a stored prompt shows, which an answer names (RequestAnswer's `version`): for a dot
+ * confirmation, everything its card shows and Approve sends (its fingerprint, title, message, detail rows and
+ * acceptContent, keys in a fixed order), so a confirmation that changed under the same fingerprint is another version.
+ * The changed mark is not part of it. Null for a request that has no versions (every other provider's).
+ */
+export function promptVersion(prompt: unknown): string | null {
+  const dot = asObject(asObject(prompt)['dot'])
+  if (typeof dot['fingerprint'] !== 'string') return null
+  return stableJson([dot['fingerprint'], dot['title'] ?? null, dot['message'] ?? null, dot['details'] ?? null, dot['acceptContent'] ?? null])
+}
+
+/** Turns a stored pending prompt (dot, Claude, Codex or Gemini shape) into what the card renders. */
 export function describePending(pending: Pick<PendingRequest, 'kind' | 'prompt'>): PromptView {
   const prompt = asObject(pending.prompt)
+  // The dot's confirmations first: they are approvals whatever else the prompt carries.
+  if ('dot' in prompt) return dotApproval(prompt['dot'])
   // Gemini asks only for approvals; checked first, since Codex prompts carry a method too.
   if (prompt['method'] === GEMINI_PERMISSION_METHOD) return geminiApproval(prompt)
   const isCodex = typeof prompt['method'] === 'string'

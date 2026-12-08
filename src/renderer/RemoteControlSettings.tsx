@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, DropdownSelect, Text } from '@orbit/design-system'
 import { errorMessage } from '../shared/errors'
-import { offUnlessOn, ON_OFF_OPTIONS } from '../shared/onOff'
+import { offUnlessOn, ON_OFF_OPTIONS, readOnOff } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import { plural } from '../shared/text'
 import { SettingsError } from './HousekeepingPicker'
-import { PROVIDER_NAME } from './providerNames'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import styles from './Settings.module.css'
 import { useBridgeRead } from './state/useBridgeRead'
 import { useNow } from './state/useNow'
@@ -54,7 +54,7 @@ export function worksFor(expiresAt: string, now: number): string | null {
  */
 export function RemoteControlLine({ provider, settings, phone }: { provider: RemoteControlProvider; settings: OrbitBridge['settings']; phone: Phone }) {
   const key = REMOTE_CONTROL_KEYS[provider]
-  const read = useCallback(async (s: OrbitBridge['settings']): Promise<string> => (offUnlessOn(await s.get(key)) ? 'on' : 'off'), [key])
+  const read = useMemo(() => readOnOff(key, offUnlessOn), [key])
   const { value, ready, write, error } = useSettingsChoice(settings, 'off', read)
   const readStatus = useCallback(() => phone.remoteControl.status(provider), [phone, provider])
   const rereads = useMemo(() => changes(provider, key), [provider, key])

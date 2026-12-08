@@ -2,9 +2,9 @@ import { InputControlItem, Text } from '@orbit/design-system'
 import { useState } from 'react'
 import { modelShown, providerCatalog } from '../shared/models'
 import type { ModelInfo } from '../shared/models'
-import type { Provider } from '../shared/types'
+import type { CliProvider } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
-import { PROVIDER_NAME } from './providerNames'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import styles from './Settings.module.css'
 import { useModels } from './state/useModels'
 import { saveFailed } from './state/useSettingsChoice'
@@ -16,7 +16,7 @@ import { saveFailed } from './state/useSettingsChoice'
  * the model shows in pickers (modelShown); a click shows or hides it at once and stores it (useModels' setShown), and a
  * failed write puts the box back and says it was not saved.
  */
-export function ModelsSettings({ provider }: { provider: Provider }) {
+export function ModelsSettings({ provider }: { provider: CliProvider }) {
   const { shown, setShown } = useModels()
   const [error, setError] = useState<string | null>(null)
   const models = providerCatalog(provider).filter((m) => !m.retired)

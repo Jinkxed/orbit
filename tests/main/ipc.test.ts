@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
-import type { ForYouOp } from '../../src/shared/types'
+import type { ForYouOp, RenameReach } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
@@ -26,7 +26,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
@@ -83,7 +83,7 @@ describe('registerIpc before the launch check finishes', () => {
   ]
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
   const supervisor = (claude = new FakeAdapter('claude')) =>
-    new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   /** A call as the renderer makes it: a handler that throws at once rejects, like one that fails later. */
   const call = (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
   /** What a call has come to so far: 'pending' until it settles. */
@@ -142,6 +142,38 @@ describe('registerIpc before the launch check finishes', () => {
     expect(await call('orbit:sessions:list')).toMatchObject([{ kind: 'run', provider: 'codex', title: 'Loose placeholder', lastTurn: 'in_progress' }])
     expect(await call('orbit:board:layout')).toEqual({ groups: [], groupOf: {}, pinned: [goalCardKey(goalId)] })
     expect(await call('orbit:todos:list')).toMatchObject({ todos: [{ text: 'Ping the vendor', state: 'open' }], suggestions: [] })
+  })
+
+  it("the board's lists carry the dot's running tasks on its row and fold its local Codex task under it", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
+    const dotRun = createStepAndRun(db, { goalId: null, instruction: 'Hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    setNativeRef(db, dotRun.id, 'room-pip')
+    const { id: taskId } = upsertExternalSession(db, { provider: 'codex', nativeRef: 'task-1', folder: null, title: 'Local task', firstMessage: 'Placeholder', lastActivityAt: 1 })
+    const jobs = [{ id: 'task-1', kind: 'agent' as const, name: 'Local task', startedAt: new Date().toISOString(), activity: null }]
+    const dot = { status: () => ({ state: 'ready' as const, name: 'Pip', roomId: 'room-pip' }), refresh: async () => ({ state: 'ready' as const, name: 'Pip', roomId: 'room-pip' }), board: () => ({ roomId: 'room-pip', jobs, taskIds: new Set(['task-1']) }) }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: new Promise<void>(() => {}), dot })
+    expect(await call('orbit:sessions:list')).toMatchObject([{ id: dotRun.id, provider: 'dot', jobs }])
+    expect(await call('orbit:outside:list')).toMatchObject([{ id: taskId, parentId: dotRun.id }])
+  })
+
+  it("the board's lists mark the dot's own work by every task id it named this launch, as the updates' rows do, while it is not connected", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'task-2', folder: null, title: 'Earlier task', firstMessage: 'Placeholder', lastActivityAt: 1 })
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'typed', folder: null, title: 'Typed by hand', firstMessage: 'Placeholder', lastActivityAt: 2 })
+    // A task of the dot's Chad continued in Orbit is a run on the board: still the dot's own work.
+    const continued = createStepAndRun(db, { goalId: null, instruction: 'Hi', action: null, provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
+    setNativeRef(db, continued.id, 'task-3')
+    const off = { state: 'off' as const }
+    const dot = { status: () => off, refresh: async () => off, board: () => null, taskIds: () => new Set(['task-2', 'task-3']) }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: new Promise<void>(() => {}), dot })
+    const outside = (await call('orbit:outside:list')) as { title: string; dotTask?: true }[]
+    expect(outside.map((r) => [r.title, r.dotTask ?? false])).toEqual([
+      ['Typed by hand', false],
+      ['Earlier task', true],
+    ])
+    expect(await call('orbit:sessions:list')).toMatchObject([{ id: continued.id, dotTask: true }])
   })
 
   it('no other channel answers before ready: a channel waits unless it is opted in', async () => {
@@ -233,7 +265,7 @@ describe('usage channel', () => {
   })
 
   it('reads usage and models visibility again when the hidden providers setting changes, and for no other setting', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const usage = { visibilityChanged: vi.fn(async () => ({})) }
     const models = { visibilityChanged: vi.fn(async () => ({})) }
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onSetting: visibilityOnSetting(usage, models) })
@@ -280,7 +312,7 @@ describe('models channel', () => {
 
 describe('agent detection channel', () => {
   it('waits for the terminal environment (it reads PATH) but not for the launch check', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const found = { detected: everyAgent('installed'), preferred: 'claude' } as const
     const detect = vi.fn(async () => found)
     let adopt!: () => void
@@ -297,7 +329,7 @@ describe('agent detection channel', () => {
   })
 
   it('answers before the launch check and passes fresh only when it is true', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'unknown' }, preferred: 'claude' } as const
     const detect = vi.fn(async () => found)
     const never = new Promise<void>(() => {})
@@ -309,7 +341,7 @@ describe('agent detection channel', () => {
   })
 
   it('calls onAgentsChecked after a fresh detection only, once it finished', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'missing' }, preferred: 'claude' } as const
     const order: string[] = []
     const detect = vi.fn(async (fresh?: boolean) => (order.push(`detect:${fresh}`), found))
@@ -326,7 +358,7 @@ describe('agent detection channel', () => {
     let installed: string | null = '2.1.320'
     Object.assign(claude, { cliVersion: async () => installed })
     const onClaudeVersion = vi.fn()
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onClaudeVersion })
     await expect(handlers.get('orbit:claude:version')!({})).resolves.toBe('2.1.320')
     installed = '2.1.321'
@@ -343,7 +375,7 @@ describe('outside session channels', () => {
     const goalId = createGoal(db, { title: 'Outside', icon: 'rocket', color: 'blue' }).id
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
-    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const scan = vi.fn(async () => 0)
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
@@ -377,7 +409,7 @@ describe('outside session channels', () => {
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const row = (provider: 'claude' | 'codex', nativeRef: string) =>
@@ -407,7 +439,7 @@ describe('outside session channels', () => {
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const release = vi.spyOn(sup, 'releaseWhenIdle')
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
@@ -423,7 +455,7 @@ describe('outside session channels', () => {
 
   it('dismiss hides the session from the list', async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const { id } = upsertExternalSession(db, {
@@ -434,14 +466,14 @@ describe('outside session channels', () => {
     expect(await call('orbit:outside:list')).toEqual([])
   })
   it('settings:get and themes:list answer before the launch check finishes, for the first paint', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: new Promise(() => {}) })
     expect(await handlers.get('orbit:settings:get')!({}, 'appearance')).toBeNull()
     expect(await handlers.get('orbit:themes:list')!({})).toEqual({ themes: [], errors: [] })
   })
   it('orbit:themes:list reads ORBIT_HOME/themes; orbit:themes:setGround checks the ground before keeping it', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs')
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     mkdirSync(join(root, 'themes'))
@@ -456,7 +488,7 @@ describe('outside session channels', () => {
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
-      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
       const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
       const made = (await call('orbit:todos:create', { text: 'Ping the vendor' })) as { id: string }
@@ -488,7 +520,7 @@ describe('outside session channels', () => {
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
-      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
       const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
       const mine = createTodo(db, { text: 'Call the vendor', by: 'chad', origin: 'manual' }).id
@@ -530,7 +562,7 @@ describe('outside session channels', () => {
       vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
     })
     const setup = (claude = new FakeAdapter('claude'), jobs: IpcJobs = NO_JOBS) => {
-      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
       registerIpc(db, sup, jobs, { agents: AGENTS })
       return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
     }
@@ -730,7 +762,7 @@ describe('outside session channels', () => {
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     type Listed = { todos: { id: string; text: string; state: string; createdBy: string; source: { opens: boolean } | null; lastEvent: { id: string; by: string } | null }[] }
@@ -796,7 +828,7 @@ describe('orbit:search', () => {
     const { ensureSessionIndex } = await import('../../src/main/store/sessionIndex')
     // As at launch, before any channel answers.
     ensureSessionIndex(db, homedir())
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
 
@@ -835,7 +867,7 @@ describe('orbit:search', () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const { ensureSessionIndex } = await import('../../src/main/store/sessionIndex')
     ensureSessionIndex(db, homedir())
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const goalId = createGoal(db, { title: 'Zebracorn launch', icon: 'rocket', color: 'blue' }).id
@@ -872,7 +904,7 @@ describe('orbit:search', () => {
 
 describe('Tasks channels', () => {
   const setup = (runner?: { tell: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }) => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, forYou: () => runner as never })
     return (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
   }
@@ -918,7 +950,7 @@ describe('Agents tab channels', () => {
   })
   /** Registers the channels over a hub of `readers` (none: before the launch made it), its broadcasts sent to the windows. */
   const setup = (readers?: Reader[]) => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const hub = readers && standingHub(readers, { onChange: () => broadcast({ kind: 'standing' }) })
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, standing: () => hub })
     return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
@@ -939,7 +971,7 @@ describe('Agents tab channels', () => {
     db.prepare('UPDATE external_sessions SET background_job_list = ? WHERE id = ?').run(JSON.stringify(jobs), id)
     markDone(db, goalId)
     const ready = deferred()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: ready.promise })
     let answer: unknown = 'pending'
     void Promise.resolve(handlers.get('orbit:standing:goalJobs')!({})).then((v) => (answer = v))
@@ -1032,7 +1064,7 @@ describe('the Sites tab', () => {
   const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }
   /** Registers the channels over a hub of `readers` (none: before the launch made it). */
   const setup = (readers?: SiteReader[]) => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const hub = readers && sitesHub(readers, { onChange: () => broadcast({ kind: 'sites' }) })
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sites: () => hub })
     return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
@@ -1068,7 +1100,7 @@ describe('session channels', () => {
   function setup(watches = { watch: vi.fn(async () => {}), unwatch: vi.fn() }) {
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
-    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, watches })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
     return { call, claude, codex, watches }
@@ -1094,7 +1126,7 @@ describe('session channels', () => {
 
   it("runs `!` commands in the session's folder without a turn; the next reply carries them, once", async () => {
     const claude = new FakeAdapter('claude')
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const sh = (command: string, cwd: string) => spawn('/bin/sh', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] as const })
     const shells = new ShellRuns(() => {}, sh)
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, shells })
@@ -1131,7 +1163,7 @@ describe('session channels', () => {
 
   it('a command reply goes alone and leaves the `!` output for the next message', async () => {
     const claude = new FakeAdapter('claude')
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const sh = (command: string, cwd: string) => spawn('/bin/sh', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] as const })
     const shells = new ShellRuns(() => {}, sh)
     const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
@@ -1162,7 +1194,7 @@ describe('session channels', () => {
   it("classifies Chad's typed text once where it enters, against the target the `/` menu listed for", async () => {
     const goalId = createGoal(db, { title: 'Typed', icon: 'rocket', color: 'blue' }).id
     const claude = new FakeAdapter('claude')
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
     const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, commands })
@@ -1205,7 +1237,7 @@ describe('session channels', () => {
   it('a command a menu row completed that has gone since is refused, not sent as text, on every path (C5)', async () => {
     const goalId = createGoal(db, { title: 'Gone', icon: 'rocket', color: 'blue' }).id
     const claude = new FakeAdapter('claude')
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
     const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, commands })
@@ -1232,7 +1264,7 @@ describe('session channels', () => {
     const goalId = createGoal(db, { title: 'Handoff', icon: 'rocket', color: 'blue' }).id
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
-    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
     const commands = { list: vi.fn(async () => ({ commands: [compact], heldElsewhere: false })), call: vi.fn(async (_t: unknown, text: string) => commandCall(text, [compact])) }
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, commands })
@@ -1309,7 +1341,7 @@ describe('session channels', () => {
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
-      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
       const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
       const codexRun = (await call('orbit:sessions:start', { ...VALID(root), provider: 'codex', model: 'gpt-6.2-sol' })) as { id: string }
@@ -1355,7 +1387,7 @@ describe('board channels', () => {
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
     try {
-      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ...opts })
       await fn((channel, ...args) => Promise.resolve(handlers.get(channel)!({}, ...args)), sent)
     } finally {
@@ -1620,7 +1652,7 @@ describe('board channels', () => {
 
 describe('the approval hook channels', () => {
   const register = (hookPaths: ApprovalHookPaths | null, approvals: IpcOptions['approvals'] = null) => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, hookPaths: () => hookPaths, approvals })
   }
   const tempPaths = (): ApprovalHookPaths => ({
@@ -1680,7 +1712,7 @@ describe('the approval hook channels', () => {
 
 describe('the outside approval channel', () => {
   const register = (approvals: IpcOptions['approvals']) => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, approvals })
   }
   const server = (over: Partial<NonNullable<IpcOptions['approvals']>> = {}) => ({
@@ -1736,7 +1768,7 @@ describe('orbit:sessions:rename', () => {
     const { BrowserWindow } = await import('electron')
     const sent: unknown[] = []
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, pushRename: push })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     return { sent, call }
@@ -1752,8 +1784,8 @@ describe('orbit:sessions:rename', () => {
 
   it('stores the name of an outside session, tells the views once before pushing (the push tells of its own states), and returns orbitOnly', async () => {
     const id = await listOutside('claude', REF)
-    let settle!: (v: { orbitOnly: boolean }) => void
-    const push = vi.fn((_provider: string, _ref: string) => new Promise<{ orbitOnly: boolean }>((resolve) => (settle = resolve)))
+    let settle!: (v: RenameReach) => void
+    const push = vi.fn((_provider: string, _ref: string) => new Promise<RenameReach>((resolve) => (settle = resolve)))
     const { sent, call } = await setup(push)
     const told = [{ kind: 'thread', key: `outside:${id}` }, { kind: 'outside' }, { kind: 'sessions' }]
 
@@ -1762,8 +1794,8 @@ describe('orbit:sessions:rename', () => {
     // Before the push settles the name is stored and every view showing it has been told.
     expect((await titleOf('claude', REF))!.title).toBe('Vale release notes')
     expect(sent).toEqual(told)
-    settle({ orbitOnly: true })
-    expect(await renamed).toEqual({ orbitOnly: true })
+    settle({ orbitOnly: true, why: 'this session is not in Claude desktop' })
+    expect(await renamed).toEqual({ orbitOnly: true, why: 'this session is not in Claude desktop' })
     expect(sent).toEqual(told)
   })
 
@@ -1786,7 +1818,7 @@ describe('orbit:sessions:rename', () => {
     const { renameInOrbit } = await import('../../src/main/store/sessionTitles')
     const id = await listOutside('claude', REF)
     renameInOrbit(db, 'claude', REF, 'Vale release notes')
-    const push = vi.fn(async () => ({ orbitOnly: false }))
+    const push = vi.fn(async (): Promise<RenameReach> => ({ orbitOnly: false }))
     const { sent, call } = await setup(push)
     expect(await call('orbit:sessions:rename', { type: 'outside', id }, 'Vale release notes ')).toEqual({ orbitOnly: false })
     expect(push).not.toHaveBeenCalled()
@@ -1799,7 +1831,7 @@ describe('orbit:sessions:rename', () => {
     const unstarted = createStepAndRun(db, {
       goalId: null, instruction: 'Placeholder', action: null, provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: root,
     })
-    const push = vi.fn(async () => ({ orbitOnly: false }))
+    const push = vi.fn(async (): Promise<RenameReach> => ({ orbitOnly: false }))
     const { sent, call } = await setup(push)
     await expect(call('orbit:sessions:rename', { type: 'outside', id }, '   ')).rejects.toThrow('A session name cannot be empty')
     await expect(call('orbit:sessions:rename', { type: 'outside', id }, 42)).rejects.toThrow('Invalid title')
@@ -1831,10 +1863,11 @@ describe('image attachment channels', () => {
   function setup() {
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
-    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+    const dot = new FakeAdapter('dot')
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
-    return { call, claude, codex, sup }
+    return { call, claude, codex, dot, sup }
   }
   const savedPng = () => ({ path: expect.stringMatching(new RegExp(`^${join(root, 'attachments')}/[0-9a-f-]{36}\\.png$`)), mediaType: 'image/png' })
   /** The saved images on disk now. */
@@ -1922,6 +1955,21 @@ describe('image attachment channels', () => {
     expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user').at(-1)).toMatchObject({ text: 'Look', images: [savedPng()] })
   })
 
+  it("a dot send that failed after the run recorded the message keeps its image, and the log says it was not sent", async () => {
+    const { call, dot } = setup()
+    const { createStepAndRun, setNativeRef } = await import('../../src/main/store/runs')
+    const run = createStepAndRun(db, { goalId: null, instruction: 'Hi', action: null, provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    setNativeRef(db, run.id, 'room-pip')
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
+    dot.sendError = new Error('POST messages: HTTP 503')
+    await expect(call('orbit:runs:continue', run.id, 'Look', [png])).rejects.toThrow('HTTP 503')
+    expect(listEventsForRun(db, run.id).slice(-2)).toMatchObject([{ type: 'message', text: 'Look', images: [savedPng()] }, { type: 'delivery.uncertain', text: 'Look' }])
+    expect(savedFiles()).toHaveLength(1)
+    // And through a reply.
+    await expect(call('orbit:sessions:reply', { type: 'run', id: run.id }, 'Again', [png])).rejects.toThrow('HTTP 503')
+    expect(savedFiles()).toHaveLength(2)
+  })
+
   it("a Stop's refusal after the run recorded the message keeps its image, for Send again (C4)", async () => {
     const { call, claude, sup } = setup()
     const goalId = createGoal(db, { title: 'Stopped', icon: 'rocket', color: 'blue' }).id
@@ -1974,7 +2022,7 @@ describe('orbit:openPrivacySettings', () => {
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     await handlers.get('orbit:openPrivacySettings')!({}, 'https://example.com', 'x-apple.systempreferences:anything')
     expect(openExternal.mock.calls).toEqual([['x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders']])
@@ -1986,7 +2034,7 @@ describe('orbit:revealLink', () => {
     const { shell } = await import('electron')
     const showItemInFolder = vi.mocked(shell.showItemInFolder)
     showItemInFolder.mockClear()
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     mkdirSync(join(root, 'out'))
     writeFileSync(join(root, 'out', 'chart.png'), 'png')
@@ -2035,7 +2083,7 @@ describe('held reply channel', () => {
   it('orbit:sessions:retryHeld sends again the failed held reply of the session the view shows (B2)', async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const { HeldReplies } = await import('../../src/main/sessions')
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const held = new HeldReplies(() => {}, { checkMs: 60_000 })
     const retry = vi.spyOn(held, 'retry').mockImplementation(() => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, held })
@@ -2050,7 +2098,7 @@ describe('held reply channel', () => {
 
 describe('command channel', () => {
   it('orbit:commands:list validates the target', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const compact = { name: 'compact', description: 'Compact the conversation', source: 'builtin' as const }
     const list = vi.fn(async () => ({ commands: [compact], heldElsewhere: false }))
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, commands: { list, call: vi.fn(async () => null) } })
@@ -2076,7 +2124,7 @@ describe('command channel', () => {
 
 describe('file channel', () => {
   it("orbit:files:list lists the target folder's files and rejects an invalid target", async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
     const folder = join(root, 'project')
@@ -2099,7 +2147,7 @@ describe('file channel', () => {
 
 describe('site collection channel', () => {
   it('checks every argument of a change before it reaches the sites hub', async () => {
-    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const changeTitle = vi.fn(async () => ({}))
     const changeAddress = vi.fn(async () => ({}))
     const hub = { changeTitle, changeAddress } as unknown as NonNullable<ReturnType<NonNullable<IpcOptions['sites']>>>
@@ -2120,7 +2168,7 @@ describe('site collection channel', () => {
 })
 
 describe('remote control channels', () => {
-  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
 
   it('answers each provider from the service, and refuses a provider without a phone connection', async () => {
@@ -2142,5 +2190,45 @@ describe('remote control channels', () => {
     expect(await call('orbit:remoteControl:status', 'codex')).toEqual({ state: 'off' })
     expect(await call('orbit:remoteControl:devices')).toBeNull()
     await expect(call('orbit:remoteControl:pair')).rejects.toThrow('Codex is not available, so there is no phone to pair.')
+  })
+})
+
+describe('dot channels', () => {
+  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+
+  it('answers status and a fresh look from the dot service', async () => {
+    const status = vi.fn(() => ({ state: 'ready' as const, name: 'Pip', roomId: 'room-1', live: true }))
+    const refresh = vi.fn(async () => ({ state: 'error' as const, error: 'tbo/primary answered 500' }))
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, dot: { status, refresh } })
+    expect(await call('orbit:dot:status')).toEqual({ state: 'ready', name: 'Pip', roomId: 'room-1', live: true })
+    expect(await call('orbit:dot:refresh')).toEqual({ state: 'error', error: 'tbo/primary answered 500' })
+    expect(status).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('without the service the dot reads as off', async () => {
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS })
+    expect(await call('orbit:dot:status')).toEqual({ state: 'off' })
+    expect(await call('orbit:dot:refresh')).toEqual({ state: 'off' })
+  })
+})
+
+describe('onBroadcast', () => {
+  it('hears every change main broadcasts until removed, and one listener that throws stops no other', () => {
+    const heard: string[] = []
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const offThrow = onBroadcast(() => {
+      throw new Error('listener broke')
+    })
+    const off = onBroadcast((e) => heard.push(e.kind))
+    broadcast({ kind: 'outside' })
+    broadcast({ kind: 'sessions' })
+    off()
+    offThrow()
+    broadcast({ kind: 'dot' })
+    expect(heard).toEqual(['outside', 'sessions'])
+    expect(errors).toHaveBeenCalledWith('[orbit] a change listener failed: listener broke')
+    errors.mockRestore()
   })
 })

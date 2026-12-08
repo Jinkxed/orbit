@@ -61,7 +61,7 @@ import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
 import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
 import { isScratchName, SCRATCH, sessionKey, type SessionRef, type Thread, type ThreadItem, type WaitingMessage } from '../../src/shared/thread'
-import type { BackgroundJob, ChangeEvent, Provider, Run, RunOutside } from '../../src/shared/types'
+import type { BackgroundJob, ChangeEvent, CliProvider, Provider, Run, RunOutside } from '../../src/shared/types'
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
 import { jobsText } from '../../src/main/store/external'
@@ -124,9 +124,9 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   mkdirSync(join(root, 'records'))
-  const source = (provider: Provider) =>
+  const source = (provider: CliProvider) =>
     fakeSource(provider, {
       // A record compressed once its session finished (compressThread) is found once the plain one is gone, as Codex's.
       recordPath: async (ref) => [recordOf(ref), recordOf(ref) + COMPRESSED_SUFFIX].find((p) => existsSync(p)) ?? null,
@@ -1574,7 +1574,7 @@ describe('replyToSession', () => {
     // The run recorded it before the refusal: its log says it was not sent.
     expect(listEventsForRun(db, runId).slice(-2)).toEqual([
       expect.objectContaining({ type: 'message', role: 'user', text: '/compact' }),
-      { type: 'delivery.uncertain', text: '/compact' },
+      { type: 'delivery.uncertain', text: '/compact', messageSeq: expect.any(Number) },
     ])
 
     const heldThere = async () => [

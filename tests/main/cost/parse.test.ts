@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bucketize, type ReaderState, UsageLineReader } from '../../../src/main/cost/parse'
 import { NO_TOKENS, type UsageEntry } from '../../../src/main/cost/types'
 import { UNKNOWN_MODEL } from '../../../src/shared/outside'
-import type { Provider } from '../../../src/shared/types'
+import type { CliProvider } from '../../../src/shared/types'
 
 /** Synthetic record lines in each provider's shape; every id is made up. */
-const read = (provider: Provider, lines: unknown[], state?: ReaderState, nativeRef?: string): UsageLineReader => {
+const read = (provider: CliProvider, lines: unknown[], state?: ReaderState, nativeRef?: string): UsageLineReader => {
   const reader = new UsageLineReader(provider, state, nativeRef)
   for (const line of lines) reader.feed(typeof line === 'string' ? line : JSON.stringify(line))
   return reader

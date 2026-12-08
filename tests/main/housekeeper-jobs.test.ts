@@ -16,7 +16,7 @@ import { listForGoal } from '../../src/main/store/decisions'
 import { createGoal, listGoals } from '../../src/main/store/goals'
 import { RUN_TITLE_LENGTH, appendEvent, createStepAndRun, getRun, lastEventSeq, listLooseRuns, setUpdateLine, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
-import { RunSupervisor } from '../../src/main/supervisor'
+import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent } from '../../src/shared/agents'
 import type { Run } from '../../src/shared/types'
 import { msg } from './helpers'
@@ -71,7 +71,7 @@ afterEach(() => {
 
 function setup(hk: Housekeeper | null, deps: ConstructorParameters<typeof HousekeeperJobs>[3] = {}) {
   const jobs = new HousekeeperJobs(db, () => hk, (g) => broadcasts.push(g), { log, ...deps })
-  const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, (g) => broadcasts.push(g), jobs)
+  const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => broadcasts.push(g), jobs)
   return { jobs, sup }
 }
 
@@ -105,6 +105,22 @@ describe('HousekeeperJobs: goal-less runs', () => {
     expect(getRun(db, run.id)).toMatchObject({ goalId: null, generatedTitle: 'Redline the vendor MSA', updateLine: 'Drafted the liability redline' })
     expect(broadcasts.length).toBeGreaterThan(0)
     expect(broadcasts.every((b) => b === null)).toBe(true)
+  })
+})
+
+describe('HousekeeperJobs: the dot', () => {
+  it("spends no model call on the dot's run: no title, no waiting judgment, no update line", async () => {
+    const hk = new FakeHousekeeper(happy)
+    const { jobs } = setup(hk)
+    const dot = new FakeAdapter('dot')
+    // As the app wires them: the jobs hear only of runs whose turns Orbit analyzes.
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot }, () => {}, analyzedOnly(jobs))
+    const run = await sup.startRun(null, 'dot', msg(LONG), { model: 'dot' })
+    dot.emit(run.id, { type: 'message', role: 'assistant', text: 'Booked.', final: true })
+    dot.emit(run.id, { type: 'turn.completed' })
+    await jobs.idle()
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', generatedTitle: null, updateLine: null })
+    expect(hk.calls).toEqual([])
   })
 })
 
@@ -327,7 +343,7 @@ describe('HousekeeperJobs fix round 1', () => {
     expect(getRun(db, sendFails.id)!.status).toBe('failed')
     // After a restart, the run that was active is interrupted and its artifacts recorded.
     const jobs2 = new HousekeeperJobs(db, () => null, () => {}, { log, filesChanged })
-    await new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, jobs2).reconcileAfterRestart()
+    await new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, jobs2).reconcileAfterRestart()
     await jobs2.idle()
     expect(getRun(db, restarted.id)!.status).toBe('interrupted')
     expect(calls).toEqual([failedStart.id, interrupted.id, sendFails.id, sendFails.id, restarted.id])
@@ -936,7 +952,7 @@ describe('HousekeeperJobs final review', () => {
       return { paths: [], truncated: false }
     })
     const jobs2 = new HousekeeperJobs(db, () => null, () => {}, { log, filesChanged })
-    await new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, jobs2).reconcileAfterRestart()
+    await new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, jobs2).reconcileAfterRestart()
     jobs2.rescanUnscanned()
     await jobs2.idle()
     expect(calls).toEqual([run.id])

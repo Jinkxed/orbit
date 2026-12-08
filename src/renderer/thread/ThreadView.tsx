@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { runAgent } from '../composer/RunSettings'
 import { isObserved, outsideLine } from '../../shared/outside'
@@ -11,6 +11,7 @@ import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import { AGENT_TERMINAL_TITLE, terminalKey } from '../../shared/terminal'
 import { TerminalPanel } from '../terminal/TerminalPanel'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
+import { isCliProvider } from '../../shared/types'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
 import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
@@ -22,6 +23,7 @@ import { threadPrompts } from '../composer/promptHistory'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
 import { opensStarted, PROVIDER_LABEL } from '../composer/send'
+import { DeliveryActions } from '../goal/DeliveryActions'
 import { PendingCard } from '../goal/PendingCard'
 import { ResumeCommand } from '../goal/RunLog'
 import { useAttended } from '../state/attended'
@@ -35,9 +37,9 @@ import { Markdown } from './Markdown'
 import { NextStepCard } from './NextStepCard'
 import { OutsideApprovalCard } from './OutsideApprovalCard'
 import { RunBlock, ShellBlock } from './ShellBlock'
-import { FileChips, ImageRow, SentAttachments } from './SentAttachments'
+import { FileChips, ImageRow, SentAttachments, type ImageUrl } from './SentAttachments'
 import { FolderAccessNotice } from './FolderAccessNotice'
-import { attachmentsTitle, type Attachment } from '../../shared/attachments'
+import { attachmentsTitle, type Attachment, type StoredAttachment } from '../../shared/attachments'
 import { TaskList } from './TaskList'
 import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
@@ -308,11 +310,11 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             provider: data.provider,
             folder: data.folder,
             onReply: reply,
-            onShell: runShell,
+            // Only where shell commands run beside the session (`data.shell`): elsewhere no `!cmd`.
+            ...(data.shell ? { onShell: runShell, warmShell: () => void bridge.sessions.warmShell().catch(() => {}) } : {}),
             // An Orbit run on a catalog model can change effort (and speed, on a model with fast mode) mid-session; a
             // change applies from the next turn.
             ...(agent ? { agent } : {}),
-            warmShell: () => void bridge.sessions.warmShell().catch(() => {}),
             session: sessionRef,
             answer,
             // Replies still queued or held count too: the one just sent is the first Up recalls.
@@ -324,8 +326,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           // otherwise it stops the shell commands running here.
           working: data.working || stopBetweenTurns || shellRunning,
           stopping: !!data.run?.stopping,
-          onStop:
-            (data.working || stopBetweenTurns || data.run?.stopping) && data.run
+          onStop: !data.stoppable
+            ? undefined
+            : (data.working || stopBetweenTurns || data.run?.stopping) && data.run
               ? () => void bridge.runs.interrupt(data.run!.id).catch(() => {})
               : shellRunning
                 ? () => stopShell()
@@ -450,7 +453,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
                   {item.id === markAt && <LeftOffMark />}
-                  <Item item={item} provider={data.provider} folder={data.folder} onOpenLink={openLink} onRunCommand={runCommand} />
+                  <Item item={item} provider={data.provider} folder={data.folder} onOpenLink={openLink} onRunCommand={data.shell ? runCommand : undefined} />
                 </Fragment>
               ))}
               {failure && (
@@ -472,52 +475,67 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             // A queued reply carries the shell commands Chad ran ahead of his words: they show as commands.
             const { shells, text } = shellsOf(q.id, q.text)
             return (
-              <section key={q.id} aria-label="Queued message" className={styles.replySection}>
-                {shells.map((sh) => (
+              <PendingUserMessage
+                key={q.id}
+                label="Queued message"
+                before={shells.map((sh) => (
                   <ShellBlock key={sh.id} command={sh.command} stdout={sh.stdout} stderr={sh.stderr} />
                 ))}
-                <div className={styles.user}>
-                  <div className={styles.userMessage}>
-                    {q.files && q.files.length > 0 && <FileChips names={q.files} className={styles.endImages} />}
-                    <UserText text={text} />
-                    <Text variant="body-xs" tone="tertiary" as="p" className={styles.replyNote}>
-                      Queued: the session reads it when its current step ends
-                    </Text>
-                  </div>
-                </div>
-              </section>
+                files={q.files}
+                text={text}
+                note="Queued: the session reads it when its current step ends"
+              />
             )
           })}
           {data?.held.map((held, i) => (
-            <section key={i} aria-label="Held reply" className={styles.replySection}>
-              {held.shells.map((r) => (
+            <PendingUserMessage
+              key={i}
+              label="Held reply"
+              before={held.shells.map((r) => (
                 <RunBlock key={r.id} run={r} />
               ))}
-              <div className={styles.user}>
-                <div className={styles.userMessage}>
-                  {held.images.length > 0 && <SentAttachments images={held.images} url={bridge.attachments.url} className={styles.endImages} />}
-                  <UserText text={held.text} />
-                  <Text variant="body-xs" tone={held.error ? 'system-destructive' : 'tertiary'} as="p" className={styles.replyNote}>
-                    {held.error
-                      ? `Not sent: ${held.error}`
-                      : // Behind one that failed, an entry goes only once that one does (Send again).
-                        data.held[0]?.error
-                        ? 'Waits for the failed reply above'
-                        : data.reply.mode === 'hold'
-                          ? data.reply.message
-                          : data.run
-                            ? 'Waits for the turn before it to end'
-                            : 'Sending'}
-                  </Text>
-                  {held.error && i === 0 && (
-                    <Button hierarchy="ghost" size="xs" onClick={() => void bridge.sessions.retryHeld(sessionRef).catch(() => {})}>
-                      Send again
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </section>
+              images={held.images}
+              imageUrl={bridge.attachments.url}
+              text={held.text}
+              tone={held.error ? 'system-destructive' : 'tertiary'}
+              note={
+                held.error
+                  ? `Not sent: ${held.error}`
+                  : // Behind one that failed, an entry goes only once that one does (Send again).
+                    data.held[0]?.error
+                    ? 'Waits for the failed reply above'
+                    : data.reply.mode === 'hold'
+                      ? data.reply.message
+                      : data.run
+                        ? 'Waits for the turn before it to end'
+                        : 'Sending'
+              }
+            >
+              {held.error && i === 0 && (
+                <Button hierarchy="ghost" size="xs" onClick={() => void bridge.sessions.retryHeld(sessionRef).catch(() => {})}>
+                  Send again
+                </Button>
+              )}
+            </PendingUserMessage>
           ))}
+          {/* A message of Chad's Orbit cannot confirm reached the session (a dot post that failed): Send again and
+              Dismiss as the goal's run log offers them. */}
+          {data?.delivery && data.run && (
+            <PendingUserMessage
+              key={data.delivery.seq}
+              label="Not sent"
+              images={data.delivery.images}
+              imageUrl={bridge.attachments.url}
+              text={data.delivery.text}
+              tone="system-destructive"
+              note="Orbit cannot confirm this was delivered"
+            >
+              <DeliveryActions
+                canResend={data.delivery.canResend}
+                onResolve={(action) => bridge.runs.resolveDelivery(data.run!.id, action, data.delivery!.seq)}
+              />
+            </PendingUserMessage>
+          )}
           {linkError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {linkError}
@@ -576,7 +594,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           bridge={bridge}
           sessionRef={sessionRef}
           terminalKey={terminalKey(data.run?.id ?? null, sessionRef)}
-          agent={data.run?.nativeRef ? AGENT_TERMINAL_TITLE[data.provider] : null}
+          agent={data.run?.nativeRef && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
           onHide={() => setTerminalOpen(false)}
         />
       )}
@@ -594,12 +612,14 @@ const openTerminals = new Set<string>()
  */
 function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) {
   const { run, busy, error } = useAction()
-  // The last rename stayed in Orbit (the app has no copy of the session); said only until the next rename.
-  const [orbitOnly, setOrbitOnly] = useState(false)
+  // Why the last rename stayed in Orbit (the app has no copy of the session, or takes no names); said only until the
+  // next rename.
+  const [orbitOnly, setOrbitOnly] = useState<string | null>(null)
   const edit = useInlineEdit(data.title, (title) =>
     void run(async () => {
-      setOrbitOnly(false)
-      setOrbitOnly((await bridge.sessions.rename(data.ref, title)).orbitOnly)
+      setOrbitOnly(null)
+      const reach = await bridge.sessions.rename(data.ref, title)
+      setOrbitOnly(reach.orbitOnly ? reach.why : null)
     }),
   )
   const command = data.resumeCommand
@@ -678,18 +698,16 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
 
 /**
  * Where a rename stands with the session's app, when there is something to say: queued until the session is next open
- * there, being sent, failed with why, or (right after a rename that returned orbitOnly) kept in Orbit only.
+ * there, being sent, failed with why, or (right after a rename that stayed in Orbit) kept in Orbit only, with the reason
+ * the rename returned.
  */
-function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: boolean): { text: string; failed: boolean } | null {
+function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: string | null): { text: string; failed: boolean } | null {
   const app = PROVIDER_LABEL[data.provider]
   const { sync } = data
   if (sync?.state === 'queued') return { text: `Syncs to ${app} when the session is next open`, failed: false }
   if (sync?.state === 'sending') return { text: `Renaming in ${app}…`, failed: false }
   if (sync?.state === 'failed') return { text: sync.error ? `Not renamed in ${app}: ${sync.error}` : `Not renamed in ${app}`, failed: true }
-  if (orbitOnly) {
-    const why = data.provider === 'claude' ? 'this session is not in Claude desktop' : `${app} takes no renames from Orbit`
-    return { text: `Renamed in Orbit only: ${why}`, failed: false }
-  }
+  if (orbitOnly !== null) return { text: `Renamed in Orbit only: ${orbitOnly}`, failed: false }
   return null
 }
 
@@ -727,6 +745,7 @@ function sameItem(a: ThreadItem, b: ThreadItem): boolean {
     if ((a.images?.length ?? 0) !== (b.images?.length ?? 0) || a.imagesOmitted !== b.imagesOmitted) return false
     if ((a.files?.length ?? 0) !== (b.files?.length ?? 0)) return false
   }
+  if (a.kind === 'assistant' && b.kind === 'assistant' && (a.files ?? []).join('\n') !== (b.files ?? []).join('\n')) return false
   return a.kind === b.kind && a.text === b.text && a.at === b.at
 }
 
@@ -784,12 +803,57 @@ const Item = memo(function Item({
       </li>
     )
   }
+  // The agent's words, then the files it sent with them by name (the ChatGPT dot's attachments).
   return (
     <li>
       <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+      {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.agentFiles} />}
     </li>
   )
 })
+
+/**
+ * A message of Chad's the thread does not hold yet (queued, held, or not sent), after it, under `label`: what goes ahead
+ * of it (`before`: the commands he ran), its files and words, a `note` on where it stands, then what he can do about it.
+ */
+function PendingUserMessage({
+  label,
+  before,
+  images,
+  imageUrl,
+  files,
+  text,
+  note,
+  tone = 'tertiary',
+  children,
+}: {
+  label: string
+  before?: ReactNode
+  images?: StoredAttachment[]
+  imageUrl?: ImageUrl
+  files?: string[] | undefined
+  text: string | null | undefined
+  note: string
+  tone?: 'tertiary' | 'system-destructive'
+  children?: ReactNode
+}) {
+  return (
+    <section aria-label={label} className={styles.replySection}>
+      {before}
+      <div className={styles.user}>
+        <div className={styles.userMessage}>
+          {images && images.length > 0 && imageUrl && <SentAttachments images={images} url={imageUrl} className={styles.endImages} />}
+          {files && files.length > 0 && <FileChips names={files} className={styles.endImages} />}
+          <UserText text={text} />
+          <Text variant="body-xs" tone={tone} as="p" className={styles.replyNote}>
+            {note}
+          </Text>
+          {children}
+        </div>
+      </div>
+    </section>
+  )
+}
 
 /**
  * Chad's words on the composer's surface, without the blank lines around them (a first line's indent stays, as he typed

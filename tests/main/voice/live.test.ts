@@ -73,7 +73,7 @@ function setup(
       return s
     },
   })
-  supervisor = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex, gemini: new FakeAdapter('gemini') }, () => {})
+  supervisor = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   const runs = opts.runs?.(supervisor) ?? supervisor
   voice = new CodexLiveVoice({ db, codex, runs, send: (e) => sent.push(e), ...(opts.sdpTimeoutMs ? { sdpTimeoutMs: opts.sdpTimeoutMs } : {}) })
 }

@@ -34,6 +34,7 @@ let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
 let gemini: FakeAdapter
+let dot: FakeAdapter
 let sup: RunSupervisor
 let broadcasts: (string | null)[]
 let goalId: string
@@ -47,8 +48,9 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   gemini = new FakeAdapter('gemini')
+  dot = new FakeAdapter('dot')
   broadcasts = []
-  sup = new RunSupervisor(db, { claude, codex, gemini }, (g) => broadcasts.push(g))
+  sup = new RunSupervisor(db, { claude, codex, gemini, dot }, (g) => broadcasts.push(g))
   goalId = createGoal(db, { title: 'Placeholder goal', icon: 'target', color: 'fg-data-blue' }).id
 })
 afterEach(() => {
@@ -74,7 +76,7 @@ const turn = (over: Partial<ProviderHistoryTurn> = {}): ProviderHistoryTurn => (
   ...over,
 })
 
-const adapterFor = (provider: Provider) => ({ claude, codex, gemini })[provider]
+const adapterFor = (provider: Provider) => ({ claude, codex, gemini, dot })[provider]
 
 /** Calls that would start or drive a CLI (anything but reading the record). */
 const driving = (a: FakeAdapter) => a.calls.filter((c) => c.method !== 'readHistory')

@@ -5,7 +5,7 @@
  * it lives in memory while the terminal runs.
  */
 import { sessionKey, type SessionRef } from './thread'
-import type { Provider } from './types'
+import type { CliProvider } from './types'
 
 /**
  * A session's terminal key: its run's (`run:<id>`) when it has one, else the session's own key. A run's key stays the
@@ -54,14 +54,16 @@ export const TERMINAL_DATA_CHANNEL = 'orbit:terminal:data'
 /** The most input one write may carry (a large paste), in UTF-16 code units. */
 export const TERMINAL_INPUT_MAX = 1024 * 1024
 
-/** What each provider's TUI is called in the panel. */
-export const AGENT_TERMINAL_TITLE: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' }
+/** What each agent CLI's TUI is called in the panel. */
+export const AGENT_TERMINAL_TITLE: Record<CliProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' }
 
 /** Why an agent terminal cannot open now. */
 export const TERMINAL_NOT_STARTED = 'This session has not started yet, so there is nothing to open in a terminal'
 export const TERMINAL_BUSY = 'Orbit is working in this session. Open it in the terminal once the turn ends'
 export const TERMINAL_ALREADY_HOLDS = "This session is already open in Orbit's terminal"
 export const TERMINAL_NO_AGENT = 'This session can open only a shell here'
+/** Why a session that does not run on this Mac (the ChatGPT dot) has no terminal of either kind. */
+export const TERMINAL_NOT_LOCAL = 'This session does not run on this Mac, so it has no terminal'
 export const TERMINAL_JOBS = "This session's background jobs are still running. Open it in the terminal once they finish"
 export const TERMINAL_CHILD_STUCK = "Orbit's own process for this session did not stop, so the terminal did not open. Try again"
 export const TERMINAL_STILL_ENDING = 'The last turn in this session is still ending. Open it in the terminal in a moment'

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
-import type { ChangeEvent, Provider } from '../../shared/types'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
+import type { ChangeEvent, Provider, RenameReach } from '../../shared/types'
 import type { ForwardedRequest } from '../approvals/protocol'
 import { inboxLine, inboxRefusal, postToInbox } from '../outside/deliver'
 import type { ClaudeLiveness, SessionHolder } from '../outside/liveness'
@@ -86,17 +87,18 @@ export class RenamePush {
 
   /**
    * Pushes the session's current Orbit name to its app; resolves once it is sent, queued, or failed (recorded in its
-   * sync, never thrown). `orbitOnly` when the app has no copy to rename: a Claude session with no desktop id, or any
-   * Gemini session (the Antigravity CLI takes no rename over ACP).
+   * sync, never thrown). `orbitOnly`, with why, when the app takes no renames from Orbit (PROVIDER_TRAITS: Gemini, the
+   * dot) or has no copy to rename (a Claude session with no desktop id).
    */
-  async push(provider: Provider, ref: string): Promise<{ orbitOnly: boolean }> {
-    if (provider === 'gemini') return { orbitOnly: true }
+  async push(provider: Provider, ref: string): Promise<RenameReach> {
+    const why = PROVIDER_TRAITS[provider].renameStaysInOrbit
+    if (why) return { orbitOnly: true, why }
     if (provider === 'codex') {
       await this.pushCodex(ref)
       return { orbitOnly: false }
     }
     const desktopId = desktopIdOf(this.deps.db, ref)
-    if (desktopId === null) return { orbitOnly: true }
+    if (desktopId === null) return { orbitOnly: true, why: 'this session is not in Claude desktop' }
     await this.pushClaude(ref, desktopId)
     return { orbitOnly: false }
   }

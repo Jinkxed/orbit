@@ -6,6 +6,7 @@ import { useSetupCovers } from './state/covered'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { DefaultAgentPicker } from './DefaultAgentPicker'
+import { ExperimentalSettings } from './ExperimentalSettings'
 import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
@@ -38,6 +39,7 @@ const SECTIONS = [
   { value: 'appearance', label: 'Appearance', fill: true },
   { value: 'voice', label: 'Voice' },
   { value: 'export', label: 'Export' },
+  { value: 'experimental', label: 'Experimental' },
   { value: 'supported', label: 'Supported features' },
 ] as const
 
@@ -51,7 +53,8 @@ const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
  * whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
  * presence, whether it is shown, and its usage; Schedule the work days and hours behind the agents-to-you hours ratio,
  * with this week's; Approvals the Claude and Codex approval hooks; then Tasks,
- * Appearance, Voice, and Export (where session history lives and how to reach it without Orbit); last, Supported
+ * Appearance, Voice, Export (where session history lives and how to reach it without Orbit), and Experimental (the
+ * ChatGPT dot); last, Supported
  * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
  * takes, returns to where Settings was opened from.
  */
@@ -163,6 +166,8 @@ export function SettingsPage({
         return <VoiceSettings settings={settings} voice={voice} />
       case 'export':
         return <ExportSettings storage={storage} />
+      case 'experimental':
+        return <ExperimentalSettings settings={settings} />
       case 'supported':
         return <SupportedFeatures />
     }

@@ -1,9 +1,9 @@
 import { DropdownSelect, Text } from '@orbit/design-system'
 import { useState } from 'react'
 import { runnable } from '../shared/agents'
-import { isProvider, PROVIDERS } from '../shared/types'
+import { CLI_PROVIDERS, isCliProvider } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
-import { PROVIDER_NAME } from './providerNames'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import styles from './Settings.module.css'
 import { useAgents } from './state/useAgents'
 import { saveFailed } from './state/useSettingsChoice'
@@ -15,9 +15,9 @@ import { saveFailed } from './state/useSettingsChoice'
 export function DefaultAgentPicker() {
   const { detected, preferred, setPreferred } = useAgents()
   const [error, setError] = useState<string | null>(null)
-  const options = runnable(PROVIDERS, preferred, detected).map((p) => ({ value: p, label: PROVIDER_NAME[p] }))
+  const options = runnable(CLI_PROVIDERS, preferred, detected).map((p) => ({ value: p, label: PROVIDER_NAME[p] }))
   const pick = (next: string) => {
-    if (!isProvider(next) || next === preferred) return
+    if (!isCliProvider(next) || next === preferred) return
     setError(null)
     setPreferred(next).catch((err: unknown) => setError(saveFailed(err)))
   }

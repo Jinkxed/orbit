@@ -9,6 +9,7 @@ import { errorMessage } from '../../shared/errors'
 import {
   STANDING_REFRESH_AFTER_MS, type StandingAgent, type StandingList, type StandingProblem, type StandingSourceId, type StandingState,
 } from '../../shared/standing'
+import { coalesced } from '../serial'
 import type { StandingReader } from './types'
 
 /** The longest key or run id the renderer may name. */
@@ -21,7 +22,7 @@ const OPENABLE_SCHEMES = new Set(['claude:', 'codex:', 'https:'])
 export const STANDING_WATCH_MS = 1_000
 
 /** Where a state sorts: what waits on Chad first, then what failed, then what runs, then the rest. */
-const STATE_RANK: Record<StandingState, number> = { 'needs-you': 0, failed: 1, running: 2, scheduled: 3, paused: 3, done: 3 }
+const STATE_RANK: Record<StandingState, number> = { 'needs-you': 0, failed: 1, running: 2, scheduled: 3, paused: 3, done: 3, idle: 3 }
 
 /**
  * The tab's order: by state rank, then the soonest next run, then (for those with none) the newest last run, then the
@@ -48,9 +49,12 @@ type SourceResult = { agents: StandingAgent[] } | { problem: StandingProblem }
 interface SourceEntry {
   result: SourceResult | null
   text: string | null
+  /** Reads it, one at a time: an invalidate during a read reads once more after it (coalesced). */
+  read: () => Promise<void>
+  /** The read under way, while one is. */
   reading: Promise<void> | null
-  /** Invalidated while a read was under way: read once more when it ends. */
-  again: boolean
+  /** A read since the last onChange found something different. */
+  changed: boolean
   /** When its refresh last finished (epoch ms); null before the first. */
   fetchedAt: number | null
 }
@@ -84,11 +88,33 @@ export interface StandingHub {
  * Reads of one source never overlap: an invalidate during a read reads once more after it.
  */
 export function standingHub(readers: StandingReader[], { onChange, now = Date.now }: { onChange: () => void; now?: () => number }): StandingHub {
-  const entries = new Map<StandingSourceId, SourceEntry>(
-    readers.map((r) => [r.id, { result: null, text: null, reading: null, again: false, fetchedAt: null }]),
-  )
-  const byId = new Map(readers.map((r) => [r.id, r]))
   let disposed = false
+  const entries = new Map<StandingSourceId, SourceEntry>(
+    readers.map((reader) => {
+      const entry: SourceEntry = {
+        result: null,
+        text: null,
+        read: coalesced(
+          async () => {
+            if (await readOnce(reader, entry)) entry.changed = true
+          },
+          {
+            stopped: () => disposed,
+            settled: () => {
+              entry.reading = null
+              if (!entry.changed || disposed) return
+              entry.changed = false
+              onChange()
+            },
+          },
+        ),
+        reading: null,
+        changed: false,
+        fetchedAt: null,
+      }
+      return [reader.id, entry]
+    }),
+  )
 
   /** One read of `reader` into its entry; true when it differs from the last one. */
   async function readOnce(reader: StandingReader, entry: SourceEntry): Promise<boolean> {
@@ -106,27 +132,9 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
   }
 
   function read(source: StandingSourceId): Promise<void> {
-    const reader = byId.get(source)
     const entry = entries.get(source)
-    if (!reader || !entry || disposed) return Promise.resolve()
-    if (entry.reading) {
-      entry.again = true
-      return entry.reading
-    }
-    entry.reading = (async () => {
-      let changed = false
-      try {
-        do {
-          entry.again = false
-          if (await readOnce(reader, entry)) changed = true
-        } while (entry.again && !disposed)
-      } finally {
-        // Cleared in the same step the loop last checked `again`, never a tick later: an invalidate between the two would
-        // set `again` for a loop that has ended, and be lost.
-        entry.reading = null
-      }
-      if (changed && !disposed) onChange()
-    })()
+    if (!entry || disposed) return Promise.resolve()
+    entry.reading = entry.read()
     return entry.reading
   }
 

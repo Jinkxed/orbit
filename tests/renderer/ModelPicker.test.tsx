@@ -1,17 +1,22 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Composer } from '../../src/renderer/composer/Composer'
-import { ModelPicker } from '../../src/renderer/composer/ModelPicker'
+import { dotRow, ModelPicker } from '../../src/renderer/composer/ModelPicker'
+import { runAgent } from '../../src/renderer/composer/RunSettings'
 import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
+import { DotProvider } from '../../src/renderer/state/useDot'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { initialChoice, newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
-import { createFixtureBridge, sampleModels, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
-import { choiceForModel, DEFAULT_MODEL, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
-import type { AgentChoice } from '../../src/shared/types'
+import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } from '../../src/shared/dot'
+import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, setDiscovered, switchableModels } from '../../src/shared/models'
+import { SCRATCH, type ChildDefaults } from '../../src/shared/thread'
+import type { AgentChoice, OrbitBridge } from '../../src/shared/types'
 import { run } from './helpers'
 import { holdDetection, renderWithAgents } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
@@ -380,5 +385,238 @@ describe('effort', () => {
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
     expect(onChange).toHaveBeenLastCalledWith({ provider: 'codex', model: 'gpt-6.2-sol', effort: null, fast: false })
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Sol')
+  })
+})
+
+describe('the ChatGPT dot in new-session pickers', () => {
+  const picker = () => screen.getByRole('button', { name: /^Model: / })
+  const options = () => screen.getAllByRole('option').map((o) => o.textContent ?? '')
+  const start = { kind: 'start' as const, onStart: async () => {}, folders: async () => ['/Users/me/work'], chooseFolder: async () => null }
+
+  /** `ui` (given the bridge's settings) under detection, every agent installed, and a DotProvider whose dot is `dot`. */
+  function renderWithDot(dot: DotStatus, ui: (settings: OrbitBridge['settings']) => ReactNode, settings: Record<string, string> = {}) {
+    const bridge = createFixtureBridge({ settings: { 'agent.preferred': 'claude', ...settings }, agents: everyAgent('installed'), dot })
+    const view = render(
+      <AgentsProvider bridge={bridge}>
+        <DotProvider bridge={bridge}>{ui(bridge.settings)}</DotProvider>
+      </AgentsProvider>,
+    )
+    return { bridge, view }
+  }
+
+  /** The picker holding its own choice, as a new session's does. */
+  function Held({ initial = choiceForModel('claude-opus-5-5'), offerOneConversation = true, onChange }: { initial?: AgentChoice; offerOneConversation?: boolean; onChange?(next: AgentChoice): void }) {
+    const [choice, setChoice] = useState(initial)
+    return (
+      <ModelPicker
+        choice={choice}
+        offerOneConversation={offerOneConversation}
+        onChange={(next) => {
+          setChoice(next)
+          onChange?.(next)
+        }}
+      />
+    )
+  }
+
+  it('found: the top group ends with the dot under its name and mark; picking it starts on the dot, named on the trigger', async () => {
+    const onChange = vi.fn()
+    renderWithDot(DOT_PREVIEWS.ready!, () => <Held onChange={onChange} />)
+    fireEvent.click(picker())
+    const pip = await screen.findByRole('option', { name: 'Pip' })
+    expect(options().slice(0, 5)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'Pip', 'More'])
+    expect(pip.querySelector('svg')).not.toBeNull()
+    expect(pip).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(pip)
+    expect(onChange).toHaveBeenLastCalledWith(choiceForModel(DOT_MODEL))
+    expect(picker()).toHaveAccessibleName('Model: Pip')
+    // No effort or speed to choose on the dot.
+    fireEvent.click(picker())
+    expect(screen.queryByRole('option', { name: 'Effort' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^Fast/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Pip' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('failed: the row says Unavailable, carries why, and cannot be picked', async () => {
+    const onChange = vi.fn()
+    renderWithDot(DOT_PREVIEWS.error!, () => <Held onChange={onChange} />)
+    fireEvent.click(picker())
+    const row = await screen.findByRole('option', { name: /^Pip/ })
+    expect(row).toHaveTextContent('Unavailable')
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    expect(row).toHaveAttribute('aria-description', (DOT_PREVIEWS.error as Extract<DotStatus, { state: 'error' }>).error)
+    fireEvent.click(row)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox', { name: 'Model' })).toBeInTheDocument()
+  })
+
+  it('a failure before the dot was ever found names it ChatGPT dot; off, none or looking has no row', () => {
+    expect(dotRow({ state: 'error', error: 'Codex is not signed in' })).toEqual({ label: 'ChatGPT dot', unavailable: true })
+    expect(dotRow({ state: 'off' })).toBeNull()
+    expect(dotRow({ state: 'none' })).toBeNull()
+    expect(dotRow({ state: 'looking' })).toBeNull()
+    expect(dotRow(null)).toBeNull()
+  })
+
+  it('no dot on the account: no row', async () => {
+    renderWithDot({ state: 'none' }, () => <Held />)
+    await act(async () => {})
+    fireEvent.click(picker())
+    expect(options()).not.toContain('Pip')
+    expect(options().some((o) => o.includes('Unavailable'))).toBe(false)
+  })
+
+  it('turned off in Settings: no row, even with a dot found', async () => {
+    renderWithDot(DOT_PREVIEWS.ready!, () => <Held />, { [DOT_ENABLED_KEY]: 'off' })
+    await act(async () => {})
+    fireEvent.click(picker())
+    expect(options()).not.toContain('Pip')
+  })
+
+  it("a picker that is not a new session's (offerOneConversation unset) never shows the dot", async () => {
+    renderWithDot(DOT_PREVIEWS.ready!, () => <Held offerOneConversation={false} />)
+    await act(async () => {})
+    fireEvent.click(picker())
+    expect(options()).not.toContain('Pip')
+  })
+
+  it('the dot picked, then failed: the pick stays, its row says Unavailable and why, and Send is off with that reason until it recovers', async () => {
+    const onStart = vi.fn(async () => {})
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    const failure = 'Could not find your dot: HTTP 503'
+    const { bridge } = renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, onStart, settings }} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(await screen.findByRole('option', { name }))
+    await waitFor(() => expect(picker()).toHaveAccessibleName(`Model: ${name}`))
+    let status: DotStatus = { state: 'error', name, error: failure }
+    bridge.dot.status = async () => status
+    await act(() => bridge.settings.set(DOT_ENABLED_KEY, 'on'))
+    // A draft typed for the dot never goes to a CLI: the pick stays the dot's, and Send waits with why.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Plan my week' } })
+    await waitFor(() => expect(screen.getByText(failure)).toBeInTheDocument())
+    expect(picker()).toHaveAccessibleName(`Model: ${name}`)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
+    fireEvent.click(picker())
+    const row = await screen.findByRole('option', { name: new RegExp(`^${name}`) })
+    expect(row).toHaveTextContent('Unavailable')
+    expect(row).toHaveAttribute('aria-description', failure)
+    expect(row).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(picker())
+    expect(onStart).not.toHaveBeenCalled()
+    // Turned off meanwhile: still the dot's, still held, saying where to turn it on.
+    status = { state: 'off' }
+    await act(() => bridge.settings.set(DOT_ENABLED_KEY, 'on'))
+    await waitFor(() => expect(screen.getByText(DOT_NOT_CONNECTED)).toBeInTheDocument())
+    expect(picker()).toHaveAccessibleName(`Model: ${dotDisplayName(null)}`)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    // Back: Send goes, to the dot.
+    status = DOT_PREVIEWS.ready!
+    await act(() => bridge.settings.set(DOT_ENABLED_KEY, 'on'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1))
+    expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'dot', model: DOT_MODEL, text: 'Plan my week' }))
+  })
+
+  it('the dot failed while picked: picking another agent unblocks Send, and the message goes there only then', async () => {
+    const onStart = vi.fn(async () => {})
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    const { bridge } = renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, onStart, settings }} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(await screen.findByRole('option', { name }))
+    bridge.dot.status = async () => ({ state: 'error', name, error: 'down' })
+    await act(() => bridge.settings.set(DOT_ENABLED_KEY, 'on'))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Fix the build' } })
+    await waitFor(() => expect(screen.getByText('down')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.click(picker())
+    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', text: 'Fix the build' })))
+  })
+
+  it('a fresh look for the dot keeps the pick', async () => {
+    const onChange = vi.fn()
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    const { bridge } = renderWithDot(DOT_PREVIEWS.ready!, () => <Held initial={choiceForModel(DOT_MODEL)} onChange={onChange} />)
+    await waitFor(() => expect(picker()).toHaveAccessibleName(`Model: ${name}`))
+    bridge.dot.status = async () => ({ state: 'looking' })
+    await act(() => bridge.settings.set(DOT_ENABLED_KEY, 'on'))
+    await act(async () => {})
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('with the dot picked, a new session has no folder or permission picker, needs no folder, holds for no folder check, and saves no CLI pick', async () => {
+    const onStart = vi.fn(async () => {})
+    const checkFolder = vi.fn(async () => '/Users/me/other')
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    let settings: OrbitBridge['settings'] | null = null
+    // No recent folder: a CLI session would wait for one.
+    renderWithDot(DOT_PREVIEWS.ready!, (s) => {
+      settings = s
+      return <SessionComposer mode={{ ...start, folders: async () => [], onStart, checkFolder, settings: s }} />
+    })
+    await screen.findByText('Choose a folder to start in')
+    expect(screen.getByRole('button', { name: /^Permissions:/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(await screen.findByRole('option', { name }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Folder/ })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /^Permissions:/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('Choose a folder to start in')).not.toBeInTheDocument()
+    const set = vi.spyOn(settings!, 'set')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Plan my week' } })
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1))
+    expect(onStart).toHaveBeenCalledWith({ ...choiceForModel(DOT_MODEL), folder: SCRATCH, permissionProfile: 'auto', text: 'Plan my week' })
+    expect(checkFolder).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+  })
+
+  it('the board composer offers the dot', async () => {
+    renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, settings }} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    expect(await screen.findByRole('option', { name: 'Pip' })).toBeInTheDocument()
+  })
+
+  it('a new child session under a card does not offer the dot', async () => {
+    const defaults: ChildDefaults = {
+      parent: { type: 'run', id: 'r1' },
+      provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: 'high', folder: '/Users/me/work',
+      forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false,
+    }
+    renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, settings, child: { defaults, onCancel: () => {} } }} />)
+    await act(async () => {})
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    await screen.findByRole('option', { name: 'More' })
+    expect(options()).not.toContain('Pip')
+  })
+
+  it('a goal composer starting a new run does not offer the dot: a goal runs agent CLIs only', async () => {
+    renderWithDot(DOT_PREVIEWS.ready!, () => (
+      <Composer goalId="g1" lastRun={null} busy={false} onSend={async () => {}} onPreviewHandoff={async () => Promise.reject(new Error('none'))} />
+    ))
+    // The dot's status has landed (the board's picker would list it now), and the goal's still does not.
+    await act(async () => {})
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    await screen.findByRole('option', { name: 'More' })
+    expect(options().slice(0, 4)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More'])
+    expect(options()).not.toContain('Pip')
+  })
+
+  it('a dot run gets no RunSettings: nothing on it (model, effort, speed) changes mid-session', () => {
+    const changes = { setFast: vi.fn(), setEffort: vi.fn(), setModel: vi.fn() }
+    const dotRun = run({ id: 'r2', goalId: null, provider: 'dot', model: DOT_MODEL, effort: null, origin: 'orbit' })
+    expect(runAgent(dotRun, changes)).toBeUndefined()
+    // The same Orbit run on a catalog model does get them.
+    expect(runAgent(run({ id: 'r3', goalId: null, provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' }), changes)).toBeDefined()
+  })
+
+  it("a running session never switches into the dot: another provider's run is offered only its own models", () => {
+    const codexRun = run({ id: 'r1', goalId: 'g1', provider: 'codex', model: 'gpt-6.2-sol', origin: 'orbit' })
+    expect(switchableModels(codexRun)).not.toContain(DOT_MODEL)
+    expect(switchableModels(codexRun).length).toBeGreaterThan(0)
+    expect(switchableModels(run({ id: 'r2', goalId: 'g1', provider: 'dot', model: DOT_MODEL, origin: 'orbit' }))).toEqual([])
   })
 })

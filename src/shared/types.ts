@@ -6,6 +6,7 @@ import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
+import type { DotStatus } from './dot'
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
@@ -29,12 +30,28 @@ export type GoalStatus = 'ready' | 'working' | 'needs_you' | 'ready_to_review' |
  */
 export type NeedsYouReason = 'approval' | 'question' | 'text'
 
-/** Every provider Orbit drives. Housekeeping and Tasks choose among a narrower set (their own types). */
-export const PROVIDERS = ['claude', 'codex', 'gemini'] as const
+/**
+ * Every provider Orbit drives: the three agent CLIs, and `dot`, a ChatGPT dot reached over ChatGPT's own messaging (not
+ * a CLI). Housekeeping and Tasks choose among a narrower set (their own types).
+ */
+export const PROVIDERS = ['claude', 'codex', 'gemini', 'dot'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 /** Whether a stored value names a provider. */
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider)
+
+/**
+ * The providers that are agent CLIs on this Mac: what detection looks for, setup offers, and the default agent, the
+ * host filter and Settings > Providers choose among. The dot is never one of them.
+ */
+export const CLI_PROVIDERS = ['claude', 'codex', 'gemini'] as const satisfies readonly Provider[]
+export type CliProvider = (typeof CLI_PROVIDERS)[number]
+
+/** Whether a stored value names an agent CLI. */
+export const isCliProvider = (value: unknown): value is CliProvider => CLI_PROVIDERS.includes(value as CliProvider)
+
+/** Where a rename went: on to the session's app, or kept in Orbit only, with why (its app takes none, or has no copy). */
+export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string }
 
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
@@ -111,6 +128,8 @@ export type ChangeEvent =
   | { kind: 'sites' }
   /** A provider's phone connection changed (remote control turned on or off, connected, lost); remoteControl.status() reads it. */
   | { kind: 'remoteControl'; provider: RemoteControlProvider }
+  /** The ChatGPT dot's state changed (found, lost, live or polling, failed); dot.status() reads it. */
+  | { kind: 'dot' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -344,6 +363,11 @@ export interface OutsideRow {
   provider: Provider
   /** The session's name: Chad's rename or the app's title (session_titles) first, else its own title, when it has one. */
   title: string | null
+  /**
+   * `title` is only its instruction's first line: a goal-less run with neither a session nor a generated title. Absent
+   * when the title is a real one (the app's, a generated one, Chad's rename).
+   */
+  instructionTitle?: true
   /** Where Chad's rename stands with the session's app; null when there is nothing to show. */
   sync: SessionSync
   /** The first user message as one plain line, capped for showing. */
@@ -392,6 +416,11 @@ export interface OutsideRow {
   markedDoneAt: string | null
   /** The row id of the tracked session that started this one as a side session; null when none is tracked. */
   parentId: string | null
+  /**
+   * The ChatGPT dot's own work (never its own row): a session its listing names as the dot's (DOT_PARENT_REF), one
+   * whose id is one of the dot's tasks this launch, or one folded under the dot's row. Its updates post no line for it.
+   */
+  dotTask?: true
   /**
    * Its stable board key (boardKey): `provider:nativeRef`, so an outside session continued in Orbit keeps its group and
    * pin as a goal-less run; `run:<id>` for a run with no native ref yet.
@@ -505,9 +534,10 @@ export interface OrbitBridge {
     setModel(runId: string, model: string): Promise<void>
     /**
      * Chad's choice on the run's open uncertain delivery: 'resend' sends it again once, 'dismiss' only records it.
-     * { ok: false } when nothing is open (already resolved).
+     * `deliverySeq`, the delivery event's sequence number the choice was made on: another open now is left alone.
+     * { ok: false } when nothing is open (already resolved), or another is.
      */
-    resolveDelivery(runId: string, action: DeliveryAction): Promise<{ ok: boolean }>
+    resolveDelivery(runId: string, action: DeliveryAction, deliverySeq?: number): Promise<{ ok: boolean }>
     listForGoal(goalId: string): Promise<Run[]>
     /** Stored events of the goal's runs with cursor > afterCursor (all when omitted), in run order then sequence. */
     events(goalId: string, afterCursor?: number): Promise<RunEvent[]>
@@ -564,6 +594,13 @@ export interface OrbitBridge {
     devices(): Promise<RemoteControlDevices | null>
     /** Codex only: a new short-lived pairing code for the ChatGPT app; rejects with why when Codex cannot make one. */
     pair(): Promise<RemoteControlPairing>
+  }
+  /** The ChatGPT dot (experimental): whether it is on, found and live. */
+  dot: {
+    /** Where the dot stands now. */
+    status(): Promise<DotStatus>
+    /** Looks the dot up again (after a sign-in or a failure) and answers where it stands then. */
+    refresh(): Promise<DotStatus>
   }
   /** Where session history lives on this Mac (Settings > Export). */
   storage: {
@@ -693,10 +730,10 @@ export interface OrbitBridge {
     retryHeld(ref: SessionRef): Promise<void>
     /**
      * Renames the session (trimmed, 1 to 200 characters) and sends the name on to its provider app. `orbitOnly`: the
-     * app has no copy of it to rename (a Claude session with no desktop id), so the name stays in Orbit. Rejects an
-     * unknown session, one not started yet, or an invalid title.
+     * name stays in Orbit, `why` says why (the app takes no renames, or has no copy of it). Rejects an unknown session,
+     * one not started yet, or an invalid title.
      */
-    rename(ref: SessionRef, title: string): Promise<{ orbitOnly: boolean }>
+    rename(ref: SessionRef, title: string): Promise<RenameReach>
     /** Marks a goal-less run done (to Previous work), or not done. */
     setDone(runId: string, done: boolean): Promise<void>
     /** Moves a goal-less run (and its step) into a goal. */
@@ -1009,13 +1046,18 @@ export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number]
 
 /** The user's answer to a pending request: a decision for an approval, chosen option labels for a question. */
 export type RequestAnswer =
-  | { kind: 'approval'; decision: ApprovalDecision }
+  /**
+   * `version`: the version of the request its card showed (promptVersion: all a ChatGPT dot confirmation's card shows). An
+   * answer to a request that has versions is delivered only while the request still holds the one it names.
+   */
+  | { kind: 'approval'; decision: ApprovalDecision; version?: string }
   | { kind: 'question'; answers: Record<string, string> }
 
 /** What a pending-request answer did. Only the first answer to a request is delivered. */
 export type DeliveryAction = 'resend' | 'dismiss'
 
-export type AnswerResult = { ok: true } | { ok: false; reason: 'already_answered' | 'expired' | 'not_found' }
+/** `changed`: the request holds another version than the answer names (it changed since its card showed it); nothing was sent. */
+export type AnswerResult = { ok: true } | { ok: false; reason: 'already_answered' | 'expired' | 'not_found' | 'changed' }
 
 export interface PendingRequest {
   id: string
@@ -1096,6 +1138,11 @@ export type NormalizedEvent = (
       steer?: true
       /** The slash command a user message called, as Chad typed it (Send again sends it the same way). */
       command?: SlashCall
+      /**
+       * The id a user message to a provider that runs nowhere on this Mac (the dot) was first posted with (its
+       * idempotency token), which Send again posts with again, so a post that did land is not posted twice.
+       */
+      requestId?: string
     }
   /**
    * paths: the files a Write/Edit/MultiEdit/NotebookEdit call or a Codex fileChange item changes, absolute as the CLI
@@ -1144,9 +1191,10 @@ export type NormalizedEvent = (
    * After a restart: Orbit cannot confirm the provider received this user message; nothing is resent by itself.
    * resend says how "Send again" sends it: absent, by resuming the session; 'fresh', by starting the run anew (it
    * is the run's first message, or no provider session holds it); 'none', not at all (no session holds the earlier
-   * turns it follows), so only Dismiss is offered.
+   * turns it follows), so only Dismiss is offered. `messageSeq`: the recorded message it is about, which Send again sends
+   * (absent only on events stored before deliveries named theirs: the run's last user message before it).
    */
-  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none' }
+  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number }
   /**
    * After a restart: the provider's record of the session as Orbit found it, stored when it is missing or
    * unreadable, and when it is found again after either.

@@ -52,3 +52,9 @@ export async function* codexThreadPages(codex: CodexCaller, params: Omit<ThreadL
     cursor = page.nextCursor
   }
 }
+
+/** A call past its deadline: it may still have reached the app-server and act there. */
+export class CallTimeoutError extends Error {
+  /** For a turn/start or turn/steer: its turn may still land, and this settles once it did (landing). */
+  afloat?: Promise<void>
+}

@@ -46,16 +46,18 @@ const PLAIN_REF = /^[A-Za-z0-9_-]+$/
 /** An id safe to put in a command or link as is: letters, digits, '_' and '-' only. */
 export const isPlainRef = (ref: string): boolean => PLAIN_REF.test(ref)
 
-/** Each provider's terminal command that resumes a session by its id. */
-const RESUME: Record<Provider, (ref: string) => string> = {
+/** Each agent CLI's terminal command that resumes a session by its id. The dot has none: it lives in ChatGPT. */
+const RESUME: Record<Provider, ((ref: string) => string) | null> = {
   claude: (ref) => `claude --resume ${ref}`,
   codex: (ref) => `codex resume ${ref}`,
   gemini: (ref) => `agy --resume ${ref}`,
+  dot: null,
 }
 
-/** The terminal command that resumes the run's provider session by hand; null for an id that is not a plain token. */
+/** The terminal command that resumes the run's provider session by hand; null for an id that is not a plain token, and for the dot. */
 export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string): string | null {
-  return PLAIN_REF.test(nativeRef) ? RESUME[run.provider](nativeRef) : null
+  const resume = RESUME[run.provider]
+  return resume && PLAIN_REF.test(nativeRef) ? resume(nativeRef) : null
 }
 
 /** What a run says while Chad's Stop is under way: its state, the composer's button, and the note under its box. */

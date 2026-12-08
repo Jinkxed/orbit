@@ -4,7 +4,7 @@ import { codexSource } from '../../../src/main/outside/sources/codex'
 import { geminiSource } from '../../../src/main/outside/sources/gemini'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import type { WatcherDeps } from '../../../src/main/outside/watcher'
-import type { Provider } from '../../../src/shared/types'
+import type { CliProvider, Provider } from '../../../src/shared/types'
 
 const noRecord = async () => null
 const noCaller = { call: () => Promise.reject(new Error('no Codex app-server in tests')) }
@@ -13,7 +13,7 @@ const noCaller = { call: () => Promise.reject(new Error('no Codex app-server in 
  * The real sources, for their pure rules only (cursorCap, open): neither is listed, read or watched here, and
  * their env points at folders that do not exist.
  */
-export const REAL_SOURCES: Record<Provider, SessionSource> = {
+export const REAL_SOURCES: Record<CliProvider, SessionSource> = {
   claude: claudeSource({ readHistory: noRecord, live: async () => null, env: { CLAUDE_PROJECTS_DIR: '/nonexistent/orbit-test-claude', CLAUDE_DESKTOP_SESSIONS_DIR: '/nonexistent/orbit-test-desktop' } }),
   codex: codexSource({ codex: noCaller, readHistory: noRecord, env: { CODEX_HOME: '/nonexistent/orbit-test-codex' } }),
   gemini: geminiSource({ readHistory: noRecord, home: '/nonexistent/orbit-test-agy' }),
@@ -23,7 +23,7 @@ export const REAL_SOURCES: Record<Provider, SessionSource> = {
  * A source for tests: the provider's real cursor and open rules, listing nothing, watching nothing, with no app state,
  * no archived check and no record or thread, unless `over` gives them.
  */
-export function fakeSource(provider: Provider, over: Partial<SessionSource> = {}): SessionSource {
+export function fakeSource(provider: CliProvider, over: Partial<SessionSource> = {}): SessionSource {
   const real = REAL_SOURCES[provider]
   return {
     provider,

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/goals.fixture'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { ModelsProvider, useModels } from '../../src/renderer/state/useModels'
-import { NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
 import { everyAgent } from '../../src/shared/agents'
 import { findModel, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 
@@ -131,6 +131,19 @@ describe('Supported features', () => {
 
   it("effort lists each provider's range, lowest to highest", () => {
     expect(rows()).toContainEqual(['Effort', 'Low to Max', 'Low to Ultra', 'Low to Extra high'])
+  })
+
+  // Pinned: the ChatGPT dot is experimental and says it rests on ChatGPT's unpublished interface (TOOL-311); ChatGPT
+  // chat itself stays unsupported (TOOL-303).
+  it('lists the ChatGPT dot under Experimental, and still not ChatGPT chat', () => {
+    render(<SupportedFeatures />)
+    expect(screen.getByRole('heading', { name: 'Experimental' })).toBeInTheDocument()
+    const items = within(screen.getByRole('list', { name: 'Experimental' })).getAllByRole('listitem')
+    expect(items.map((li) => li.textContent)).toEqual(EXPERIMENTAL)
+    expect(EXPERIMENTAL).toHaveLength(1)
+    expect(EXPERIMENTAL[0]).toMatch(/^ChatGPT dot: .*unpublished interface, so it may stop working\.$/)
+    expect(NOT_SUPPORTED[0]).toBe('Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork')
+    expect(supportedFeatures().map((f) => f.name).join('\n')).not.toMatch(/dot/i)
   })
 
   it('lists what Orbit does not support under its own heading, and no longer an effort picker', () => {

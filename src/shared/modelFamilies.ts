@@ -1,5 +1,5 @@
 import type { ModelInfo } from './models'
-import type { Provider } from './types'
+import { type CliProvider, isCliProvider, type Provider } from './types'
 
 /** A model id read as its family ("opus", "sol", "hydrogen") and its version, part by part ([5, 5] for 5.5). */
 interface ModelFamily {
@@ -14,7 +14,7 @@ const CLAUDE_DATE = /-\d{8}$/
  * Each provider's model id pattern, capturing the family and the version: Claude `claude-<family>-<n>[-<n>...]`,
  * Codex `gpt-<n>[.<n>...]-<family>`, Gemini `gemini-<n>[.<n>...]-<family>`.
  */
-const PATTERNS: Record<Provider, { pattern: RegExp; family: number; version: number; separator: string }> = {
+const PATTERNS: Record<CliProvider, { pattern: RegExp; family: number; version: number; separator: string }> = {
   claude: { pattern: /^claude-([a-z]+)-(\d+(?:-\d+)*)$/, family: 1, version: 2, separator: '-' },
   codex: { pattern: /^gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)$/, family: 2, version: 1, separator: '.' },
   gemini: { pattern: /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)$/, family: 2, version: 1, separator: '.' },
@@ -22,9 +22,11 @@ const PATTERNS: Record<Provider, { pattern: RegExp; family: number; version: num
 
 /**
  * The model's family and version from its id, by its provider's naming. A Claude id's date suffix is dropped, so
- * `claude-haiku-4-5-20251001` is Haiku 4.5. Null for an id outside the provider's pattern (`codex-auto-review`).
+ * `claude-haiku-4-5-20251001` is Haiku 4.5. Null for an id outside the provider's pattern (`codex-auto-review`), and
+ * for the dot, which has no versions.
  */
 export function parseModelId(provider: Provider, id: string): ModelFamily | null {
+  if (!isCliProvider(provider)) return null
   const { pattern, family, version, separator } = PATTERNS[provider]
   const match = pattern.exec(provider === 'claude' ? id.replace(CLAUDE_DATE, '') : id)
   return match ? { family: match[family]!, version: match[version]!.split(separator).map(Number) } : null
@@ -45,7 +47,7 @@ export function compareVersions(a: readonly number[], b: readonly number[]): num
  * instead. An id that does not parse is its own family, current unless passed in as not. Returns new entries, in the
  * order given.
  */
-export function markCurrent(provider: Provider, models: ModelInfo[]): ModelInfo[] {
+export function markCurrent(provider: CliProvider, models: ModelInfo[]): ModelInfo[] {
   const parsed = models.map((m) => (m.current === false ? null : parseModelId(provider, m.id)))
   const newest = new Map<string, { id: string; version: number[] }>()
   models.forEach((m, i) => {

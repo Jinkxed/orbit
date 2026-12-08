@@ -1,6 +1,6 @@
 import { Button, Input, InputControlItem, RadioGroup, Stack, Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { describePending } from '../../shared/pendingPrompt'
+import { describePending, DOT_CONFIRMATION_CHANGED, promptVersion } from '../../shared/pendingPrompt'
 import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
 import { StatusLabel } from '../board/status'
@@ -20,13 +20,18 @@ export interface PendingCardProps {
 
 /** An approval or question the CLI is waiting on. It answers once; every control locks after that. */
 export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
-  // Answering locks the card; a failed send unlocks it again.
-  const answer = useAnswerOnce((result: AnswerResult) => ({ settled: result.ok ? 'Sent' : result.reason === 'expired' ? 'Expired' : 'Already answered' }))
+  // Answering locks the card; a failed send unlocks it again, and so does a refusal of the version it showed (the
+  // request changed meanwhile: the card now shows the new one, to answer again).
+  const answer = useAnswerOnce((result: AnswerResult) =>
+    result.ok ? { settled: 'Sent' } : result.reason === 'changed' ? { error: DOT_CONFIRMATION_CHANGED } : { settled: result.reason === 'expired' ? 'Expired' : 'Already answered' },
+  )
   const locked = answer.locked || pending.state !== 'open'
   const view = describePending(pending)
-
   const send = (a: RequestAnswer) => {
-    if (!locked) answer.send(() => onAnswer(a))
+    if (locked) return
+    // An approval names the version it answers, the one this render shows, so one that changed since is never answered by it.
+    const version = a.kind === 'approval' ? promptVersion(pending.prompt) : null
+    answer.send(() => onAnswer(a.kind === 'approval' && version !== null ? { ...a, version } : a))
   }
 
   return (
@@ -88,17 +93,26 @@ function ApprovalBody({
           </Text>
         )}
       </Stack>
-      <Stack direction="row" gap="gap-sm" wrap>
-        <Button hierarchy="primary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'accept' })}>
-          Allow
-        </Button>
-        <Button hierarchy="secondary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'decline' })}>
-          Deny
-        </Button>
-        {view.sessionScope && (
-          <Button hierarchy="tertiary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'acceptForSession' })}>
-            Allow for session
+      {/* Its own words on accept and decline (Allow and Deny, or the dot's Approve and Decline); accept is off, with
+          why under the buttons, when it cannot answer from here. */}
+      <Stack gap="gap-xs">
+        <Stack direction="row" gap="gap-sm" wrap>
+          <Button hierarchy="primary" size="sm" disabled={locked || !!view.acceptBlocked} onClick={() => send({ kind: 'approval', decision: 'accept' })}>
+            {view.decisions.accept}
           </Button>
+          <Button hierarchy="secondary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'decline' })}>
+            {view.decisions.decline}
+          </Button>
+          {view.sessionScope && (
+            <Button hierarchy="tertiary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'acceptForSession' })}>
+              Allow for session
+            </Button>
+          )}
+        </Stack>
+        {view.acceptBlocked && (
+          <Text variant="body-sm" tone="secondary">
+            {view.acceptBlocked}
+          </Text>
         )}
       </Stack>
     </>

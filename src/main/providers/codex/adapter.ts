@@ -60,7 +60,7 @@ import type { ThreadItem } from './protocol/v2/ThreadItem'
 import type { ThreadArchiveParams } from './protocol/v2/ThreadArchiveParams'
 import type { ThreadReadParams } from './protocol/v2/ThreadReadParams'
 import type { ThreadReadResponse } from './protocol/v2/ThreadReadResponse'
-import { allPages } from './pages'
+import { allPages, CallTimeoutError } from './pages'
 import type { ThreadItemsListParams } from './protocol/v2/ThreadItemsListParams'
 import type { ThreadItemsListResponse } from './protocol/v2/ThreadItemsListResponse'
 import type { ThreadTurnsListParams } from './protocol/v2/ThreadTurnsListParams'
@@ -219,6 +219,8 @@ export { CODEX_CLIENT_NAME, CODEX_INITIALIZE } from './server'
 const TIMED_METHODS = new Set([
   'initialize',
   'account/read',
+  // The dot's ChatGPT sign-in: a hung server shows as the dot's error, not a lookup that never ends.
+  'getAuthStatus',
   'thread/start',
   'thread/fork',
   'thread/resume',
@@ -260,12 +262,6 @@ export const NOT_SIGNED_IN = 'codex is not signed in. Open the ChatGPT app and s
 export const LANDING_MS = 120_000
 /** How long a send waits, after Codex answered a command it runs a turn for, for that turn to start (then it steers). */
 export const OWN_TURN_MS = 10_000
-
-/** A call past its deadline: it may still have reached the app-server and act there. */
-export class CallTimeoutError extends Error {
-  /** For a turn/start or turn/steer: its turn may still land, and this settles once it did (landing). */
-  afloat?: Promise<void>
-}
 
 /** How a `/` menu list fails while another folder's turn may still land under the roots it was sent with (the catalog lists from disk). */
 const ROOTS_LANDING = "Codex's skill roots are held for another folder's turn still landing"
@@ -528,6 +524,7 @@ export class CodexAdapter implements ProviderAdapter {
   /** The account's rate limits as last read or updated, so a sparse update has something to merge into. */
   private rateLimits: RateLimitSnapshot | null = null
   private rateLimitListeners = new Set<(limits: RateLimitSnapshot) => void>()
+  private accountListeners = new Set<() => void>()
   /** For each rate-limit read in flight, the updates pushed since it was sent, which are newer than its answer. */
   private rateLimitPushes = new Set<RateLimitSnapshot[]>()
   private remoteControlListeners = new Set<(n: RemoteControlStatusChangedNotification) => void>()
@@ -678,6 +675,12 @@ export class CodexAdapter implements ProviderAdapter {
   onRateLimits(cb: (limits: RateLimitSnapshot) => void): () => void {
     this.rateLimitListeners.add(cb)
     return () => this.rateLimitListeners.delete(cb)
+  }
+
+  /** Each sign-in change the app-server tells of (account/updated, account/login/completed): who is signed in may differ. */
+  onAccountChange(cb: () => void): () => void {
+    this.accountListeners.add(cb)
+    return () => this.accountListeners.delete(cb)
   }
 
   /**
@@ -2055,6 +2058,10 @@ export class CodexAdapter implements ProviderAdapter {
       }
       case 'remoteControl/status/changed':
         for (const cb of this.remoteControlListeners) cb(n.params)
+        return
+      case 'account/updated':
+      case 'account/login/completed':
+        for (const cb of this.accountListeners) cb()
         return
       default: {
         // Voice audio, item and started notifications are not the run working.

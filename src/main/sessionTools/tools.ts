@@ -12,9 +12,11 @@ import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { choiceForModel, DEFAULT_MODEL, findModel } from '../../shared/models'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
+import { DOT_PARENT_REF } from '../../shared/dot'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isActive, runWaitingReason, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
-import { isProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
+import { type CliProvider, isCliProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
 import { sessionLink } from '../deepLink'
 import { isInside } from '../paths'
 import { tooBroad } from '../approvals/protocol'
@@ -38,7 +40,7 @@ export const REPLY_CHARS = 2000
 /** What the agent passed to start_side_session, checked. */
 interface StartArgs {
   prompt: string
-  provider?: Provider
+  provider?: CliProvider
   model?: string
   folder?: string
 }
@@ -46,7 +48,7 @@ interface StartArgs {
 function parseStartArgs(args: Record<string, unknown>): StartArgs {
   const { prompt, provider, model, folder } = args
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the side session\'s whole task')
-  if (provider !== undefined && !isProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
+  if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
   if (folder !== undefined && (typeof folder !== 'string' || !folder.startsWith('/'))) throw new Error('folder must be an absolute path')
   return { prompt, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(folder ? { folder } : {}) }
@@ -63,10 +65,17 @@ function parentOf(db: DatabaseSync, key: string): string | null {
   const run = stmt(db, 'SELECT parent_ref FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(provider, nativeRef) as
     | { parent_ref: string | null }
     | undefined
-  if (run?.parent_ref) return run.parent_ref
+  if (run?.parent_ref) return sessionParent(run.parent_ref)
   const outside = stmt(db, 'SELECT parent_ref FROM external_sessions WHERE provider = ? AND native_ref = ?').get(provider, nativeRef) as { parent_ref: string | null } | undefined
-  return outside?.parent_ref ? sessionRefKey(provider, outside.parent_ref) : null
+  const parent = sessionParent(outside?.parent_ref ?? null)
+  return parent && sessionRefKey(provider, parent)
 }
+
+/**
+ * A recorded parent ref as a session's parent: null for none, and for a dot's local task (DOT_PARENT_REF), which is its
+ * own top, since the dot is not a session it is a side session of.
+ */
+const sessionParent = (ref: string | null): string | null => (ref && ref !== DOT_PARENT_REF ? ref : null)
 
 /** The key of the top session of the card `run` is on: parent links walked up, through runs and outside sessions alike. */
 export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>): string {
@@ -237,6 +246,7 @@ const protectedWhy = (folder: string) =>
  */
 function childChoice(parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
   const provider = args.provider ?? (args.model ? findModel(args.model)?.provider : undefined) ?? parent.provider
+  if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('A side session runs on claude, codex or gemini, never the dot')
   const own = findModel(parent.model)?.provider === parent.provider ? parent.model : DEFAULT_MODEL[parent.provider].model
   const model = args.model ?? (provider === parent.provider ? own : DEFAULT_MODEL[provider].model)
   const found = findModel(model)
@@ -291,7 +301,7 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
   // What the start recorded about its first message: a Stop that kept it from being sent records it to send fresh
   // (supervisor startFailed); any other uncertain delivery may or may not have reached the child.
   const undelivered = openDelivery(deps.db, child.id)
-  if (undelivered?.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
+  if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
   if (undelivered) throw new Error(`The side session may not have received its task; check ${LIST_TOOL} before starting it again`)
   const where = child.nativeRef ? ` Link: ${sessionLink(child.provider, child.nativeRef)}` : ''
   // A goal's run has no card of its own on the board to fold a side session under.

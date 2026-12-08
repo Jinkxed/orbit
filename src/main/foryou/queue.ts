@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
 import { FOR_YOU_ENABLED_AT_KEY } from '../../shared/foryou'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { runDisplayTitle } from '../../shared/runs'
 import type { Provider, Run } from '../../shared/types'
 import type { AppState } from '../outside/sources/types'
@@ -100,11 +101,12 @@ const NO_MARK: Mark = { key: null, endedAt: null }
  * so is a completed turn with no recorded end (its key would change once the end is recorded). The app's summary
  * and wrap-up describe the session's latest turn, so they ride on the newest queued turn only, and only when it is
  * the record's last. While Tasks is off nothing is queued but the mark still advances, so turning it back on never
- * backfills; the Tasks session's own record is never queued or marked. Unique on (native_ref, turn_key), so a
- * re-read queues nothing twice. Returns how many were queued.
+ * backfills; the Tasks session's own record, and those of a provider whose turns Orbit does not analyze (the dot's,
+ * PROVIDER_TRAITS), are never queued or marked. Unique on (native_ref, turn_key), so a re-read queues nothing twice.
+ * Returns how many were queued.
  */
 export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history: ProviderHistory, appState?: AppState): number {
-  if (isForYouSession(db, target.nativeRef)) return 0
+  if (!PROVIDER_TRAITS[target.provider].analyzed || isForYouSession(db, target.nativeRef)) return 0
   const off = readForYouMode(db) === 'off'
   const since = off ? null : enabledAt(db)
   return transaction(db, () => {
@@ -164,9 +166,9 @@ export interface ForYouHookDeps {
 /**
  * The supervisor hooks that queue Orbit's own runs' turn endings. A new run starts a fresh session, so it is marked
  * seen with no turn yet and its first completed turn is queued; each completed turn then reads the run's record
- * through its adapter and queues what is new. Runs without a native ref are skipped. While Tasks is off the record
- * is not read: the run's mark moves to now, so turning Tasks back on never backfills. Only queues work: a read that
- * fails is logged.
+ * through its adapter and queues what is new. Runs without a native ref are skipped; the dot's never reach these hooks
+ * (analyzedOnly). While Tasks is off the record is not read: the run's mark moves to now, so turning Tasks back on
+ * never backfills. Only queues work: a read that fails is logged.
  */
 export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks {
   return {

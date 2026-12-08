@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/goals.fixture'
+import { createFixtureBridge, DOT_PREVIEWS, sampleSeed, withDotPreview } from '../../src/renderer/fixtures/goals.fixture'
+import { dotDisplayName } from '../../src/shared/dot'
+import { DOT_POLLING } from '../../src/renderer/board/SessionCard'
 import type { ChangeEvent } from '../../src/shared/types'
 import { pollUntil, tooltipOf } from './tooltip'
 
@@ -219,6 +221,47 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.click(within(fileCard).getAllByRole('menuitem')[0]!)
     await waitFor(() => expect(runFile).toHaveBeenCalledWith('l1', expect.any(String)))
     expect(outsideFile).not.toHaveBeenCalled()
+  })
+
+  it("the dot's card, and a task folded under it, offer no New child session, and /clear is not offered on the dot's thread", async () => {
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'tasks'))} />)
+    fireEvent.click(await screen.findByRole('button', { name: `Open ${name}` }))
+    expect(await screen.findByRole('heading', { name })).toBeInTheDocument()
+    // The card's tabs are there (its folded task), so the view is on the card: still no child session under the dot.
+    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
+    expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: '/cl' } })
+    expect(screen.queryByRole('option', { name: /^\/clear/ })).not.toBeInTheDocument()
+    fireEvent.change(box, { target: { value: '' } })
+    fireEvent.click(within(tabs).getByRole('tab', { name: /Fix the flaky upload test/ }))
+    expect(await screen.findByRole('heading', { name: 'Fix the flaky upload test' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
+  })
+
+  it("the dot's card offers no Add to goal, only Rename, while another session's card offers both", async () => {
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'ready'))} />)
+    const card = await screen.findByRole('listitem', { name })
+    expect(within(card).queryByRole('button', { name: `Add ${name} to a goal` })).not.toBeInTheDocument()
+    fireEvent.click(within(card).getByRole('button', { name: `Rename ${name}` }))
+    expect(within(card).getByRole('textbox')).toHaveValue(name)
+    const other = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
+    expect(within(other).getByRole('button', { name: 'Add Docs site dark mode toggle to a goal' })).toBeInTheDocument()
+  })
+
+  it("the dot's card says when Orbit polls its conversation instead of hearing it live", async () => {
+    const name = dotDisplayName(DOT_PREVIEWS.ready!)
+    const view = render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'polling'))} />)
+    const card = await screen.findByRole('listitem', { name })
+    await waitFor(() => expect(within(card).getByText(DOT_POLLING, { exact: false })).toBeInTheDocument())
+    view.unmount()
+    // Live: no such words.
+    render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'ready'))} />)
+    const live = await screen.findByRole('listitem', { name })
+    await act(async () => {})
+    expect(within(live).queryByText(DOT_POLLING, { exact: false })).not.toBeInTheDocument()
   })
 
   it('the fixture\'s working research session shows its task list mid-way, with its background jobs', async () => {

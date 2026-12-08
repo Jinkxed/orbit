@@ -5,12 +5,14 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
+import type { DotStatus } from '../shared/dot'
+import { errorMessage } from '../shared/errors'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { assertEffort, findModel } from '../shared/models'
 import { NO_UPDATE } from '../shared/updates'
-import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, GoalPatch, NewGoal, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, StartRunOptions, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
 import { adopt, parseAdoptArgs, parseCompareRequest, parseTarget, previewOpinion, previewReview, startComparison } from './compare'
@@ -21,7 +23,6 @@ import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hoo
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { parseHandoffRequest } from './handoffRequest'
-import { StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import { createGoal, listGoals, markDone, reopen, reorderTabs, setTabOpen, updateGoal } from './store/goals'
 import { isValidAnswer } from '../shared/answer'
 import { fileLooseRun, getRun, goalRunJobs, listEventsForGoal, listForGoal, listPendingForGoal, markOutputSeen, setRunDone } from './store/runs'
@@ -39,7 +40,7 @@ import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
-import { dismissOutsideSession, fileOutsideSession, looseRunRows, openWays, outsideRows, runOpenWays } from './outside/file'
+import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, fileOutsideSession, openWays, runOpenWays } from './outside/file'
 import { searchAll } from './outside/sessionSearch'
 import { worktreeOf } from './outside/worktree'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
@@ -65,7 +66,7 @@ import type { ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupFolder, undoBatch } from './store/taskGroups'
-import type { RunSupervisor } from './supervisor'
+import { isRecorded, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
@@ -82,8 +83,24 @@ const MAX_QUERY = 200
 /** The longest Tell Tasks message main sends on. */
 const MAX_TELL = 4_000
 
+/** What hears every change main broadcasts, beside the windows (onBroadcast). */
+const broadcastListeners = new Set<(event: ChangeEvent) => void>()
+
+/** Hears every change main broadcasts, after the windows are told (the dot's updates and Agents entry); answers its removal. */
+export function onBroadcast(cb: (event: ChangeEvent) => void): () => void {
+  broadcastListeners.add(cb)
+  return () => broadcastListeners.delete(cb)
+}
+
 export function broadcast(event: ChangeEvent): void {
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send(CHANGE_CHANNEL, event)
+  for (const cb of [...broadcastListeners]) {
+    try {
+      cb(event)
+    } catch (err) {
+      console.error(`[orbit] a change listener failed: ${errorMessage(err)}`)
+    }
+  }
 }
 
 /** Tells every window a run changed: its goal's, or the board's sessions for a goal-less run. */
@@ -160,10 +177,10 @@ function parseSendRequest(v: unknown): SendRequest {
 }
 
 /**
- * Sends a session's new name on to its provider app, recording how that stands in its sync. `orbitOnly`: the app has
- * no copy of the session to rename (a Claude session with no desktop id).
+ * Sends a session's new name on to its provider app, recording how that stands in its sync. `orbitOnly`, with why: the
+ * app takes no renames from Orbit, or has no copy of the session to rename (a Claude session with no desktop id).
  */
-export type PushRename = (provider: Provider, nativeRef: string) => Promise<{ orbitOnly: boolean }>
+export type PushRename = (provider: Provider, nativeRef: string) => Promise<RenameReach>
 
 /** A new todo from the renderer, shape only: a string text plus the patch fields. */
 function parseNewTodo(v: unknown): NewTodo {
@@ -221,6 +238,12 @@ export interface IpcOptions {
    * codes. Without it every provider reads as off and Codex has no phones.
    */
   remoteControl?: RemoteControlService
+  /**
+   * The ChatGPT dot (experimental): where it stands, a fresh look for it, its delegated tasks as the board shows them,
+   * and every task id it named this launch (DotWiring.taskIds: a row of one is the dot's own work, connected or not).
+   * Without it the dot reads as off.
+   */
+  dot?: { status(): DotStatus; refresh(): Promise<DotStatus>; board?(): DotBoard | null; taskIds?(): ReadonlySet<string> }
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
   onSetting?: (key: string) => void
   /** Check again finished its fresh detection, before it is answered (usage and models are read again for what it found). */
@@ -265,10 +288,14 @@ export function registerIpc(
     onAgentsChecked,
     onClaudeVersion,
     remoteControl,
+    dot,
   }: IpcOptions,
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
   const waiting = approvals ? (provider: Provider, ref: string) => approvals.waiting(provider, ref) : undefined
+  // Every board read: open approvals, the dot's tasks while it is connected, and every task id it named this launch, the
+  // same set Orbit's updates to the dot read (so the board's rows and the updates' agree on the dot's own work).
+  const rowOptions = (): BoardRowOptions => ({ waiting, dot: dot?.board?.() ?? null, ...(dot?.taskIds ? { dotTaskIds: dot.taskIds() } : {}) })
   // Registered with no launch to wait for (a test that is not about one), nothing waits.
   const ready = launch ?? Promise.resolve()
   const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
@@ -354,11 +381,12 @@ export function registerIpc(
   handle('orbit:runs:previewHandoff', (_e, goalId: string, fromRunId: string) =>
     previewHandoff(db, goalId, fromRunId, jobs),
   )
-  // A writer-held refusal, and a Stop's once the run recorded the message, come after the record, so its images stay with it.
+  // A writer-held refusal, a Stop's once the run recorded the message, and a dot's failed send come after the record, so
+  // its images stay with it.
   handle('orbit:runs:continue', (_e, runId: string, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
     const picked = pickedCommand(command)
     const message = await acceptMessage(text, images)
-    return sendOrDiscard(message, async () => supervisor.continueRun(runId, await typed({ runId }, message, picked)), (err) => err instanceof WriterHeldError || err instanceof StoppedBeforeSendError)
+    return sendOrDiscard(message, async () => supervisor.continueRun(runId, await typed({ runId }, message, picked)), isRecorded)
   }))
   handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
   handle('orbit:runs:setFast', (_e, runId: unknown, fast: unknown) => {
@@ -377,10 +405,11 @@ export function registerIpc(
     return supervisor.setModel(runId, model)
   })
   // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
-  handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown) => {
+  handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown, deliverySeq: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
     if (action !== 'resend' && action !== 'dismiss') throw new Error('Invalid delivery action')
-    return supervisor.resolveDelivery(runId, action)
+    if (deliverySeq !== undefined && !Number.isSafeInteger(deliverySeq)) throw new Error('Invalid delivery')
+    return supervisor.resolveDelivery(runId, action, deliverySeq as number | undefined)
   })
   handle('orbit:runs:listForGoal', (_e, goalId: string) => listForGoal(db, goalId))
   handle('orbit:runs:events', (_e, goalId: string, after?: number) =>
@@ -440,6 +469,9 @@ export function registerIpc(
     if (!remoteControl) throw new Error('Codex is not available, so there is no phone to pair.')
     return remoteControl.pair()
   })
+  // Settings > Experimental, the picker and the dot's thread: where the dot stands.
+  handle('orbit:dot:status', (): DotStatus => (dot ? dot.status() : { state: 'off' }))
+  handle('orbit:dot:refresh', (): DotStatus | Promise<DotStatus> => (dot ? dot.refresh() : { state: 'off' }))
   // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
   handle('orbit:storage:locations', () => storageLocations())
   handle('orbit:storage:reveal', async (_e, kind: unknown) => {
@@ -512,7 +544,7 @@ export function registerIpc(
   })
   // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
   // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
-  early('orbit:outside:list', () => outsideRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
+  early('orbit:outside:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'outside' }), outsideChanged)
   // Outside sessions reach a goal only through orbit:outside:file, Chad's click; filing reads the session's record
   // and starts no CLI.
   // Filing under a goal or dismissing takes the session's card off the board, out of its group and pins. The outside
@@ -667,6 +699,13 @@ export function registerIpc(
     ...(approvals ? { approvals } : {}),
     ...(shells ? { shells } : {}),
     waitingFor: (runId) => supervisor.heldFor(runId),
+    // A session with the dot goes into its room while it is ready.
+    dot: () => {
+      const status = dot?.status()
+      return status?.state === 'ready' && status.roomId ? { roomId: status.roomId, name: status.name ?? 'dot' } : null
+    },
+    // The dot's first run is pinned as it starts: an open board reads its layout again.
+    boardChanged: () => broadcast({ kind: 'board' }),
     ...outside.replies,
   }
   held?.bind(sessions, ready)
@@ -678,7 +717,7 @@ export function registerIpc(
     list: (runId) => ready.then(() => tools.list(runId)),
     cost: (runId) => ready.then(() => tools.cost(runId)),
   })
-  early('orbit:sessions:list', () => looseRunRows(db, homedir(), outside.sources, { waiting }), outsideChanged)
+  early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
@@ -752,14 +791,13 @@ export function registerIpc(
   // A rename is keyed by the provider session (an outside row's, or its run's once the run has started one), stored and
   // shown at once, then pushed to the session's app, which tells the views of each state it records. A name the
   // session already has changes and pushes nothing.
-  handle('orbit:sessions:rename', async (_e, ref: unknown, title: unknown) => {
+  handle('orbit:sessions:rename', async (_e, ref: unknown, title: unknown): Promise<RenameReach> => {
     const resolved = resolveSession(db, parseSessionRef(ref))
     const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
     if (!nativeRef) throw new Error('This session has not started yet, so it has no name to change')
     if (!renameInOrbit(db, provider, nativeRef, title)) return { orbitOnly: false }
     tellTitleChanges(db, [{ provider, nativeRef }], broadcast)
-    const { orbitOnly } = await pushRename(provider, nativeRef)
-    return { orbitOnly }
+    return pushRename(provider, nativeRef)
   })
   handle('orbit:sessions:setDone', (_e, runId: unknown, done: unknown) => {
     if (typeof done !== 'boolean') throw new Error('Invalid done')

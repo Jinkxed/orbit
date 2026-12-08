@@ -1,4 +1,4 @@
-import { isImageMediaType, type Attachment, type UserMessage } from './attachments'
+import { isImageMediaType, type Attachment, type StoredAttachment, type UserMessage } from './attachments'
 import { joinParagraphs, oneLine, textLine } from './text'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
 import type { OutsideApproval } from './outsideApproval'
@@ -47,7 +47,8 @@ export interface ThreadToolCall {
 export type ThreadItem =
   /** imagesOmitted: images the person attached that the thread leaves out (a Gemini thread's image budget). */
   | { kind: 'user'; id: string; text: string; at: string | null; images?: string[]; imagesOmitted?: number; files?: string[] }
-  | { kind: 'assistant'; id: string; text: string; at: string | null }
+  /** files: the names of files the agent sent with it (the ChatGPT dot's attachments), shown as chips. */
+  | { kind: 'assistant'; id: string; text: string; at: string | null; files?: string[] }
   | { kind: 'tools'; id: string; calls: ThreadToolCall[] }
   /** A shell command Chad ran himself (`!cmd`) and its output, as the record holds it. */
   | ({ kind: 'shell'; id: string; at: string | null } & RecordedShell)
@@ -246,6 +247,16 @@ export const holdReply = (prev: Reply | null | undefined, next: Reply): HeldRepl
   }
 }
 
+/** A run's message Orbit cannot confirm was delivered, as its thread shows it. */
+export interface UndeliveredMessage {
+  /** The delivery's event, which Send again and Dismiss name (resolveDelivery's `deliverySeq`). */
+  seq: number
+  text: string
+  images: StoredAttachment[]
+  /** Send again can send it; false when only Dismiss is offered (no session holds the turns before it). */
+  canResend: boolean
+}
+
 /** What the thread view shows for one board session. */
 export interface SessionThread {
   ref: SessionRef
@@ -267,8 +278,17 @@ export interface SessionThread {
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
   /** Working right now: the composer shows Stop (for a run Orbit drives). */
   working: boolean
+  /** Orbit can stop its turn (PROVIDER_TRAITS): without it the composer shows no Stop for the turn. */
+  stoppable: boolean
+  /** Shell commands (`!cmd`, Run on a shell block) run here (PROVIDER_TRAITS). */
+  shell: boolean
   /** Null when its record cannot be found or read. Its queue's waiting messages are in `queued`, never here. */
   thread: Thread | null
+  /**
+   * The run's message Orbit cannot confirm reached the session (its open uncertain delivery: a dot post that failed),
+   * shown after the thread with Send again and Dismiss; absent when none.
+   */
+  delivery?: UndeliveredMessage
   /**
    * Messages Orbit sent into this session that still wait in its queue, shown under its thread as queued, while
    * something can still take them (Orbit's turn, or the live process holding it); empty when none.
@@ -345,6 +365,8 @@ export interface NewSession extends AgentChoice {
 
 /** Why Fork waits: forking mid-turn would copy a half-written turn. */
 export const FORK_MID_TURN = "Fork once this session's turn ends"
+/** Why Fork into the dot is off: the dot keeps its one conversation, so nothing forks into it. */
+export const FORK_INTO_DOT = 'The dot keeps one conversation; fork into Claude, Codex or Gemini'
 /** Why Fork across providers is off: the parent's record, which its context is built from, cannot be read. */
 export const FORK_UNREADABLE = "Orbit cannot read this session's record to fork it"
 /** What a fork across providers says while the parent works: its context is read from the record as it stands. */

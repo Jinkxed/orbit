@@ -105,7 +105,7 @@ function claudeWith(fixture: string) {
 function supervise(adapters: Partial<Record<Provider, ProviderAdapter>>) {
   return new RunSupervisor(
     db,
-    { claude: adapters.claude ?? new FakeAdapter('claude'), codex: adapters.codex ?? new FakeAdapter('codex'), gemini: adapters.gemini ?? new FakeAdapter('gemini') },
+    { claude: adapters.claude ?? new FakeAdapter('claude'), codex: adapters.codex ?? new FakeAdapter('codex'), gemini: adapters.gemini ?? new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
     () => {},
   )
 }
@@ -214,7 +214,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const claude = new FakeAdapter('claude')
     configure?.(claude)
     const hooks: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
       onTurnEnded: (r) => hooks.push(`ended:${r.id}`),
       onTurnCompleted: (r) => hooks.push(`completed:${r.id}`),
     })
@@ -224,6 +224,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
   const sentMethods = (a: FakeAdapter) => a.calls.map((c) => c.method).filter((m) => m !== 'readHistory')
   const goalStatus = () => listGoals(db).find((g) => g.id === goalId)!.status
   const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
+  /** The sequence of the run's last user message, which an uncertain delivery names. */
+  const lastUserSeq = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId && e.event.type === 'message' && e.event.role === 'user').at(-1)!.seq
 
   it('restart recovers a turn that finished while closed: run idle with output, message stored with recovered flag, goal ready to review', async () => {
     const run = await supervise({}).startRun(goalId, 'claude', msg('Fix the login bug'))
@@ -282,7 +284,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     await sup.reconcileAfterRestart()
 
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Now shorten it' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Now shorten it', messageSeq: lastUserSeq(run.id) })
     expect(sentMethods(claude)).toEqual([])
   })
 
@@ -429,7 +431,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const { claude, sup } = relaunch()
     await sup.reconcileAfterRestart()
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Hello there', resend: 'fresh' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Hello there', resend: 'fresh', messageSeq: lastUserSeq(run.id) })
     expect(sentMethods(claude)).toEqual([])
   })
 
@@ -439,7 +441,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     await sup.reconcileAfterRestart()
     expect(eventsOf(run.id).slice(-2)).toEqual([
       { type: 'recovery.record', record: 'missing' },
-      { type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh' },
+      { type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh', messageSeq: lastUserSeq(run.id) },
     ])
 
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
@@ -478,8 +480,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     )
     await sup.reconcileAfterRestart()
     expect(claude.callsOf('readHistory').map((c) => c.nativeRef)).toEqual([`fake-${withRecord.id}`])
-    expect(eventsOf(withRecord.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'With a record', resend: 'fresh' })
-    expect(eventsOf(noRef.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'No session id', resend: 'fresh' })
+    expect(eventsOf(withRecord.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'With a record', resend: 'fresh', messageSeq: lastUserSeq(withRecord.id) })
+    expect(eventsOf(noRef.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'No session id', resend: 'fresh', messageSeq: lastUserSeq(noRef.id) })
     expect(eventsOf(withRecord.id).some((e) => e.type === 'recovery.record')).toBe(false)
 
     expect(await sup.resolveDelivery(noRef.id, 'resend')).toEqual({ ok: true })
@@ -495,9 +497,9 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     // No run.started from the adapter: the card moves only where startFresh stores the new ref.
     claude.emitRunStarted = false
     const moved: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, { onCardMoved: (r) => moved.push(r.id) })
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onCardMoved: (r) => moved.push(r.id) })
     await sup.reconcileAfterRestart()
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh', messageSeq: lastUserSeq(run.id) })
 
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
     expect(getRun(db, run.id)!.nativeRef).toBe(`fake-${run.id}`)
@@ -512,7 +514,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     await first.continueRun(run.id, msg('Now shorten it'))
     const { claude, sup } = relaunch()
     await sup.reconcileAfterRestart()
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Now shorten it', resend: 'none' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Now shorten it', resend: 'none', messageSeq: lastUserSeq(run.id) })
 
     await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow('Start a new run to send it again')
     expect(sentMethods(claude)).toEqual([])
@@ -537,7 +539,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     db.prepare("UPDATE runs SET native_ref = 'thr-gone' WHERE id = ?").run(run.id)
     const sup = supervise({ codex: adapter })
     await sup.reconcileAfterRestart()
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Summarize the repo', resend: 'fresh' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Summarize the repo', resend: 'fresh', messageSeq: lastUserSeq(run.id) })
 
     expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
     await waitFor(() => getRun(db, run.id)!.status === 'idle')
@@ -580,6 +582,8 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
 describe('Reattach at launch: runs whose process outlived the last Orbit', () => {
   const soon = () => new Date(Date.now() + 1000).toISOString()
   const eventsOf = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId).map((e) => e.event)
+  /** The sequence of the run's last user message, which an uncertain delivery names. */
+  const lastUserSeq = (runId: string) => listEventsForGoal(db, goalId).filter((e) => e.runId === runId && e.event.type === 'message' && e.event.role === 'user').at(-1)!.seq
   const checkedAt = (runId: string) => (db.prepare('SELECT recovery_checked_at AS at FROM runs WHERE id = ?').get(runId) as { at: number | null }).at
   type Reattach = NonNullable<FakeAdapter['reattach']>
 
@@ -593,7 +597,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     }
     configure?.(claude)
     const hooks: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {}, {
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
       onTurnEnded: (r) => hooks.push(`ended:${r.id}`),
       onTurnCompleted: (r) => hooks.push(`completed:${r.id}`),
     })
@@ -718,7 +722,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     await sup.reconcileAfterRestart()
     expect(claude.callsOf('readHistory')).toEqual([{ method: 'readHistory', nativeRef: `fake-${run.id}` }])
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted', error: CLOSED_WHILE_ACTIVE })
-    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Fix the login bug', resend: 'fresh' })
+    expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Fix the login bug', resend: 'fresh', messageSeq: lastUserSeq(run.id) })
   })
 
   describe('a provider still starting at launch (its start has no time limit)', () => {
@@ -876,7 +880,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     const hooks: string[] = []
     const sup = new RunSupervisor(
       db,
-      { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') },
+      { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
       () => {},
       { onTurnEnded: (r) => hooks.push(`ended:${r.id}`), onTurnCompleted: (r) => hooks.push(`completed:${r.id}`) },
       awayRecheckMs === undefined ? {} : { awayRecheckMs },
@@ -972,7 +976,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
         return resume(cfg)
       }
       const told: string[] = []
-      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, (g) => told.push(`${g}: ${getRun(db, run.id)!.error ?? 'no error'}`), {}, { awayRecheckMs: 60_000 })
+      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (g) => told.push(`${g}: ${getRun(db, run.id)!.error ?? 'no error'}`), {}, { awayRecheckMs: 60_000 })
       const refused = via === 'send' ? sup.continueRun(run.id, msg('One more thing')) : sup.holdForVoice(run.id, `fake-${run.id}`)
       await expect(refused).rejects.toBeInstanceOf(ProcessAwayError)
       const shown = getRun(db, run.id)!.error

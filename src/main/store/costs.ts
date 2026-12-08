@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import type { SessionCost } from '../../shared/cost'
-import type { Provider, Run } from '../../shared/types'
+import type { CliProvider, Provider, Run } from '../../shared/types'
 import { sessionCost } from '../cost/prices'
 import { hasTokens, type Tokens, type UsageBucket } from '../cost/types'
 import { groupBy, onRollback, stmt } from './db'
@@ -62,7 +62,8 @@ const SESSION_USAGE_OF = `SELECT provider, native_ref, model, variant, sum(input
   FROM record_usage`
 const SESSION_USAGE = `${SESSION_USAGE_OF} GROUP BY provider, native_ref, model, variant`
 
-type UsageRow = Tokens & { provider: Provider; native_ref: string; model: string; variant: string }
+/** A record_usage row: only the usage scan writes them, and it reads only the agent CLIs' records (CLI_PROVIDERS). */
+type UsageRow = Tokens & { provider: CliProvider; native_ref: string; model: string; variant: string }
 
 /** Every session a usage scan read, and whether any of its records is to be read again (scanned_at 0). */
 const SESSION_SCANS_OF = `SELECT provider, native_ref, max(scanned_at = 0) AS partial FROM usage_scans`

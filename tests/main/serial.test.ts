@@ -1,17 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { serialByKey } from '../../src/main/serial'
-
-/** A promise and the functions that settle it. */
-function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
-  let resolve!: (v: T) => void
-  let reject!: (e: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
+import { coalesced, serialByKey } from '../../src/main/serial'
+import { deferred } from '../deferred'
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
@@ -93,5 +83,83 @@ describe('serialByKey', () => {
     held.resolve()
     await Promise.all([a, b])
     expect(order).toEqual(['a', 'b'])
+  })
+})
+
+describe('coalesced', () => {
+  it('runs one at a time: calls made during a run share one more run after it, and wait for it', async () => {
+    const held = deferred()
+    let runs = 0
+    const run = coalesced(async () => {
+      runs++
+      if (runs === 1) await held.promise
+    })
+    const first = run()
+    const second = run()
+    const third = run()
+    await flush()
+    expect(runs).toBe(1)
+    held.resolve()
+    await Promise.all([first, second, third])
+    expect(runs).toBe(2)
+    // Nothing asked meanwhile: the next call is a run of its own.
+    await run()
+    expect(runs).toBe(3)
+  })
+
+  it('never loses a call made as a run finishes: one made at any step after its last await gets a run of its own', async () => {
+    // One trial per microtask step after the run's last await, through the step the run is cleared in and past it.
+    for (let step = 0; step < 12; step++) {
+      const held = deferred()
+      let starts = 0
+      const run = coalesced(async () => {
+        starts++
+        if (starts === 1) await held.promise
+      })
+      const first = run()
+      const late = deferred<{ at: number; after: number }>()
+      const afterSteps = (left: number): void =>
+        queueMicrotask(() => {
+          if (left > 0) return afterSteps(left - 1)
+          const at = starts
+          void run().then(() => late.resolve({ at, after: starts }))
+        })
+      void held.promise.then(() => afterSteps(step))
+      held.resolve()
+      await first
+      const { at, after } = await late.promise
+      expect(after, `a call ${step} steps after the last await`).toBeGreaterThan(at)
+    }
+  })
+
+  it('starts no further run once stopped, and says when each run ended', async () => {
+    const held = deferred()
+    let stopped = false
+    let runs = 0
+    let settled = 0
+    const run = coalesced(
+      async () => {
+        runs++
+        await held.promise
+      },
+      { stopped: () => stopped, settled: () => settled++ },
+    )
+    const first = run()
+    void run()
+    stopped = true
+    held.resolve()
+    await first
+    expect(runs).toBe(1)
+    expect(settled).toBe(1)
+  })
+
+  it('a run that rejects rejects its callers and leaves the next call free to run', async () => {
+    let fail = true
+    const run = coalesced(async () => {
+      if (fail) throw new Error('boom')
+    })
+    await expect(run()).rejects.toThrow('boom')
+    fail = false
+    await expect(run()).resolves.toBeUndefined()
   })
 })

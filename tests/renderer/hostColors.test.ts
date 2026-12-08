@@ -21,6 +21,10 @@ describe('host mark colors', () => {
     expect(declared!.hue, `theme.css ${token}: ${expected}`).toBeCloseTo(h, 1)
   })
 
+  it.each(['--host-codex', '--host-dot'])("%s, an OpenAI mark, is the theme's text: OpenAI's marks are monochrome", (token) => {
+    expect(root[token]).toBe('var(--fg-primary)')
+  })
+
   // The cap keeps a vivid accent from pushing a mark out of gamut, where clipping moves it off its color (light themes'
   // Claude went red without it). What is left is slight: Dracula's Gemini loses about 0.012 chroma and 2 degrees.
   it.each(COLOR_THEMES.map((t) => [t.id, t] as const))('%s draws the marks at the accent lightness, in their brand colors', (_id, theme) => {

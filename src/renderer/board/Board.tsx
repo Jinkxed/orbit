@@ -10,13 +10,15 @@ import { GeneratedLine } from '../goal/Generated'
 import { GoalDialog } from '../goal/GoalDialog'
 import { BOARD_COLUMNS, GoalGlyph, placementLook } from '../goal/look'
 import { SettingsError } from '../HousekeepingPicker'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { useAction } from '../state/useAction'
+import { useDot } from '../state/useDot'
 import { useFocusFlash } from '../state/useFocusFlash'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { folderName } from './folders'
 import { GroupCard } from './GroupCard'
-import { HostFilter, type HostFilterState, useHostFilter } from './HostFilter'
+import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { SessionCard } from './SessionCard'
 import { CardIcon, ColumnHead, ColumnIcon, DoneCheck, FoldedColumn, PinButton, ReasonTag } from './status'
 import { useCardDrag } from './useCardDrag'
@@ -167,6 +169,9 @@ export function Board({
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
   const drag = useCardDrag({ group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
+  // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
+  const dot = useDot().status
+  const dotPolling = dot?.state === 'ready' && dot.live === false
   // Recomputed as its inputs change (the shell's families and now move at least every minute, so cards age into their
   // next column), not on a drag's renders, and held to the order this filter last showed (steadyOrder) so a working
   // column does not reshuffle on every tool call. The host filter picks sessions before they are grouped, so a group
@@ -178,8 +183,8 @@ export function Board({
       steadyOrder(
         shown.get(host) ?? [],
         arrangeBoard(
-          host === null ? goals : goals.filter((g) => g.providers.includes(host)),
-          host === null ? families : families.filter((f) => f.row.provider === host),
+          host === null ? goals : goals.filter((g) => g.providers.some((p) => matchesHost(host, p))),
+          host === null ? families : families.filter((f) => matchesHost(host, f.row.provider)),
           layout,
           now,
         ),
@@ -293,6 +298,7 @@ export function Board({
                         // A session card on the board is in no group: grouped sessions sit on their group's card.
                         dragProps={{ ...drag.source(row, null), ...target.props }}
                         dropActive={target.active}
+                        polling={dotPolling && PROVIDER_TRAITS[row.provider].oneConversation}
                       />
                     )
                   }

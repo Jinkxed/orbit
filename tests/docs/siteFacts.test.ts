@@ -3,14 +3,15 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { TEXT_VARS, TOKEN_KINDS } from '../../src/shared/textTheme'
 import { checkThemeFile } from '../../src/shared/themes'
-import { PROVIDERS } from '../../src/shared/types'
-import { PROVIDER_NAME } from '../../src/renderer/providerNames'
-import { NOT_SUPPORTED, supportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { CLI_PROVIDERS } from '../../src/shared/types'
+import { PROVIDER_NAME } from '../../src/shared/providerNames'
+import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures } from '../../src/renderer/SupportedFeatures'
 import { HOUSEKEEPING_BACKENDS, MODEL_NAME } from '../../src/shared/housekeeping'
 import { PATHS } from '../../src/renderer/board/brands'
 import { COLOR_THEMES } from '../../src/renderer/theme/color'
 import { HUES, ICONS } from '../../src/renderer/theme/icons/glyphs'
 import type { ToolKind } from '../../src/renderer/thread/toolViews'
+import { DOT_RETRY_MAX_MS, DOT_RETRY_MS } from '../../src/main/dot/service'
 
 /**
  * The website repeats lists the app owns: Settings > Supported features (features.html), and the names a theme file may
@@ -24,11 +25,11 @@ const END = '<!-- supported:end -->'
 const html = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 
 function supportedBlock(): string {
-  const head = `<thead><tr><th>Feature</th>${PROVIDERS.map((p) => `<th>${PROVIDER_NAME[p]}</th>`).join('')}</tr></thead>`
-  const rows = supportedFeatures().map((f) => `<tr><th scope="row">${html(f.name)}</th>${PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
+  const head = `<thead><tr><th>Feature</th>${CLI_PROVIDERS.map((p) => `<th>${PROVIDER_NAME[p]}</th>`).join('')}</tr></thead>`
+  const rows = supportedFeatures().map((f) => `<tr><th scope="row">${html(f.name)}</th>${CLI_PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
   const table = ['<div class="table-wrap"><table>', head, '<tbody>', ...rows, '</tbody></table></div>']
-  const not = ['<h3>Not supported</h3>', '<ul>', ...NOT_SUPPORTED.map((item) => `<li>${html(item)}</li>`), '</ul>']
-  return [...table, ...not].join('\n')
+  const list = (title: string, items: string[]) => [`<h3>${title}</h3>`, '<ul>', ...items.map((item) => `<li>${html(item)}</li>`), '</ul>']
+  return [...table, ...list('Experimental', EXPERIMENTAL), ...list('Not supported', NOT_SUPPORTED)].join('\n')
 }
 
 /** Every tool kind an icon theme can name, in the page's order; the type check keeps it complete. */
@@ -105,16 +106,16 @@ describe('website', () => {
     expect(['default', 'light', ...shot].sort()).toEqual([...tiles.keys()].sort())
   })
 
-  // Home draws each agent with the app's own mark, lists every agent as a platform, and names the housekeeping models
+  // Home draws each agent CLI with the app's own mark, lists every one as a platform, and names the housekeeping models
   // as Settings does.
   it("Home's agent marks, platforms and housekeeping models match the app's", () => {
     const home = page('index.html')
-    for (const p of PROVIDERS) {
+    for (const p of CLI_PROVIDERS) {
       const symbol = block(home, `<symbol id="m-${p}"`, '</symbol>')
       expect(symbol, p).toContain(`d="${PATHS[p]}"`)
     }
     const platforms = block(home, '<div class="platforms">', '</div>')
-    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...PROVIDERS])
+    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...CLI_PROVIDERS])
     const models = block(home, '<ul class="models">', '</ul>')
     expect([...models.matchAll(/href="#m-(\w+)"\/><\/svg>(\w+) on /g)].map((m) => [m[1], m[2]])).toEqual(
       HOUSEKEEPING_BACKENDS.map((b) => [b, MODEL_NAME[b]]),
@@ -124,12 +125,21 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
+    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
     for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)']) {
       expect(privacy, fact).toContain(fact)
     }
+    // What the dot's socket is sent and what it brings that Orbit has no use for; and every time the dot is looked for.
+    const dotFacts = [
+      "a connect that sets your account's presence to background, a subscription to ChatGPT's messaging topic, and keep-alive pings",
+      'Events for your other ChatGPT conversations reach Orbit too; it drops them unread',
+      "at launch, when the Codex sign-in changes, when you turn the dot on, when ChatGPT says the dot's conversation changed, on its own after an error (after 30 seconds, then twice as long each time, up to 10 minutes), and when you click Check again in Settings › Providers or Try again beside the dot",
+    ]
+    for (const fact of dotFacts) expect(privacy, fact).toContain(fact)
+    // The retry waits the page names are the dot's.
+    expect([DOT_RETRY_MS, DOT_RETRY_MAX_MS]).toEqual([30_000, 10 * 60_000])
   })
 
   // A still or video on both Home and Features is written the same on each (the site has no build step to share it).

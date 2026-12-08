@@ -112,3 +112,10 @@
     animation: none;
   }
 }
+
+/* Picking ChatGPT asks about the dot: the question over its Yes and No rows. */
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}

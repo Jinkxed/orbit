@@ -1,8 +1,11 @@
 import type { SessionRef } from './thread'
 import type { Provider } from './types'
 
-/** Where a slash command comes from: a provider's own (claude, codex, gemini), the repo's, the CLI's built-ins, or Orbit's. */
-export type CommandSource = 'claude' | 'codex' | 'gemini' | 'repo' | 'builtin' | 'orbit'
+/**
+ * Where a slash command comes from: a provider's own (claude, codex, gemini; the dot has none), the repo's, the CLI's
+ * built-ins, or Orbit's. Every provider is one, so SOURCE_LABEL names any provider too.
+ */
+export type CommandSource = Provider | 'repo' | 'builtin' | 'orbit'
 
 /** A command the composer offers, labeled with where it comes from. */
 export interface SlashCommand {
@@ -50,6 +53,7 @@ export const SOURCE_LABEL: Record<CommandSource, string> = {
   claude: 'Claude',
   codex: 'Codex',
   gemini: 'Antigravity',
+  dot: 'dot',
   repo: 'Repo',
   builtin: 'Built-in',
   orbit: 'Orbit',

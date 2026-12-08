@@ -242,6 +242,32 @@ describe('Agents', () => {
     expect(props.onGoTo).toHaveBeenCalledWith(j)
   })
 
+  it('the ChatGPT dot is In the cloud, says where it stands, and goes to its session in Orbit rather than opening an app', () => {
+    const latest = { id: 'latest', at: ago(5), result: 'running' as const, opens: false }
+    const dot = agent({
+      key: 'dot:room-pip',
+      name: 'Pip',
+      provider: 'dot',
+      source: 'dot',
+      schedule: null,
+      enabled: null,
+      state: 'running',
+      lastRun: latest,
+      runs: [latest],
+      session: { type: 'run', id: 'dot-pip' },
+    })
+    const props = renderAgents({ standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] } })
+    expect(rowNames('In the cloud')).toEqual(['Pip'])
+    const row = within(region('In the cloud')).getByRole('listitem', { name: 'Pip' })
+    expect(row).toHaveTextContent('Running 5m')
+    expect(within(row).queryByRole('button', { name: 'Open Pip' })).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Go to Pip' }))
+    expect(props.onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'dot-pip' }, goalId: null })
+    expect(props.onOpen).not.toHaveBeenCalled()
+    // A dot that failed says so where its row would be.
+    expect(within(region('In the cloud')).getByText("Couldn't read your ChatGPT dot: unused")).toBeInTheDocument()
+  })
+
   it('Refresh fetches the cloud sources again, and a failed read shows above the sections', () => {
     const props = renderAgents({ errors: ['codex cloud list failed', 'standing store unreadable'], standing: sampleStanding(NOW) })
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['codex cloud list failed', 'standing store unreadable'])

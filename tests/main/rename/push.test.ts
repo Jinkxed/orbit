@@ -108,9 +108,19 @@ describe('pushing to Gemini', () => {
   it('is renamed in Orbit only: the Antigravity CLI takes no rename, so nothing is posted or pending', async () => {
     renameInOrbit(db, 'gemini', REF, 'Gemini session')
     const { push, post } = pusher()
-    expect(await push.push('gemini', REF)).toEqual({ orbitOnly: true })
+    expect(await push.push('gemini', REF)).toEqual({ orbitOnly: true, why: 'Gemini takes no renames from Orbit' })
     expect(post).not.toHaveBeenCalled()
     expect(row('gemini', REF)).toMatchObject({ title: 'Gemini session', sync: null })
+  })
+})
+
+describe('pushing to the dot', () => {
+  it("is renamed in Orbit only: the dot's name is ChatGPT's, so nothing is posted or pending", async () => {
+    renameInOrbit(db, 'dot', 'room-1', 'My dot')
+    const { push, post } = pusher()
+    expect(await push.push('dot', 'room-1')).toEqual({ orbitOnly: true, why: "your dot's name is set in ChatGPT" })
+    expect(post).not.toHaveBeenCalled()
+    expect(row('dot', 'room-1')).toMatchObject({ title: 'My dot', sync: null })
   })
 })
 
@@ -119,7 +129,7 @@ describe('pushing to Claude', () => {
     claudeSession(REF, null)
     renameInOrbit(db, 'claude', REF, 'Terminal session')
     const { push, post } = pusher()
-    expect(await push.push('claude', REF)).toEqual({ orbitOnly: true })
+    expect(await push.push('claude', REF)).toEqual({ orbitOnly: true, why: 'this session is not in Claude desktop' })
     expect(post).not.toHaveBeenCalled()
     expect(row()).toMatchObject({ sync: null })
   })

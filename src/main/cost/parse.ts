@@ -23,7 +23,7 @@
  */
 import { isRecord } from '../../shared/guards'
 import { UNKNOWN_MODEL } from '../../shared/outside'
-import type { Provider } from '../../shared/types'
+import type { CliProvider } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import { SYNTHETIC_MODEL } from '../providers/claude/history'
 import { THOUGHT_LEVEL_SUFFIX } from '../providers/gemini/transcript'
@@ -83,13 +83,13 @@ export class UsageLineReader {
    * fork's inherited parent lines) is not counted; absent, every line is.
    */
   constructor(
-    private readonly provider: Provider,
+    private readonly provider: CliProvider,
     state: ReaderState = {},
     private readonly nativeRef?: string,
   ) {
     // The reader mutates its state as it reads; the caller's copy stays as it was.
     this.current = { ...state }
-    const readers: Record<Provider, (line: Record<string, unknown>) => void> = {
+    const readers: Record<CliProvider, (line: Record<string, unknown>) => void> = {
       claude: (l) => this.claude(l),
       codex: (l) => this.codex(l),
       gemini: (l) => this.gemini(l),

@@ -168,7 +168,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     const db = openDb(dbPath())
     const claude = new ClaudeAdapter({ injectSkills: noSkills })
     const seen = record(claude)
-    const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini') }, () => {})
+    const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
     // This check calls no session_cost, so nothing reads records.
     const tools = sessionToolHandlers(deps, async () => {})

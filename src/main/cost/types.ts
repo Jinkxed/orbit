@@ -1,4 +1,4 @@
-import type { Provider } from '../../shared/types'
+import type { CliProvider } from '../../shared/types'
 
 /**
  * Token counts in the units each provider bills, normalized so no count includes another: `input` is uncached input
@@ -30,7 +30,7 @@ export type Variant = 'fast' | 'us' | 'long'
  * `long` buckets at base. Claude: input, cache reads and cache writes over 100,000 (Claude Haiku 5.5's tier). Codex:
  * raw `input_tokens` (cached included) over 272,000 (OpenAI's tier). agy: none.
  */
-export const LONG_PROMPT_ABOVE: Record<Provider, number | null> = { claude: 100_000, codex: 272_000, gemini: null }
+export const LONG_PROMPT_ABOVE: Record<CliProvider, number | null> = { claude: 100_000, codex: 272_000, gemini: null }
 
 /** One billed request read from a record. */
 export interface UsageEntry {

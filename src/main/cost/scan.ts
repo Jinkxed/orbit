@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { PROVIDERS } from '../../shared/types'
+import { CLI_PROVIDERS, type CliProvider, isCliProvider } from '../../shared/types'
 import { readForward, type RecordRead, scanRecords, type ScanOptions } from '../outside/sources/records'
 import type { SessionSource } from '../outside/sources/types'
 import { serialByKey } from '../serial'
@@ -45,11 +45,13 @@ const usagePass = (db: DatabaseSync, sources: SessionSource[], opts: ScanOptions
   scanRecords(db, sources, opts, {
     table: 'usage_scans',
     what: 'usage',
-    providers: PROVIDERS,
+    providers: CLI_PROVIDERS,
     limit: USAGE_SCANS_PER_PASS,
     readBytes: USAGE_READ_BYTES,
     passBytes: USAGE_PASS_BYTES,
-    read: ({ provider, nativeRef }, path, prior, { step, stopped }) => readUsage(provider, nativeRef, path, prior, step, stopped),
+    // Its sessions are CLI_PROVIDERS', as `providers` says; the check only tells the reader so.
+    read: ({ provider, nativeRef }, path, prior, { step, stopped }) =>
+      isCliProvider(provider) ? readUsage(provider, nativeRef, path, prior, step, stopped) : Promise.resolve(null),
     // The scans are written first: each record_usage row references its record's.
     commit: ({ provider, nativeRef }, finds, { dropped }) => {
       let changed = dropped > 0
@@ -67,7 +69,7 @@ const usagePass = (db: DatabaseSync, sources: SessionSource[], opts: ScanOptions
  * record does not exist.
  */
 async function readUsage(
-  provider: SessionSource['provider'],
+  provider: CliProvider,
   nativeRef: string,
   path: string,
   prior: Scan | undefined,

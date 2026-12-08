@@ -43,7 +43,7 @@ const PAIRS: [fg: string, bg: string][] = [
  */
 const LABEL_PAIRS: [fg: string, bg: string][] = [
   ['--fg-inverse-primary', '--bg-interactive-destructive-enabled'],
-  ...['--host-claude', '--host-codex', '--host-gemini'].flatMap((fg): [string, string][] => [
+  ...['--host-claude', '--host-codex', '--host-gemini', '--host-dot'].flatMap((fg): [string, string][] => [
     [fg, '--bg-base'],
     [fg, '--bg-interactive-ghost-hover'],
     [fg, '--bg-interactive-ghost-focus'],

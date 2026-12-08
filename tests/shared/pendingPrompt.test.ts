@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { describePending } from '../../src/shared/pendingPrompt'
+import { describePending, DOT_CONFIRMATION_CHANGED, promptVersion } from '../../src/shared/pendingPrompt'
 
 const codexCommand = (command: string | null) => ({
   kind: 'approval' as const,
@@ -60,6 +60,7 @@ describe('describePending: Gemini (ACP session/request_permission)', () => {
       cwd: null,
       reason: 'Read hello.txt contents',
       sessionScope: null,
+      decisions: { accept: 'Allow', decline: 'Deny' },
     })
   })
 
@@ -71,6 +72,7 @@ describe('describePending: Gemini (ACP session/request_permission)', () => {
       cwd: null,
       reason: null,
       sessionScope: null,
+      decisions: { accept: 'Allow', decline: 'Deny' },
     })
   })
 
@@ -104,5 +106,106 @@ describe('describePending: Gemini (ACP session/request_permission)', () => {
       title: 'Build',
       details: [{ code: 'pnpm build' }],
     })
+  })
+})
+
+describe('describePending: ChatGPT dot confirmation', () => {
+  const dot = (body: unknown) => describePending({ kind: 'approval', prompt: { dot: body } })
+  const email = {
+    title: 'Send an email',
+    message: 'Book the Harbor Room for Thursday.',
+    details: [
+      { label: 'To', value: 'events@harbor.example' },
+      { label: 'Subject', value: 'Harbor Room booking' },
+    ],
+  }
+
+  it('shows its title, its message, then each row as its label over its exact value; Approve answers it with acceptContent', () => {
+    expect(dot({ ...email, acceptContent: { approved: true } })).toEqual({
+      kind: 'approval',
+      title: 'Send an email',
+      details: [
+        { label: 'Book the Harbor Room for Thursday.' },
+        { label: 'To', code: 'events@harbor.example' },
+        { label: 'Subject', code: 'Harbor Room booking' },
+      ],
+      cwd: null,
+      reason: null,
+      sessionScope: null,
+      decisions: { accept: 'Approve', decline: 'Decline' },
+    })
+  })
+
+  it('says the confirmation changed on the version that replaced one Chad answered, and nothing on any other', () => {
+    const shown = { ...email, fingerprint: 'fp-2', acceptContent: { approved: true } }
+    expect(dot({ ...shown, changed: true })).toMatchObject({ reason: DOT_CONFIRMATION_CHANGED, decisions: { accept: 'Approve', decline: 'Decline' } })
+    expect(DOT_CONFIRMATION_CHANGED).toBe('This confirmation changed; look at it again')
+    expect(dot(shown)).toMatchObject({ reason: null })
+    // Only a true flag says it: a stray value is not a change.
+    expect(dot({ ...shown, changed: 'yes' })).toMatchObject({ reason: null })
+    // The fingerprint is the answer's to check, never shown as a row.
+    expect(JSON.stringify(dot(shown))).not.toContain('fp-2')
+  })
+
+  it('is not answerable by Approve without acceptContent, or with one that is not an object', () => {
+    const blocked = { acceptBlocked: 'Answer this one in ChatGPT' }
+    expect(dot(email)).toMatchObject(blocked)
+    expect(dot({ ...email, acceptContent: null })).toMatchObject(blocked)
+    expect(dot({ ...email, acceptContent: ['yes'] })).toMatchObject(blocked)
+  })
+
+  it('titles one without a title Confirm, and is checked before the Codex and Gemini shapes', () => {
+    expect(dot({ message: 'Go ahead?' })).toMatchObject({ title: 'Confirm', details: [{ label: 'Go ahead?' }] })
+    // A dot prompt that also carries a method (and a question kind) still reads as the dot's confirmation.
+    const mixed = describePending({ kind: 'question', prompt: { method: 'session/request_permission', dot: { title: 'Pay', message: 'Pay $12?' } } })
+    expect(mixed).toMatchObject({ kind: 'approval', title: 'Pay', details: [{ label: 'Pay $12?' }], acceptBlocked: 'Answer this one in ChatGPT' })
+  })
+
+  it('renders a malformed confirmation instead of throwing: valid rows kept, values written out, nothing recognised shown raw', () => {
+    const rows = [{ label: 'Count', value: 3 }, 'junk', { value: 'no label' }, { label: 'Empty', value: '' }, null]
+    expect(dot({ message: 'Move it?', details: rows })).toMatchObject({
+      details: [{ label: 'Move it?' }, { label: 'Count', code: '3' }, { code: 'no label' }, { label: 'Empty' }],
+    })
+    expect(dot('not an object')).toMatchObject({ kind: 'approval', title: 'Confirm', details: [{ code: '"not an object"' }], acceptBlocked: 'Answer this one in ChatGPT' })
+    expect(dot(null)).toMatchObject({ title: 'Confirm', details: [{ code: 'null' }] })
+    expect(dot({ details: 'nope', title: 7 })).toMatchObject({ title: 'Confirm', details: [{ code: '{"details":"nope","title":7}' }] })
+  })
+
+  it("leaves every other provider's approval on Allow and Deny, with nothing blocking Allow", () => {
+    const view = describePending({ kind: 'approval', prompt: { tool_name: 'Bash', input: { command: 'ls' } } })
+    expect(view).toMatchObject({ decisions: { accept: 'Allow', decline: 'Deny' } })
+    expect(view).not.toHaveProperty('acceptBlocked')
+  })
+})
+
+describe('promptVersion', () => {
+  const shown = { title: 'Send email', message: 'Send it?', details: [{ label: 'To', value: 'sam@example.com' }], fingerprint: 'fp-1', acceptContent: { confirmed: true, to: 'sam' } }
+
+  it("covers everything a dot confirmation's card shows, so a change under the same fingerprint is another version", () => {
+    const v = promptVersion({ dot: shown })
+    expect(v).toEqual(expect.any(String))
+    for (const over of [
+      { fingerprint: 'fp-2' },
+      { title: 'Send mail' },
+      { title: undefined },
+      { message: 'Send it now?' },
+      { details: [{ label: 'To', value: 'pat@example.com' }] },
+      { acceptContent: { confirmed: true, to: 'pat' } },
+      { acceptContent: undefined },
+    ]) {
+      expect(promptVersion({ dot: { ...shown, ...over } })).not.toBe(v)
+    }
+  })
+
+  it('is the same for the same confirmation whatever its key order, and ignores the changed mark', () => {
+    const reordered = { acceptContent: { to: 'sam', confirmed: true }, fingerprint: 'fp-1', details: [{ value: 'sam@example.com', label: 'To' }], message: 'Send it?', title: 'Send email' }
+    expect(promptVersion({ dot: reordered })).toBe(promptVersion({ dot: shown }))
+    expect(promptVersion({ dot: { ...shown, changed: true } })).toBe(promptVersion({ dot: shown }))
+  })
+
+  it('is null for a prompt with no versions', () => {
+    expect(promptVersion({ dot: { message: 'Send it?', details: [] } })).toBeNull()
+    expect(promptVersion({ tool_name: 'Bash', input: { command: 'npm test' } })).toBeNull()
+    expect(promptVersion(null)).toBeNull()
   })
 })

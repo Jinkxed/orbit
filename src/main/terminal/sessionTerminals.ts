@@ -5,7 +5,8 @@
  */
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
-import { TERMINAL_NO_AGENT, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
+import { TERMINAL_NO_AGENT, TERMINAL_NOT_LOCAL, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import { agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
 import { loginShell } from '../shell'
@@ -54,6 +55,7 @@ export class SessionTerminals {
     const resolved = resolveSession(db, ref)
     if (!('run' in resolved)) throw new Error(TERMINAL_NO_AGENT)
     const { run } = resolved
+    if (!PROVIDER_TRAITS[run.provider].local) throw new Error(TERMINAL_NOT_LOCAL)
     const filed = externalSessionOfRun(db, run.id)
     const refused = agentTerminalRefusal(filed)
     if (refused) throw new Error(refused)

@@ -10,6 +10,7 @@ import {
   DEFAULT_MODEL,
   defaultCompareChoice,
   defaultEffort,
+  DOT_MODEL,
   effortChangeable,
   effortLabel,
   effortsFor,
@@ -30,7 +31,7 @@ import {
 } from '../../src/shared/models'
 import { markCurrent } from '../../src/shared/modelFamilies'
 import { everyAgent } from '../../src/shared/agents'
-import type { Provider, RunOutside } from '../../src/shared/types'
+import type { CliProvider, Provider, RunOutside } from '../../src/shared/types'
 
 beforeEach(() => setDiscovered({}))
 
@@ -143,7 +144,35 @@ describe('efforts', () => {
   })
 })
 
-const discovered = (provider: Provider, models: (Partial<ModelInfo> & { id: string })[]): ModelInfo[] =>
+describe('the dot in the catalog', () => {
+  it('is one model of its own, with no effort, speed or switch, and never in the picker lists', () => {
+    expect(findModel(DOT_MODEL)).toEqual({ id: 'dot', provider: 'dot', label: 'dot' })
+    expect(DEFAULT_MODEL.dot).toEqual({ model: 'dot' })
+    expect(effortsFor('dot')).toEqual([])
+    expect(defaultEffort('dot')).toBeNull()
+    expect(supportsFast('dot')).toBe(false)
+    expect(choiceForModel('dot')).toEqual({ provider: 'dot', model: 'dot', effort: null, fast: false })
+    expect(effortChangeable({ origin: 'orbit', model: 'dot' })).toBe(false)
+    expect(controllable({ origin: 'orbit', model: 'dot' })).toBe(false)
+    expect(speedChangeable({ origin: 'orbit', model: 'dot', fast: true }, false)).toBe(false)
+    expect(switchableModels({ origin: 'orbit', outside: null, model: 'dot' })).toEqual([])
+    // The picker's dot row comes from the dot's status, never from the picker's rows, even kept as the chosen model.
+    const { top, more } = pickerRows({}, DOT_MODEL)
+    expect([...top, ...more]).not.toContain('dot')
+    expect(more).toContain('gemini-4-hydrogen')
+  })
+
+  it("a dot session's second opinion runs on an agent CLI, never on the dot", () => {
+    expect(defaultCompareChoice('dot')).toEqual(at('claude'))
+    expect(defaultCompareChoice('dot', everyAgent('installed'))).toEqual(at('claude'))
+    expect(defaultCompareChoice('dot', { claude: 'missing', codex: 'installed', gemini: 'missing' })).toEqual(at('codex'))
+    expect(defaultCompareChoice('dot', { claude: 'missing', codex: 'missing', gemini: 'unknown' })).toEqual(at('gemini'))
+    // Nothing installed or unknown: Claude, as with no detection.
+    expect(defaultCompareChoice('dot', everyAgent('missing'))).toEqual(at('claude'))
+  })
+})
+
+const discovered = (provider: CliProvider, models: (Partial<ModelInfo> & { id: string })[]): ModelInfo[] =>
   markCurrent(provider, models.map((m) => ({ provider, label: m.id, ...m })))
 
 /** Codex's model/list as probed on 2026-12-07, its hidden entries passed in as not current. */
@@ -295,6 +324,16 @@ describe('live catalog', () => {
     expect(findModel('claude-opus-5-5')?.current).toBe(false)
     expect(pickerRows({}).top[0]).toBe('claude-opus-6')
     expect(pickerRows({}).more).not.toContain('claude-opus-5-5')
+  })
+
+  it('discovery never touches the dot: it keeps its one built-in entry, outside every picker row and checklist', () => {
+    setDiscovered({ codex: CODEX(), claude: discovered('claude', [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }]) })
+    expect(findModel(DOT_MODEL)).toEqual({ id: 'dot', provider: 'dot', label: 'dot' })
+    expect(providerCatalog('dot')).toEqual([findModel(DOT_MODEL)])
+    const { top, more } = pickerRows({ dot: true }, DOT_MODEL)
+    expect([...top, ...more]).not.toContain('dot')
+    expect(availableDefault('dot')).toBe(DOT_MODEL)
+    expect(switchableModels({ origin: 'orbit', outside: null, model: DOT_MODEL })).toEqual([])
   })
 
   it('setDiscovered replaces what was discovered before', () => {

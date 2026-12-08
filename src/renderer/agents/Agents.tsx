@@ -20,8 +20,8 @@ export interface AgentsProps {
   onRefresh(): Promise<unknown>
   /** Opens a standing agent, or one of its runs, in its app or on the web; rejects with why. */
   onOpen(key: string, runId?: string): Promise<unknown>
-  /** Shows a running job's session in Orbit. */
-  onGoTo(job: RunningJob): void
+  /** Shows a session in Orbit: a running job's, or a standing agent's that is one (StandingAgent.session). */
+  onGoTo(target: Pick<RunningJob, 'ref' | 'goalId'>): void
 }
 
 /**
@@ -33,6 +33,8 @@ const SOURCES: Record<StandingSourceId, { name: string; cloud: boolean }> = {
   'claude-cloud': { name: 'Claude routines', cloud: false },
   'codex-app': { name: 'Codex automations', cloud: false },
   'codex-cloud': { name: 'Codex Cloud', cloud: true },
+  // Always on in ChatGPT's cloud, with no schedule.
+  dot: { name: 'your ChatGPT dot', cloud: true },
 }
 
 /** When an agent last ran (epoch ms); 0 when it has not, so it sorts last. */
@@ -56,7 +58,8 @@ const STANDING_SECTIONS = [
  * The Agents tab: what runs for Chad without him. Scheduled (standing agents with a schedule), In the cloud (cloud runs,
  * which have none), and Running now (every background job on the board's sessions and the goals'). Each section hides
  * when empty; a source that could not be read says so in its
- * section's place; with nothing at all, one quiet line. The tab manages nothing: Open reaches each provider's app.
+ * section's place; with nothing at all, one quiet line. The tab manages nothing: Open reaches each provider's app, or
+ * the agent's session in Orbit when it is one (the dot).
  */
 export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGoTo }: AgentsProps) {
   // A click while a refresh runs asks again (main stops a fetch that hangs and starts anew); the spinner follows the
@@ -108,7 +111,7 @@ export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGo
           (rows.length > 0 || unread.length > 0) && (
             <Section key={label} label={label} icon={icon} count={rows.length} problems={unread}>
               {rows.map((a) => (
-                <AgentRow key={a.key} agent={a} now={now} onOpen={onOpen} />
+                <AgentRow key={a.key} agent={a} now={now} onOpen={onOpen} onGoTo={onGoTo} />
               ))}
             </Section>
           )

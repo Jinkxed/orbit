@@ -56,3 +56,15 @@
   color: var(--fg-disabled);
   cursor: default;
 }
+
+/* The ChatGPT dot's row: its round mark, then its name. */
+.dotLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+.dotMark {
+  display: flex;
+  flex: none;
+}

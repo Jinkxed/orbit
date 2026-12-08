@@ -6,6 +6,7 @@ import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { useVoiceFollow, useVoiceFor, VoiceProvider } from '../../src/renderer/voice/VoiceProvider'
 import { holdReply, sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread } from '../../src/shared/thread'
+import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import type { VoiceStart } from '../../src/renderer/views'
 import { memorySettings, run } from './helpers'
@@ -23,6 +24,8 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     folder: '~/work/vale',
     status: { text: 'Finished', tone: 'tertiary' },
     working,
+    stoppable: PROVIDER_TRAITS.claude.stoppable,
+    shell: PROVIDER_TRAITS.claude.shell,
     thread: { items },
     run: ref.type === 'run' ? run({ id: ref.id, goalId: null, provider: 'claude' }) : null,
     pending: [],

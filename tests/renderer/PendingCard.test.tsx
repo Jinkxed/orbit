@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { PendingCard } from '../../src/renderer/goal/PendingCard'
+import { promptVersion } from '../../src/shared/pendingPrompt'
 import type { PendingRequest } from '../../src/shared/types'
 
 const okAnswer = () => Promise.resolve({ ok: true } as const)
@@ -114,6 +115,102 @@ describe('PendingCard approval', () => {
   it('contains no em dashes', () => {
     const { container } = render(<PendingCard folder={null} pending={claudeBash} onAnswer={okAnswer} />)
     expect(container.textContent).not.toContain(String.fromCharCode(0x2014))
+  })
+})
+
+describe('PendingCard ChatGPT dot confirmation', () => {
+  const confirmation = (acceptContent?: Record<string, unknown>): PendingRequest => ({
+    ...base,
+    providerRequestId: 'm4',
+    kind: 'approval',
+    prompt: {
+      dot: {
+        title: 'Send an email',
+        message: 'Book the Harbor Room for Thursday.',
+        details: [{ label: 'To', value: 'events@harbor.example' }],
+        ...(acceptContent ? { acceptContent } : {}),
+      },
+    },
+  })
+
+  it('shows the title, message and rows, and answers Approve or Decline only, never for the session', () => {
+    render(<PendingCard folder={null} pending={confirmation({ approved: true })} onAnswer={okAnswer} />)
+    expect(screen.getByText('Send an email')).toBeInTheDocument()
+    expect(screen.getByText('Book the Harbor Room for Thursday.')).toBeInTheDocument()
+    expect(screen.getByText('To')).toBeInTheDocument()
+    expect(screen.getByText('events@harbor.example')).toBeInTheDocument()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Approve', 'Decline'])
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /Allow|Deny|session/i })).toBeNull()
+    expect(screen.queryByText('Answer this one in ChatGPT')).toBeNull()
+  })
+
+  it('Approve sends accept and Decline sends decline', async () => {
+    const onApprove = vi.fn().mockResolvedValue({ ok: true })
+    const { unmount } = render(<PendingCard folder={null} pending={confirmation({ approved: true })} onAnswer={onApprove} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(onApprove).toHaveBeenCalledWith({ kind: 'approval', decision: 'accept' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Sent'))
+    unmount()
+
+    const onDecline = vi.fn().mockResolvedValue({ ok: true })
+    render(<PendingCard folder={null} pending={confirmation({ approved: true })} onAnswer={onDecline} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(onDecline).toHaveBeenCalledWith({ kind: 'approval', decision: 'decline' })
+  })
+
+  it('without acceptContent, Approve is off and the card says to answer it in ChatGPT; Decline still answers', () => {
+    const onAnswer = vi.fn().mockResolvedValue({ ok: true })
+    render(<PendingCard folder={null} pending={confirmation()} onAnswer={onAnswer} />)
+    expect(screen.getByText('Answer this one in ChatGPT')).toBeInTheDocument()
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    fireEvent.click(approve)
+    expect(onAnswer).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(onAnswer).toHaveBeenCalledWith({ kind: 'approval', decision: 'decline' })
+  })
+
+  it('the version that replaced one Chad answered says it changed, and is answered like any other', () => {
+    const changed = confirmation({ approved: true })
+    const prompt = changed.prompt as { dot: Record<string, unknown> }
+    const onAnswer = vi.fn().mockResolvedValue({ ok: true })
+    const next = { dot: { ...prompt.dot, fingerprint: 'fp-2', changed: true } }
+    render(<PendingCard folder={null} pending={{ ...changed, prompt: next }} onAnswer={onAnswer} />)
+    expect(screen.getByText('This confirmation changed; look at it again')).toBeInTheDocument()
+    expect(screen.queryByText('fp-2')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(onAnswer).toHaveBeenCalledWith({ kind: 'approval', decision: 'accept', version: promptVersion(next) })
+  })
+
+  it('answers name the version the card shows, and a refusal of a version that changed since unlocks it to answer the new one', async () => {
+    const shown = (fingerprint: string, to: string): PendingRequest => ({
+      ...base,
+      providerRequestId: 'm4',
+      kind: 'approval',
+      prompt: { dot: { message: 'Send it?', details: [{ label: 'To', value: to }], fingerprint, acceptContent: { approved: true } } },
+    })
+    const onAnswer = vi.fn().mockResolvedValueOnce({ ok: false, reason: 'changed' }).mockResolvedValue({ ok: true })
+    const first = shown('fp-1', 'sam@example.com')
+    const { rerender } = render(<PendingCard folder={null} pending={first} onAnswer={onAnswer} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(onAnswer).toHaveBeenLastCalledWith({ kind: 'approval', decision: 'decline', version: promptVersion(first.prompt) })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('This confirmation changed; look at it again'))
+    // The row now holds the new version (ChatGPT changed the recipient under the same fingerprint): the same card shows
+    // it, unlocked, and answers name it.
+    const next = shown('fp-1', 'pat@example.com')
+    rerender(<PendingCard folder={null} pending={next} onAnswer={onAnswer} />)
+    expect(screen.getByText('pat@example.com')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(onAnswer).toHaveBeenLastCalledWith({ kind: 'approval', decision: 'accept', version: promptVersion(next.prompt) })
+    expect(promptVersion(next.prompt)).not.toBe(promptVersion(first.prompt))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Sent'))
+  })
+
+  it("other providers' cards keep Allow, Deny and Allow for session", () => {
+    render(<PendingCard folder={null} pending={claudeBash} onAnswer={okAnswer} />)
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Allow', 'Deny', 'Allow for session'])
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 })
 

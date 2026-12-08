@@ -5,15 +5,16 @@
 import { checkGroupLabel, GROUP_KEYS_MAX, GROUP_LABEL_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { choiceForModel, DEFAULT_MODEL, defaultEffort, findModel, SPEED_WAITS } from '../../shared/models'
+import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
 import { contextItems, renderContext, sessionContextOf } from '../../shared/handoffText'
 import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit, startedIn, UNKNOWN_MODEL } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
-import { addToolCall, checkSessionTitle, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
+import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
@@ -23,6 +24,7 @@ import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
+import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
 import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, installedAgents, parseHidden, setupState, withHidden } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
@@ -57,6 +59,7 @@ import type {
   OutsideRow,
   PendingRequest,
   Provider,
+  RenameReach,
   Run,
   RunEvent,
   SearchHit,
@@ -135,6 +138,13 @@ export interface FixtureSeed {
   forYouPaused?: string | null
   /** Outside sessions' threads, by outside id; a session without one reads as unreadable. */
   threads?: Record<string, Thread>
+  /**
+   * Orbit runs' threads read from elsewhere than their events, by run id: the ChatGPT dot's room as Orbit mirrors it. They
+   * come before the run's events, as a fork's history does.
+   */
+  runThreads?: Record<string, ThreadItem[]>
+  /** Goal-less runs' background jobs as main puts them on their rows (the dot's running tasks), by run id. */
+  runJobs?: Record<string, BackgroundJob[]>
   /** Outside sessions' task lists, by outside id, as their records leave them. */
   taskLists?: Record<string, TaskStep[]>
   /** Goal-less runs Chad marked done: run id to ISO time. */
@@ -150,6 +160,8 @@ export interface FixtureSeed {
   remoteControl?: Partial<Record<RemoteControlProvider, RemoteControlStatus>>
   /** The phones paired with this Mac's Codex; absent: one; null: Codex cannot say. */
   remoteControlDevices?: RemoteControlDevices | null
+  /** Where the ChatGPT dot stands while its setting is not off. Absent: off (no dot). */
+  dot?: DotStatus
   /** Why making a pairing code fails; absent: it makes one that works for 10 minutes. */
   remoteControlPairError?: string
   /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
@@ -270,7 +282,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const worktreeCleanup = new Map(Object.entries(clone(seed.worktreeCleanup ?? {})))
   const approvalsOf = (provider: Provider, sessionId: string | null) => clone(outsideApprovals.filter((a) => a.provider === provider && a.sessionId === sessionId))
   /** A run that continues an outside session's history (a fork, or one Orbit took over): that history comes first. */
-  const runHistory = new Map<string, ThreadItem[]>()
+  const runHistory = new Map<string, ThreadItem[]>(Object.entries(clone(seed.runThreads ?? {})))
   /** Filed sessions' runs, so filing twice returns the same run. */
   const filed = new Map<string, string>()
   /** The board row each run started from a thread view was started under (main keeps runs.parent_ref; the fixture's rows have no native refs). */
@@ -590,9 +602,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const runThread = (r: Run): Thread => {
     const items: ThreadItem[] = [...(runHistory.get(r.id) ?? [])]
     const notices: Extract<ThreadItem, { kind: 'notice' }>[] = []
-    for (const e of events.filter((x) => x.runId === r.id)) {
+    const mine = events.filter((x) => x.runId === r.id)
+    // A message marked not sent never reached the provider's record, so its thread has no line for it.
+    const notSent = new Set(mine.flatMap((e) => (e.event.type === 'delivery.uncertain' && e.event.messageSeq !== undefined ? [e.event.messageSeq] : [])))
+    for (const e of mine) {
       const ev = e.event
       const id = `${r.id}:${e.seq}`
+      if (notSent.has(e.seq)) continue
       if (ev.type === 'message' && ev.final && ev.role === 'user') items.push({ kind: 'user', id, text: ev.text, at: e.at, ...threadAttachments(ev.images ?? []) })
       else if (ev.type === 'message' && ev.final) items.push({ kind: 'assistant', id, text: ev.text, at: e.at })
       else if (ev.type === 'tool.started') addToolCall(items, id, { name: ev.name, summary: ev.summary ?? '' })
@@ -631,6 +647,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       markedDoneAt: runsDone.get(r.id) ?? null,
       parentId: boardParent(runParents.get(r.id)),
       cardKey: sessionCardKey(r.provider, r.nativeRef, r.id),
+      ...(seed.runJobs?.[r.id]?.length ? { jobs: clone(seed.runJobs[r.id]!) } : {}),
     }
   }
 
@@ -689,7 +706,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: the parent's own provider forks natively once its turn ends; the other carries its readable record.
     const readable = r !== null || threads.has(o!.id)
     const blocked = (to: Run['provider']): string | null =>
-      to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
+      to === 'dot' ? FORK_INTO_DOT : to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
     return {
       parent: ref,
       provider,
@@ -697,7 +714,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       fast: r?.fast ?? false,
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
-      forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini') },
+      forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), dot: blocked('dot') },
       live: working,
     }
   }
@@ -714,6 +731,17 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** Replies held until a session's turn ends; the fixture's turns never end, so they stay held. */
   const heldReplies = new Map<string, HeldReply>()
 
+  /** A run's open uncertain delivery as its thread shows it, like main's: the message it names, else its last. */
+  const undelivered = (runId: string): Pick<SessionThread, 'delivery'> => {
+    const mine = events.filter((e) => e.runId === runId)
+    const open = mine[openDeliveryIndex(mine.map((e) => e.event))]
+    if (open?.event.type !== 'delivery.uncertain') return {}
+    const { messageSeq, text, resend } = open.event
+    const sent = mine.findLast((e) => e.seq <= (messageSeq ?? open.seq) && e.event.type === 'message' && e.event.role === 'user')?.event
+    const message = sent?.type === 'message' ? sent : null
+    return { delivery: { seq: open.seq, text: message?.text ?? text, images: clone(message?.images ?? []), canResend: resend !== 'none' } }
+  }
+
   /** What the thread view shows, built like main's sessions.thread. */
   const sessionThread = (ref: SessionRef): SessionThread => {
     if (ref.type === 'run') {
@@ -725,10 +753,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         title: runDisplayTitle(r),
         sync: r.sessionSync,
         renamable: r.nativeRef !== null,
-        folder: row.folder,
+        // Like main: a provider that runs nowhere on this Mac (the dot) has no folder.
+        folder: PROVIDER_TRAITS[r.provider].local ? row.folder : null,
         status: runState(r, Date.now()),
         working: isActive(r.status),
+        stoppable: PROVIDER_TRAITS[r.provider].stoppable,
+        shell: PROVIDER_TRAITS[r.provider].shell,
         thread: runThread(r),
+        ...undelivered(r.id),
         run: clone(r),
         pending: clone(openPending(r.id)),
         approvals: approvalsOf(r.provider, r.nativeRef),
@@ -769,6 +801,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           ? { text: 'Waiting for you', tone: 'tertiary' }
           : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
       working: false,
+      stoppable: PROVIDER_TRAITS[o.provider].stoppable,
+      shell: PROVIDER_TRAITS[o.provider].shell,
       thread: clone(threads.get(o.id) ?? null),
       run: null,
       // The fixture's working sessions show two background jobs; a session with stored jobs shows its own, list or not.
@@ -1344,12 +1378,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         simulateReply(runId)
       },
       // Same claim as main: the open delivery is resolved before anything is sent.
-      resolveDelivery: async (runId, action) => {
-        const mine = events.filter((e) => e.runId === runId).map((e) => e.event)
-        const open = mine[openDeliveryIndex(mine)]
-        if (open?.type !== 'delivery.uncertain') return { ok: false }
+      resolveDelivery: async (runId, action, deliverySeq) => {
+        const mine = events.filter((e) => e.runId === runId)
+        const open = mine[openDeliveryIndex(mine.map((e) => e.event))]
+        if (open?.event.type !== 'delivery.uncertain' || (deliverySeq !== undefined && open.seq !== deliverySeq)) return { ok: false }
         append(runId, { type: 'delivery.resolved' })
-        if (action === 'resend') await bridge.runs.continue(runId, open.text)
+        if (action === 'resend') await bridge.runs.continue(runId, open.event.text)
         else runChanged(run(runId))
         return { ok: true }
       },
@@ -1431,6 +1465,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return { code: 'K7QM-4XPD', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }
       },
     },
+    // Like main: off while the dot is turned off, else the seed's state (none seeded: off).
+    dot: (() => {
+      const status = async (): Promise<DotStatus> => (settings.get(DOT_ENABLED_KEY) === 'off' ? { state: 'off' } : clone(seed.dot ?? { state: 'off' }))
+      return { status, refresh: status }
+    })(),
     // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
     approvalHook: (() => {
       const FILE: Record<HookProvider, string> = { claude: '~/.claude/settings.json', codex: '~/.codex/hooks.json' }
@@ -1789,22 +1828,28 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         emit({ kind: 'outside' })
         return { type: 'run', id: r.id }
       },
-      // Like main: the name shows at once. The fixture has no app to push to, so it says only what main would: a Gemini
-      // run, or a Claude session with no desktop app copy (any run, or a terminal session), keeps the name in Orbit.
+      // Like main: the name shows at once. The fixture has no app to push to, so it says only what main would, with
+      // main's why: a provider whose app takes no renames from Orbit (Gemini, the dot), or a Claude session with no
+      // desktop app copy (any run, or a terminal session), keeps the name in Orbit.
       rename: async (ref, title) => {
         const name = checkSessionTitle(title)
+        const reach = (provider: Provider, inDesktop: boolean): RenameReach => {
+          const why = PROVIDER_TRAITS[provider].renameStaysInOrbit
+          if (why) return { orbitOnly: true, why }
+          return provider === 'claude' && !inDesktop ? { orbitOnly: true, why: 'this session is not in Claude desktop' } : { orbitOnly: false }
+        }
         if (ref.type === 'run') {
           const r = run(ref.id)
           r.sessionTitle = name
           runChanged(r)
-          return { orbitOnly: r.provider !== 'codex' }
+          return reach(r.provider, false)
         }
         const o = outside.find((x) => x.id === ref.id)
         if (!o) throw new Error(`Unknown session ${ref.id}`)
         o.title = name
         emit({ kind: 'outside' })
         emit({ kind: 'thread', key: sessionKey(ref) })
-        return { orbitOnly: o.provider === 'claude' && o.opensIn !== 'claude' }
+        return reach(o.provider, o.opensIn === 'claude')
       },
       setDone: async (runId, done) => {
         looseRun(runId)
@@ -1896,6 +1941,189 @@ export function withPhonePreview(seed: FixtureSeed, name: string | null): Fixtur
   if (!preview) return seed
   const on = Object.fromEntries(REMOTE_CONTROL_PROVIDERS.map((p) => [REMOTE_CONTROL_KEYS[p], 'on']))
   return { ...seed, ...preview, settings: { ...seed.settings, ...on } }
+}
+
+/** The ChatGPT dot's states for the fixture preview (`?dot=`): found, failed, none on the account, or still looking. */
+export const DOT_PREVIEWS: Record<string, DotStatus> = {
+  ready: { state: 'ready', name: 'Pip', roomId: 'room-pip', live: true },
+  polling: { state: 'ready', name: 'Pip', roomId: 'room-pip', live: false },
+  error: { state: 'error', name: 'Pip', error: "Could not find your dot: tbo/primary: ChatGPT didn't answer (HTTP 503)" },
+  none: { state: 'none' },
+  looking: { state: 'looking' },
+}
+
+/** The dot's one Orbit run in the fixture preview. */
+export const DOT_RUN_ID = 'dot-pip'
+
+/**
+ * How the found dot's preview shows it: waiting on a confirmation Approve answers, the same once it changed under an
+ * answer (its card says so), one answered in ChatGPT, or at work on a task.
+ */
+type DotRunPreview = 'confirm' | 'changed' | 'asks' | 'tasks' | 'notsent'
+
+/** The local Codex thread the dot's task runs as, in the `tasks` preview: folded under the dot's card. */
+export const DOT_TASK_ID = 'dot-task-upload'
+
+/**
+ * The dot found (a ready preview) as Orbit shows it: its one run, named after it and pinned, whose thread is its room (a
+ * file Chad sent, markdown and a file from the dot), and its Agents entry. `confirm`: waiting on a confirmation a plain
+ * Approve answers; `asks`: one that asks for more and is answered in ChatGPT; `tasks`: no confirmation, a task it
+ * delegated running (a job on its card, a line in its thread, and the local Codex thread it runs as, folded under it).
+ */
+function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunPreview): FixtureSeed {
+  const asks = preview === 'asks'
+  const tasks = preview === 'tasks'
+  const notSent = preview === 'notsent'
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const name = dotDisplayName(dot)
+  const roomId = dot.state === 'ready' ? dot.roomId : 'room-dot'
+  const run: Run = {
+    id: DOT_RUN_ID,
+    stepId: `step-${DOT_RUN_ID}`,
+    goalId: null,
+    provider: 'dot',
+    model: DOT_MODEL,
+    effort: null,
+    fast: false,
+    permissionProfile: 'auto',
+    folder: '~/Library/Application Support/Orbit/Data/scratch/dot',
+    nativeRef: roomId,
+    origin: 'orbit',
+    status: 'idle',
+    error: null,
+    startedAt: ago(60 * 24 * 3),
+    lastEventAt: ago(2),
+    endedAt: null,
+    hasOutput: true,
+    outputSeenAt: null,
+    title: name,
+    generatedTitle: null,
+    sessionTitle: null,
+    sessionSync: null,
+    updateLine: null,
+    filesTruncated: false,
+    waitsOnYou: false,
+    handedOffFrom: null,
+    stepAction: null,
+    outside: null,
+  }
+  const room: ThreadItem[] = [
+    { kind: 'user', id: 'dot-m1', text: 'Here is the offsite agenda. Can you pull out what still needs a venue booking?', at: ago(30), files: ['Offsite agenda.pdf'] },
+    {
+      kind: 'assistant',
+      id: 'dot-m2',
+      text: 'Two sessions still need a room:\n\n- **Thursday 2 pm**, the roadmap review (12 people)\n- **Friday 9 am**, the customer panel (20 people)\n\nThe Harbor Room fits both. I drafted the booking request below.',
+      at: ago(28),
+      files: ['Venue booking request.docx'],
+    },
+    { kind: 'user', id: 'dot-m3', text: 'Book the Harbor Room for both, and tell Morgan.', at: ago(4) },
+    tasks
+      ? { kind: 'assistant', id: 'dot-m4', text: 'Booked, and Morgan knows. I also started on the flaky upload test you mentioned.', at: ago(3) }
+      : { kind: 'assistant', id: 'dot-m4', text: 'Ready to send the booking. I need your go first.', at: ago(2) },
+    ...(tasks ? [{ kind: 'assistant' as const, id: 'dot-m5', text: 'Started a task: Fix the flaky upload test (running)', at: ago(2) }] : []),
+  ]
+  const taskJob: BackgroundJob = {
+    id: DOT_TASK_ID,
+    kind: 'agent',
+    name: 'Fix the flaky upload test',
+    startedAt: ago(2),
+    activity: { tool: null, text: 'Running', at: ago(0.2) },
+  }
+  // The task runs on this Mac as a Codex thread, which folds under the dot's card.
+  const localTask: OutsideRow = {
+    id: 'o-dot-task',
+    kind: 'outside',
+    provider: 'codex',
+    title: 'Fix the flaky upload test',
+    sync: null,
+    firstMessage: 'Fix the flaky upload test',
+    folder: '~/Documents/github/orbit',
+    lastActivityAt: ago(1),
+    suggestion: null,
+    lastTurn: 'in_progress',
+    recordActivityAt: ago(0.5),
+    processRunning: true,
+    opensIn: 'codex',
+    resumeCommand: null,
+    needsYou: false,
+    seenAt: null,
+    markedDoneAt: null,
+    parentId: DOT_RUN_ID,
+    cardKey: `codex:${DOT_TASK_ID}`,
+  }
+  const latest: AgentRun = tasks ? { id: 'latest', at: ago(2), result: 'running', opens: false } : { id: 'latest', at: ago(2), result: 'needs-you', opens: false }
+  const entry: StandingAgent = {
+    key: `dot:${roomId}`,
+    provider: 'dot',
+    source: 'dot',
+    name,
+    schedule: null,
+    enabled: null,
+    state: tasks ? 'running' : 'needs-you',
+    lastRun: latest,
+    nextRunAt: null,
+    runs: [latest],
+    opens: true,
+    session: { type: 'run', id: DOT_RUN_ID },
+    freshness: { kind: 'live' },
+  }
+  const confirm: PendingRequest = {
+    id: 'pend-dot',
+    runId: DOT_RUN_ID,
+    providerRequestId: 'dot-m4',
+    kind: 'approval',
+    state: 'open',
+    prompt: {
+      dot: {
+        title: 'Send an email',
+        message: 'Book the Harbor Room for Thursday 2 pm and Friday 9 am, and let Morgan know.',
+        details: [
+          { label: 'To', value: 'events@harborhotel.example' },
+          { label: 'Cc', value: 'taylor@example.com' },
+          { label: 'Subject', value: 'Harbor Room booking, Thursday and Friday' },
+        ],
+        fingerprint: preview === 'changed' ? 'fp-2' : 'fp-1',
+        ...(asks ? {} : { acceptContent: { approved: true } }),
+        ...(preview === 'changed' ? { changed: true } : {}),
+      },
+    },
+  }
+  const board = seed.board ?? { groups: [], groupOf: {}, pinned: [] }
+  return {
+    ...seed,
+    runs: [...(seed.runs ?? []), run],
+    runThreads: { ...seed.runThreads, [DOT_RUN_ID]: room },
+    pending: tasks || notSent ? (seed.pending ?? []) : [...(seed.pending ?? []), confirm],
+    // A reply whose post failed: recorded, then marked not sent; the room (the thread) never got it.
+    ...(notSent
+      ? {
+          events: [
+            ...(seed.events ?? []),
+            { runId: DOT_RUN_ID, seq: 1, cursor: 9001, at: ago(1), event: { type: 'message', role: 'user', text: 'Also ask them for a projector in both rooms.', final: true } },
+            { runId: DOT_RUN_ID, seq: 2, cursor: 9002, at: ago(1), event: { type: 'delivery.uncertain', text: 'Also ask them for a projector in both rooms.', messageSeq: 1 } },
+          ] satisfies RunEvent[],
+        }
+      : {}),
+    ...(tasks ? { runJobs: { ...seed.runJobs, [DOT_RUN_ID]: [taskJob] }, outside: [...(seed.outside ?? []), localTask] } : {}),
+    standing: { agents: [entry, ...(seed.standing?.agents ?? [])], problems: seed.standing?.problems ?? [] },
+    board: { ...board, pinned: [...board.pinned, sessionCardKey('dot', roomId, DOT_RUN_ID)] },
+  }
+}
+
+/**
+ * The previews of the found dot beyond DOT_PREVIEWS' `ready`: `changed` (the confirmation replaced under an answer),
+ * `asks` (a confirmation that asks for more), `tasks` (a task running).
+ */
+const DOT_RUN_PREVIEWS: Record<string, DotRunPreview> = { ready: 'confirm', polling: 'confirm', changed: 'changed', asks: 'asks', tasks: 'tasks', notsent: 'notsent' }
+
+/**
+ * The seed with the dot in a preview's state (DOT_PREVIEWS, or `asks` and `tasks`: ready), and, while it is found, its
+ * run (dotRun); unchanged for an unknown name.
+ */
+export function withDotPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  const dot = name ? (DOT_PREVIEWS[name] ?? (name in DOT_RUN_PREVIEWS ? DOT_PREVIEWS['ready'] : undefined)) : undefined
+  if (!dot || !name) return seed
+  return dot.state === 'ready' ? dotRun({ ...seed, dot }, dot, now, DOT_RUN_PREVIEWS[name] ?? 'confirm') : { ...seed, dot }
 }
 
 /** The seed with a preview's agents and settings in place of its own preferred agent; unchanged for an unknown name. */

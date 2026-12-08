@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Provider } from '../../../src/shared/types'
+import type { CliProvider } from '../../../src/shared/types'
 import type { ParsedUsage } from '../../../src/main/usage/parse'
 import { adoptableEnv } from '../../../src/main/shell'
 import { TURN_REFRESH_DELAY_MS, USAGE_REFRESH_MS, createUsageService, readsUsage, type UsageService } from '../../../src/main/usage/service'
@@ -33,7 +33,7 @@ let service: UsageService | null = null
 
 function make(
   overrides: {
-    visible?: Provider[]
+    visible?: CliProvider[]
     claude?: () => Promise<ParsedUsage>
     codex?: () => Promise<ParsedUsage>
     gemini?: () => Promise<ParsedUsage>
@@ -49,12 +49,12 @@ function make(
     gemini: overrides.gemini ?? fetcher(30),
   }
   // Nothing is visible while it starts, so start's own first read reads nothing and each test's reads are its own.
-  let visible: Provider[] = []
+  let visible: CliProvider[] = []
   const onChange = vi.fn()
   service = createUsageService({ visible: () => visible, fetchers, onChange, active: overrides.active, now: overrides.now ?? (() => NOW) })
   if (overrides.started ?? true) service.start()
   visible = overrides.visible ?? ['claude', 'codex', 'gemini']
-  return { service, fetchers, onChange, setVisible: (v: Provider[]) => (visible = v) }
+  return { service, fetchers, onChange, setVisible: (v: CliProvider[]) => (visible = v) }
 }
 
 /** Lets settled fetches land. */
