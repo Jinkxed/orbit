@@ -595,7 +595,8 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => ({ ...e, continued_run_id: null, ...(e['id'] === 'e-invoices' ? { waits_on_you: 0 } : {}) })),
   )
   expect(db.prepare("SELECT waits_on_you FROM external_sessions WHERE id = 'e-memo'").get()).toEqual({ waits_on_you: 1 })
-  expect(db.prepare('SELECT * FROM todos ORDER BY id').all()).toEqual(without(before.todos, ['goal_id']))
+  // Their kind (added since) is yours, as every task was before kinds, with no kind_at.
+  expect(db.prepare('SELECT * FROM todos ORDER BY id').all()).toEqual(without(before.todos, ['goal_id']).map((t) => ({ ...t, kind: 'yours', kind_at: null })))
   expect(db.prepare('SELECT * FROM todo_inputs ORDER BY id').all()).toEqual(without(before.todoInputs, ['goal_id']))
   expect(db.prepare('SELECT * FROM events ORDER BY run_id, seq').all()).toEqual(before.events)
   expect(db.prepare('SELECT * FROM pending_requests ORDER BY id').all()).toEqual(before.pendingRequests)
@@ -779,6 +780,26 @@ describe('store', () => {
     expect(db.prepare('SELECT id, text, group_id, run_id, sent_at FROM todos').get()).toEqual({ id: 't1', text: 'Old task', group_id: null, run_id: null, sent_at: null })
     expect(columnNames(db, 'todos')).not.toContain('goal_id')
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todos_group'").get()).toEqual({ name: 'idx_todos_group' })
+    db.close()
+    openDb(dbPath()).close()
+  })
+
+  it('migrate gives a todos table made before kinds a yours kind, kind_at, close reasons, the prompt version and the kind index', () => {
+    const old = oldDatabase()
+    old.exec(`CREATE TABLE todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, due_on TEXT, origin TEXT NOT NULL,
+      source_provider TEXT, source_ref TEXT, source_turn TEXT, state TEXT NOT NULL DEFAULT 'open', created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL, closed_at INTEGER, closed_by TEXT, deleted_at INTEGER)`)
+    old.exec("INSERT INTO todos (id, text, origin, created_by, created_at) VALUES ('t1', 'Old task', 'manual', 'chad', 1)")
+    old.exec(`CREATE TABLE todo_events (id TEXT PRIMARY KEY, todo_id TEXT NOT NULL, kind TEXT NOT NULL, "by" TEXT NOT NULL,
+      before TEXT, after TEXT NOT NULL, batch_id TEXT, at INTEGER NOT NULL)`)
+    old.exec('CREATE TABLE for_you_session (provider TEXT NOT NULL, model TEXT NOT NULL, native_ref TEXT NOT NULL, started_at INTEGER NOT NULL)')
+    old.close()
+    const db = openDb(dbPath())
+    expect(db.prepare('SELECT id, kind, kind_at FROM todos').get()).toEqual({ id: 't1', kind: 'yours', kind_at: null })
+    expect(columnNames(db, 'todo_events')).toContain('why')
+    expect(columnNames(db, 'for_you_session')).toContain('prompt_version')
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todos_kind'").get()).toEqual({ name: 'idx_todos_kind' })
+    expect(() => db.prepare("UPDATE todos SET kind = 'bogus'").run()).toThrow()
     db.close()
     openDb(dbPath()).close()
   })

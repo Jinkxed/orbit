@@ -96,6 +96,16 @@ describe('searchLists', () => {
     ])
   })
 
+  it('searches open tasks of every kind: agent work and checks too, not only Yours', () => {
+    const todos = [
+      todo({ id: 'yours', text: 'Draft plan' }),
+      todo({ id: 'agent', text: 'Draft the migration', kind: 'agent' }),
+      todo({ id: 'check', text: 'Draft deploy looks right', kind: 'check' }),
+      todo({ id: 'closed-check', text: 'Draft old check', kind: 'check', state: 'done', closedAt: '2026-12-07T15:00:00.000Z' }),
+    ]
+    expect(searchLists('draft', lists({ todos })).tasks.map((t) => t.id)).toEqual(['yours', 'agent', 'check', 'closed-check'])
+  })
+
   it('finds collection sites, marked with the CLI they sign in with and named by the collection, before source sites', () => {
     const sites = {
       sites: [site('a', 'Launch notes')],

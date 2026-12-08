@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
+  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
 import type { StandingList } from '../../shared/standing'
@@ -532,7 +532,7 @@ export function useOrbit(bridge: OrbitBridge) {
     setTaskGroupFolder: (id: string, folder: string | null) => bridge.tasks.setGroupFolder(id, folder),
     dissolveTaskGroup: (id: string) => bridge.tasks.dissolveGroup(id),
     moveTodo: (todoId: string, groupId: string | null) => bridge.tasks.move(todoId, groupId),
-    groupSimilar: () => bridge.tasks.groupSimilar(),
+    groupSimilar: (kind: TodoKind) => bridge.tasks.groupSimilar(kind),
     undoTaskBatch: (batchId: string) => bridge.tasks.undoBatch(batchId),
     screenTaskGroup: (groupId: string) => bridge.tasks.screen(groupId),
     previewTaskSend: (groupId: string) => bridge.tasks.sendPreview(groupId),

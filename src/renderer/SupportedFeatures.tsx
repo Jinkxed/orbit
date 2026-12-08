@@ -85,7 +85,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
 
 /** What Orbit does on trial, outside the per-agent table: it may change or stop working. */
 export const EXPERIMENTAL: string[] = [
-  "ChatGPT dot: your dot as one ongoing session, with its confirmations, the tasks it starts, and batched updates on your sessions for its notes. Uses ChatGPT's unpublished interface, so it may stop working.",
+  "ChatGPT dot: your dot as one ongoing session, with its confirmations, the tasks it starts, and batched updates on your sessions and new agent work for its notes. Uses ChatGPT's unpublished interface, so it may stop working.",
 ]
 
 /** What Orbit does not do, so nobody has to ask. */

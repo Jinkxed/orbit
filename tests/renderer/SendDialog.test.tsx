@@ -18,6 +18,7 @@ const group: TaskGroup = {
   createdAt: '2026-11-30T10:00:00.000Z',
   boardGroupId: null,
   openCount: 5,
+  kind: 'yours',
   sentCount: 0,
 }
 const auto = (id: string, text: string): Todo =>

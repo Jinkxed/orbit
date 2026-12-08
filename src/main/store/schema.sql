@@ -89,7 +89,9 @@ CREATE TABLE IF NOT EXISTS for_you_session (
   retired_at INTEGER,
   -- Set once a retired session has left its provider's app list (Codex: archived); until then each launch retries.
   -- A provider with no such list (Claude) never sets it, and its rows are passed over.
-  archived_at INTEGER
+  archived_at INTEGER,
+  -- The Tasks prompt version (a hash of its system prompt) this session was started with; a session on another is rotated.
+  prompt_version TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_native_ref ON runs(provider, native_ref);
@@ -398,7 +400,11 @@ CREATE TABLE IF NOT EXISTS todos (
   -- The task group it is in (task_groups), and the run it was last sent to and when; null when none.
   group_id TEXT REFERENCES task_groups(id),
   run_id TEXT,
-  sent_at INTEGER
+  sent_at INTEGER,
+  -- Who the task is for: yours (needs Chad), agent (an agent could do it) or check (only confirms a change). kind_at is
+  -- when it got that kind (set at creation and on every change): a check goes stale from it.
+  kind TEXT NOT NULL DEFAULT 'yours' CHECK (kind IN ('yours', 'agent', 'check')),
+  kind_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_todos_state ON todos(state, closed_at);
 CREATE INDEX IF NOT EXISTS idx_todos_source ON todos(source_provider, source_ref);
@@ -413,7 +419,9 @@ CREATE TABLE IF NOT EXISTS todo_events (
   before TEXT,
   after TEXT NOT NULL,
   batch_id TEXT,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  -- Why a close happened ('stale', 'session marked done', or Tasks' own words); null for a change with no reason.
+  why TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_todo_events_todo ON todo_events(todo_id);
 CREATE TRIGGER IF NOT EXISTS todo_events_no_update BEFORE UPDATE ON todo_events BEGIN

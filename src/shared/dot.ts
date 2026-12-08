@@ -8,7 +8,7 @@ import { onUnlessOff } from './onOff'
 /** The setting that turns the dot on or off: unset (on when a dot is found), 'on', or 'off'. */
 export const DOT_ENABLED_KEY = 'dot.enabled'
 
-/** The setting for Orbit's batched updates to the dot ("Needs you" and "Done" lines): on unless turned off. */
+/** The setting for Orbit's batched updates to the dot ("Needs you", "Done" and "Agent work" lines): on unless turned off. */
 export const DOT_UPDATES_KEY = 'dot.updates'
 
 /** Codex's threadSource on a thread a ChatGPT dot created on this Mac (its local tasks). */

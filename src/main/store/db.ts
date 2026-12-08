@@ -231,11 +231,16 @@ export function migrate(db: DatabaseSync): void {
     { column: 'group_id', decl: 'TEXT REFERENCES task_groups(id)' },
     { column: 'run_id', decl: 'TEXT' },
     { column: 'sent_at', decl: 'INTEGER' },
+    { column: 'kind', decl: "TEXT NOT NULL DEFAULT 'yours' CHECK (kind IN ('yours', 'agent', 'check'))" },
+    { column: 'kind_at', decl: 'INTEGER' },
   ])
+  // todo_events shipped before close reasons.
+  addMissingColumns(db, 'todo_events', [{ column: 'why', decl: 'TEXT' }])
   // for_you_session shipped on build/for-you before retired_at, and before archived_at.
   addMissingColumns(db, 'for_you_session', [
     { column: 'retired_at', decl: 'INTEGER' },
     { column: 'archived_at', decl: 'INTEGER' },
+    { column: 'prompt_version', decl: 'TEXT' },
   ])
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
   // they were sent to: here, not in the schema, as these columns came by addMissingColumns above.
@@ -243,6 +248,7 @@ export function migrate(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_group ON todos(group_id)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_run ON todos(run_id)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_todos_kind ON todos(kind, state)')
   // Claude runs Orbit started before their sessions got rows (trackOrbitSession): one driven row each, once.
   db.exec(`INSERT INTO external_sessions (id, provider, native_ref, folder, title, first_message, last_activity_at, state, run_id, driven_at, created_at)
     SELECT lower(hex(randomblob(16))), r.provider, r.native_ref, r.folder, NULL, coalesce(r.title, ''), coalesce(r.last_event_at, r.started_at, 0),

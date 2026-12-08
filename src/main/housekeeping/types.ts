@@ -15,6 +15,7 @@ export type HousekeepingTask =
   | 'tickets'
   | 'group_tasks'
   | 'screen_tasks'
+  | 'kind_tasks'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export interface HousekeepingResult<T> {
@@ -87,6 +88,11 @@ export interface ScreenTaskVerdict {
  */
 export interface ScreenTasksOutput {
   verdicts: unknown[]
+}
+
+/** A kind_tasks answer: one kind per task asked. validate checks only that `tasks` is a list; each entry is checked on its own. */
+export interface KindTasksOutput {
+  tasks: unknown[]
 }
 
 /**

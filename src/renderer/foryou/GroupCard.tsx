@@ -81,7 +81,7 @@ export function TaskGroupCard({
         />
       </div>
       <ul className={`${styles.rows} ${styles.groupRows}`} aria-label={`Tasks in ${group.name}`}>
-        {open.map(row)}
+        {open.map((t) => row(t))}
       </ul>
       {(unsent || sentCount > 0) && (
         <div className={styles.groupFoot}>

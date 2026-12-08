@@ -36,6 +36,11 @@ export interface DotUpdatesDeps {
    * it); rejects when it could not.
    */
   send(text: string, requestId: string): Promise<void>
+  /**
+   * The open agent-work tasks on the Tasks page (kind 'agent'): their ids, text and place in the order tasks were made
+   * (`seq`), and `cursor`, the place of the newest task of any kind when they were read (store agentWork).
+   */
+  agentWork(): { cursor: number; tasks: { id: string; text: string; seq: number }[] }
   /** Whether Orbit's updates are wanted: `dot.updates` on (dotUpdatesOn) and the dot not off. Off drops the queue. */
   enabled(): boolean
   /** Whether a post can go now (the dot ready); while not, the queue waits, and posts once a check finds it ready. */
@@ -56,12 +61,8 @@ const moved = (a: DotDestination, b: DotDestination): boolean =>
 const REASONS = ['needs', 'done'] as const
 type Reason = (typeof REASONS)[number]
 
-/** A queued line: why, and the session's name (kept current with the board) and agent. */
-interface Item {
-  reason: Reason
-  title: string
-  provider: OutsideRow['provider']
-}
+/** A queued line: why, and the session's name (kept current with the board) and agent, or an agent-work task's text. */
+type Item = { reason: Reason; title: string; provider: OutsideRow['provider'] } | { reason: 'agent'; title: string }
 
 /**
  * A row's name in a line: a real title only (the app's, a generated one, Chad's rename), never its messages. A
@@ -81,7 +82,10 @@ export function quotedTitle(title: string): string {
   return `"${cut || 'Untitled session'}"`
 }
 
-const line = (item: Item): string => `${item.reason === 'needs' ? 'Needs you' : 'Done'}: ${quotedTitle(item.title)} (${PROVIDER_NAME[item.provider]})`
+const line = (item: Item): string =>
+  item.reason === 'agent'
+    ? `Agent work: ${quotedTitle(item.title)}`
+    : `${item.reason === 'needs' ? 'Needs you' : 'Done'}: ${quotedTitle(item.title)} (${PROVIDER_NAME[item.provider]})`
 
 /** The post for these lines: the header, then one line each, past DOT_UPDATES_MAX_LINES the rest counted. */
 export function updateText(lines: string[]): string {
@@ -107,6 +111,8 @@ export class DotUpdates {
   private readonly clock: DotUpdatesClock
   /** Each card's state at the last read (by cardKey, which survives an outside session continuing as a run); null before the first. */
   private seen: Map<string, { needs: boolean; done: boolean }> | null = null
+  /** Where the tasks stood at the last read (agentWork's `cursor`); null before the first. */
+  private agentCursor: number | null = null
   /** Queued lines by `<reason>:<cardKey>`, in the order they were queued. */
   private readonly queue = new Map<string, Item>()
   private lastQueuedAt = 0
@@ -131,6 +137,7 @@ export class DotUpdates {
       // Turned off, the board is not read: the queue goes, and the next read once on again only records where sessions stand.
       if (!this.deps.enabled()) {
         this.seen = null
+        this.agentCursor = null
         this.queue.clear()
         this.cancel()
         return
@@ -153,13 +160,42 @@ export class DotUpdates {
         if (now.done && !was?.done) this.enqueue('done', row)
       }
       this.seen = next
+      this.checkAgentWork()
       // Stopped needing Chad, or left the board, before the post: its Needs you line goes.
-      for (const key of [...this.queue.keys()]) {
-        if (key.startsWith('needs:') && !next.get(key.slice('needs:'.length))?.needs) this.queue.delete(key)
-      }
+      this.pruneQueue('needs:', (cardKey) => next.get(cardKey)?.needs === true)
       this.schedule()
     } catch (err) {
       this.deps.onError(err)
+    }
+  }
+
+  /**
+   * Queues each open agent-work task made since the last read (the first read only records where tasks stood), names a
+   * queued one by its text now, and drops one that closed (or stopped being agent work) before the post. New is by
+   * where the task was made in the order of all tasks, not when it became agent work: a task relabeled or moved into
+   * the Agent backlog is not news. The post reads them again first, so it never sends a task closed or changed since.
+   */
+  private checkAgentWork(): void {
+    const { cursor, tasks } = this.deps.agentWork()
+    const since = this.agentCursor
+    const next = new Set(tasks.map((t) => t.id))
+    for (const { id, text, seq } of tasks) {
+      const key = `agent:${id}`
+      const item = this.queue.get(key)
+      if (item) item.title = text
+      else if (since !== null && seq > since) {
+        this.queue.set(key, { reason: 'agent', title: text })
+        this.lastQueuedAt = this.clock.now()
+      }
+    }
+    this.agentCursor = cursor
+    this.pruneQueue('agent:', (id) => next.has(id))
+  }
+
+  /** Drops the queued lines under `prefix` whose key, past the prefix, `keep` no longer holds. */
+  private pruneQueue(prefix: string, keep: (rest: string) => boolean): void {
+    for (const key of [...this.queue.keys()]) {
+      if (key.startsWith(prefix) && !keep(key.slice(prefix.length))) this.queue.delete(key)
     }
   }
 
@@ -186,6 +222,7 @@ export class DotUpdates {
     const was = this.scope
     if (moved(was, now)) {
       this.seen = null
+      this.agentCursor = null
       this.queue.clear()
       this.unsent = null
       this.cancel()
@@ -238,6 +275,23 @@ export class DotUpdates {
       }
       // Queued for another account or room than the dot's now: it goes, unsent.
       this.follow()
+      // The tasks as they are now: one closed, reclassified or deleted since the last read is not sent, and an edited
+      // one goes with its new text; neither delays the post. A task found only now restarts the quiet time, and a read
+      // that fails counts as a try (lastPostAt), so the retry waits out the floor as a failed send does.
+      if (this.agentCursor !== null) {
+        const had = new Set(this.queue.keys())
+        try {
+          this.checkAgentWork()
+        } catch (err) {
+          this.lastPostAt = this.clock.now()
+          throw err
+        }
+        if ([...this.queue.keys()].some((key) => !had.has(key))) {
+          this.sending = false
+          this.schedule()
+          return
+        }
+      }
       const batch = [...this.queue.entries()]
       if (!batch.length) return
       // Not ready yet: the queue waits; the check that finds the dot ready schedules the post again.

@@ -6,7 +6,7 @@ import { CONTEXT_OPENER, cleanItem } from '../../shared/orbitContext'
 import { GROUP_SIMILAR_MAX, type GroupTasksOutput, planGrouping } from '../../shared/taskGroups'
 import { joinParagraphs } from '../../shared/text'
 import { GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, unsentInGroup } from '../../shared/todos'
-import type { GroupSimilarResult, SendPreview, SendPreviewRow, SendRequest, SendResult, TaskScreenResult, Todo } from '../../shared/types'
+import type { GroupSimilarResult, SendPreview, SendPreviewRow, SendRequest, SendResult, TaskScreenResult, Todo, TodoKind } from '../../shared/types'
 import { SCRATCH } from '../../shared/thread'
 import { endOf, safeBlock } from '../../shared/untrusted'
 import type { Housekeeper, ScreenTasksOutput } from '../housekeeping/types'
@@ -65,7 +65,7 @@ interface SourceFacts {
  * run's, the run Orbit drives under that ref, the turn's record), its folder (the turn's, else the listing's, the filed
  * run's, Orbit's run's) and the turn's text, which is the empty string once cleared (read as null).
  */
-function sourcesOf(db: DatabaseSync, todoIds: string[]): Map<string, SourceFacts> {
+export function sourcesOf(db: DatabaseSync, todoIds: string[]): Map<string, SourceFacts> {
   const rows = stmt(
     db,
     `SELECT t.id, coalesce(st.title, e.title, r.title, ro.title, ti.session_title) AS title,
@@ -87,23 +87,23 @@ const NO_SOURCE: SourceFacts = { title: null, folder: null, turn: null }
 const unsentIn = (db: DatabaseSync, groupId: string): Todo[] => unsentInGroup(openTodosInGroup(db, groupId), groupId)
 
 /**
- * Group similar: one group_tasks call over the GROUP_SIMILAR_MAX newest open tasks in no group, applied at once in one
- * batch (undoBatch on the returned id reverses it). The groups offered to join are those with open tasks (a done group
- * takes no new ones). The answer is checked against the tasks as they are once it is back, so a task placed or closed
- * meanwhile never moves, and one not asked about never does either. `created` counts new groups and `joined` the tasks
+ * Group similar within one kind: one group_tasks call over the GROUP_SIMILAR_MAX newest open tasks of `kind` in no group,
+ * applied at once in one batch (undoBatch on the returned id reverses it). The groups offered to join are those with
+ * open tasks of that kind (a done group takes no new ones, and a group holds one kind). The answer is checked against
+ * the tasks as they are once it is back, so a task placed or closed meanwhile never moves, and one not asked about never does either. `created` counts new groups and `joined` the tasks
  * placed in any group; `considered` of `total` were asked about. A call that places nothing returns a null batch id.
  * Throws GROUP_NEEDS_HOUSEKEEPING with housekeeping off.
  */
-export async function groupSimilar(deps: TaskGroupsDeps): Promise<GroupSimilarResult> {
+export async function groupSimilar(deps: TaskGroupsDeps, kind: TodoKind): Promise<GroupSimilarResult> {
   const hk = deps.housekeeper()
   if (!hk) throw new Error(GROUP_NEEDS_HOUSEKEEPING)
   const { db } = deps
-  const ungrouped = ungroupedOpenTodos(db)
+  const ungrouped = ungroupedOpenTodos(db, kind)
   const asked = ungrouped.slice(0, GROUP_SIMILAR_MAX)
   const counts = { considered: asked.length, total: ungrouped.length }
   const nothing = { batchId: null, created: 0, joined: 0, ...counts }
   if (!asked.length) return nothing
-  const targets = () => listTaskGroups(db).filter((g) => g.openCount > 0)
+  const targets = () => listTaskGroups(db).filter((g) => g.kind === kind)
   const sources = sourcesOf(db, asked.map((t) => t.id))
   const input = groupTasksInput(
     asked.map((t) => {
@@ -115,7 +115,7 @@ export async function groupSimilar(deps: TaskGroupsDeps): Promise<GroupSimilarRe
   const { value } = await deps.limit(() => hk.run<GroupTasksOutput>('group_tasks', input))
   return transaction(db, () => {
     const askedIds = new Set(asked.map((t) => t.id))
-    const fresh = new Set(ungroupedOpenTodos(db).flatMap((t) => (askedIds.has(t.id) ? [t.id] : [])))
+    const fresh = new Set(ungroupedOpenTodos(db, kind).flatMap((t) => (askedIds.has(t.id) ? [t.id] : [])))
     const plan = planGrouping(value, fresh, targets())
     if (!plan.create.length && !plan.join.length) return nothing
     const batchId = randomUUID()

@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DotUpdatesClock } from '../../../src/main/clock'
-import { DOT_UPDATES_HEADER, DOT_UPDATES_QUIET_MS } from '../../../src/main/dot/updates'
+import { DOT_UPDATES_FLOOR_MS, DOT_UPDATES_HEADER, DOT_UPDATES_QUIET_MS } from '../../../src/main/dot/updates'
 import { DOT_CODEX_MISSING } from '../../../src/main/dot/service'
 import type { DotSync, DotSyncEvents } from '../../../src/main/providers/dot/sync'
 import type { DotAccountApi } from '../../../src/main/dot/connection'
@@ -16,6 +16,7 @@ import { type DotTokens, DotTokenSource } from '../../../src/main/providers/dot/
 import { DotMirror } from '../../../src/main/providers/dot/mirror'
 import { type DotApi, DotError, type DotMessage, type DotStopReason } from '../../../src/main/providers/dot/types'
 import { openDb } from '../../../src/main/store/db'
+import { closeTodo, createTodo, updateTodo } from '../../../src/main/store/todos'
 import { createRun, openPending, setNativeRef } from '../../../src/main/store/runs'
 import { titleOf } from '../../../src/main/store/sessionTitles'
 import { setSetting } from '../../../src/main/store/settings'
@@ -529,13 +530,76 @@ describe("wireDot: Orbit's updates to the dot", () => {
     expect(reads).toBe(1)
     await advance(1)
     expect(reads).toBe(2)
-    // Changes that are not the board's are not read for.
-    w.onChange({ kind: 'todos' })
+    // Changes that are not the board's or the tasks' are not read for.
     w.onChange({ kind: 'standing' })
     await advance(DOT_UPDATES_CHECK_MS)
     expect(reads).toBe(2)
     await advance(DOT_UPDATES_QUIET_MS)
     expect(posted).toEqual([`${DOT_UPDATES_HEADER}\nNeeds you: "Session a" (Claude)`])
+  })
+
+  it('reads on a todos change, and posts a new agent task (not a yours one) into the room', async () => {
+    const { clock, advance } = handClock()
+    const w = wire({ clock })
+    await w.service.refresh()
+    w.onChange({ kind: 'dot' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    createTodo(db, { text: 'Yours to do', kind: 'yours', by: 'chad', origin: 'manual' })
+    createTodo(db, { text: 'Rename the settings page', kind: 'agent', by: 'chad', origin: 'manual' })
+    w.onChange({ kind: 'todos' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    await advance(DOT_UPDATES_QUIET_MS)
+    expect(posted).toEqual([`${DOT_UPDATES_HEADER}\nAgent work: "Rename the settings page"`])
+  })
+
+  it('posts a new agent task made in the same millisecond as the previous read', async () => {
+    const { clock, advance } = handClock()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 8, 12) })
+    try {
+      const w = wire({ clock })
+      await w.service.refresh()
+      w.onChange({ kind: 'dot' })
+      await advance(DOT_UPDATES_CHECK_MS)
+      // The read and the insert share Date.now(): the task is still new.
+      createTodo(db, { text: 'Same tick work', kind: 'agent', by: 'chad', origin: 'manual' })
+      w.onChange({ kind: 'todos' })
+      await advance(DOT_UPDATES_CHECK_MS)
+      await advance(DOT_UPDATES_QUIET_MS)
+      expect(posted).toEqual([`${DOT_UPDATES_HEADER}\nAgent work: "Same tick work"`])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads the queued agent tasks again at the post: one closed since is not sent, one edited goes with its new text', async () => {
+    const { clock, advance } = handClock()
+    const w = wire({ clock })
+    await w.service.refresh()
+    w.onChange({ kind: 'dot' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    const gone = createTodo(db, { text: 'Closed before the post', kind: 'agent', by: 'chad', origin: 'manual' })
+    const edited = createTodo(db, { text: 'First wording', kind: 'agent', by: 'chad', origin: 'manual' })
+    w.onChange({ kind: 'todos' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    // Changed just before the post, with no read in between.
+    closeTodo(db, gone.id, 'chad', 'closed')
+    updateTodo(db, edited.id, { text: 'Second wording' }, 'chad')
+    await advance(DOT_UPDATES_QUIET_MS)
+    expect(posted).toEqual([`${DOT_UPDATES_HEADER}\nAgent work: "Second wording"`])
+  })
+
+  it('posts nothing for a task made before the last read that became agent work since (the relabel)', async () => {
+    const { clock, advance } = handClock()
+    const w = wire({ clock })
+    await w.service.refresh()
+    const old = createTodo(db, { text: 'Made before the read', kind: 'yours', by: 'chad', origin: 'manual' })
+    w.onChange({ kind: 'dot' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    updateTodo(db, old.id, { kind: 'agent' }, 'for_you')
+    w.onChange({ kind: 'todos' })
+    await advance(DOT_UPDATES_CHECK_MS)
+    await advance(DOT_UPDATES_QUIET_MS + DOT_UPDATES_FLOOR_MS)
+    expect(posted).toEqual([])
   })
 
   it("drops what was queued for one account's dot when someone else signs in to Codex, and never posts a line of the dot's own tasks", async () => {

@@ -43,3 +43,33 @@ describe('throttle', () => {
     expect(calls).toBe(2)
   })
 })
+
+describe('throttle with a leading call', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('calls at once on the first call in a window, once more at its end for any calls during it, and stays throttled across a burst', () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const send = throttle(() => calls++, 75, { leading: true })
+    send()
+    expect(calls).toBe(1)
+    send()
+    send()
+    vi.advanceTimersByTime(74)
+    expect(calls).toBe(1)
+    vi.advanceTimersByTime(1)
+    expect(calls).toBe(2)
+    // A call right after the trailing one waits out a new window.
+    send()
+    expect(calls).toBe(2)
+    vi.advanceTimersByTime(75)
+    expect(calls).toBe(3)
+    // A quiet window ends with no trailing call; the next call fires at once again.
+    vi.advanceTimersByTime(200)
+    expect(calls).toBe(3)
+    send()
+    expect(calls).toBe(4)
+    vi.advanceTimersByTime(200)
+    expect(calls).toBe(4)
+  })
+})

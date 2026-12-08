@@ -137,8 +137,8 @@ function groupPlacement(members: SessionFamily[], waiting: SessionFamily | undef
  * share a key until the next reload: the run's row stays, and a side session whose parent was the outside row names
  * the run's row instead, so it stays on that card.
  */
-export function oneRowPerCard(rows: OutsideRow[]): OutsideRow[] {
-  const kept = new Map<string, OutsideRow>()
+export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKey' | 'parentId'>>(rows: T[]): T[] {
+  const kept = new Map<string, T>()
   for (const row of rows) {
     const seen = kept.get(row.cardKey)
     if (!seen || (seen.kind !== 'run' && row.kind === 'run')) kept.set(row.cardKey, row)

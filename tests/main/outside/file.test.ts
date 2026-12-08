@@ -17,6 +17,7 @@ import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
 import { writeGitProgress } from '../../../src/main/store/gitProgress'
 import { setWorkFolder } from '../../../src/main/store/workFolders'
+import { createTodo } from '../../../src/main/store/todos'
 import { appendEvent, createRun, listEventsForRun, setRunStatus } from '../../../src/main/store/runs'
 import { NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES, watcherDeps } from './fakeSources'
@@ -747,5 +748,30 @@ describe('marking a session done', () => {
     expect(outsideRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === id)!.markedDoneAt).toBeNull()
     dismissOutsideSession(db, id)
     expect(setMarkedDone(db, id, true)).toBe(false)
+  })
+})
+
+describe('a card\'s checks', () => {
+  const check = (nativeRef: string | null, text: string) =>
+    createTodo(db, { text, by: 'for_you', origin: 'session', kind: 'check', source: nativeRef ? { provider: 'claude', nativeRef } : null })
+
+  it('lists the session\'s open checks oldest first; a row with none has no checks key, and another session\'s are not borrowed', () => {
+    const a = upsertExternalSession(db, session({ nativeRef: 'sess-a' })).id
+    const b = upsertExternalSession(db, session({ nativeRef: 'sess-b' })).id
+    const first = check('sess-a', 'After the update, open Vale on iOS')
+    const second = check('sess-a', 'Try the export again')
+    check('sess-b', 'Confirm the invoice total')
+    createTodo(db, { text: 'A yours task from sess-a', by: 'chad', origin: 'session', source: { provider: 'claude', nativeRef: 'sess-a' } })
+    const rows = outsideRows(db, '/Users/placeholder', SOURCES)
+    expect(rows.find((r) => r.id === a)!.checks).toEqual([
+      { id: first.id, text: 'After the update, open Vale on iOS' },
+      { id: second.id, text: 'Try the export again' },
+    ])
+    expect(rows.find((r) => r.id === b)!.checks).toHaveLength(1)
+  })
+
+  it('leaves the key off a row whose session made none', () => {
+    const id = upsertExternalSession(db, session({ nativeRef: 'sess-none' })).id
+    expect(outsideRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === id)).not.toHaveProperty('checks')
   })
 })

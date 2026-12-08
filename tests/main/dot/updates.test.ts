@@ -46,6 +46,11 @@ const DONE = { markedDoneAt: '2026-12-07T10:05:00.000Z' }
 function setup({ send = async (_text: string) => {} } = {}) {
   const { clock, advance, pending } = handClock(0)
   let rows: OutsideRow[] = []
+  let agent: { id: string; text: string; seq: number }[] = []
+  // Where the newest task stands in the order tasks were made (the store's rowid): tasks made before the test start below it.
+  let made = 1_000
+  let reads = 0
+  let readFails = false
   let enabled = true
   let ready = true
   let destination: DotDestination = { account: { accountId: 'acct-1' }, roomId: 'room-1' }
@@ -57,6 +62,11 @@ function setup({ send = async (_text: string) => {} } = {}) {
   })
   const updates = new DotUpdates({
     rows: () => rows,
+    agentWork: () => {
+      reads++
+      if (readFails) throw new Error('database is locked')
+      return { cursor: made, tasks: agent }
+    },
     send: sendFn,
     enabled: () => enabled,
     ready: () => ready,
@@ -69,9 +79,22 @@ function setup({ send = async (_text: string) => {} } = {}) {
     rows = next
     updates.check()
   }
+  /**
+   * The open agent-work tasks now read `next`; Orbit says todos changed. A task first seen here was made since the last
+   * read, unless it names where it was made (`seq`: an old task relabeled as agent work).
+   */
+  const born = new Map<string, number>()
+  const agentTasks = (...next: { id: string; text: string; seq?: number }[]) => {
+    agent = next.map((t) => {
+      if (!born.has(t.id)) born.set(t.id, t.seq ?? ++made)
+      return { id: t.id, text: t.text, seq: born.get(t.id)! }
+    })
+    updates.check()
+  }
   return {
     updates,
     board,
+    agentTasks,
     advance,
     pending,
     sent,
@@ -79,6 +102,14 @@ function setup({ send = async (_text: string) => {} } = {}) {
     errors,
     setEnabled: (on: boolean) => (enabled = on),
     setReady: (on: boolean) => (ready = on),
+    /** The tasks' reads fail (true) or work again. */
+    failReads: (on: boolean) => (readFails = on),
+    /** How many times the tasks were read. */
+    reads: () => reads,
+    /** A task made now, with no todos change told yet (its debounced check has not run): only the post's reread sees it. */
+    madeQuietly: (id: string, text: string) => {
+      agent = [...agent, { id, text, seq: ++made }]
+    },
     /** Where a post would go now. */
     goTo: (next: DotDestination) => (destination = next),
     /** The request id each send went with, in order. */
@@ -459,6 +490,7 @@ describe('DotUpdates', () => {
       rows: () => {
         throw new Error('database is locked')
       },
+      agentWork: () => ({ cursor: 0, tasks: [] }),
       send: t.sendFn,
       enabled: () => true,
       ready: () => true,
@@ -477,6 +509,124 @@ describe('DotUpdates', () => {
     await t.advance(DOT_UPDATES_FLOOR_MS)
     expect(t.sendFn).not.toHaveBeenCalled()
     expect(t.pending()).toBe(0)
+  })
+})
+
+describe('DotUpdates agent work', () => {
+  const task = (id: string, text: string, seq?: number) => ({ id, text, seq })
+
+  it('posts a new open agent task as Agent work after the quiet time; tasks open at the first read are not posted', async () => {
+    const t = setup()
+    t.agentTasks(task('t1', 'Old one'))
+    t.agentTasks(task('t1', 'Old one'), task('t2', 'Fix the "flaky" login test'))
+    await t.advance(DOT_UPDATES_QUIET_MS - 1)
+    expect(t.sent).toEqual([])
+    await t.advance(1)
+    expect(t.sent).toEqual([post('Agent work: "Fix the flaky login test"')])
+  })
+
+  it('drops a task that closes before the post', async () => {
+    const t = setup()
+    t.agentTasks()
+    t.agentTasks(task('t1', 'Short lived'))
+    t.agentTasks()
+    await t.advance(2 * DOT_UPDATES_FLOOR_MS)
+    expect(t.sent).toEqual([])
+    expect(t.pending()).toBe(0)
+  })
+
+  it('names a queued task by its text at the post, and shares a post with session lines', async () => {
+    const t = setup()
+    t.board(row('a'))
+    t.agentTasks()
+    t.board(row('a', NEEDS))
+    t.agentTasks(task('t1', 'First wording'))
+    t.agentTasks(task('t1', 'Second wording'))
+    await t.advance(DOT_UPDATES_QUIET_MS)
+    expect(t.sent).toEqual([post('Needs you: "Session a" (Claude)', 'Agent work: "Second wording"')])
+  })
+
+  it('keeps a title through the sanitizer and cap, and queues a task once', async () => {
+    const t = setup()
+    t.agentTasks()
+    const long = 'x'.repeat(DOT_TITLE_MAX + 40)
+    t.agentTasks(task('t1', long))
+    t.agentTasks(task('t1', long))
+    await t.advance(DOT_UPDATES_QUIET_MS)
+    expect(t.sent).toEqual([post(`Agent work: ${quotedTitle(long)}`)])
+    expect(t.sent[0]).toContain('\u2026')
+  })
+
+  it('posts nothing for old tasks that became agent work (the relabel), and once for a task made since the last read', async () => {
+    const t = setup()
+    t.agentTasks()
+    // Made long before the first read, relabeled to agent work between reads.
+    t.agentTasks(task('old1', 'Old fix', 1), task('old2', 'Old cleanup', 2))
+    t.agentTasks(task('old1', 'Old fix', 1), task('old2', 'Old cleanup', 2), task('new1', 'Brand new work'))
+    t.agentTasks(task('old1', 'Old fix', 1), task('old2', 'Old cleanup', 2), task('new1', 'Brand new work'))
+    await t.advance(DOT_UPDATES_QUIET_MS)
+    expect(t.sent).toEqual([post('Agent work: "Brand new work"')])
+    t.agentTasks(task('old1', 'Old fix', 1), task('old2', 'Old cleanup', 2), task('new1', 'Brand new work'))
+    await t.advance(2 * DOT_UPDATES_FLOOR_MS)
+    expect(t.sent).toHaveLength(1)
+  })
+
+  it('another destination drops the queued task, and the next read there only records where tasks stand', async () => {
+    const t = setup()
+    t.agentTasks()
+    t.agentTasks(task('t1', 'For the first room'))
+    t.goTo({ account: { accountId: 'acct-2' }, roomId: 'room-2' })
+    t.agentTasks(task('t1', 'For the first room'))
+    t.agentTasks(task('t1', 'For the first room'), task('t2', 'For the second room'))
+    await t.advance(DOT_UPDATES_QUIET_MS)
+    expect(t.sent).toEqual([post('Agent work: "For the second room"')])
+  })
+
+  it('turned off, the queue goes and the next read only records where tasks stand', async () => {
+    const t = setup()
+    t.agentTasks()
+    t.agentTasks(task('t1', 'Queued'))
+    t.setEnabled(false)
+    t.agentTasks(task('t1', 'Queued'))
+    t.setEnabled(true)
+    t.agentTasks(task('t1', 'Queued'))
+    await t.advance(2 * DOT_UPDATES_FLOOR_MS)
+    expect(t.sent).toEqual([])
+  })
+})
+
+describe('DotUpdates reading agent work again at the post', () => {
+  it('a reread that fails backs off like a failed send: the queue stays, no retry before the floor, then it posts', async () => {
+    const t = setup()
+    t.board(row('a'))
+    t.agentTasks()
+    t.board(row('a', NEEDS))
+    t.failReads(true)
+    await t.advance(DOT_UPDATES_QUIET_MS)
+    expect(t.sent).toEqual([])
+    expect(t.errors.map((e) => (e as Error).message)).toEqual(['database is locked'])
+    const reads = t.reads()
+    // No tight loop: nothing is read or sent again until the floor since that try.
+    await t.advance(DOT_UPDATES_FLOOR_MS - 1)
+    expect(t.reads()).toBe(reads)
+    t.failReads(false)
+    await t.advance(1)
+    expect(t.sent).toEqual([post('Needs you: "Session a" (Claude)')])
+  })
+
+  it('a task the reread finds first restarts the quiet time, then goes out with the rest', async () => {
+    const t = setup()
+    t.board(row('a'))
+    t.agentTasks()
+    t.board(row('a', NEEDS))
+    await t.advance(DOT_UPDATES_QUIET_MS - 1)
+    t.madeQuietly('t1', 'Made just before the post')
+    await t.advance(1)
+    expect(t.sent).toEqual([])
+    await t.advance(DOT_UPDATES_QUIET_MS - 1)
+    expect(t.sent).toEqual([])
+    await t.advance(1)
+    expect(t.sent).toEqual([post('Needs you: "Session a" (Claude)', 'Agent work: "Made just before the post"')])
   })
 })
 

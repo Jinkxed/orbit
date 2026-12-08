@@ -44,6 +44,7 @@ import { checkGuardedRoot, FolderGrants, macOSBlocks } from './folderGrant'
 import { forgetGitProgress, gitProbeFolders, markGitGone, pruneGitProgress, storedGit, writeGitProgress } from './store/gitProgress'
 import { WorkFolderFollower } from './git/workFolders'
 import { followedSessions, pruneWorkFolders, setWorkFolder } from './store/workFolders'
+import { relabelKinds } from './foryou/relabel'
 import { HousekeeperJobs, type HousekeeperSource, housekeeperFromSettings } from './housekeeper-jobs'
 import { removeEmptyScratchProjects, userMcpAllowRules } from './housekeeping/claude'
 import { PendingConversations, sweepConversations } from './housekeeping/gemini'
@@ -52,6 +53,7 @@ import { allCleanup, QuitTeardown } from './quitTeardown'
 import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
+import { startCheckSweep } from './checkSweep'
 import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
@@ -219,6 +221,9 @@ let stopCodexLimits: (() => void) | undefined
 let dotWiring: ReturnType<typeof wireDot> | undefined
 /** Stops the dot hearing Orbit's broadcasts (its updates, its Agents entry), when Orbit quits. */
 let stopDotListening: (() => void) | undefined
+/** Reloads the board's rows on a todos change, and the six-hourly sweep of stale checks: both end with Orbit. */
+let stopTodoRows: (() => void) | undefined
+let stopCheckSweep: (() => void) | undefined
 
 /**
  * One session's open approvals changed: its thread views re-read and the board shows it once. A session Orbit has
@@ -565,6 +570,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     throttledSessions()
   }
   const throttledCosts = throttle(broadcastRowData, COST_BROADCAST_MS)
+  // A check closed (by Tasks, a done session, age, or Chad from a card's checks chip) leaves its session's card: the
+  // board rows reload with every todos change, at once for the first in a quiet spell and throttled through a burst.
+  const throttledBoardRows = throttle(() => broadcast({ kind: 'outside' }), COST_BROADCAST_MS, { leading: true })
+  stopTodoRows = onBroadcast((e) => {
+    if (e.kind === 'todos') throttledBoardRows()
+  })
+  // Checks older than a week close at launch and every six hours after.
+  stopCheckSweep = startCheckSweep(db, notifyTodos)
   // The guarded folders (~/Documents and the like) Orbit holds macOS's grant for: until Chad's own session or thread
   // view got into one, work Orbit does on its own (git progress, worktree badges, the composer's recent folders) leaves
   // it alone, so a launch never sets off a privacy prompt. A new grant reads what was held back at once.
@@ -904,6 +917,19 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     await Promise.all([stopped, toolsOpen])
     await supervisor.reconcileAfterRestart()
     runsSettled = true
+    // Open tasks that never had a kind (made before task kinds existed) are labeled, at each launch while any is left
+    // (Tasks keeps them yours until then); fire and forget, and what a pass leaves is asked about at the next launch.
+    if (!quitGuard.quitting) {
+      void relabelKinds({
+        db,
+        housekeeper: () => housekeeperJobs.housekeeper(),
+        limit: (fn) => housekeeperJobs.limited(fn),
+        notify: notifyTodos,
+        log: (m) => console.error(m),
+      })
+        .then((outcome) => console.error(`[orbit] relabel of open tasks: ${outcome}`))
+        .catch((err: unknown) => console.error(`[orbit] relabel of open tasks crashed: ${errorMessage(err)}`))
+    }
     // The approval hook's markers land here; created now, whatever the setting, so the folder watch can start on it.
     await mkdir(claudeSignalsDir(), { recursive: true }).catch((err: unknown) => console.warn(`[orbit] could not create the approval signals folder: ${errorMessage(err)}`))
     // Sessions started outside Orbit: scanned now, every minute while a window is open, and whenever one gains focus.
@@ -1080,6 +1106,8 @@ app.on('before-quit', (event) => {
   gemini?.dispose()
   // The dot's sync, its socket and any sign-in read under way stop.
   stopDotListening?.()
+  stopTodoRows?.()
+  stopCheckSweep?.()
   dotWiring?.dispose()
   // Stops following Orbit's Codex server; the server keeps its phone connection while it runs turns past the quit.
   codexRemote?.dispose()

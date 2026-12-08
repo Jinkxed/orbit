@@ -1,15 +1,17 @@
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createFixtureBridge, sampleSeed, withTaskGroupsPreview } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, withTasksPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../src/shared/housekeeping'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import type { ChangeEvent, TaskGroup, TaskScreen, Todo } from '../../src/shared/types'
 
 describe('the fixture bridge todos', () => {
-  it('seeds two samples: a manual one with a due date and one from a session', async () => {
-    const { todos, suggestions } = await createFixtureBridge(sampleSeed()).todos.list()
+  it("seeds two samples, a manual one with a due date and one from a session, and the sample cards' three checks", async () => {
+    const { todos: all, suggestions } = await createFixtureBridge(sampleSeed()).todos.list()
+    const todos = all.filter((t) => t.kind !== 'check')
     expect(todos).toHaveLength(2)
+    expect(all.filter((t) => t.kind === 'check').map((t) => t.id).sort()).toEqual(['c-o8-1', 'c-o8-2', 'c-o9-1'])
     // One waiting proposal: close the session todo, with a long reason so the Suggested row's wrapping shows.
     expect(suggestions).toEqual([expect.objectContaining({ id: 'ts1', op: expect.objectContaining({ op: 'close', id: 't2' }), targetId: 't2', state: 'pending' })])
     expect(todos.find((t) => t.origin === 'manual')).toMatchObject({ createdBy: 'chad', source: null, dueOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) })
@@ -43,12 +45,13 @@ describe('the fixture bridge todos', () => {
     expect((await bridge.todos.list()).todos.find((t) => t.id === manual.id)).toMatchObject({ state: 'open', closedAt: null, lastEvent: { kind: 'reopened' } })
 
     // Undoing Tasks' add removes the todo; removing is soft and the todo leaves the list.
-    const session = (await bridge.todos.list()).todos.find((t) => t.origin === 'session')!
+    const session = (await bridge.todos.list()).todos.find((t) => t.origin === 'session' && t.kind === 'yours')!
     await bridge.todos.openSource(session.id)
     await expect(bridge.todos.openSource(manual.id)).rejects.toThrow('This session has no app to open it in.')
     await bridge.todos.undo(session.lastEvent!.id)
     await bridge.todos.remove(manual.id)
-    expect((await bridge.todos.list()).todos).toEqual([])
+    // Only the sample cards' checks are left.
+    expect((await bridge.todos.list()).todos.filter((t) => t.kind !== 'check')).toEqual([])
     await expect(bridge.todos.undo('nope')).rejects.toThrow(/Unknown todo event/)
   })
 })
@@ -134,7 +137,7 @@ describe('useOrbit follow-ups', () => {
   it('loads todos and suggestions, and reloads when a todos change arrives', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const { result } = renderHook(() => useOrbit(bridge))
-    await waitFor(() => expect(result.current.todos).toHaveLength(2))
+    await waitFor(() => expect(result.current.todos).toHaveLength(5))
     expect(result.current.suggestions.map((s) => s.id)).toEqual(['ts1'])
 
     await act(async () => {
@@ -159,7 +162,7 @@ describe('useOrbit follow-ups and outside sessions', () => {
       return () => listeners.splice(listeners.indexOf(cb), 1)
     }
     const { result } = renderHook(() => useOrbit(bridge))
-    await waitFor(() => expect(result.current.todos).toHaveLength(2))
+    await waitFor(() => expect(result.current.todos).toHaveLength(5))
     const list = vi.spyOn(bridge.todos, 'list')
     await act(async () => listeners.forEach((cb) => cb({ kind: 'outside' })))
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
@@ -189,7 +192,7 @@ describe('the fixture bridge suggestions', () => {
       ...sampleSeed(),
       suggestions: [
         { id: 's-close', op: { op: 'close', id: 't2', why: 'shipped' }, targetId: 't2', state: 'pending', createdAt: new Date().toISOString() },
-        { id: 's-add', op: { op: 'add', text: 'Ping the vendor', due: null, from: null }, targetId: null, state: 'pending', createdAt: new Date().toISOString() },
+        { id: 's-add', op: { op: 'add', text: 'Ping the vendor', due: null, from: null, kind: 'yours' }, targetId: null, state: 'pending', createdAt: new Date().toISOString() },
         { id: 's-edit', op: { op: 'edit', id: 't1', due: '2026-12-09' }, targetId: 't1', state: 'pending', createdAt: new Date().toISOString() },
       ],
     })
@@ -222,7 +225,7 @@ describe('the fixture bridge task groups', () => {
   const seeded = (id: string, text: string, source: string | null = null): Todo => ({
     id, text, dueOn: null, origin: source ? 'session' : 'manual',
     source: source ? { provider: 'claude', nativeRef: `fixture-${id}`, title: source, runId: null, opens: true } : null,
-    state: 'open', createdBy: source ? 'for_you' : 'chad', createdAt: at, closedAt: null, closedBy: null,
+    state: 'open', kind: 'yours', createdBy: source ? 'for_you' : 'chad', createdAt: at, closedAt: null, closedBy: null, closeWhy: null,
     lastEvent: { id: `${id}-added`, by: source ? 'for_you' : 'chad', kind: 'added' }, groupId: null, sent: null, screen: null,
   })
   const seed = () => ({
@@ -241,7 +244,7 @@ describe('the fixture bridge task groups', () => {
     const before = await bridge.todos.list()
     const seen: ChangeEvent[] = []
     bridge.onChange((e) => seen.push(e))
-    const out = await bridge.tasks.groupSimilar()
+    const out = await bridge.tasks.groupSimilar('yours')
     // The lone Bakeoff task fits no group of two, so it stays out.
     expect(out).toEqual({ batchId: expect.any(String), created: 2, joined: 4, considered: 5, total: 5 })
     const { groups } = await bridge.tasks.groups()
@@ -251,7 +254,7 @@ describe('the fixture bridge task groups', () => {
     expect(seen).toEqual([{ kind: 'todos' }])
 
     // A second press finds one task in no group and makes nothing.
-    expect(await bridge.tasks.groupSimilar()).toEqual({ batchId: null, created: 0, joined: 0, considered: 1, total: 1 })
+    expect(await bridge.tasks.groupSimilar('yours')).toEqual({ batchId: null, created: 0, joined: 0, considered: 1, total: 1 })
 
     await bridge.tasks.undoBatch(out.batchId!)
     expect((await bridge.tasks.groups()).groups).toEqual([])
@@ -261,7 +264,7 @@ describe('the fixture bridge task groups', () => {
 
   it('groupSimilar refuses with the exact copy while housekeeping is off', async () => {
     const bridge = createFixtureBridge({ ...seed(), settings: { [HOUSEKEEPING_KEY]: HOUSEKEEPING_OFF } })
-    await expect(bridge.tasks.groupSimilar()).rejects.toThrow('Group similar needs housekeeping (Settings > General)')
+    await expect(bridge.tasks.groupSimilar('yours')).rejects.toThrow('Group similar needs housekeeping (Settings > General)')
   })
 
   it('makes, renames, dissolves and undoes a group; move honors the group', async () => {
@@ -274,7 +277,7 @@ describe('the fixture bridge task groups', () => {
     await expect(bridge.tasks.move('m2', 'nope')).rejects.toThrow('Unknown task group nope')
     await bridge.tasks.renameGroup(g.id, 'Docs and dashboards')
     await bridge.tasks.setGroupFolder(g.id, '/Users/me/work/orbit')
-    expect((await bridge.tasks.groups()).groups).toEqual([{ ...g, name: 'Docs and dashboards', folder: '/Users/me/work/orbit', openCount: 2 }])
+    expect((await bridge.tasks.groups()).groups).toEqual([{ ...g, name: 'Docs and dashboards', folder: '/Users/me/work/orbit', openCount: 2, kind: 'yours' }])
     const m1 = (await bridge.todos.list()).todos.find((t) => t.id === 'm1')!
     expect(m1).toMatchObject({ groupId: g.id, lastEvent: { kind: 'edited', by: 'chad' } })
 
@@ -389,7 +392,7 @@ describe('the fixture bridge task groups', () => {
       createdAt: new Date(Date.parse(at) + i * 60_000).toISOString(),
     }))
     const bridge = createFixtureBridge({ todos: many })
-    const out = await bridge.tasks.groupSimilar()
+    const out = await bridge.tasks.groupSimilar('yours')
     expect(out).toMatchObject({ created: 1, joined: 80, considered: 80, total: 83 })
     const groupOf = Object.fromEntries((await bridge.todos.list()).todos.map((t) => [t.id, t.groupId]))
     // The three oldest were not asked about.
@@ -400,14 +403,14 @@ describe('the fixture bridge task groups', () => {
     await done.todos.close('a1')
     expect((await done.tasks.groups()).groups[0]).toMatchObject({ openCount: 0, sentCount: 0 })
     // a2's bucket names the done group: it would join it (one task is enough to join), but a done group takes none.
-    await done.tasks.groupSimilar()
+    await done.tasks.groupSimilar('yours')
     expect((await done.todos.list()).todos.find((t) => t.id === 'a2')!.groupId).toBeNull()
     expect((await done.tasks.groups()).groups.find((g) => g.id === finished.id)).toMatchObject({ openCount: 0 })
   })
 
   it('undoBatch keeps a task moved after the batch where it was put, and reverses the rest', async () => {
     const bridge = createFixtureBridge(seed())
-    const out = await bridge.tasks.groupSimilar()
+    const out = await bridge.tasks.groupSimilar('yours')
     const mine = await bridge.tasks.createGroup('Mine')
     await bridge.tasks.move('a1', mine.id)
     await bridge.tasks.undoBatch(out.batchId!)
@@ -418,7 +421,7 @@ describe('the fixture bridge task groups', () => {
 
   it('undoBatch keeps a group it made while a task moved into it since is there, like main', async () => {
     const bridge = createFixtureBridge(seed())
-    const out = await bridge.tasks.groupSimilar()
+    const out = await bridge.tasks.groupSimilar('yours')
     const made = (await bridge.tasks.groups()).groups.find((g) => g.createdBy === 'housekeeping')!
     await bridge.tasks.move('m1', made.id)
     await bridge.tasks.undoBatch(out.batchId!)
@@ -440,7 +443,7 @@ describe('the fixture bridge task groups', () => {
   })
 
   it('a task whose session failed reads failed, counts as unsent and is sent again; the rest stay sent', async () => {
-    const preview = withTaskGroupsPreview(sampleSeed(), 'groups')
+    const preview = withTasksPreview(sampleSeed(), 'groups')
     preview.runs!.find((r) => r.id === 'ts1')!.status = 'failed'
     const bridge = createFixtureBridge(preview)
     const sentOf = async (id: string) => (await bridge.todos.list()).todos.find((t) => t.id === id)!.sent
@@ -491,7 +494,7 @@ describe('the fixture bridge task groups', () => {
 
 describe('useOrbit task groups on a board change', () => {
   it('reloads the task groups when the board changes, so a Home group dissolved on Home clears Open on Home', async () => {
-    const bridge = createFixtureBridge(withTaskGroupsPreview(sampleSeed(), 'groups'))
+    const bridge = createFixtureBridge(withTasksPreview(sampleSeed(), 'groups'))
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.taskGroups.find((g) => g.id === 'tg-release')?.boardGroupId).toBe('group-release'))
     const seen: ChangeEvent[] = []
@@ -508,11 +511,11 @@ describe('useOrbit task groups on a board change', () => {
 describe('the task groups preview seed', () => {
   it('leaves the sample alone unless asked for', () => {
     const seed = sampleSeed(0)
-    expect(withTaskGroupsPreview(seed, null)).toBe(seed)
+    expect(withTasksPreview(seed, null)).toBe(seed)
   })
 
   it('shows every state: three groups, one sent into a live Home group, each verdict, Auto and Manual, ungrouped Due and Open', async () => {
-    const bridge = createFixtureBridge(withTaskGroupsPreview(sampleSeed(), 'groups'))
+    const bridge = createFixtureBridge(withTasksPreview(sampleSeed(), 'groups'))
     const { groups } = await bridge.tasks.groups()
     expect(groups.map((g) => g.name)).toEqual(['Retry and release', 'iOS checks', 'Docs cleanup'])
     const sent = groups.find((g) => g.boardGroupId !== null)!
@@ -525,5 +528,81 @@ describe('the task groups preview seed', () => {
     expect(ungrouped.some((t) => t.dueOn === null)).toBe(true)
     for (const g of groups) expect(todos.filter((t) => t.groupId === g.id).length).toBeGreaterThan(0)
     expect(new Set(todos.map((t) => t.origin))).toEqual(new Set(['manual', 'session']))
+  })
+})
+
+describe('the fixture bridge task kinds', () => {
+  const kinds = () => createFixtureBridge(withTasksPreview(sampleSeed(), 'kinds'))
+  const byId = async (bridge: ReturnType<typeof kinds>) => Object.fromEntries((await bridge.todos.list()).todos.map((t) => [t.id, t]))
+
+  it('the kinds preview holds agent tasks, checks under two sessions, one with none, and a closed check', async () => {
+    const { todos } = await kinds().todos.list()
+    const of = (kind: Todo['kind']) => todos.filter((t) => t.kind === kind && t.state === 'open')
+    expect(of('agent')).toHaveLength(3)
+    // Four of its own, beside the sample cards' three.
+    expect(of('check')).toHaveLength(7)
+    expect(new Set(of('check').map((t) => t.source?.nativeRef ?? null))).toEqual(new Set(['fixture-seats', 'fixture-children', 'fixture-o8', 'fixture-o9', null]))
+    expect(todos.find((t) => t.closeWhy === 'stale')).toMatchObject({ kind: 'check', state: 'dismissed' })
+    expect(withTasksPreview(sampleSeed(), null).todos).toHaveLength(5)
+  })
+
+  it("a card's checks are fixture checks of its session: closing or dismissing one takes it off the card, undo puts it back", async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const seen: ChangeEvent[] = []
+    bridge.onChange((e) => seen.push(e))
+    const checksOf = async (id: string) => (await bridge.outside.list()).find((r) => r.id === id)?.checks?.map((c) => c.id) ?? []
+    const todos = await byId(bridge as never)
+    for (const [id, ref] of [['c-o8-1', 'fixture-o8'], ['c-o8-2', 'fixture-o8'], ['c-o9-1', 'fixture-o9']] as const) {
+      expect(todos[id]).toMatchObject({ kind: 'check', state: 'open', source: { nativeRef: ref } })
+    }
+    expect(await checksOf('o8')).toEqual(['c-o8-1', 'c-o8-2'])
+    expect(await checksOf('o9')).toEqual(['c-o9-1'])
+
+    await bridge.todos.close('c-o8-1', 'closed')
+    await bridge.todos.close('c-o9-1', 'dismissed')
+    expect(await checksOf('o8')).toEqual(['c-o8-2'])
+    expect((await bridge.outside.list()).find((r) => r.id === 'o9')).not.toHaveProperty('checks')
+    // The board reloads its rows on a todos change, as main's does.
+    expect(seen).toContainEqual({ kind: 'outside' })
+    await bridge.todos.undo((await byId(bridge as never))['c-o8-1']!.lastEvent!.id)
+    expect(await checksOf('o8')).toEqual(['c-o8-1', 'c-o8-2'])
+  })
+
+  it('update applies a kind, clears the group and undo restores both; a patch that changes nothing writes no event', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const t = await bridge.todos.create({ text: 'Call the vendor' })
+    const g = await bridge.tasks.createGroup('Vendors', [t.id])
+    await bridge.todos.update(t.id, { kind: 'agent' })
+    const moved = (await byId(bridge as never))[t.id]!
+    expect(moved).toMatchObject({ kind: 'agent', groupId: null, lastEvent: { by: 'chad', kind: 'edited' } })
+    await bridge.todos.update(t.id, { kind: 'agent' })
+    expect((await byId(bridge as never))[t.id]!.lastEvent).toEqual(moved.lastEvent)
+    await bridge.todos.undo(moved.lastEvent!.id)
+    expect((await byId(bridge as never))[t.id]).toMatchObject({ kind: 'yours', groupId: g.id })
+    await expect(bridge.todos.update(t.id, { kind: 'bogus' as never })).rejects.toThrow('Invalid todo kind bogus')
+  })
+
+  it('an accepted edit suggestion applies its kind', async () => {
+    const seed = withTasksPreview(sampleSeed(), 'kinds')
+    const bridge = createFixtureBridge({
+      ...seed,
+      suggestions: [{ id: 'sk', op: { op: 'edit', id: 'k4', kind: 'yours' }, targetId: 'k4', state: 'pending', createdAt: new Date().toISOString() }],
+    })
+    await bridge.todos.acceptSuggestion('sk')
+    expect((await byId(bridge as never)).k4).toMatchObject({ kind: 'yours', lastEvent: { by: 'for_you', kind: 'edited' } })
+  })
+
+  it('groupSimilar groups only its kind, joining only groups of that kind, and move refuses a mixed group', async () => {
+    const bridge = kinds()
+    const out = await bridge.tasks.groupSimilar('agent')
+    expect(out).toMatchObject({ created: 1, joined: 2, considered: 3, total: 3 })
+    const todos = await byId(bridge as never)
+    expect([todos.k1!.groupId, todos.k2!.groupId]).toEqual([expect.any(String), todos.k1!.groupId])
+    expect(todos.k3!.groupId).toBeNull()
+    for (const id of ['k4', 'k5', 'k6', 'k7', 't1', 't2']) expect(todos[id]!.groupId).toBeNull()
+    await expect(bridge.tasks.move('k4', todos.k1!.groupId)).rejects.toThrow('A task can only join a group of its own kind')
+    await expect(bridge.tasks.createGroup('Mixed', ['k3', 'k7'])).rejects.toThrow('A task can only join a group of its own kind')
+    await bridge.tasks.move('k3', todos.k1!.groupId)
+    expect((await byId(bridge as never)).k3!.groupId).toBe(todos.k1!.groupId)
   })
 })

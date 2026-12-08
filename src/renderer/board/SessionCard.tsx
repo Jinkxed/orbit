@@ -20,6 +20,7 @@ import { HOST, HostBadge, WorktreeBadge } from './brands'
 import { folderName } from './folders'
 import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
+import { CardChecks } from './ChecksChip'
 import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
 import { useSecond } from '../state/useNow'
@@ -270,6 +271,7 @@ export function SessionCard({
           {dotted([
             row.folder && <span title={row.folder}>{folderName(row.folder)}</span>,
             row.git && <GitChip git={row.git} density="card" />,
+            row.checks?.length ? <CardChecks checks={row.checks} /> : null,
             status,
             live && <TurnTimer {...live} />,
           ])}
@@ -485,6 +487,7 @@ export function SessionRow({
             {line}
           </Text>
         </button>
+        {row.checks?.length ? <CardChecks compact checks={row.checks} /> : null}
         {badge}
         <Text variant="body-xs" tone="tertiary" as="span" className={sideStyles.age}>
           {step ? <TurnTimer {...step} /> : formatAgo(at, now)}

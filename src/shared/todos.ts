@@ -1,5 +1,6 @@
+import { sessionRefKey } from './board'
 import { addDays, isDue, todayLocal } from './dates'
-import type { Todo, TodoEventKind } from './types'
+import { TODO_KINDS, type Todo, type TodoEventKind, type TodoKind } from './types'
 
 /** How many local days, today included, a closed todo stays on the list (the "Done this week" section). */
 export const CLOSED_VISIBLE_DAYS = 7
@@ -9,6 +10,24 @@ export const CLOSED_VISIBLE_DAYS = 7
  * (closedThisWeek) could show is sent whatever the time zone; the renderer's sectioning decides what actually shows.
  */
 export const CLOSED_LIST_MS = (CLOSED_VISIBLE_DAYS + 1) * 24 * 60 * 60 * 1000
+
+/**
+ * How long a check stays open from when its clock (kind_at) started: when it became a check, or was last reopened. The
+ * change it confirms is no longer news after this.
+ */
+export const CHECK_STALE_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Why a check closed when its session was marked done; un-marking the session reopens the checks closed with it. */
+export const SESSION_DONE_WHY = 'session marked done'
+
+/** Whether `v` is one of TODO_KINDS. */
+export const isTodoKind = (v: unknown): v is TodoKind => TODO_KINDS.includes(v as TodoKind)
+
+/** A task's kind; anything but one of TODO_KINDS is refused. */
+export function checkKind(kind: unknown): TodoKind {
+  if (!isTodoKind(kind)) throw new Error(`Invalid todo kind ${String(kind)}`)
+  return kind
+}
 
 /** Group similar with housekeeping off. */
 export const GROUP_NEEDS_HOUSEKEEPING = 'Group similar needs housekeeping (Settings > General)'
@@ -47,11 +66,12 @@ export function closedThisWeek(closedAt: string, today: string): boolean {
 }
 
 /**
- * The Tasks sections on `today`: due (open and due today or overdue, oldest due first, then oldest added), open (the
- * rest of the open ones, newest first) and done (closed this week, newest closed first). The one rule for what shows.
+ * The Tasks sections on `today`: due (open Yours tasks due today or overdue, oldest due first, then oldest added), open
+ * (the rest of the open Yours tasks, newest first) and done (closed this week, of any kind, newest closed first). Agent
+ * work and checks have their own sections (kindTodos, checksBySession). The one rule for what shows.
  */
 export function sectionTodos(todos: Todo[], today: string): { due: Todo[]; open: Todo[]; done: Todo[] } {
-  const open = todos.filter((t) => t.state === 'open')
+  const open = todos.filter((t) => t.state === 'open' && t.kind === 'yours')
   return {
     due: open
       .filter((t) => isDue(t.dueOn, today))
@@ -61,6 +81,30 @@ export function sectionTodos(todos: Todo[], today: string): { due: Todo[]; open:
       .filter((t) => t.state !== 'open' && t.closedAt !== null && closedThisWeek(t.closedAt, today))
       .sort((a, b) => b.closedAt!.localeCompare(a.closedAt!)),
   }
+}
+
+/** The open tasks of one kind, newest first. */
+export const kindTodos = (todos: Todo[], kind: TodoKind): Todo[] =>
+  todos.filter((t) => t.state === 'open' && t.kind === kind).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+/** The key of the Checks group for checks with no session. */
+export const NO_SESSION_KEY = 'none'
+
+/**
+ * The open checks grouped by the session that left them (provider and native ref), newest check first within a group
+ * and the groups in the order their newest check comes, with the checks that have no session last under key 'none'.
+ */
+export function checksBySession(todos: Todo[]): { key: string; title: string | null; source: Todo['source']; checks: Todo[] }[] {
+  const groups = new Map<string, { key: string; title: string | null; source: Todo['source']; checks: Todo[] }>()
+  for (const t of kindTodos(todos, 'check')) {
+    const key = t.source ? sessionRefKey(t.source.provider, t.source.nativeRef) : NO_SESSION_KEY
+    const group = groups.get(key) ?? { key, title: t.source?.title ?? null, source: t.source, checks: [] }
+    group.checks.push(t)
+    groups.set(key, group)
+  }
+  const none = groups.get(NO_SESSION_KEY)
+  groups.delete(NO_SESSION_KEY)
+  return [...groups.values(), ...(none ? [none] : [])]
 }
 
 /** The event that records a todo moving into `state`: reopened, closed (done) or dismissed. */

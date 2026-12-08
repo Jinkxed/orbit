@@ -3,21 +3,28 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REAL_SOURCES } from '../outside/fakeSources'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { openWays } from '../../../src/main/outside/file'
 import { setAppStates, upsertExternalSession } from '../../../src/main/store/external'
+import { createRun } from '../../../src/main/store/runs'
+import { CHECK_STALE_MS } from '../../../src/shared/todos'
 import {
+  closeChecksOfDoneSessions,
+  closeStaleChecks,
   closeTodo,
   createTodo,
   deleteTodo,
   listTodos,
   mergeTodos,
+  openChecks,
   reopenTodo,
+  setSessionDone,
   todoSource,
   undoEvent,
+  unlabeledTodoIds,
   updateTodo,
 } from '../../../src/main/store/todos'
 
@@ -30,6 +37,7 @@ beforeEach(() => {
   db = openDb(dbPath())
 })
 afterEach(() => {
+  vi.useRealTimers()
   db.close()
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
@@ -323,5 +331,380 @@ describe('todos store', () => {
     expect(() => manual('Bad date', { dueOn: 'tomorrow' })).toThrow(/date/)
     expect(() => updateTodo(db, t.id, { dueOn: '2026-13-45x' }, 'chad')).toThrow(/date/)
     expect(eventCount()).toBe(1)
+  })
+
+  describe('kinds', () => {
+    const kindAt = (id: string) => (db.prepare('SELECT kind_at FROM todos WHERE id = ?').get(id) as { kind_at: number | null }).kind_at
+
+    it('createTodo defaults the kind to yours and stores check when given, with kind_at set', () => {
+      const before = Date.now()
+      const a = manual('Call Dana')
+      const b = manual('Try the new build', { kind: 'check' })
+      expect(a.kind).toBe('yours')
+      expect(b.kind).toBe('check')
+      expect(a.closeWhy).toBeNull()
+      expect(kindAt(a.id)).toBeGreaterThanOrEqual(before)
+      expect(kindAt(b.id)).toBeGreaterThanOrEqual(before)
+    })
+
+    it('a kind change sets kind and kind_at, clears the group, records edited, and undo restores both kind and group', () => {
+      const group = 'g1'
+      db.prepare(`INSERT INTO task_groups (id, name, created_by, created_at) VALUES (?, 'G', 'chad', 1)`).run(group)
+      const t = manual('Fix the flaky test', { groupId: group })
+      db.prepare('UPDATE todos SET kind_at = 1 WHERE id = ?').run(t.id)
+      expect(updateTodo(db, t.id, { kind: 'agent' }, 'chad')).toBe(true)
+      const changed = listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)!
+      expect(changed).toMatchObject({ kind: 'agent', groupId: null, lastEvent: { kind: 'edited' } })
+      expect(kindAt(t.id)).toBeGreaterThan(1)
+      expect(updateTodo(db, t.id, { kind: 'agent' }, 'chad')).toBe(false)
+
+      expect(undoEvent(db, changed.lastEvent!.id)).toBe(true)
+      const restored = listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)!
+      expect(restored).toMatchObject({ kind: 'yours', groupId: group })
+    })
+
+    it('closeTodo stores why, read back as closeWhy of the latest close; open and reopened read null', () => {
+      const t = manual('Look at the release', { kind: 'check' })
+      closeTodo(db, t.id, 'for_you', 'closed', null, 'stale')
+      expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)!.closeWhy).toBe('stale')
+      reopenTodo(db, t.id, 'chad')
+      expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)!.closeWhy).toBeNull()
+      closeTodo(db, t.id, 'chad', 'dismissed')
+      expect(listTodos(db, Date.now(), []).todos.find((x) => x.id === t.id)!.closeWhy).toBeNull()
+    })
+
+    it('closeStaleChecks closes a check 8 days old, leaves one at 6 days and every yours task', () => {
+      const now = Date.now()
+      const old = manual('Old check', { kind: 'check' })
+      const fresh = manual('Fresh check', { kind: 'check' })
+      const mine = manual('Mine')
+      db.prepare('UPDATE todos SET kind_at = ? WHERE id = ?').run(now - 8 * DAY, old.id)
+      db.prepare('UPDATE todos SET kind_at = ? WHERE id = ?').run(now - 6 * DAY, fresh.id)
+      db.prepare('UPDATE todos SET kind_at = ? WHERE id = ?').run(now - 30 * DAY, mine.id)
+      expect(CHECK_STALE_MS).toBe(7 * DAY)
+      expect(closeStaleChecks(db, now)).toBe(1)
+      const byId = new Map(listTodos(db, now, []).todos.map((x) => [x.id, x]))
+      expect(byId.get(old.id)).toMatchObject({ state: 'done', closeWhy: 'stale', closedBy: 'for_you' })
+      expect(byId.get(fresh.id)!.state).toBe('open')
+      expect(byId.get(mine.id)!.state).toBe('open')
+    })
+
+    it('a stale check undone or reopened restarts its clock, so the next sweep leaves it open; a yours task keeps its kind_at', () => {
+      const now = Date.now()
+      const undone = manual('Undone check', { kind: 'check' })
+      const reopened = manual('Reopened check', { kind: 'check' })
+      const mine = manual('Mine')
+      for (const t of [undone, reopened, mine]) db.prepare('UPDATE todos SET kind_at = ? WHERE id = ?').run(now - 8 * DAY, t.id)
+      expect(closeStaleChecks(db, now)).toBe(2)
+      const closeEvent = listTodos(db, now, []).todos.find((x) => x.id === undone.id)!.lastEvent!
+      expect(undoEvent(db, closeEvent.id)).toBe(true)
+      expect(reopenTodo(db, reopened.id, 'chad')).toBe(true)
+      closeTodo(db, mine.id, 'chad', 'closed')
+      reopenTodo(db, mine.id, 'chad')
+
+      expect(closeStaleChecks(db, Date.now())).toBe(0)
+      const byId = new Map(listTodos(db, Date.now(), []).todos.map((x) => [x.id, x]))
+      expect(byId.get(undone.id)!.state).toBe('open')
+      expect(byId.get(reopened.id)!.state).toBe('open')
+      expect(kindAt(undone.id)).toBeGreaterThanOrEqual(now)
+      expect(kindAt(reopened.id)).toBeGreaterThanOrEqual(now)
+      expect(kindAt(mine.id)).toBe(now - 8 * DAY)
+      // Still stale a week on from the undo.
+      expect(closeStaleChecks(db, Date.now() + 8 * DAY)).toBe(2)
+    })
+
+    it('unlabeledTodoIds lists only the open session tasks the relabel will label, never a manual one', () => {
+      const session = createTodo(db, { text: 'From a session', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: 's1' } })
+      const labeled = createTodo(db, { text: 'Labeled', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: 's1' } })
+      const typed = manual('Typed before kinds')
+      const closed = createTodo(db, { text: 'Closed', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: 's1' } })
+      for (const t of [session, typed, closed]) db.prepare('UPDATE todos SET kind_at = NULL WHERE id = ?').run(t.id)
+      closeTodo(db, closed.id, 'chad', 'closed')
+      expect([...unlabeledTodoIds(db)]).toEqual([session.id])
+      expect(kindAt(labeled.id)).not.toBeNull()
+    })
+
+    it('undoing a kind change back to check restarts its stale clock', () => {
+      const now = Date.now()
+      const t = manual('Try the build', { kind: 'check' })
+      db.prepare('UPDATE todos SET kind_at = ? WHERE id = ?').run(now - 8 * DAY, t.id)
+      expect(updateTodo(db, t.id, { kind: 'yours' }, 'chad')).toBe(true)
+      const edited = listTodos(db, now, []).todos.find((x) => x.id === t.id)!.lastEvent!
+      expect(undoEvent(db, edited.id)).toBe(true)
+      expect(listTodos(db, now, []).todos.find((x) => x.id === t.id)!.kind).toBe('check')
+      expect(kindAt(t.id)).toBeGreaterThanOrEqual(now)
+      expect(closeStaleChecks(db, Date.now())).toBe(0)
+    })
+
+    it('setSessionDone closes only open checks of that provider and ref', () => {
+      const session = upsertExternalSession(db, { provider: 'claude', nativeRef: 's1', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+      const src = (nativeRef: string, provider: 'claude' | 'codex' = 'claude') => ({ provider, nativeRef })
+      const a = manual('Check A', { kind: 'check', source: src('s1') })
+      const b = manual('Check B', { kind: 'check', source: src('s1') })
+      const other = manual('Other session', { kind: 'check', source: src('s2') })
+      const otherProvider = manual('Other provider', { kind: 'check', source: src('s1', 'codex') })
+      const agent = manual('Agent work', { kind: 'agent', source: src('s1') })
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(2)
+      const byId = new Map(listTodos(db, Date.now(), []).todos.map((x) => [x.id, x]))
+      for (const t of [a, b]) expect(byId.get(t.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done', closedBy: 'for_you' })
+      for (const t of [other, otherProvider, agent]) expect(byId.get(t.id)!.state).toBe('open')
+      expect(setSessionDone(db, { type: 'run', id: 'no-such-run' }, true)).toBeNull()
+    })
+
+    it('a check merged away after a session-done close and a reopen stays merged when the session is un-marked done', () => {
+      const session = upsertExternalSession(db, { provider: 'claude', nativeRef: 's1', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+      const c1 = manual('Check A', { kind: 'check', source: { provider: 'claude', nativeRef: 's1' } })
+      const c2 = manual('Check B', { kind: 'check', source: { provider: 'claude', nativeRef: 's2' } })
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(1)
+      expect(reopenTodo(db, c1.id, 'chad')).toBe(true)
+      mergeTodos(db, c2.id, [c1.id], 'for_you')
+
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(0)
+      const merged = listTodos(db, Date.now(), []).todos.find((x) => x.id === c1.id)!
+      expect(merged).toMatchObject({ state: 'dismissed', lastEvent: { kind: 'merged' } })
+      expect(merged.closeWhy).not.toBe('session marked done')
+    })
+
+    const outside = (nativeRef: string, lastActivityAt = 1) =>
+      upsertExternalSession(db, { provider: 'claude', nativeRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt }).id
+    const row = (id: string) => listTodos(db, Date.now(), []).todos.find((x) => x.id === id)!
+    const fromSession = (text: string, kind: 'yours' | 'agent' | 'check', nativeRef = 's1') =>
+      createTodo(db, { text, by: 'for_you', origin: 'session', kind, source: { provider: 'claude', nativeRef } })
+
+    it('a check made for a session already marked done stays open in the write; the reconcile after closes it in the mark batch, and un-marking reopens it', () => {
+      const session = outside('s1')
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(0)
+      const late = fromSession('Try the late build', 'check')
+      // Never closed inside the write that made it.
+      expect(late).toMatchObject({ state: 'open', lastEvent: { kind: 'added' } })
+      const agent = fromSession('Agent follow-up', 'agent')
+      const other = fromSession('Other session check', 'check', 's2')
+      expect(closeChecksOfDoneSessions(db)).toBe(1)
+      expect(row(late.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done', closedBy: 'for_you', lastEvent: { kind: 'closed' } })
+      // Only checks of a session whose mark holds: an agent task and a check of another session stay open.
+      expect(row(agent.id).state).toBe('open')
+      expect(row(other.id).state).toBe('open')
+      // Undoable from Done this week, and a later reconcile leaves the undone one open: Chad reopened it.
+      expect(undoEvent(db, row(late.id).lastEvent!.id)).toBe(true)
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(late.id).state).toBe('open')
+      closeTodo(db, late.id, 'for_you', 'closed', null, 'session marked done')
+      const again = fromSession('Try it once more', 'check')
+      expect(closeChecksOfDoneSessions(db, [again.id])).toBe(1)
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(1)
+      expect(row(again.id).state).toBe('open')
+      // The hand-made close with the same why (not the mark's) stays closed.
+      expect(row(late.id).state).toBe('done')
+    })
+
+    it('a done mark lapsed by new activity no longer closes a new check', () => {
+      const session = outside('s1')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      upsertExternalSession(db, { provider: 'claude', nativeRef: 's1', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: Date.now() + 60_000 })
+      const t = fromSession('Try the next build', 'check')
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(t.id).state).toBe('open')
+    })
+
+    it("the reconcile leaves open a check Chad reopened after the mark, whoever closed it before", () => {
+      const session = outside('s1')
+      const byHand = fromSession('Closed by hand first', 'check')
+      closeTodo(db, byHand.id, 'chad', 'closed')
+      const t = fromSession('Look at the deploy', 'yours')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      expect(updateTodo(db, t.id, { kind: 'check' }, 'for_you')).toBe(true)
+      expect(row(t.id)).toMatchObject({ kind: 'check', state: 'open' })
+      expect(closeChecksOfDoneSessions(db, [t.id])).toBe(1)
+      expect(row(t.id)).toMatchObject({ kind: 'check', state: 'done', closeWhy: 'session marked done' })
+      expect(reopenTodo(db, t.id, 'chad')).toBe(true)
+      expect(reopenTodo(db, byHand.id, 'chad')).toBe(true)
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect([row(t.id).state, row(byHand.id).state]).toEqual(['open', 'open'])
+    })
+
+    it('a reopen from before the task became a check does not exempt it: Tasks making it a check after the mark closes it', () => {
+      const session = outside('s1')
+      const t = fromSession('Look at the deploy', 'yours')
+      closeTodo(db, t.id, 'chad', 'closed')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      // Chad brings it back as his own task after the mark; only later does Tasks make it a check.
+      expect(reopenTodo(db, t.id, 'chad')).toBe(true)
+      expect(updateTodo(db, t.id, { kind: 'check' }, 'for_you')).toBe(true)
+      expect(closeChecksOfDoneSessions(db)).toBe(1)
+      expect(row(t.id)).toMatchObject({ kind: 'check', state: 'done', closeWhy: 'session marked done' })
+    })
+
+    it('a check Chad undeletes after the mark stays open', () => {
+      const session = outside('s1')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      const c = fromSession('Try the build', 'check')
+      const del = deleteTodo(db, c.id)
+      expect(undoEvent(db, del)).toBe(true)
+      expect(row(c.id)).toMatchObject({ kind: 'check', state: 'open' })
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(c.id).state).toBe('open')
+    })
+
+    it('a check brought back by undoing its kind change after the mark stays open; his own edit to a check does not', () => {
+      const session = outside('s1')
+      const c = fromSession('Try the build', 'check')
+      expect(updateTodo(db, c.id, { kind: 'yours' }, 'chad')).toBe(true)
+      const edit = row(c.id).lastEvent!.id
+      const mine = fromSession('Look at the logs', 'yours')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      expect(undoEvent(db, edit)).toBe(true)
+      expect(row(c.id)).toMatchObject({ kind: 'check', state: 'open' })
+      expect(updateTodo(db, mine.id, { kind: 'check' }, 'chad')).toBe(true)
+      expect(closeChecksOfDoneSessions(db)).toBe(1)
+      expect(row(c.id).state).toBe('open')
+      expect(row(mine.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done' })
+    })
+
+    it('marking done again while the mark holds leaves open a check whose close Chad undid', () => {
+      const session = outside('s1')
+      const c = fromSession('Try the build', 'check')
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(1)
+      expect(undoEvent(db, row(c.id).lastEvent!.id)).toBe(true)
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(0)
+      expect(row(c.id).state).toBe('open')
+      // A check still open from before the mark that no one restored is closed by marking again.
+      const late = fromSession('Try it again', 'check')
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(1)
+      expect(row(late.id).state).toBe('done')
+    })
+
+    it("a run's done mark closes a check made for its session after it", () => {
+      const run = createRun(db, { instruction: 'Hi', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '', nativeRef: 'r1' })
+      expect(setSessionDone(db, { type: 'run', id: run.id }, true)).toBe(0)
+      const t = fromSession('Try the run build', 'check', 'r1')
+      expect(closeChecksOfDoneSessions(db)).toBe(1)
+      expect(row(t.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done' })
+    })
+
+    it('decides by the row the board shows for the card: a run over an outside row, the most recently active run first', () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const t0 = Date.now()
+      // An outside row marked done, and runs on the same session the board shows instead, active and not done.
+      const session = outside('s1')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      vi.setSystemTime(t0 + 1000)
+      const first = createRun(db, { instruction: 'Hi', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '', nativeRef: 's1' })
+      vi.setSystemTime(t0 + 2000)
+      const second = createRun(db, { instruction: 'Hi', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '', nativeRef: 's1' })
+      // Activity order differs from insertion order: the first run made is the one active most recently.
+      db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(t0 + 2500, first.id)
+      const c = fromSession('Try the build', 'check')
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(c.id).state).toBe('open')
+      // The run made last, marked done, does not count: the card's row is the run active most recently, not done.
+      vi.setSystemTime(t0 + 3000)
+      setSessionDone(db, { type: 'run', id: second.id }, true)
+      const fresh = fromSession('Try the fresh build', 'check')
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(fresh.id).state).toBe('open')
+      // The card's run marked done does: a check made after it closes in its batch.
+      vi.setSystemTime(t0 + 4000)
+      setSessionDone(db, { type: 'run', id: first.id }, true)
+      const late = fromSession('Try it again', 'check')
+      expect(closeChecksOfDoneSessions(db)).toBe(1)
+      expect(row(late.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done' })
+      const batch = db.prepare("SELECT batch_id FROM todo_events WHERE todo_id = ? AND kind = 'closed'").get(late.id) as { batch_id: string }
+      expect(batch.batch_id).toBe(`session-done:run:${first.id}:${t0 + 4000}`)
+    })
+
+    it('marking done again while the mark holds keeps the first mark, so un-marking reopens its closes', () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const t0 = Date.now()
+      const session = outside('s1')
+      const c = fromSession('Try the build', 'check')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      const first = (db.prepare('SELECT marked_done_at AS at FROM external_sessions WHERE id = ?').get(session) as { at: number }).at
+      vi.setSystemTime(t0 + 5000)
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      expect((db.prepare('SELECT marked_done_at AS at FROM external_sessions WHERE id = ?').get(session) as { at: number }).at).toBe(first)
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(1)
+      expect(row(c.id).state).toBe('open')
+    })
+
+    it('un-marking done reopens only the checks closed by the mark it reverses, not an earlier lapsed one', () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const t0 = Date.now()
+      const session = outside('s1')
+      const first = fromSession('First check', 'check')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      expect(row(first.id).state).toBe('done')
+      // New activity lapses the mark; a later check comes; marked done again after it.
+      upsertExternalSession(db, { provider: 'claude', nativeRef: 's1', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: t0 + 1000 })
+      vi.setSystemTime(t0 + 2000)
+      const second = fromSession('Second check', 'check')
+      expect(second.state).toBe('open')
+      expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(1)
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(1)
+      expect(row(second.id).state).toBe('open')
+      expect(row(first.id).state).toBe('done')
+    })
+
+    it('Delete then Undo on a session-closed check keeps its close reason, and un-marking still reopens it', () => {
+      const session = outside('s1')
+      const c = fromSession('Try the build', 'check')
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      const del = deleteTodo(db, c.id)
+      expect(undoEvent(db, del)).toBe(true)
+      expect(row(c.id)).toMatchObject({ state: 'done', closeWhy: 'session marked done' })
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(1)
+      expect(row(c.id).state).toBe('open')
+    })
+
+    it('undo of a session-done close, then un-marking, reopens it once and keeps the clock the undo started', () => {
+      const session = outside('s1')
+      const c = fromSession('Try the build', 'check')
+      db.prepare('UPDATE todos SET kind_at = 1 WHERE id = ?').run(c.id)
+      setSessionDone(db, { type: 'outside', id: session }, true)
+      const before = Date.now()
+      expect(undoEvent(db, row(c.id).lastEvent!.id)).toBe(true)
+      const clock = kindAt(c.id)
+      expect(clock).toBeGreaterThanOrEqual(before)
+      expect(setSessionDone(db, { type: 'outside', id: session }, false)).toBe(0)
+      expect(row(c.id).state).toBe('open')
+      expect(kindAt(c.id)).toBe(clock)
+      expect(events(c.id).map((e) => e.kind)).toEqual(['added', 'closed', 'reopened'])
+    })
+
+    it('reopening, or undoing the close, delete or merge of a task whose group now holds another kind takes it out of the group', () => {
+      const group = 'g1'
+      db.prepare(`INSERT INTO task_groups (id, name, created_by, created_at) VALUES (?, 'G', 'chad', 1)`).run(group)
+      const a = manual('Mine A', { groupId: group })
+      const b = manual('Mine B', { groupId: group })
+      const c = manual('Mine C', { groupId: group })
+      const d = manual('Mine D', { groupId: group })
+      const keep = manual('Kept elsewhere')
+      closeTodo(db, a.id, 'chad', 'closed')
+      closeTodo(db, b.id, 'chad', 'closed')
+      mergeTodos(db, keep.id, [c.id], 'for_you')
+      const deleted = deleteTodo(db, d.id)
+      const merged = events(c.id).length
+      // Every yours member closed: an agent task joins the now-empty group.
+      manual('Agent follow-up', { kind: 'agent', groupId: group })
+      expect(reopenTodo(db, a.id, 'chad')).toBe(true)
+      expect(row(a.id)).toMatchObject({ state: 'open', groupId: null })
+      expect(undoEvent(db, row(b.id).lastEvent!.id)).toBe(true)
+      expect(row(b.id)).toMatchObject({ state: 'open', groupId: null })
+      expect((db.prepare('SELECT group_id FROM todos WHERE id = ?').get(b.id) as { group_id: string | null }).group_id).toBeNull()
+      const mergeEvent = (db.prepare("SELECT id FROM todo_events WHERE todo_id = ? AND kind = 'merged'").get(c.id) as { id: string }).id
+      expect(merged).toBe(2)
+      expect(undoEvent(db, mergeEvent)).toBe(true)
+      expect(row(c.id)).toMatchObject({ state: 'open', groupId: null })
+      expect(undoEvent(db, deleted)).toBe(true)
+      expect(row(d.id)).toMatchObject({ state: 'open', groupId: null })
+    })
+
+    it('openChecks groups open checks by session key, leaving closed, other kinds and sourceless ones out', () => {
+      const a = manual('Check A', { kind: 'check', source: { provider: 'claude', nativeRef: 's1' } })
+      const done = manual('Done check', { kind: 'check', source: { provider: 'claude', nativeRef: 's1' } })
+      manual('Not a check', { source: { provider: 'claude', nativeRef: 's1' } })
+      manual('No session', { kind: 'check' })
+      closeTodo(db, done.id, 'chad', 'closed')
+      expect(openChecks(db)).toEqual(new Map([['claude:s1', [{ id: a.id, text: 'Check A' }]]]))
+    })
   })
 })

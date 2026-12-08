@@ -112,6 +112,16 @@ export interface UpdateState {
 export type TodoActor = 'chad' | 'for_you'
 export type TodoEventKind = 'added' | 'edited' | 'closed' | 'reopened' | 'merged' | 'dismissed'
 
+/** Who a task is for: Chad himself (yours), an agent in a session (agent), or only a confirmation of a change (check). */
+export const TODO_KINDS = ['yours', 'agent', 'check'] as const
+export type TodoKind = (typeof TODO_KINDS)[number]
+
+/** An open check as its session's card lists it: its id and text. */
+export interface CheckRef {
+  id: string
+  text: string
+}
+
 /** A follow-up Chad will come back to: his own, or one Tasks took from a session's finished turn. */
 export interface Todo {
   id: string
@@ -125,10 +135,14 @@ export interface Todo {
    */
   source: { provider: Provider; nativeRef: string; title: string | null; runId: string | null; opens: boolean } | null
   state: 'open' | 'done' | 'dismissed'
+  /** Whose task it is; each kind is shown in its own place. */
+  kind: TodoKind
   createdBy: TodoActor
   createdAt: string
   closedAt: string | null
   closedBy: TodoActor | null
+  /** Why it was closed (the reason on its latest close event); null while open, or when the close gave none. */
+  closeWhy: string | null
   /** The newest change to it, for the "by Tasks" mark and its undo. */
   lastEvent: { id: string; by: TodoActor; kind: TodoEventKind } | null
   /** The live task group it is in; null when none. */
@@ -145,9 +159,11 @@ export interface Todo {
 export interface NewTodo {
   text: string
   dueOn?: string | null
+  /** Defaults to yours. */
+  kind?: TodoKind
 }
 
-export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn'>>
+export type TodoPatch = Partial<Pick<NewTodo, 'text' | 'dueOn' | 'kind'>>
 
 /** A screen's judgment of an Auto task: could an agent working alone in its folder do it now? */
 export const SCREEN_VERDICTS = ['ready', 'needs_detail', 'human_only', 'not_needed'] as const
@@ -174,6 +190,8 @@ export interface TaskGroup {
   boardGroupId: string | null
   /** Its open tasks (sent or not): a group with none is done, and Group similar adds nothing to it. */
   openCount: number
+  /** The kind of its open tasks (a group holds one kind); null while it has none. */
+  kind: TodoKind | null
   /** Its tasks ever sent (open or closed, not deleted), counted in the store, not from the loaded list. */
   sentCount: number
 }
@@ -245,10 +263,10 @@ export interface SendResult {
 
 /** One change the Tasks session asks for; stored as a suggestion until Chad accepts it, or applied at once. */
 export type ForYouOp =
-  | { op: 'add'; text: string; due: string | null; from: string | null }
+  | { op: 'add'; text: string; due: string | null; from: string | null; kind: TodoKind }
   | { op: 'close'; id: string; why: string }
   | { op: 'merge'; keep: string; drop: string[] }
-  | { op: 'edit'; id: string; text?: string; due?: string | null }
+  | { op: 'edit'; id: string; text?: string; due?: string | null; kind?: TodoKind }
 
 export interface TodoSuggestion {
   id: string
@@ -399,6 +417,8 @@ export interface OutsideRow {
   jobs?: BackgroundJob[]
   /** Linear tickets the session created, in creation order; absent when none. */
   tickets?: LinearTicket[]
+  /** Open check tasks whose source is this session, in creation order; absent when none. */
+  checks?: CheckRef[]
   /**
    * While its last turn runs: that turn's latest step (its newest tool call, else its newest line of text), as last
    * read from its record or, for a run Orbit drives, its events. Absent when the turn has ended or shows no step yet.
@@ -711,8 +731,8 @@ export interface OrbitBridge {
     dissolveGroup(id: string): Promise<string>
     /** Moves a task into a live group, or out of any with null. */
     move(todoId: string, groupId: string | null): Promise<void>
-    /** One housekeeping call groups the open tasks in no group; rejects with why when housekeeping is off. */
-    groupSimilar(): Promise<GroupSimilarResult>
+    /** One housekeeping call groups the open tasks of one kind in no group; rejects with why when housekeeping is off. */
+    groupSimilar(kind: TodoKind): Promise<GroupSimilarResult>
     /** Reverses a Group similar or a dissolve. */
     undoBatch(batchId: string): Promise<void>
     /**
