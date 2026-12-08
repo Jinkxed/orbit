@@ -1,10 +1,12 @@
 import { Button, Text, useDropdown } from '@orbit/design-system'
+import { useEffect } from 'react'
 import type { ReactNode } from 'react'
 import { isUnsent } from '../../shared/todos'
 import type { TaskGroup, Todo } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { GroupLabel } from '../board/GroupCard'
 import { useAction } from '../state/useAction'
+import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './ForYou.module.css'
 import { MoreMenu } from './TodoRow'
@@ -22,21 +24,47 @@ export interface TaskGroupCardProps {
   onScreenAndSend(group: TaskGroup): void
   /** Opens Home on its Home group's card. */
   onOpenOnHome(boardGroupId: string): void
+  /** Makes the card a drop target (useTaskDrag); `active` while a dragged task held over it would join it. */
+  drop?: DropSpot
+  /** A drop just made it: its name opens for editing. */
+  naming?: boolean
+  /** Its name field closed, saved or not. */
+  onNamed?(): void
 }
 
 /**
  * A task group on the Tasks page, on a Home card's frame: a group mark and its name (click to rename in place), its
  * count and a More menu (Rename, Dissolve); its open tasks as rows; then its foot: Screen and send while it
- * has open tasks not yet sent, and once sent "Sent: N", with Open on Home while its Home group is live.
+ * has open tasks not yet sent, and once sent "Sent: N", with Open on Home while its Home group is live. A task dragged
+ * onto it joins it (`drop`); one a drop just made opens its name for editing (`naming`).
  */
-export function TaskGroupCard({ group, open, row, onRename, onDissolve, onScreenAndSend, onOpenOnHome }: TaskGroupCardProps) {
+export function TaskGroupCard({
+  group,
+  open,
+  row,
+  onRename,
+  onDissolve,
+  onScreenAndSend,
+  onOpenOnHome,
+  drop,
+  naming = false,
+  onNamed,
+}: TaskGroupCardProps) {
   const { run, busy, error } = useAction()
-  const edit = useInlineEdit(group.name, (name) => void run(() => onRename(group.id, name)))
+  const edit = useInlineEdit(group.name, (name) => void run(() => onRename(group.id, name)), onNamed)
+  // A group a drop just made opens its name for Chad to type over.
+  useEffect(() => {
+    if (naming) edit.begin()
+  }, [naming]) // eslint-disable-line react-hooks/exhaustive-deps
   const more = useDropdown<HTMLButtonElement>()
   const unsent = open.some(isUnsent)
   const { sentCount } = group
   return (
-    <li className={`${boardStyles.card} ${styles.groupCard}`} aria-label={group.name}>
+    <li
+      {...drop?.props}
+      className={`${boardStyles.card} ${styles.groupCard}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`}
+      aria-label={group.name}
+    >
       <div className={boardStyles.band}>
         <GroupLabel name={group.name} edit={edit} busy={busy} />
         <Text variant="body-xs" tone="tertiary" as="span" aria-label={`${open.length} open`}>

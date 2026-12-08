@@ -451,3 +451,8 @@
   flex-direction: column;
   gap: var(--padding-xs);
 }
+
+/* An open task drags onto another task, a group or a list to group it (useTaskDrag). */
+.row[draggable='true'] {
+  cursor: grab;
+}

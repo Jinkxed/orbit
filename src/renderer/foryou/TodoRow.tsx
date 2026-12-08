@@ -1,10 +1,11 @@
 import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
 import { CalendarPlus, Circle, CircleCheck, MoreHorizontal, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { MouseEvent } from 'react'
+import type { HTMLAttributes, MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import { dueLabel } from '../../shared/dates'
 import type { TaskGroup, Todo, TodoPatch } from '../../shared/types'
+import boardStyles from '../board/Board.module.css'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
 import { PROVIDER_LABEL } from '../composer/send'
@@ -12,6 +13,7 @@ import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
+import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { TabMenu } from '../tabs/TabMenu'
 import styles from './ForYou.module.css'
@@ -41,6 +43,10 @@ export interface TodoRowProps {
   onOpenRun(runId: string): void
   /** Puts its text in the tab's prompt box, to start a session on it; no play button without it. */
   onStart?(text: string): void
+  /** Makes it draggable (useTaskDrag); it drags only while no field in it is open. */
+  drag?: HTMLAttributes<HTMLElement>
+  /** Makes it a drop target (useTaskDrag), lit while a dragged task held over it would be taken. */
+  drop?: DropSpot
 }
 
 /**
@@ -51,7 +57,8 @@ export interface TodoRowProps {
  * open task a play button that puts its text in the prompt box (shown on the row's hover or focus, like More), and
  * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
  * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
- * follow the text: Auto or Manual, an Auto task's current screen verdict, and Sent with the session it went to.
+ * follow the text: Auto or Manual, an Auto task's current screen verdict, and Sent with the session it went to. An
+ * open task drags onto another task, a group or a list to group it (useTaskDrag), through `drag` and `drop`.
  */
 export function TodoRow({
   todo,
@@ -69,6 +76,8 @@ export function TodoRow({
   runTitle,
   onOpenRun,
   onStart,
+  drag,
+  drop,
 }: TodoRowProps) {
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
@@ -113,8 +122,20 @@ export function TodoRow({
     setPointerMenu({ x: fromKeyboard ? box.left : e.clientX, y: fromKeyboard ? box.bottom : e.clientY })
   }
 
+  // A field being typed in keeps its own text selection: the row neither drags nor answers a drag that starts in the
+  // field (text dragged out of it) while one is open.
+  const typing = edit.editing || naming.editing
   return (
-    <li className={styles.row} aria-label={todo.text} data-state={todo.state} data-land-key={todo.id} onContextMenu={onContextMenu}>
+    <li
+      {...drop?.props}
+      {...(typing ? undefined : drag)}
+      draggable={drag !== undefined && !typing}
+      className={drop?.active ? `${styles.row} ${boardStyles.dropSpace}` : styles.row}
+      aria-label={todo.text}
+      data-state={todo.state}
+      data-land-key={todo.id}
+      onContextMenu={onContextMenu}
+    >
       <div className={styles.line}>
         <span className={styles.checks}>
           <DoneCheck

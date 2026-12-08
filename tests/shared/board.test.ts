@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, boardCardKey, byBandThenNewest, EMPTY_LAYOUT, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byBandThenNewest, checkGroupLabel, EMPTY_LAYOUT, fitGroupLabel, GROUP_LABEL_MAX, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
@@ -369,5 +369,21 @@ describe('sessionToOpen', () => {
     expect(open([row('p'), row('c', { parentId: 'p' })])).toEqual([['claude:p', 'p']])
     expect(open([row('a'), row('b', { needsYou: true })], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), 'b']])
     expect(open([row('a'), row('b')], grouped(['a', 'b']))).toEqual([[groupCardKey('g'), null]])
+  })
+})
+
+describe('fitGroupLabel', () => {
+  it('keeps a label that fits and cuts a longer one to GROUP_LABEL_MAX, which checkGroupLabel then takes', () => {
+    expect(fitGroupLabel('Retry logic')).toBe('Retry logic')
+    const long = 'x'.repeat(GROUP_LABEL_MAX + 5)
+    expect(fitGroupLabel(long)).toBe('x'.repeat(GROUP_LABEL_MAX))
+    expect(checkGroupLabel(fitGroupLabel(long))).toHaveLength(GROUP_LABEL_MAX)
+  })
+
+  it('never ends in half a surrogate pair: an emoji the limit would split is left out whole', () => {
+    const title = `${'x'.repeat(GROUP_LABEL_MAX - 1)}\u{1F680}`
+    expect(fitGroupLabel(title)).toBe('x'.repeat(GROUP_LABEL_MAX - 1))
+    // One that fits whole is kept.
+    expect(fitGroupLabel(`${'x'.repeat(GROUP_LABEL_MAX - 2)}\u{1F680}`)).toBe(`${'x'.repeat(GROUP_LABEL_MAX - 2)}\u{1F680}`)
   })
 })

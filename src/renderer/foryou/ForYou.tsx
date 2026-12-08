@@ -20,8 +20,10 @@ import type {
   TodoPatch,
   TodoSuggestion,
 } from '../../shared/types'
+import boardStyles from '../board/Board.module.css'
 import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
+import type { DropSpot } from '../state/useDragDrop'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import { isTextField } from '../textField'
@@ -31,6 +33,7 @@ import { QuickAdd } from './QuickAdd'
 import { SendDialog } from './SendDialog'
 import { PausedLine, TellBox } from './TellBox'
 import { TodoRow } from './TodoRow'
+import { useTaskDrag } from './useTaskDrag'
 
 export interface ForYouProps {
   /** Open follow-ups and those closed lately, as todos.list returns them. */
@@ -101,7 +104,8 @@ export interface ForYouProps {
  * waiting) and Done this week (collapsed; reopen from there), and Tell Tasks at the bottom. Which section a follow-up
  * sits in follows the local day, which turns at midnight without a new list. After a delete, Group similar or a dissolve,
  * one line at the top of the list names what happened, with Undo when it can be reversed, for NOTICE_MS; a newer one
- * replaces it.
+ * replaces it. An open task drags onto another to make a group of the two (its name opens for editing), onto a group
+ * to join it, or onto Open to leave its group (useTaskDrag).
  */
 export function ForYou({
   todos,
@@ -149,10 +153,9 @@ export function ForYou({
   const liveGroups = useMemo(() => taskGroups.filter((g) => g.openCount > 0), [taskGroups])
   // Tasks in a group show only in its card; the sections list the rest (Done this week keeps every closed one). A task
   // whose group has no card here (the groups not loaded yet, or read before it) lists as ungrouped, so it never vanishes.
-  const ungrouped = useMemo(() => {
-    const carded = new Set(liveGroups.map((g) => g.id))
-    return todos.filter((t) => t.groupId === null || !carded.has(t.groupId) || t.state !== 'open')
-  }, [todos, liveGroups])
+  const carded = useMemo(() => new Set(liveGroups.map((g) => g.id)), [liveGroups])
+  const shownGroup = (t: Todo) => (t.state === 'open' && t.groupId !== null && carded.has(t.groupId) ? t.groupId : null)
+  const ungrouped = useMemo(() => todos.filter((t) => shownGroup(t) === null), [todos, carded]) // eslint-disable-line react-hooks/exhaustive-deps
   const { due, open: rest, done } = useMemo(() => sectionTodos(ungrouped, today), [ungrouped, today])
   const cards = useMemo(
     () => liveGroups.map((group) => ({ group, open: todos.filter((t) => t.groupId === group.id && t.state === 'open') })),
@@ -182,6 +185,17 @@ export function ForYou({
     return () => clearTimeout(timer)
   }, [notice])
 
+  // Dragging a task onto another groups them, onto a group adds it, onto Open takes it out of its group. A drop's
+  // failure shows at the top of the list; a group a drop made opens its name.
+  const dropAction = useAction()
+  const [naming, setNaming] = useState<string | null>(null)
+  const drag = useTaskDrag({ createGroup: onCreateGroup, move: onMove, run: dropAction.run, onGrouped: (g) => setNaming(g.id), shownGroup })
+  // A group a drop made that the groups, once read, show no card for (its tasks closed or moved meanwhile) is named no
+  // more, so a later card for it (an undo) never opens its field out of the blue.
+  useEffect(() => {
+    if (naming !== null && !carded.has(naming) && taskGroups.some((g) => g.id === naming)) setNaming(null)
+  }, [naming, carded, taskGroups])
+
   const deleteTodo = async (t: Todo) => {
     const eventId = await onDeleteTodo(t.id)
     say(`Deleted "${t.text}".`, () => onUndo(eventId))
@@ -207,26 +221,32 @@ export function ForYou({
     say(`Dissolved "${group.name}".`, () => onUndoBatch(batchId))
   }
 
-  const row = (t: Todo) => (
-    <TodoRow
-      key={t.id}
-      todo={t}
-      groups={liveGroups}
-      onMove={onMove}
-      onNewGroup={(id, name) => onCreateGroup(name, [id])}
-      runTitle={runTitle}
-      onOpenRun={onOpenRun}
-      onStart={onStartTask}
-      today={today}
-      onUpdate={onUpdate}
-      onClose={onClose}
-      onReopen={onReopen}
-      onUndo={onUndo}
-      onOpenSource={onOpenSource}
-      onDismiss={onDismissTodo}
-      onDelete={() => deleteTodo(t)}
-    />
-  )
+  const row = (t: Todo) => {
+    // Only an open task drags or takes a drop; Done this week's rows do neither.
+    const open = t.state === 'open'
+    return (
+      <TodoRow
+        key={t.id}
+        todo={t}
+        drag={open ? drag.source(t) : undefined}
+        drop={open ? drag.target({ kind: 'task', todo: t }) : undefined}
+        groups={liveGroups}
+        onMove={onMove}
+        onNewGroup={(id, name) => onCreateGroup(name, [id])}
+        runTitle={runTitle}
+        onOpenRun={onOpenRun}
+        onStart={onStartTask}
+        today={today}
+        onUpdate={onUpdate}
+        onClose={onClose}
+        onReopen={onReopen}
+        onUndo={onUndo}
+        onOpenSource={onOpenSource}
+        onDismiss={onDismissTodo}
+        onDelete={() => deleteTodo(t)}
+      />
+    )
+  }
 
   return (
     // The page takes focus on arrival or when clicked (tabIndex -1, never in the tab order) so its typing reaches
@@ -251,6 +271,11 @@ export function ForYou({
       </div>
       {paused !== null && <PausedLine reason={paused} onResume={onResume} />}
       <QuickAdd onCreate={onCreate} inputRef={quickRef} />
+      {dropAction.error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.notice}>
+          {dropAction.error}
+        </Text>
+      )}
       {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
       {/* One group per row at the page's full width, so each task's text has the line. */}
       {cards.length > 0 && (
@@ -265,6 +290,9 @@ export function ForYou({
               onDissolve={dissolve}
               onScreenAndSend={(g) => setSending(g.id)}
               onOpenOnHome={onOpenOnHome}
+              drop={drag.target({ kind: 'group', groupId: c.group.id })}
+              naming={naming === c.group.id}
+              onNamed={() => setNaming(null)}
             />
           ))}
         </VStack>
@@ -292,7 +320,7 @@ export function ForYou({
           {due.map((t) => row(t))}
         </Section>
       )}
-      <Section label="Open" icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
+      <Section label="Open" drop={drag.target({ kind: 'open' })} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
         {rest.length > 0 ? (
           rest.map((t) => row(t))
         ) : (
@@ -369,10 +397,25 @@ function UndoLine({ text, onUndo, onDone }: { text: string; onUndo?: (() => Prom
   )
 }
 
-/** A titled list on the page: an icon, the name and a count over a hairline, like a board column's head. */
-function Section({ label, icon, count, children }: { label: string; icon: ReactNode; count: number; children: ReactNode }) {
+/**
+ * A titled list on the page: an icon, the name and a count over a hairline, like a board column's head. With `drop` (Open),
+ * a task dragged from a group onto it leaves the group (useTaskDrag).
+ */
+function Section({
+  label,
+  icon,
+  count,
+  drop,
+  children,
+}: {
+  label: string
+  icon: ReactNode
+  count: number
+  drop?: DropSpot
+  children: ReactNode
+}) {
   return (
-    <section aria-label={label} className={styles.section}>
+    <section {...drop?.props} aria-label={label} className={drop?.active ? `${styles.section} ${boardStyles.dropSpace}` : styles.section}>
       <ColumnHead icon={icon} label={label} count={count} />
       <ul className={styles.rows}>{children}</ul>
     </section>

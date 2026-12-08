@@ -7,9 +7,10 @@ import { todayLocal } from '../../src/shared/dates'
 import { newSessionChoice } from '../../src/renderer/composer/send'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
-import { todo } from './helpers'
+import { dt, todo } from './helpers'
 import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
 import { tooltipOf } from './tooltip'
+import boardStyles from '../../src/renderer/board/Board.module.css'
 
 const originalTz = process.env.TZ
 
@@ -923,5 +924,267 @@ describe('ForYou task groups', () => {
     expect(screen.queryByRole('status')).toBeNull()
     expect(p.onUndo).not.toHaveBeenCalled()
     expect(p.onUndoBatch).not.toHaveBeenCalled()
+  })
+})
+
+describe('ForYou dragging tasks to group them', () => {
+  const release = taskGroup({ id: 'g1', name: 'Retry and release' })
+  const source = { provider: 'claude' as const, nativeRef: 'sess-1', title: 'Retry logic', runId: null, opens: false }
+  const first = todo({ id: 't1', text: 'Write the retry test', origin: 'session', source })
+  const second = todo({ id: 't2', text: 'Ship the retry fix', origin: 'session', source })
+  const other = todo({ id: 't3', text: 'Call the vendor' })
+  const grouped = todo({ id: 't4', text: 'Tag the release', groupId: 'g1' })
+  const done = todo({ id: 't5', text: 'Send the deck', state: 'done', closedAt: '2026-11-29T18:00:00.000Z', closedBy: 'chad' })
+  const rowOf = (text: string) => screen.getByRole('listitem', { name: text })
+  const groupCard = (name: string) => within(screen.getByRole('list', { name: 'Task groups' })).getByRole('listitem', { name })
+  /** Drags `from` and drops it on `to`, as the pointer would: over, then the drop, then the drag's end. */
+  const dragOnto = async (from: HTMLElement, to: HTMLElement) => {
+    const dataTransfer = dt()
+    fireEvent.dragStart(from, { dataTransfer })
+    fireEvent.dragOver(to, { dataTransfer })
+    await act(async () => fireEvent.drop(to, { dataTransfer }))
+    fireEvent.dragEnd(from, { dataTransfer })
+  }
+
+  it('a task dropped on another task in no group makes a group of the two, named for the session both came from', async () => {
+    const p = props({ todos: [first, second, other] })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Write the retry test'), rowOf('Ship the retry fix'))
+    expect(p.onCreateGroup).toHaveBeenCalledExactlyOnceWith('Retry logic', ['t1', 't2'])
+    expect(p.onMove).not.toHaveBeenCalled()
+  })
+
+  it('tasks from different sessions (or none) make a group named "New group", whose name opens for editing once it lists', async () => {
+    const p = props({ todos: [first, other] })
+    const { rerender } = render(<ForYou {...p} />)
+    await dragOnto(rowOf('Call the vendor'), rowOf('Write the retry test'))
+    expect(p.onCreateGroup).toHaveBeenCalledExactlyOnceWith('New group', ['t3', 't1'])
+    // The tab reads the groups again after the change; the new card then opens its name field on the default name.
+    const made = taskGroup({ id: 'g-new', name: 'New group', openCount: 2 })
+    const inGroup = [
+      { ...first, groupId: 'g-new' },
+      { ...other, groupId: 'g-new' },
+    ]
+    rerender(<ForYou {...p} todos={inGroup} taskGroups={[made]} />)
+    const field = within(groupCard('New group')).getByRole('textbox', { name: 'Group name' })
+    expect(field).toHaveValue('New group')
+    expect(field).toHaveFocus()
+    fireEvent.change(field, { target: { value: 'Vendor and retry' } })
+    await act(async () => fireEvent.keyDown(field, { key: 'Enter' }))
+    expect(p.onRenameGroup).toHaveBeenCalledExactlyOnceWith('g-new', 'Vendor and retry')
+    // Named once: a later read of the groups does not open the field again, nor does the card coming back after it left.
+    rerender(<ForYou {...p} todos={inGroup} taskGroups={[{ ...made, name: 'Vendor and retry' }]} />)
+    expect(within(groupCard('Vendor and retry')).queryByRole('textbox', { name: 'Group name' })).toBeNull()
+    rerender(<ForYou {...p} todos={[first, other]} taskGroups={[]} />)
+    rerender(<ForYou {...p} todos={inGroup} taskGroups={[{ ...made, name: 'Vendor and retry' }]} />)
+    expect(within(groupCard('Vendor and retry')).queryByRole('textbox', { name: 'Group name' })).toBeNull()
+  })
+
+  it('the group a drop makes has Screen and send over both tasks, as one Group similar made does', async () => {
+    // The tab's own state as main answers it: createGroup moves the tasks into the new group, then the lists read again.
+    let todos = [first, second]
+    let groups: TaskGroup[] = []
+    const p = props({
+      onCreateGroup: vi.fn(async (name: string, ids?: string[]) => {
+        const made = taskGroup({ id: 'g-new', name, openCount: ids?.length ?? 0 })
+        todos = todos.map((t) => (ids?.includes(t.id) ? { ...t, groupId: made.id } : t))
+        groups = [made]
+        return made
+      }),
+    })
+    const { rerender } = render(<ForYou {...p} todos={todos} taskGroups={groups} />)
+    await dragOnto(rowOf('Write the retry test'), rowOf('Ship the retry fix'))
+    rerender(<ForYou {...p} todos={todos} taskGroups={groups} />)
+    const made = within(groupCard('Retry logic'))
+    expect(made.getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['Write the retry test', 'Ship the retry fix'])
+    fireEvent.keyDown(made.getByRole('textbox', { name: 'Group name' }), { key: 'Escape' })
+    fireEvent.click(made.getByRole('button', { name: 'Screen and send' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('Write the retry test')).toBeInTheDocument()
+    expect(dialog.getByText('Ship the retry fix')).toBeInTheDocument()
+  })
+
+  it('a task dropped on a group card, or on a task in that group, joins the group', async () => {
+    const p = props({ todos: [other, first, grouped], taskGroups: [release] })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Call the vendor'), groupCard('Retry and release'))
+    expect(p.onMove).toHaveBeenLastCalledWith('t3', 'g1')
+    // A task in a group refuses the drop; the card around it takes it.
+    await dragOnto(rowOf('Write the retry test'), rowOf('Tag the release'))
+    expect(p.onMove).toHaveBeenLastCalledWith('t1', 'g1')
+    expect(p.onMove).toHaveBeenCalledTimes(2)
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+  })
+
+  it('a grouped task dropped on Open leaves its group (Due does not take it); dropped on a task in no group it makes a new group with it', async () => {
+    const due = todo({ id: 't6', text: 'Renew the cert', dueOn: '2026-11-30' })
+    const p = props({ todos: [other, due, grouped], taskGroups: [release] })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Tag the release'), screen.getByRole('region', { name: 'Open' }))
+    expect(p.onMove).toHaveBeenCalledExactlyOnceWith('t4', null)
+    // Due's head and space take no drop: a task with no due day would land in Open, not where it was dropped.
+    await dragOnto(rowOf('Tag the release'), screen.getByRole('region', { name: 'Due' }))
+    expect(p.onMove).toHaveBeenCalledTimes(1)
+    await dragOnto(rowOf('Tag the release'), rowOf('Renew the cert'))
+    expect(p.onCreateGroup).toHaveBeenLastCalledWith('New group', ['t4', 't6'])
+    await dragOnto(rowOf('Tag the release'), rowOf('Call the vendor'))
+    expect(p.onCreateGroup).toHaveBeenLastCalledWith('New group', ['t4', 't3'])
+    expect(p.onMove).toHaveBeenCalledTimes(1)
+  })
+
+  it('a task whose group has no card here lists in Open and counts as in no group: it groups by a drop, and Open refuses it', async () => {
+    // Its group is not live (no open task counted yet, or read before the todos): no card, so it shows under Open.
+    const stale = todo({ id: 't7', text: 'Rotate the keys', groupId: 'g-gone' })
+    const p = props({ todos: [other, stale, grouped], taskGroups: [release, taskGroup({ id: 'g-gone', name: 'Gone', openCount: 0 })] })
+    render(<ForYou {...p} />)
+    expect(within(screen.getByRole('region', { name: 'Open' })).getByRole('listitem', { name: 'Rotate the keys' })).toBeInTheDocument()
+    await dragOnto(rowOf('Tag the release'), rowOf('Rotate the keys'))
+    expect(p.onCreateGroup).toHaveBeenCalledExactlyOnceWith('New group', ['t4', 't7'])
+    await dragOnto(rowOf('Call the vendor'), rowOf('Rotate the keys'))
+    expect(p.onCreateGroup).toHaveBeenLastCalledWith('New group', ['t3', 't7'])
+    const dataTransfer = dt()
+    fireEvent.dragStart(rowOf('Rotate the keys'), { dataTransfer })
+    fireEvent.dragOver(screen.getByRole('region', { name: 'Open' }), { dataTransfer })
+    expect(screen.getByRole('region', { name: 'Open' }).className).not.toContain(boardStyles.dropSpace)
+    await act(async () => fireEvent.drop(screen.getByRole('region', { name: 'Open' }), { dataTransfer }))
+    expect(p.onMove).not.toHaveBeenCalled()
+  })
+
+  it('drops are one at a time: while one saves, every target stays dark and takes no drop, then takes drops again', async () => {
+    let finish!: (g: TaskGroup) => void
+    const onCreateGroup = vi.fn(() => new Promise<TaskGroup>((resolve) => (finish = resolve)))
+    const p = props({ todos: [first, second, other], taskGroups: [release], onCreateGroup })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Write the retry test'), rowOf('Ship the retry fix'))
+    expect(onCreateGroup).toHaveBeenCalledTimes(1)
+    const dataTransfer = dt()
+    fireEvent.dragStart(rowOf('Call the vendor'), { dataTransfer })
+    fireEvent.dragOver(groupCard('Retry and release'), { dataTransfer })
+    expect(groupCard('Retry and release').className).not.toContain(boardStyles.dropTarget)
+    await act(async () => fireEvent.drop(groupCard('Retry and release'), { dataTransfer }))
+    fireEvent.dragEnd(rowOf('Call the vendor'), { dataTransfer })
+    expect(p.onMove).not.toHaveBeenCalled()
+    await act(async () => finish(taskGroup({ id: 'g-new', name: 'Retry logic', openCount: 2 })))
+    await dragOnto(rowOf('Call the vendor'), groupCard('Retry and release'))
+    expect(p.onMove).toHaveBeenCalledExactlyOnceWith('t3', 'g1')
+  })
+
+  it('names the group for the session when the first task has an empty title and the second has one', async () => {
+    const p = props({ todos: [{ ...first, source: { ...source, title: '' } }, second] })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Write the retry test'), rowOf('Ship the retry fix'))
+    expect(p.onCreateGroup).toHaveBeenCalledExactlyOnceWith('Retry logic', ['t1', 't2'])
+  })
+
+  it('a group a drop made that loads with no card (its tasks closed meanwhile) never opens its name later', async () => {
+    const p = props({ todos: [first, other] })
+    const { rerender } = render(<ForYou {...p} />)
+    await dragOnto(rowOf('Call the vendor'), rowOf('Write the retry test'))
+    const made = taskGroup({ id: 'g-new', name: 'New group', openCount: 0 })
+    rerender(<ForYou {...p} taskGroups={[made]} />)
+    // An undo brings its tasks back: the card shows, with its name, not an open field.
+    rerender(<ForYou {...p} todos={[{ ...first, groupId: 'g-new' }, { ...other, groupId: 'g-new' }]} taskGroups={[{ ...made, openCount: 2 }]} />)
+    expect(within(groupCard('New group')).queryByRole('textbox', { name: 'Group name' })).toBeNull()
+  })
+
+  it('a drop that would change nothing is refused and never lights its target: on itself, its own group, or Open when in no group', async () => {
+    const p = props({ todos: [other, grouped], taskGroups: [release] })
+    render(<ForYou {...p} />)
+    const pairs: [HTMLElement, HTMLElement][] = [
+      [rowOf('Call the vendor'), rowOf('Call the vendor')],
+      [rowOf('Call the vendor'), screen.getByRole('region', { name: 'Open' })],
+      [rowOf('Tag the release'), groupCard('Retry and release')],
+      [rowOf('Tag the release'), rowOf('Tag the release')],
+    ]
+    for (const [from, to] of pairs) {
+      const dataTransfer = dt()
+      fireEvent.dragStart(from, { dataTransfer })
+      fireEvent.dragOver(to, { dataTransfer })
+      expect(to.className).not.toContain(boardStyles.dropSpace)
+      expect(to.className).not.toContain(boardStyles.dropTarget)
+      await act(async () => fireEvent.drop(to, { dataTransfer }))
+      fireEvent.dragEnd(from, { dataTransfer })
+    }
+    expect(p.onMove).not.toHaveBeenCalled()
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+  })
+
+  it('the target a task is held over lights up until the drag leaves it or ends', () => {
+    render(<ForYou {...props({ todos: [first, other], taskGroups: [release] })} />)
+    const dataTransfer = dt()
+    fireEvent.dragStart(rowOf('Call the vendor'), { dataTransfer })
+    fireEvent.dragOver(rowOf('Write the retry test'), { dataTransfer })
+    expect(rowOf('Write the retry test').className).toContain(boardStyles.dropSpace)
+    fireEvent.dragLeave(rowOf('Write the retry test'), { dataTransfer, relatedTarget: document.body })
+    expect(rowOf('Write the retry test').className).not.toContain(boardStyles.dropSpace)
+    fireEvent.dragOver(rowOf('Write the retry test'), { dataTransfer })
+    expect(rowOf('Write the retry test').className).toContain(boardStyles.dropSpace)
+    // The drag ends anywhere (here the window): the target goes dark.
+    act(() => void window.dispatchEvent(new Event('dragend')))
+    expect(rowOf('Write the retry test').className).not.toContain(boardStyles.dropSpace)
+  })
+
+  it('a group card lights for a task that would join it, and Open for a grouped task that would leave its group', () => {
+    render(<ForYou {...props({ todos: [other, grouped], taskGroups: [release] })} />)
+    const free = dt()
+    fireEvent.dragStart(rowOf('Call the vendor'), { dataTransfer: free })
+    fireEvent.dragOver(groupCard('Retry and release'), { dataTransfer: free })
+    expect(groupCard('Retry and release').className).toContain(boardStyles.dropTarget)
+    fireEvent.dragEnd(rowOf('Call the vendor'), { dataTransfer: free })
+    const inGroup = dt()
+    fireEvent.dragStart(rowOf('Tag the release'), { dataTransfer: inGroup })
+    fireEvent.dragOver(screen.getByRole('region', { name: 'Open' }), { dataTransfer: inGroup })
+    expect(screen.getByRole('region', { name: 'Open' }).className).toContain(boardStyles.dropSpace)
+  })
+
+  it('a task dropped on a closed task (Done this week) is refused: no group with a closed task', async () => {
+    const p = props({ todos: [other, done] })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
+    await dragOnto(rowOf('Call the vendor'), rowOf('Send the deck'))
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+    expect(p.onMove).not.toHaveBeenCalled()
+  })
+
+  it('text dragged out of a task being edited starts no task drag', async () => {
+    const p = props({ todos: [other, first] })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Call the vendor' }))
+    const field = within(rowOf('Call the vendor')).getByRole('textbox', { name: 'Todo text' })
+    // A selection dragged from the field: its dragstart bubbles to the row, which must not take it as the task.
+    await dragOnto(field, rowOf('Write the retry test'))
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+  })
+
+  it('a drag that is not a task (a session card, a file) is never taken', async () => {
+    const p = props({ todos: [first, other] })
+    render(<ForYou {...p} />)
+    const target = rowOf('Write the retry test')
+    const files = dt(['Files'])
+    fireEvent.dragOver(target, { dataTransfer: files })
+    await act(async () => fireEvent.drop(target, { dataTransfer: files }))
+    // A task drag is under way, but what reaches the target carries no task type (dropped from elsewhere).
+    fireEvent.dragStart(rowOf('Call the vendor'), { dataTransfer: dt() })
+    const card = dt(['application/x-orbit-card'])
+    fireEvent.dragOver(target, { dataTransfer: card })
+    expect(target.className).not.toContain(boardStyles.dropSpace)
+    await act(async () => fireEvent.drop(target, { dataTransfer: card }))
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+  })
+
+  it('only open tasks drag, and not while their text is being typed', () => {
+    render(<ForYou {...props({ todos: [other, done] })} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
+    expect(rowOf('Send the deck')).not.toHaveAttribute('draggable', 'true')
+    expect(rowOf('Call the vendor')).toHaveAttribute('draggable', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Call the vendor' }))
+    expect(rowOf('Call the vendor')).not.toHaveAttribute('draggable', 'true')
+  })
+
+  it('a drop that fails says why at the top of the list', async () => {
+    const p = props({ todos: [first, other], onCreateGroup: vi.fn(async () => Promise.reject(new Error('Unknown todo t1'))) })
+    render(<ForYou {...p} />)
+    await dragOnto(rowOf('Call the vendor'), rowOf('Write the retry test'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Unknown todo t1')
   })
 })

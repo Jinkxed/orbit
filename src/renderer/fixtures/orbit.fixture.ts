@@ -2,7 +2,7 @@
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
-import { checkGroupLabel, GROUP_KEYS_MAX, GROUP_LABEL_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
+import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
@@ -1002,7 +1002,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const counts = { considered: ungrouped.length, total: all.length }
         const buckets = new Map<string, string[]>()
         for (const id of ungrouped) {
-          const name = todo(id).source?.title?.slice(0, GROUP_LABEL_MAX) ?? 'Manual tasks'
+          const title = todo(id).source?.title
+          const name = title ? fitGroupLabel(title) : 'Manual tasks'
           buckets.set(name, [...(buckets.get(name) ?? []), id])
         }
         // The buckets stand in for the housekeeping answer, applied by main's own rules.

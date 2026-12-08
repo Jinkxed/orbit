@@ -9,7 +9,7 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { EMPTY_LAYOUT, keptOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
 import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
-import { memorySettings, outsideRow } from './helpers'
+import { dt, memorySettings, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
 
 type BoardOfProps = Omit<BoardProps, 'families'> & { outside?: OutsideRow[] }
@@ -1012,8 +1012,6 @@ describe('Board card tools: pin and group', () => {
   const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
     outsideRow({ id, title, folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
   const ops: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' }, pinned: [] }
-  /** A drag's data, as the browser keeps it: the types set on dragstart are listed to every target after. */
-  const dt = (types: string[] = []) => ({ types, setData: vi.fn((type: string) => void types.push(type)), effectAllowed: '', dropEffect: '' })
   const col = (name: string) => screen.getByRole('region', { name })
   /** Drags `from` and drops it on `to`, as the pointer would. */
   const dragOnto = (from: HTMLElement, to: HTMLElement) => {

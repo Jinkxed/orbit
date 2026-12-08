@@ -51,6 +51,12 @@ export const GROUP_KEYS_MAX = 100
 /** The longest group label, in characters. */
 export const GROUP_LABEL_MAX = 60
 
+/** `text` cut to GROUP_LABEL_MAX characters (UTF-16 units, as checkGroupLabel counts), never ending in half a surrogate pair. */
+export function fitGroupLabel(text: string): string {
+  const cut = text.slice(0, GROUP_LABEL_MAX)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
 /** A group label as stored: trimmed, 1 to GROUP_LABEL_MAX characters; anything else is refused. */
 export function checkGroupLabel(v: unknown): string {
   const label = typeof v === 'string' ? v.trim() : ''

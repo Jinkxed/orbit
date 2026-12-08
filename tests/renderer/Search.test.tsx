@@ -8,11 +8,13 @@ import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { outsideRow, run } from './helpers'
 
+// Search lists the newest first, so each row's activity is set: left to outsideRow's default (now, read per row), the two
+// tied or split by whichever millisecond each was built in, and a loaded machine flipped their order.
 const seed = (): FixtureSeed => ({
   settings: { 'ui.layout': 'top', 'ui.selected': 'board' },
   outside: [
-    outsideRow({ id: 's-brief', title: 'Write the vendor brief', firstMessage: 'draft brief.md', folder: '~/code/vendor' }),
-    outsideRow({ id: 's-cap', title: 'Liability cap review', firstMessage: 'check the cap', folder: '~/code/contracts' }),
+    outsideRow({ id: 's-brief', title: 'Write the vendor brief', firstMessage: 'draft brief.md', folder: '~/code/vendor', lastActivityAt: '2026-12-01T10:05:00.000Z' }),
+    outsideRow({ id: 's-cap', title: 'Liability cap review', firstMessage: 'check the cap', folder: '~/code/contracts', lastActivityAt: '2026-12-01T10:00:00.000Z' }),
   ],
   runs: [],
 })

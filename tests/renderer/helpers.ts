@@ -149,3 +149,6 @@ export function pasteFiles(target: Element, files: File[], text?: string): boole
     },
   })
 }
+
+/** A drag's data as the browser keeps it, for fireEvent's drag events: the types set on drag start (or given). */
+export const dt = (types: string[] = []) => ({ types, setData: vi.fn((type: string) => void types.push(type)), effectAllowed: '', dropEffect: '' })
