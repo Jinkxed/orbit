@@ -50,7 +50,7 @@ import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
-import { assertFolder, isRecorded, QUITTING, type RunSupervisor } from './supervisor'
+import { assertFolder, isFolder, isRecorded, QUITTING, type RunSupervisor } from './supervisor'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
@@ -1034,15 +1034,19 @@ export const shellKey = (deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): strin
 export const SHELL_NOT_HERE = "Shell commands don't run beside your dot: their output would go into its conversation"
 
 /**
- * The folder a session's shell commands run in: its run's, else its record's. Rejects when unknown or gone, and for a
- * provider that runs no shell commands (the dot: their output would post into its conversation).
+ * The folder a session's shell commands run in: where it works now (workFolderOf, as its worktree badge reads it: a
+ * worktree it moved into), else where it started (its run's, else its record's). A done cleanup that removes the
+ * worktree drops it (dropWorkFoldersIn), so badge and commands go back together; one removed outside Orbit falls back to
+ * where it started, the folder a reply resumes it in. Rejects when unknown or gone, and for a provider that runs no
+ * shell commands (the dot: their output would post into its conversation).
  */
 export function sessionFolder(deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): string {
   const resolved = resolveSession(deps.db, ref)
-  const { provider } = 'run' in resolved ? resolved.run : resolved.outside
+  const { provider, nativeRef, folder } = 'run' in resolved ? resolved.run : resolved.outside
   if (!PROVIDER_TRAITS[provider].shell) throw new Error(SHELL_NOT_HERE)
-  const folder = 'run' in resolved ? resolved.run.folder : resolved.outside.folder
   if (!folder) throw new Error("Orbit does not know this session's folder, so it cannot run a command there")
+  const at = workFolderOf(deps.db, provider, nativeRef, folder) ?? folder
+  if (isFolder(at)) return at
   assertFolder(folder)
   return folder
 }

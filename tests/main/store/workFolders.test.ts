@@ -8,7 +8,7 @@ import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
 import { gitProbeFolders } from '../../../src/main/store/gitProgress'
-import { followedSessions, pruneWorkFolders, setWorkFolder, workFolderIn, workFolderOf, workFoldersByRef } from '../../../src/main/store/workFolders'
+import { dropWorkFoldersIn, followedSessions, pruneWorkFolders, setWorkFolder, workFolderIn, workFolderOf, workFoldersByRef } from '../../../src/main/store/workFolders'
 
 let root: string
 let db: DatabaseSync
@@ -94,6 +94,15 @@ describe('session work folders store', () => {
     // A working folder stored under another provider's ref is not this session's.
     outside('moved', '/codex-repo', 9_000, 'codex')
     expect(gitProbeFolders(db, 8_000)).toEqual([{ folder: '/codex-repo', activity: 9_000 }])
+  })
+
+  it('drops the working folders in a removed worktree and below it, never a sibling that shares its name as a prefix', () => {
+    setWorkFolder(db, 'in', '/repo', '/repo/wt')
+    setWorkFolder(db, 'below', '/repo', '/repo/wt/pkg')
+    setWorkFolder(db, 'sibling', '/repo', '/repo/wt2')
+    expect(dropWorkFoldersIn(db, '/repo/wt')).toBe(true)
+    expect(['in', 'below', 'sibling'].map((ref) => workFolderOf(db, 'claude', ref, '/repo'))).toEqual(['/repo', '/repo', '/repo/wt2'])
+    expect(dropWorkFoldersIn(db, '/repo/wt')).toBe(false)
   })
 
   it('prunes the working folders of sessions not listed, and keeps those listed', () => {

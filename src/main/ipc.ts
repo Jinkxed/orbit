@@ -55,7 +55,7 @@ import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
 import { externalSessionOfRun, getExternalSession, markSeen, setMarkedDone } from './store/external'
-import { workFolderOf } from './store/workFolders'
+import { dropWorkFoldersIn, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
@@ -628,6 +628,8 @@ export function registerIpc(
     try {
       const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)
       if (!reached && cleanup.status !== 'none') grantFolder(folder)
+      // Sessions that worked in it work where they started again: their badge and shell commands go back there together.
+      if (cleanup.status === 'removed') dropWorkFoldersIn(db, tree.path)
       return cleanup
     } finally {
       broadcast(changed)

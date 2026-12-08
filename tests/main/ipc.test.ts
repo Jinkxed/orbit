@@ -1608,7 +1608,7 @@ describe('board channels', () => {
   it("reads and cleans up the worktree a row's session moved into, not the main checkout it started in", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const { createRun } = await import('../../src/main/store/runs')
-    const { setWorkFolder } = await import('../../src/main/store/workFolders')
+    const { setWorkFolder, workFolderOf } = await import('../../src/main/store/workFolders')
     const { git, tempRepo } = await import('./git/repo')
     const { root: repoRoot, repo } = await tempRepo('orbit-ipc-work-folder-')
     const wt = join(repoRoot, 'wt')
@@ -1634,6 +1634,8 @@ describe('board channels', () => {
           // The main checkout it started in is untouched, and the grants are for the folder read.
           expect(existsSync(join(repo, '.git'))).toBe(true)
           expect(granted).toEqual([wt, wt, wt])
+          // Both sessions that worked in it work where they started again: badge and shell commands read the checkout.
+          expect([workFolderOf(db, 'claude', ref, repo), workFolderOf(db, 'claude', runRef, repo)]).toEqual([repo, repo])
         },
         { grantFolder: (path) => granted.push(path) },
       )

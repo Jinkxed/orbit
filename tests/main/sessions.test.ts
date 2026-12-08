@@ -20,6 +20,7 @@ import { addRecordUsage } from '../../src/main/store/costs'
 import { setScan } from '../../src/main/store/scans'
 import { NO_TOKENS } from '../../src/main/cost/types'
 import { writeGitProgress } from '../../src/main/store/gitProgress'
+import { setWorkFolder } from '../../src/main/store/workFolders'
 import { recordTickets } from '../../src/main/store/tickets'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
 import { dbPath, scratchRoot } from '../../src/main/paths'
@@ -52,6 +53,7 @@ import {
   resolveCommandTarget,
   resolveSession,
   FOLDER_CHECK_WAIT_MS,
+  sessionFolder,
   sessionThread,
   SessionWatches,
   startSession,
@@ -2436,5 +2438,63 @@ describe('claudeHandoffRefusal', () => {
 
   it('says nothing for another provider: its app link is its own', () => {
     expect(refusal(run({ provider: 'codex', status: 'running' }), null)).toBeNull()
+  })
+})
+
+// The worktree badge and git chip follow the folder a session works in now (session_work_folders); its shell commands
+// (`!cmd`, the session's shell terminal) must run there too, or a session that moved from the main checkout into a
+// worktree runs them against the main checkout.
+describe('the folder a session runs shell commands in', () => {
+  const sessions = () => {
+    const wt = join(root, 'wt')
+    mkdirSync(wt)
+    const ref = '00000000-0000-4000-8000-0000000000e1'
+    const runRef = '00000000-0000-4000-8000-0000000000e2'
+    const outside = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 })
+    const run = createRun(db, {
+      instruction: 'Placeholder ask', provider: 'claude', model: 'placeholder-model', effort: null,
+      permissionProfile: 'auto', folder, nativeRef: runRef,
+    })
+    const refs: SessionRef[] = [{ type: 'outside', id: outside.id }, { type: 'run', id: run.id }]
+    const move = () => {
+      setWorkFolder(db, ref, folder, wt)
+      setWorkFolder(db, runRef, folder, wt)
+    }
+    return { wt, refs, move }
+  }
+  const foldersOf = (refs: SessionRef[]) => refs.map((r) => sessionFolder(deps, r))
+
+  it('is where the session started while it has not moved', () => {
+    const { refs } = sessions()
+    expect(foldersOf(refs)).toEqual([folder, folder])
+  })
+
+  it('is the worktree a session moved into, for an outside session and an Orbit run alike', () => {
+    const { wt, refs, move } = sessions()
+    move()
+    expect(foldersOf(refs)).toEqual([wt, wt])
+  })
+
+  it("is the worktree of a session replied to from Orbit, read from its outside card and its run's alike", async () => {
+    const { wt, refs, move } = sessions()
+    const run = await fileOutsideSession(db, refs[0]!.id, { readHistory: async () => null })
+    move()
+    expect(resolveSession(db, refs[0]!)).toHaveProperty('run.id', run.id)
+    expect(foldersOf([refs[0]!, { type: 'run', id: run.id }])).toEqual([wt, wt])
+  })
+
+  it('is where the session started once the worktree it moved into is removed (where a reply resumes it)', () => {
+    const { wt, refs, move } = sessions()
+    move()
+    rmSync(wt, { recursive: true })
+    expect(foldersOf(refs)).toEqual([folder, folder])
+  })
+
+  it('is refused when neither the worktree nor the started folder is there', () => {
+    const { wt, refs, move } = sessions()
+    move()
+    rmSync(wt, { recursive: true })
+    rmSync(folder, { recursive: true })
+    for (const ref of refs) expect(() => sessionFolder(deps, ref)).toThrow(`Folder not found: ${folder}`)
   })
 })

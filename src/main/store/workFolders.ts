@@ -54,6 +54,15 @@ export function pruneWorkFolders(db: DatabaseSync, listed: readonly string[]): b
   return Number(stmt(db, sql).run(JSON.stringify(listed)).changes) > 0
 }
 
+/**
+ * Drops the working folders inside `tree` (a worktree just removed, or a folder in it): those sessions work where they
+ * started again, so their badge and their shell commands both read that folder. True when any went.
+ */
+export function dropWorkFoldersIn(db: DatabaseSync, tree: string): boolean {
+  const sql = "DELETE FROM session_work_folders WHERE folder = ? OR substr(folder, 1, length(?) + 1) = ? || '/'"
+  return Number(stmt(db, sql).run(tree, tree, tree).changes) > 0
+}
+
 /** Every stored working folder by sessionRefKey, for the board lists (one read; workFolderIn picks a session's). */
 export function workFoldersByRef(db: DatabaseSync): Map<string, string> {
   const rows = stmt(db, 'SELECT provider, native_ref, folder FROM session_work_folders').all() as unknown as {

@@ -85,9 +85,12 @@ export interface StartOptions {
   onCreated?: (run: Run) => void
 }
 
+/** Whether `path` is a folder that is there now. */
+export const isFolder = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
+
 /** A run's folder can be moved or deleted between runs; say so instead of surfacing a raw spawn ENOENT. */
 export function assertFolder(folder: string): void {
-  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Folder not found: ${folder}`)
+  if (!isFolder(folder)) throw new Error(`Folder not found: ${folder}`)
 }
 
 /**
