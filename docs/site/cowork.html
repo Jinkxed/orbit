@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit for Cowork users · Orbit</title>
+<meta name="description" content="If you work mostly in Claude Cowork: what Orbit shows of it, how a Cowork session becomes a Claude Code session, what Orbit can and cannot do with Cowork, and what happens if you stop using Orbit.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="media/icon.png">
+<script>
+  try { var t = localStorage.getItem('orbit-site-theme') } catch (e) {}
+  t = document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+</script>
+<link rel="stylesheet" href="site.css">
+<script src="theme.js" defer></script>
+<script src="zoom.js" defer></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="media/icon.png" alt="">Orbit</a>
+    <nav class="nav" aria-label="Site">
+      <a href="./">Home</a>
+      <a href="features.html" aria-current="page">Features</a>
+      <a href="themes.html">Themes</a>
+    </nav>
+    <div class="header-end">
+      <a class="icon-button github" href="https://github.com/Jinkxed/orbit" aria-label="Orbit on GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></svg></a>
+      <button class="icon-button theme-toggle" type="button" aria-label="Switch light and dark"><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+      <a class="button primary small" href="https://github.com/Jinkxed/orbit/releases/latest">Download</a>
+      <details class="menu">
+        <summary class="icon-button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
+        <div class="menu-list">
+          <a href="./">Home</a><a href="features.html">Features</a><a href="themes.html">Themes</a>
+          <a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/releases/latest">Download</a>
+        </div>
+      </details>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="eyebrow">Claude Cowork</p>
+    <h1>Orbit for Cowork users.</h1>
+    <p>If Cowork in the Claude app is where you do most of your work, here's what Orbit does with it, what it can't do, and what happens if you stop using Orbit.</p>
+  </div>
+
+  <section class="faq">
+    <div class="wrap">
+      <div class="topic">
+        <div>
+          <h2 class="topic-title">What you see</h2>
+        </div>
+        <dl class="items">
+            <div>
+              <dt>Will my Cowork sessions show up in Orbit?</dt>
+              <dd>Yes. Your Cowork sessions show on the board, marked as started in Cowork, beside your other sessions: the ones active in the 30 days before you first open Orbit, and every one after. Archived sessions and the runs of scheduled tasks stay off the board; Cowork's scheduled tasks and their runs show in the Agents tab instead. Orbit reads them where the Claude app keeps them and never copies or changes them.</dd>
+              <dd class="detail">They live in <code>~/Library/Application Support/Claude/local-agent-mode-sessions</code>. Reading them needs no sign-in.</dd>
+            </div>
+            <div>
+              <dt>Will Orbit tell me when a Cowork session needs me?</dt>
+              <dd>No. Cowork doesn't record when a session is waiting on you, so a Cowork card never moves to Needs you, and you answer its questions and approvals in the Claude app. The arrow on its card opens it there.</dd>
+            </div>
+            <div>
+              <dt>Do I need anything besides the Claude app?</dt>
+              <dd>Orbit needs at least one agent on your Mac, and for a Cowork user that's Claude Code, which you also need to continue a session or bring your plugins and tasks over. If it isn't installed, Orbit installs it for you; then you sign in with your Claude account.</dd>
+            </div>
+        </dl>
+      </div>
+      <div class="topic">
+        <div>
+          <h2 class="topic-title">Continuing a Cowork session</h2>
+        </div>
+        <dl class="items">
+            <div>
+              <dt>What happens when I reply to a Cowork session in Orbit?</dt>
+              <dd>It becomes a Claude Code session and carries on in Orbit with its whole history. The reply box says so, and names the folder, before you send.</dd>
+              <dd class="detail">Orbit copies the conversation into Claude Code's own sessions folder, <code>~/.claude/projects</code>, under a new id, with the paths of Cowork's sandbox changed to the folders on your Mac. It continues in the first folder you gave the session in Cowork, or in a new Scratch folder if it had none; if that folder is gone, Orbit says so and doesn't continue it.</dd>
+            </div>
+            <div>
+              <dt>What happens to the original in Cowork?</dt>
+              <dd>Nothing. Orbit never writes to it, and it stays in Cowork. From then on they are two separate sessions: what you do in Orbit doesn't reach Cowork, and later changes in Cowork don't reach Orbit's copy.</dd>
+            </div>
+            <div>
+              <dt>How is a continued session different from Cowork?</dt>
+              <dd>Cowork runs each session in a sandboxed virtual machine inside the Claude app. A continued session runs as Claude Code directly on your Mac, in Claude Code's auto mode, and Orbit doesn't sandbox it. It can use your Claude Code plugins, skills and MCP servers.</dd>
+            </div>
+            <div>
+              <dt>Where are the files my Cowork session made?</dt>
+              <dd>Files in a folder you gave Cowork are in that folder. Cowork's own outputs and uploads stay in the session's folder in the Claude app's data, and the continued session uses them there, so deleting the session in Cowork takes them away from the continued one too.</dd>
+            </div>
+            <div>
+              <dt>Can I branch off a Cowork session instead?</dt>
+              <dd>Yes. A forked child session from its card starts fresh on any agent with the Cowork session's title, folder, first message and last answer, and the Cowork session stays as it is in Orbit too. A child you don't fork starts with only what you write.</dd>
+            </div>
+        </dl>
+      </div>
+      <div class="topic">
+        <div>
+          <h2 class="topic-title">Your plugins and scheduled tasks</h2>
+        </div>
+        <dl class="items">
+            <div>
+              <dt>Can I use my Cowork plugins in Claude Code?</dt>
+              <dd>Yes. <strong>Add plugins to Claude Code</strong>, in onboarding or Settings › Providers, installs each Cowork plugin in Claude Code for your user, adding the marketplace it comes from. They stay in Cowork as well.</dd>
+              <dd class="detail">Plugins you uploaded to Cowork are copied into Orbit's data folder first, and added to Claude Code from there.</dd>
+            </div>
+            <div>
+              <dt>What does moving my scheduled tasks do?</dt>
+              <dd><strong>Move scheduled tasks</strong> copies each Cowork scheduled task to the Claude app's Claude Code scheduled tasks, on the same schedule and on or paused as it was, then switches off in Cowork the ones that were on, so none runs twice. A task already in Claude Code is skipped, and one that can't be moved stays in Cowork with the reason shown. Quit the Claude app first: Orbit won't move tasks while it runs.</dd>
+              <dd class="detail">A moved task runs as Claude Code on your Mac, outside Cowork's sandbox, in Claude Code's auto mode, in the folder you gave the task or a new Scratch folder. Its <code>SKILL.md</code> goes to <code>~/.claude/scheduled-tasks/&lt;id&gt;/</code>.</dd>
+            </div>
+        </dl>
+      </div>
+      <div class="topic">
+        <div>
+          <h2 class="topic-title">What Orbit can't do</h2>
+        </div>
+        <dl class="items">
+            <div>
+              <dt>Start or drive a session inside Cowork</dt>
+              <dd>Cowork runs inside the Claude app, with no command line or API for another app to use, so Orbit can only read it. A new session you start in Orbit is a Claude Code, Codex or Gemini session, and a reply to a Cowork card continues it as Claude Code, as above.</dd>
+            </div>
+            <div>
+              <dt>Bring over Cowork's projects, spaces or memory</dt>
+              <dd>Only Cowork's sessions, scheduled tasks and plugins come into Orbit. Claude chat isn't supported either.</dd>
+            </div>
+            <div>
+              <dt>See another Mac</dt>
+              <dd>Orbit reads what the Claude app keeps on this Mac only.</dd>
+            </div>
+        </dl>
+      </div>
+      <div class="topic">
+        <div>
+          <h2 class="topic-title">If you stop using Orbit</h2>
+        </div>
+        <dl class="items">
+            <div>
+              <dt>Your Cowork work</dt>
+              <dd>Stays in the Claude app as it was: Orbit never writes a Cowork session. The only changes it made are the ones you asked for, below.</dd>
+            </div>
+            <div>
+              <dt>Sessions you continued in Orbit</dt>
+              <dd>They are ordinary Claude Code sessions and stay that way; they don't go back to Cowork. Before you stop, open each one you want in the Claude app with Open in Claude, or copy the command at the top of its thread, <code>claude --resume &lt;id&gt;</code>, to run in its folder later.</dd>
+            </div>
+            <div>
+              <dt>Scratch folders</dt>
+              <dd>Scratch folders live in Orbit's data folder. If a continued session or a moved task works in one, keep that folder where it is when you delete the rest of Orbit's data: the session resumes only from that path, and the task runs there.</dd>
+              <dd class="detail"><code>~/Library/Application Support/Orbit/Data/scratch</code></dd>
+            </div>
+            <div>
+              <dt>Moved scheduled tasks</dt>
+              <dd>They keep running in the Claude app as Claude Code scheduled tasks, without Orbit. To put one back in Cowork, turn it on again in Cowork and delete its Claude Code copy.</dd>
+            </div>
+            <div>
+              <dt>Plugins</dt>
+              <dd>They stay installed in Claude Code. Plugins you had uploaded to Cowork are added from a copy in Orbit's data folder, <code>cowork-marketplaces</code>: keep it, or Claude Code can't update or reinstall them. <code>claude plugin uninstall &lt;name&gt;</code> removes one.</dd>
+            </div>
+            <div>
+              <dt>Orbit's approval hooks</dt>
+              <dd>Remove them in Settings › Approvals before you delete Orbit's data. With Orbit only closed, each agent asks in its own app, as it always did; but the hooks run a script kept in Orbit's data folder, so once that is gone, agents report a failed hook on their approvals.</dd>
+            </div>
+        </dl>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Orbit is MIT licensed. Not affiliated with Anthropic, OpenAI or Google.</span>
+    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="cowork.html">Cowork FAQ</a><a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/blob/main/SECURITY.md">Security</a></nav>
+  </div>
+</footer>
+
+</body>
+</html>

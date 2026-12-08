@@ -49,7 +49,8 @@ const block = (text: string, open: string, close: string) => {
   expect(end, `no ${close} after ${open}`).toBeGreaterThan(start)
   return text.slice(start, end + close.length)
 }
-const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
+// Each page, and the header link marked current on it (the Cowork FAQ sits under Features).
+const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html', 'cowork.html': 'features.html' }
 
 describe('website', () => {
   // The pages share one header and footer, written into each (the site has no build step).
@@ -146,6 +147,15 @@ describe('website', () => {
     for (const fact of dotFacts) expect(privacy, fact).toContain(fact)
     // The retry waits the page names are the dot's.
     expect([DOT_RETRY_MS, DOT_RETRY_MAX_MS]).toEqual([30_000, 10 * 60_000])
+  })
+
+  // The Cowork FAQ's promises to someone deciding whether to rely on Orbit, kept as the code keeps them.
+  it('the Cowork FAQ keeps its promises in view', () => {
+    const faq = page('cowork.html')
+    for (const fact of ['Orbit never writes to it', 'never moves to Needs you', "outside Cowork's sandbox, in Claude Code's auto mode", 'switches off in Cowork the ones that were on, so none runs twice', '<code>~/Library/Application Support/Orbit/Data/scratch</code>', "in Claude Code's auto mode, and Orbit doesn't sandbox it", 'Remove them in Settings › Approvals before you delete Orbit\'s data', 'keep that folder where it is', 'Archived sessions and the runs of scheduled tasks stay off the board', '<code>claude --resume &lt;id&gt;</code>', 'The only changes it made are the ones you asked for']) {
+      expect(faq, fact).toContain(fact)
+    }
+    expect(page('features.html')).toContain('<a class="more" href="cowork.html">Cowork FAQ →</a>')
   })
 
   // A still or video on both Home and Features is written the same on each (the site has no build step to share it).

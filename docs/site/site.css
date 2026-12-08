@@ -422,7 +422,8 @@ h2,
   letter-spacing: -0.035em;
   font-weight: 720;
 }
-h3 {
+h3,
+.topic-title {
   margin: 0;
   font-size: 21px;
   letter-spacing: -0.02em;
@@ -746,6 +747,13 @@ h3 {
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
   gap: 48px;
+}
+/* The Cowork FAQ: its topics follow the page head directly. */
+.faq {
+  padding-top: 0;
+}
+.faq .topic:first-child {
+  margin-top: 48px;
 }
 .topic + .topic {
   margin-top: 56px;
