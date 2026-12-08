@@ -279,6 +279,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     redraw()
   }
   const terminalReady = data?.folder != null
+  // Relative paths in the thread (images, file links) are where the session works now: a worktree it moved into.
+  const pathsFolder = data?.workFolder ?? data?.folder ?? null
   // Starts as Fresh; `/clear` in the composer opens it too.
   const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
   // The card's pin and done check share one action, so its error is always the latest of the two.
@@ -485,7 +487,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
                   {item.id === markAt && <LeftOffMark />}
-                  <Item item={item} provider={data.provider} folder={data.folder} onOpenLink={openLink} onRunCommand={data.shell ? runCommand : undefined} />
+                  <Item item={item} provider={data.provider} folder={pathsFolder} onOpenLink={openLink} onRunCommand={data.shell ? runCommand : undefined} />
                 </Fragment>
               ))}
               {failure && (
@@ -582,7 +584,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           {open.length > 0 && (
             <section ref={pendingRef} aria-label="Approvals" className={styles.pending}>
               {open.map((p) => (
-                <PendingCard key={p.id} pending={p} folder={data?.folder ?? null} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
+                <PendingCard key={p.id} pending={p} folder={pathsFolder} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
             </section>
           )}
@@ -610,7 +612,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                     onPick={(label) => reply(label, [])}
                     disabled={data.reply.mode === 'blocked'}
                     held={data.reply.mode === 'hold'}
-                    folder={data.folder}
+                    folder={pathsFolder}
                   />
                 )}
               </section>
@@ -794,7 +796,7 @@ const Item = memo(function Item({
 }: {
   item: ThreadItem
   provider: Provider
-  /** The session's folder, where a relative file link in a message is (`src/a.ts`). */
+  /** Where the session works now, where a relative file link in a message is (`src/a.ts`). */
   folder: string | null
   onOpenLink(href: string, folder: string | null): void
   onRunCommand?: ((command: string) => void) | undefined

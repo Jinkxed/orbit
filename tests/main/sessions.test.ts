@@ -277,6 +277,31 @@ describe('sessionThread', () => {
     expect(await sessionThread(deps, { type: 'outside', id: outsideSession('claude', '00000000-0000-4000-8000-0000000000fa') })).not.toHaveProperty('worktree')
   })
 
+  it('gives a session that moved into a worktree that folder for its paths, as an outside session and once filed as a run', async () => {
+    const nativeRef = '00000000-0000-4000-8000-0000000000fb'
+    const { id } = upsertExternalSession(db, {
+      provider: 'claude', nativeRef, folder: `${root}/app`,
+      title: 'Moved title', firstMessage: 'Placeholder first', lastActivityAt: NOW - 3_600_000, startedIn: 'claude',
+    })
+    const stayed = await sessionThread(deps, { type: 'outside', id })
+    expect(stayed.folder).toBe('~/app')
+    expect(stayed).not.toHaveProperty('workFolder')
+    const wt = `${root}/app/.claude/worktrees/fix-login`
+    mkdirSync(wt, { recursive: true })
+    setWorkFolder(db, nativeRef, `${root}/app`, wt)
+    const moved = await sessionThread(deps, { type: 'outside', id })
+    // Still named and resumed by where it started; its paths are in the worktree.
+    expect(moved).toMatchObject({ folder: '~/app', workFolder: '~/app/.claude/worktrees/fix-login' })
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
+    expect(await sessionThread(deps, { type: 'run', id: run.id })).toMatchObject({ folder: '~/app', workFolder: '~/app/.claude/worktrees/fix-login' })
+    // Shipped while the session still stood in it: the worktree is gone, so its paths are back where it started, where
+    // what it merged now is.
+    rmSync(wt, { recursive: true })
+    const shipped = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(shipped.folder).toBe('~/app')
+    expect(shipped).not.toHaveProperty('workFolder')
+  })
+
   it("a run's speed notices show in its thread, after what came before them", async () => {
     const ref = '00000000-0000-4000-8000-0000000000f4'
     setThread(ref)

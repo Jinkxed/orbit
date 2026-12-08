@@ -268,6 +268,12 @@ export interface SessionThread {
   renamable: boolean
   /** The working folder, home-relative; null when unknown. */
   folder: string | null
+  /**
+   * Where it works now, home-relative, when that is not `folder`: a worktree a Claude session moved into (the work
+   * folder Orbit follows, session_work_folders), while it is still there. Relative paths in its thread (images, file
+   * links) are in this folder; absent when it works where it started.
+   */
+  workFolder?: string
   /** The git worktree it was started in (its root folder home-relative); absent when none. */
   worktree?: Worktree
   /** Its folder was not read to tell whether it is in a worktree (OutsideRow's worktreeUnchecked). */

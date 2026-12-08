@@ -32,7 +32,7 @@ import { convertCoworkSession, removeIfEmpty, type ConvertedCowork } from './cow
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, type FileDeps, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
-import { folderFields } from './outside/worktree'
+import { folderFields, workFolderField } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
 import { WriterHeldError } from './providers/types'
@@ -901,6 +901,8 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const { db, home } = deps
   const traits = PROVIDER_TRAITS[run.provider]
   const at = workFolderOf(db, run.provider, run.nativeRef, run.folder)
+  // A provider that runs nowhere on this Mac (the dot) has no folder, whatever an older run of it recorded.
+  const folder = traits.local ? run.folder : null
   const ways = runOpenWays(deps.sources, run)
   const { record, missing } = run.nativeRef ? await readRecord(deps, run.provider, run.nativeRef) : { record: null, missing: true }
   const own = externalSessionOfRun(db, run.id)
@@ -926,14 +928,15 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   // A refused folder Orbit can read was not macOS's doing (Codex's sandbox says "Operation not permitted" too).
   const named = record?.blockedFolders && !isObserved(run) ? record.blockedFolders : []
   const blocked = named.length > 0 ? await blockedPromptly(deps, named, key) : []
+  const access = threadAccess(deps, at, opened)
   return {
     ref: { type: 'run', id: run.id },
     provider: run.provider,
     title: runTitle(db, run),
     sync: run.sessionSync,
     renamable: run.nativeRef !== null,
-    // A provider that runs nowhere on this Mac (the dot) has no folder, whatever an older run of it recorded.
-    ...folderFields(traits.local ? run.folder : null, home, threadAccess(deps, at, opened), at),
+    ...folderFields(folder, home, access, at),
+    ...(await workFolderField(folder, at, home, access)),
     status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
     working: isActive(run.status) && !isObserved(run),
     stoppable: traits.stoppable,
@@ -987,6 +990,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const at = workFolderOf(deps.db, s.provider, s.nativeRef, s.folder)
   const ways = openWays(deps.sources, s)
   const record = await recordOf(deps, s.provider, s.nativeRef)
+  const access = threadAccess(deps, at, opened)
   const approvals = deps.approvals?.forSession(s.provider, s.nativeRef) ?? []
   const { thread, queued } = queuedOf(record?.thread ?? null, takesQueued(s), () => deps.deliveries?.sentTo(sessionKey(ref)) ?? [])
   return {
@@ -995,7 +999,8 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     title: outsideTitle(s),
     sync: s.sessionSync,
     renamable: true,
-    ...folderFields(s.folder, deps.home, threadAccess(deps, at, opened), at),
+    ...folderFields(s.folder, deps.home, access, at),
+    ...(await workFolderField(s.folder, at, deps.home, access)),
     status: outsideStatus(s, approvals.length > 0, now),
     working: false,
     stoppable: PROVIDER_TRAITS[s.provider].stoppable,

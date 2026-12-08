@@ -948,6 +948,37 @@ describe('ThreadView', () => {
     ])
   })
 
+  it('resolves the paths in a session that moved into a worktree against that worktree, still naming it by where it started', async () => {
+    const WT = '~/work/vale/.claude/worktrees/fix'
+    const moved = thread({
+      ref: OUTSIDE_REF,
+      run: null,
+      opensIn: 'claude',
+      reply: { mode: 'continue', message: 'Sends into the session open in Claude' },
+      workFolder: WT,
+      thread: {
+        items: [
+          { kind: 'assistant', id: 'a', text: 'Here: ![shot](out/shot.png) and [the notes](docs/notes.md).', at: null },
+          { kind: 'tools', id: 't', calls: [{ name: 'Read', summary: 'renders/eclipse.webp' }] },
+        ],
+      },
+    })
+    moved.thread!.ask = { id: 'toolu_w3', text: 'Use renders/a.png?', actions: ['Yes'] }
+    const { fake } = show(moved, OUTSIDE_REF)
+    const box = await screen.findByRole('group', { name: 'Needs you' })
+    expect([...document.querySelectorAll<HTMLElement>('button[data-image-href]')].map((b) => [b.dataset.imageHref, b.dataset.imageFolder])).toEqual([
+      ['out/shot.png', WT],
+      ['renders/eclipse.webp', WT],
+      ['renders/a.png', WT],
+    ])
+    expect(box.querySelector<HTMLElement>('button[data-image-href]')!.dataset.imageFolder).toBe(WT)
+    fireEvent.click(screen.getByRole('link', { name: 'the notes' }))
+    expect(fake.openLink).toHaveBeenCalledWith('docs/notes.md', WT)
+    // The header still names it by the folder it started in.
+    expect(screen.getAllByTitle('~/work/vale').length).toBeGreaterThan(0)
+    expect(screen.queryByTitle(WT)).toBeNull()
+  })
+
   it("gives a question card waiting on Orbit the session's folder for the images it names", async () => {
     const question = {
       id: 'p2',

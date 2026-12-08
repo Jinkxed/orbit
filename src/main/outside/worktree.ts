@@ -2,6 +2,7 @@ import { basename, join } from 'node:path'
 import { homeRelative } from '../../shared/outside'
 import type { Worktree } from '../../shared/types'
 import { type Access, mayTouch } from '../backgroundAccess'
+import { exists } from '../fsErrors'
 import { gitPointerOf } from '../git/pointer'
 import { codexHome } from '../providers/codex/lockdown'
 
@@ -65,4 +66,15 @@ export function folderFields(
     ...(tree ? { worktree: { ...tree, path: homeRelative(tree.path, home) } } : {}),
     ...(unchecked ? { worktreeUnchecked: true as const } : {}),
   }
+}
+
+/**
+ * `{ workFolder }` for a thread: where its session works now (`at`, as folderFields takes it), from ~, when that is not
+ * `folder`, the one it started in, and is still there for `access` to see. Its relative paths (images, file links)
+ * resolve there. A worktree removed since (shipped while the session still stood in it) gives none: what it merged is
+ * in `folder` now. One `access` may not touch gives none too, until it may.
+ */
+export async function workFolderField(folder: string | null, at: string | null, home: string, access: Access): Promise<{ workFolder?: string }> {
+  if (!folder || !at || at === folder || !mayTouch(access, at)) return {}
+  return (await exists(at)) ? { workFolder: homeRelative(at, home) } : {}
 }
