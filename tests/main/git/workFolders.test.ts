@@ -245,6 +245,29 @@ describe('following a real transcript into the store', () => {
     expect(gitProbeFolders(db, 0).map((f) => f.folder)).toEqual([REPO])
   })
 
+  it("never follows a Cowork session into its VM: its folder stays the one Chad selected, and its git chip reads there", async () => {
+    const projects = join(dir, 'projects')
+    mkdirSync(projects)
+    const cowork = join(dir, 'cowork')
+    const org = join(cowork, 'acct', 'org')
+    const vmProjects = join(org, 'local_cw1', '.claude', 'projects', '-sessions-vm1')
+    mkdirSync(vmProjects, { recursive: true })
+    writeFileSync(join(org, 'local_cw1.json'), JSON.stringify({ cliSessionId: REF, vmProcessName: 'vm1', userSelectedFolders: [REPO] }))
+    // Cowork's transcript names the VM's root as its cwd, a path that is nowhere on this Mac.
+    writeFileSync(join(vmProjects, `${REF}.jsonl`), entry('/sessions/vm1') + '\n')
+    upsertExternalSession(db, { provider: 'claude', nativeRef: REF, folder: REPO, title: null, firstMessage: 'go', lastActivityAt: Date.now(), startedIn: 'cowork' })
+    expect(followedSessions(db, 0)).toEqual([])
+    const before = process.env['CLAUDE_COWORK_SESSIONS_DIR']
+    process.env['CLAUDE_COWORK_SESSIONS_DIR'] = cowork
+    try {
+      expect(await follower(projects).follow(0)).toBe(false)
+    } finally {
+      process.env['CLAUDE_COWORK_SESSIONS_DIR'] = before
+    }
+    expect(workFolderOf(db, 'claude', REF, REPO)).toBe(REPO)
+    expect(gitProbeFolders(db, 0).map((f) => f.folder)).toEqual([REPO])
+  })
+
   it("finds a transcript in the project folder of where the session works, then where it started, else by a search", async () => {
     const projects = join(dir, 'projects')
     const at = (folder: string) => {

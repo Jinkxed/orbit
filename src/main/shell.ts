@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { basename } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { errorMessage } from '../shared/errors'
 import type { ShellRun } from '../shared/shell'
@@ -129,7 +130,7 @@ export function adoptableEnv(shell: Record<string, string>, current: NodeJS.Proc
  * ~/.local/bin (claude, agy), Homebrew or nvm, and none of what Chad's profile sets for the CLIs and Orbit's own path
  * helpers (CLAUDE_CONFIG_DIR, CODEX_HOME, API keys, NVM_DIR, LANG). Every CLI child inherits process.env. The shell's
  * variables go over the launch's (adoptableEnv); none is removed. A read that fails, finds no PATH or takes longer than
- * `timeoutMs` keeps the launch's environment, said in the log.
+ * `timeoutMs` keeps the launch's environment, said in the log. Either way, ~/.local/bin then joins PATH (addLocalBin).
  */
 export async function adoptTerminalEnv(
   read: () => Promise<Record<string, string>> = warmTerminalEnv,
@@ -143,6 +144,35 @@ export async function adoptTerminalEnv(
   } catch (err) {
     log(`[orbit] keeping the launch environment (PATH ${process.env['PATH'] ?? 'none'}): ${errorMessage(err)}`)
   }
+  addLocalBin(process.env)
+}
+
+/** Puts `dir` last on `env`'s PATH when it is not on it, so the terminal's own order still decides. */
+export function addToPath(env: NodeJS.ProcessEnv, dir: string): void {
+  const path = env['PATH'] ?? ''
+  if (!path.split(delimiter).includes(dir)) env['PATH'] = path ? `${path}${delimiter}${dir}` : dir
+}
+
+/**
+ * ~/.local/bin on `env`'s PATH when it exists there: the Claude Code and Antigravity installers put their CLIs in it, and
+ * the Claude one edits no shell profile, so a terminal's PATH may lack it and an agent installed from Orbit would be gone
+ * after a relaunch. The home is `env`'s HOME (the terminal's, once adopted); without one, nothing changes.
+ */
+export function addLocalBin(env: NodeJS.ProcessEnv): void {
+  const home = env['HOME']
+  if (!home) return
+  const dir = join(home, '.local', 'bin')
+  if (existsSync(dir)) addToPath(env, dir)
+}
+
+/**
+ * Reads the terminal's environment again and makes it Orbit's own (adoptTerminalEnv), for after something changed it (an
+ * agent installed from Orbit, whose installer may have edited the shell's profile). Commands started after it use the
+ * new read too.
+ */
+export async function rereadTerminalEnv(log?: (message: string) => void): Promise<void> {
+  envRead = null
+  await adoptTerminalEnv(warmTerminalEnv, log)
 }
 
 /**
@@ -401,6 +431,49 @@ export class ShellRuns {
       }
     }
   }
+}
+
+/** How a process that ran to its end ended, and what it printed (both streams, as they came, within SHELL_OUTPUT_MAX). */
+export interface Ran {
+  /** Null when a signal ended it. */
+  code: number | null
+  output: string
+}
+
+/**
+ * Reads a started process to its end: its output, both streams together as they came, kept within SHELL_OUTPUT_MAX and
+ * stripped of escape sequences. Rejects only when the process could not start. `stop` is its Stop: once it aborts (or
+ * if it already has), the process's group (its own when started `detached`, else the process) is SIGKILLed and the read
+ * answers at once, code null, with the output so far, so nothing the process left holding its pipes keeps it waiting.
+ */
+export function readToEnd(child: ShellChild, stop?: AbortSignal): Promise<Ran> {
+  return new Promise((resolve, reject) => {
+    const out = new Bounded()
+    let settled = false
+    const settle = (end: () => void) => {
+      if (settled) return
+      settled = true
+      stop?.removeEventListener('abort', stopped)
+      end()
+    }
+    const ended = (code: number | null) =>
+      settle(() => {
+        out.finish()
+        resolve({ code, output: out.text() })
+      })
+    function stopped() {
+      signal(child, 'SIGKILL')
+      ended(null)
+    }
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8')
+      stream.on('data', (chunk: string) => !settled && out.add(chunk))
+    }
+    child.on('error', (err) => settle(() => reject(err)))
+    child.on('close', (code) => ended(code))
+    if (stop?.aborted) stopped()
+    else stop?.addEventListener('abort', stopped, { once: true })
+  })
 }
 
 /** A command as the thread reads it: a running one's output so far, a finished one as it ended. */

@@ -8,7 +8,7 @@ import { applyAutoPick, createAgents, providerShown, readPreferredAgent, readSet
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY } from '../../src/shared/agents'
 
 let root: string
 let db: DatabaseSync
@@ -88,7 +88,7 @@ describe('createAgents', () => {
     const d = detector(only('gemini'))
     const agents = createAgents(db, d)
     expect(agents.current()).toBeNull()
-    expect(await agents.detect()).toEqual({ detected: only('gemini'), preferred: 'gemini' })
+    expect(await agents.detect()).toEqual({ detected: only('gemini'), preferred: 'gemini', onboarded: false })
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('gemini')
     expect(agents.current()).toEqual(only('gemini'))
     await agents.detect(true)
@@ -97,9 +97,47 @@ describe('createAgents', () => {
 
   it('answers the stored preferred agent as it is when there is a choice, and null when none is stored', async () => {
     const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
-    expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: null })
+    expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: null, onboarded: false })
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')
-    expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: 'codex' })
+    expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: 'codex', onboarded: true })
+  })
+
+  it("a first run's auto-pick does not count as setup finished: only the preferred agent stored at launch, or Continue, does", async () => {
+    const agents = createAgents(db, detector(only('claude')))
+    expect((await agents.detect()).onboarded).toBe(false)
+    // Still a first run on a later answer, though the auto-pick stored Claude.
+    expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('claude')
+    expect((await agents.detect(true)).onboarded).toBe(false)
+    // Setup's Continue stores the setting: answered at once, without a relaunch.
+    setSetting(db, ONBOARDED_KEY, '1')
+    expect((await agents.detect()).onboarded).toBe(true)
+  })
+
+  it("quitting a first run's setup after its auto-pick shows setup again on the next launch; Continue then finishes it", async () => {
+    expect((await createAgents(db, detector(only('claude'))).detect()).onboarded).toBe(false)
+    expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('claude')
+    expect(getSetting(db, ONBOARDING_PENDING_KEY)).toBe('1')
+    // The next launch: Claude is stored, but setup was never finished.
+    const relaunched = createAgents(db, detector(only('claude')))
+    expect((await relaunched.detect()).onboarded).toBe(false)
+    // Setup's Continue (finishSetup) stores the setting and clears the marker.
+    setSetting(db, ONBOARDED_KEY, '1')
+    setSetting(db, ONBOARDING_PENDING_KEY, '0')
+    expect((await relaunched.detect()).onboarded).toBe(true)
+    expect((await createAgents(db, detector(only('claude'))).detect()).onboarded).toBe(true)
+  })
+
+  it('an auto-pick once setup is finished marks nothing pending', async () => {
+    setSetting(db, ONBOARDED_KEY, '1')
+    await createAgents(db, detector(only('codex'))).detect()
+    expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('codex')
+    expect(getSetting(db, ONBOARDING_PENDING_KEY)).toBeNull()
+  })
+
+  it('an Orbit from before the setting, with a preferred agent stored, counts as onboarded (no setup page after upgrading)', async () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    expect((await createAgents(db, detector(only('claude'))).detect()).onboarded).toBe(true)
+    expect(getSetting(db, ONBOARDED_KEY)).toBeNull()
   })
 })
 

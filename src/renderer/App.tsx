@@ -26,7 +26,7 @@ import type { SearchTarget } from './search/Search'
 import { SettingsPage } from './SettingsPage'
 import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
-import { setupAsking, setupState } from '../shared/agents'
+import { setupPage, setupState } from '../shared/agents'
 import { Covered, SetupCovers } from './state/covered'
 import { AgentsProvider, useAgents } from './state/useAgents'
 import { DotProvider } from './state/useDot'
@@ -129,10 +129,11 @@ function StartDock({
 
 function Shell({ bridge }: { bridge: OrbitBridge }) {
   const orbit = useOrbit(bridge)
-  // Setup covers the content area until a preferred agent is chosen or one is installed; the tab strip waits under it.
+  // Setup covers the content area until a preferred agent is chosen or one is installed, and on a first run until its
+  // Continue; the tab strip waits under it.
   const agents = useAgents()
   const setup = setupState(agents.detected, agents.stored)
-  const setupShown = setupAsking(setup)
+  const setupShown = setupPage(setup, agents.detected, agents.onboarded)
   const asking = setupShown !== null
   // With a preferred agent stored the board opens at once, and setup covers it only if detection then asks for it; a
   // fresh install waits for detection.
@@ -618,6 +619,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}
+                    cowork={bridge.cowork}
                     remoteControl={bridge}
                     voice={bridge.voice}
                     storage={bridge.storage}
@@ -631,7 +633,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {setupShown && (
                 <div className={styles.settingsLayer}>
                   {errorLine}
-                  <SetupPage state={setupShown} />
+                  <SetupPage state={setupShown} cowork={bridge.cowork} />
                 </div>
               )}
             </main>

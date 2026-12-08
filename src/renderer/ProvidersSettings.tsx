@@ -1,5 +1,6 @@
 import { Button, InputControlItem, Text } from '@orbit/design-system'
 import { useCallback, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { effectiveHidden, installedAgents } from '../shared/agents'
 import type { AgentPresence } from '../shared/agents'
 import { isChromeProvider } from '../shared/chrome'
@@ -9,8 +10,10 @@ import { CLI_PROVIDERS } from '../shared/types'
 import type { CliProvider, OrbitBridge } from '../shared/types'
 import { severityOf } from '../shared/usage'
 import type { ProviderUsage, UsageWindow } from '../shared/usage'
+import { AgentStatus } from './AgentActions'
 import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
+import { CoworkSetupBlock } from './CoworkSetup'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../shared/providerNames'
 import { ModelsSettings } from './ModelsSettings'
@@ -28,7 +31,8 @@ const PRESENCE: Record<AgentPresence, string> = { installed: 'Installed', missin
 const RESET_TICK_MS = 60_000
 
 /**
- * The Providers section of Settings: each provider in order with its brand mark, whether detection found it, a Show
+ * The Providers section of Settings: each provider in order with its brand mark, whether detection found it (with
+ * Install while it is missing, and for Claude, Sign in while signed out), a Show
  * checkbox, and under it the usage its CLI last reported (every window, how much is used, when it resets) or why there
  * is none. Turning Show off stores the provider in `providers.hidden` (useAgents' setHidden), which hides it everywhere
  * at once (pickers, setup, defaults, the usage corner); the last installed provider still shown cannot be hidden, so
@@ -36,15 +40,17 @@ const RESET_TICK_MS = 60_000
  * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
  * Check again looks for Google Chrome again too; then a Phone line (RemoteControlLine), whether their sessions open from
  * the maker's phone app. Every shown, installed provider ends with its Models checklist (ModelsSettings), which models
- * its pickers list.
+ * its pickers list; Claude's, on a Mac with Cowork data, with its Cowork line (CoworkSetupBlock).
  */
 export function ProvidersSettings({
   settings,
   chrome,
+  cowork,
   remoteControl,
 }: {
   settings: OrbitBridge['settings']
   chrome: OrbitBridge['chrome']
+  cowork: OrbitBridge['cowork']
   remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
 }) {
   const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
@@ -94,47 +100,23 @@ export function ProvidersSettings({
     <>
       <div role="group" aria-label="Providers" className={styles.group}>
         {CLI_PROVIDERS.map((p) => {
-          const name = PROVIDER_NAME[p]
-          const presence = raw?.[p]
           const shown = !hidden.includes(p)
-          const last = shown && lastShown(p)
           return (
-            <div key={p} role="group" aria-label={name} className={styles.provider}>
-              <div className={styles.row}>
-                <span className={styles.providerName}>
-                  <span className={styles.mark} style={{ color: HOST_COLOR[p] }}>
-                    <HostMark provider={p} size={16} />
-                  </span>
-                  <Text variant="body-sm" tone="secondary">
-                    {name}
-                  </Text>
-                  <Text variant="body-sm" tone="tertiary">
-                    {checking || !presence ? 'Checking' : PRESENCE[presence]}
-                  </Text>
-                </span>
-                <InputControlItem
-                  variant="checkbox"
-                  className={styles.show}
-                  label={
-                    <Text as="span" variant="body-sm" tone="inherit">
-                      Show
-                    </Text>
-                  }
-                  aria-label={`Show ${name}`}
-                  state={shown ? 'selected' : 'enabled'}
-                  disabled={last}
-                  onToggle={() => setShown(p, !shown)}
-                />
-              </div>
-              {shown && presence === 'installed' && <Usage usage={snapshot[p]} now={now} />}
-              {shown && presence === 'installed' && (
-                <div className={styles.lines}>
-                  {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
-                  {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
-                  <ModelsSettings provider={p} />
-                </div>
-              )}
-            </div>
+            <Provider
+              key={p}
+              provider={p}
+              presence={checking ? undefined : raw?.[p]}
+              shown={shown}
+              last={shown && lastShown(p)}
+              usage={snapshot[p]}
+              now={now}
+              onShow={(show) => setShown(p, show)}
+            >
+              {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
+              {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
+              <ModelsSettings provider={p} />
+              {p === 'claude' && <CoworkSetupBlock cowork={cowork} layout="settings" />}
+            </Provider>
           )
         })}
       </div>
@@ -145,6 +127,67 @@ export function ProvidersSettings({
       </div>
       {error && <SettingsError error={error} />}
     </>
+  )
+}
+
+/**
+ * One provider's band: its mark, name and what detection found (Checking while unknown or under way), with Install
+ * while it is missing or Sign in while Claude is signed out, and its Show box; a failed install or sign-in under the
+ * row; then, shown and installed, its usage and its lines (`children`).
+ */
+function Provider({
+  provider,
+  presence,
+  shown,
+  last,
+  usage,
+  now,
+  onShow,
+  children,
+}: {
+  provider: CliProvider
+  presence: AgentPresence | undefined
+  shown: boolean
+  last: boolean
+  usage: ProviderUsage | undefined
+  now: number
+  onShow(show: boolean): void
+  children: ReactNode
+}) {
+  const name = PROVIDER_NAME[provider]
+  return (
+    <div role="group" aria-label={name} className={styles.provider}>
+      <AgentStatus provider={provider} presence={presence} fallback={presence ? PRESENCE[presence] : 'Checking'}>
+        {(status) => (
+          <div className={styles.row}>
+            <span className={styles.providerName}>
+              <span className={styles.mark} style={{ color: HOST_COLOR[provider] }}>
+                <HostMark provider={provider} size={16} />
+              </span>
+              <Text variant="body-sm" tone="secondary">
+                {name}
+              </Text>
+              {status}
+            </span>
+            <InputControlItem
+              variant="checkbox"
+              className={styles.show}
+              label={
+                <Text as="span" variant="body-sm" tone="inherit">
+                  Show
+                </Text>
+              }
+              aria-label={`Show ${name}`}
+              state={shown ? 'selected' : 'enabled'}
+              disabled={last}
+              onToggle={() => onShow(!shown)}
+            />
+          </div>
+        )}
+      </AgentStatus>
+      {shown && presence === 'installed' && <Usage usage={usage} now={now} />}
+      {shown && presence === 'installed' && <div className={styles.lines}>{children}</div>}
+    </div>
   )
 }
 

@@ -77,6 +77,12 @@ export interface AppTitles {
 }
 
 /** What a listing needs from the scan around it: today, the app state read once per scan. */
+/** A watched folder where only some writes mean sessions changed: those whose path, relative to it, `accepts` takes. */
+export interface WatchedFolder {
+  path: string
+  accepts: (relativePath: string) => boolean
+}
+
 export interface ScanContext {
   appState?: Map<string, AppState>
 }
@@ -106,8 +112,8 @@ export interface SessionSource {
   listingVersion?: number
   /** The provider's cursor rule: the newest listed activity a cursor may take, given when the listing started. */
   cursorCap(listStart: number): number
-  /** Folders whose writes mean this provider's sessions changed. */
-  folders(): string[]
+  /** Folders whose writes mean this provider's sessions changed: each whole, or only the writes its `accepts` takes. */
+  folders(): (string | WatchedFolder)[]
   /**
    * The provider app's own append-only log of the names it gave its sessions. Its `file()` is watched through its own
    * folder, not recursively (the rest of that folder's writes do not mean sessions changed); `read` reads it from byte
@@ -146,8 +152,9 @@ export interface SessionSource {
    */
   readRecord?(path: string): Promise<ThreadRecord | null>
   /**
-   * How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. `ofRun`: the
-   * session is a run's (runOpenWays), which its app may take over by link even when it has no record of it yet.
+   * How a tracked session opens in its app, and how to resume it in a terminal, built only from stored ids. `startedIn`:
+   * where it was started, which can decide its app (null: not known). `ofRun`: the session is a run's (runOpenWays),
+   * which its app may take over by link even when it has no record of it yet.
    */
-  open(session: Pick<ExternalSession, 'nativeRef' | 'desktopSessionId'> & { ofRun?: boolean }): OpenWays
+  open(session: Pick<ExternalSession, 'nativeRef' | 'desktopSessionId' | 'startedIn'> & { ofRun?: boolean }): OpenWays
 }

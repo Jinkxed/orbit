@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { adoptTerminalEnv, SHELL_SCRIPT, ShellRuns, spawnLoginShell, warmTerminalEnv, type ShellChild, type SpawnShell } from '../../src/main/shell'
+import { stoppableByKey } from '../../src/main/serial'
+import { adoptTerminalEnv, readToEnd, SHELL_SCRIPT, ShellRuns, spawnLoginShell, warmTerminalEnv, type ShellChild, type SpawnShell } from '../../src/main/shell'
 import type { ShellRun } from '../../src/shared/shell'
-import { waitUntil } from '../processes'
+import { alive, waitUntil } from '../processes'
 
 /** A plain /bin/sh in its own group, as spawnLoginShell runs the login shell: real processes, no profile to load. */
 const sh: SpawnShell = (command, cwd) => spawn('/bin/sh', ['-c', SHELL_SCRIPT, 'sh', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -325,6 +326,31 @@ describe('adoptTerminalEnv', () => {
     expect(process.env['ORBIT_GEMINI_BIN']).toBe('/shell/agy')
   })
 
+  it("puts ~/.local/bin after the terminal's PATH when it exists there and the PATH lacks it (the Claude installer edits no profile)", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-home-'))
+    try {
+      const localBin = join(home, '.local', 'bin')
+      // No ~/.local/bin yet: PATH is the terminal's as it is.
+      await adoptTerminalEnv(async () => ({ PATH: '/opt/homebrew/bin:/usr/bin', HOME: home }))
+      expect(process.env['PATH']).toBe('/opt/homebrew/bin:/usr/bin')
+      mkdirSync(localBin, { recursive: true })
+      await adoptTerminalEnv(async () => ({ PATH: '/opt/homebrew/bin:/usr/bin', HOME: home }))
+      expect(process.env['PATH']).toBe(`/opt/homebrew/bin:/usr/bin:${localBin}`)
+      // Already on the terminal's PATH: its place there is kept, not added again.
+      await adoptTerminalEnv(async () => ({ PATH: `${localBin}:/usr/bin`, HOME: home }))
+      expect(process.env['PATH']).toBe(`${localBin}:/usr/bin`)
+      // A read that fails keeps the launch's PATH, which gains it too: Finder's PATH never has it.
+      vi.stubEnv('HOME', home)
+      await adoptTerminalEnv(() => Promise.reject(new Error('no shell')), () => {})
+      expect(process.env['PATH']).toBe(`${localBin}:/usr/bin`)
+      vi.stubEnv('PATH', '/usr/bin:/bin')
+      await adoptTerminalEnv(() => Promise.reject(new Error('no shell')), () => {})
+      expect(process.env['PATH']).toBe(`/usr/bin:/bin:${localBin}`)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('removes nothing the launch had', async () => {
     await adoptTerminalEnv(async () => ({ PATH: '/shell/bin' }))
     expect(process.env['LANG']).toBe('C')
@@ -377,5 +403,23 @@ describe('spawnLoginShell', () => {
     runs = new ShellRuns(() => {}, spawnLoginShell)
     const run = await ended('run:r1', runs.start('run:r1', dir, 'echo "$0:$#:$1"').id)
     expect(run.stdout).toMatch(/^(zsh|bash|sh|ksh|dash):0:\n$/)
+  })
+})
+
+describe('readToEnd with a Stop', () => {
+  it("the quit's stopAll kills a stoppable run's whole process group, and the run answers Stopped-style at once", async () => {
+    const agentRuns = stoppableByKey<string>()
+    // A detached shell (its own group) that starts a child in the background and keeps running, as an installer does.
+    const child = sh('sleep 60 & echo "$!"; sleep 60', dir) as ShellChild
+    const ran = agentRuns.run('install:claude', (stop) => readToEnd(child, stop))
+    let printed = ''
+    child.stdout.on('data', (chunk: string) => (printed += chunk))
+    await waitUntil(() => expect(printed).toMatch(/^\d+\n/), ran)
+    const sleeper = Number(printed.trim())
+    expect(alive(child.pid!)).toBe(true)
+    expect(alive(sleeper)).toBe(true)
+    agentRuns.stopAll()
+    expect(await ran).toEqual({ code: null, output: `${sleeper}\n` })
+    await waitUntil(() => expect([alive(child.pid!), alive(sleeper)]).toEqual([false, false]))
   })
 })

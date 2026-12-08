@@ -15,10 +15,10 @@ import type { BackgroundJob, NeedsYouReason, OutsideRow, Provider, Run, RunOutsi
 import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
-import { dropCard } from '../store/board'
+import { dropCard, rekeyCard } from '../store/board'
 import { costsBySession, rowCost, runCost } from '../store/costs'
 import { iso, stmt, transaction } from '../store/db'
-import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
+import { continuedRunOf, getExternalSession, listExternalSessions, markContinuedAs, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad, setClaudeRunning, upsertExternalSession } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
 import { createRun, getRun, listBoardRuns } from '../store/runs'
@@ -49,6 +49,12 @@ export interface FileDeps {
   log?: (message: string) => void
   /** Told once the claim transaction commits (for a session filed already too), before the history read. */
   onClaimed?: () => void
+  /**
+   * The session Orbit continues instead of the outside one's own, made before filing (a Cowork session converted to a
+   * Claude Code one): the new run takes its native ref and folder, and its own row, filed as the run; the outside one is
+   * hidden and points at the run (markContinuedAs). A session filed or continued already keeps its run's.
+   */
+  prepared?: { nativeRef: string; folder: string }
 }
 
 export { sessionRefKey }
@@ -338,23 +344,46 @@ export async function fileOutsideSession(db: DatabaseSync, id: string, deps: Fil
     const s = getExternalSession(db, id)
     if (!s) throw new Error(`Unknown outside session ${id}`)
     if (s.state === 'filed' && s.runId) return { run: getRun(db, s.runId)!, created: false }
+    const continued = s.state === 'dismissed' ? continuedRunOf(db, id) : null
+    if (continued) return { run: getRun(db, continued)!, created: false }
     if (s.state === 'dismissed') throw new Error('That session was dismissed')
+    const { prepared } = deps
     const run = createRun(db, {
       instruction: s.title?.trim() || firstLine(s.firstMessage),
       provider: s.provider,
       model: UNKNOWN_MODEL,
       effort: null,
       permissionProfile: 'auto',
-      folder: s.folder ?? '',
+      folder: prepared?.folder ?? s.folder ?? '',
       origin: 'external',
-      nativeRef: s.nativeRef,
+      nativeRef: prepared?.nativeRef ?? s.nativeRef,
       status: 'idle',
       // A side session continued in Orbit stays under the session that started it.
       // A dot's local task keeps the dot marker as it is (the board resolves it to the dot's row).
       parentRef: s.parentRef ? parentKeyOf(s.provider, s.parentRef) : null,
     })
     // As a run it keeps its card, group and pin.
-    if (!markFiled(db, id, run.id)) throw new Error(`Outside session ${id} changed while filing`)
+    if (!prepared) {
+      if (!markFiled(db, id, run.id)) throw new Error(`Outside session ${id} changed while filing`)
+      return { run, created: true }
+    }
+    // Continuing another session: that one gets its own row, filed as the run (its record is the run's to read), and
+    // this one, moved into it, is hidden, pointing at the run. The card moves to the new session.
+    const row = upsertExternalSession(db, {
+      provider: s.provider,
+      nativeRef: prepared.nativeRef,
+      folder: prepared.folder,
+      title: s.title,
+      firstMessage: s.firstMessage,
+      lastActivityAt: s.lastActivityAt,
+      startedAt: s.startedAt ?? null,
+      parentRef: s.parentRef,
+    })
+    if (!markFiled(db, row.id, run.id) || !markContinuedAs(db, id, run.id)) throw new Error(`Outside session ${id} changed while filing`)
+    // Just made, so no process holds it: a turn it copied open (Cowork's VM ended mid-turn) never ends, and never holds
+    // Orbit's continue (continueBlock).
+    setClaudeRunning(db, [prepared.nativeRef], false)
+    rekeyCard(db, sessionCardKey(s.provider, s.nativeRef), sessionCardKey(run.provider, prepared.nativeRef))
     return { run, created: true }
   })
   deps.onClaimed?.()
@@ -384,10 +413,13 @@ export function dismissOutsideSession(db: DatabaseSync, id: string): void {
 
 /**
  * How a session opens, by its provider's source and built only from stored ids: a link to its app (Claude desktop for
- * a session it has, by the desktop's own id; the Codex app for any Codex thread) and the command that resumes it in a
- * terminal; each null when its provider has no source or the session has none.
+ * a session it has, by the desktop's own id, or Cowork for one started there; the Codex app for any Codex thread) and the
+ * command that resumes it in a terminal; each null when its provider has no source or the session has none.
  */
-export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'provider' | 'nativeRef' | 'desktopSessionId'>): OpenWays {
+export function openWays(
+  sources: SessionLinks[],
+  s: Pick<ExternalSession, 'provider' | 'nativeRef' | 'desktopSessionId' | 'startedIn'>,
+): OpenWays {
   return sources.find((source) => source.provider === s.provider)?.open(s) ?? { url: null, resume: null }
 }
 
@@ -397,5 +429,5 @@ export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'prov
  */
 export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef'>): OpenWays {
   const source = run.nativeRef ? sources.find((s) => s.provider === run.provider) : undefined
-  return source && run.nativeRef ? source.open({ nativeRef: run.nativeRef, desktopSessionId: null, ofRun: true }) : { url: null, resume: null }
+  return source && run.nativeRef ? source.open({ nativeRef: run.nativeRef, desktopSessionId: null, startedIn: null, ofRun: true }) : { url: null, resume: null }
 }

@@ -63,7 +63,42 @@
   --item-fill: transparent;
 }
 
-/* A row that cannot be picked: its name, then Install at the right. */
+/* An installed agent: its radio across the row, then Found (or Sign in) at the right; a failure under both. */
+.pick + .pick {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.pickRow {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-md);
+  padding-right: var(--padding-md);
+}
+
+.list .pickRow .choice[data-variant][data-state] {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+/* What detection found, then the row's Install or Sign in. */
+.status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--padding-md);
+}
+
+/* A failed install or sign-in, under its row, starting where the names do. */
+.failure {
+  padding: 0 var(--padding-md) var(--padding-sm) calc(var(--padding-md) + var(--size-height-contained-md) + var(--gap-lg));
+}
+
+.agent:not([data-indent]) .failure {
+  padding-left: 0;
+}
+
+/* A row that cannot be picked: its name, then Not found and Install at the right. */
 .row {
   display: flex;
   align-items: center;
@@ -75,7 +110,7 @@
 }
 
 /* Under radios, the name starts where theirs do: the row's inset, the radio's hit area, and the gap after it. */
-.row[data-indent] {
+.agent[data-indent] .row {
   padding-left: calc(var(--padding-md) + var(--size-height-contained-md) + var(--gap-lg));
 }
 
@@ -93,8 +128,9 @@
 }
 
 /* The rows rise in, one beat apart, once. */
-.list .choice,
-.row {
+.radios > .choice,
+.pick,
+.agent {
   animation: rise 280ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   animation-delay: calc(var(--rise-index, 0) * 50ms + 60ms);
 }
@@ -107,8 +143,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .list .choice,
-  .row {
+  .radios > .choice,
+  .pick,
+  .agent {
     animation: none;
   }
 }

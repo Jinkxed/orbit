@@ -70,6 +70,7 @@ export function SettingsPage({
   settings,
   approvalHook,
   chrome,
+  cowork,
   remoteControl,
   voice,
   storage,
@@ -93,6 +94,8 @@ export function SettingsPage({
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
+  /** Cowork's plugins and scheduled tasks, brought to Claude Code from Claude's Providers lines. */
+  cowork: OrbitBridge['cowork']
   /** Each provider's phone connection and its changes, for the Phone lines in Providers. */
   remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
   voice: OrbitBridge['voice']
@@ -166,7 +169,7 @@ export function SettingsPage({
           </div>
         )
       case 'providers':
-        return <ProvidersSettings settings={settings} chrome={chrome} remoteControl={remoteControl} />
+        return <ProvidersSettings settings={settings} chrome={chrome} cowork={cowork} remoteControl={remoteControl} />
       case 'schedule':
         return <ScheduleSettings settings={settings} />
       case 'approvals':

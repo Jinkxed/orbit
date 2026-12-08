@@ -1508,7 +1508,7 @@ describe('claude adapter default spawn', () => {
     const adapter = new ClaudeAdapter({
       injectSkills: noSkills,
       binPath: bin,
-      env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') },
+      env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(home, 'projects') },
       keeperLaunch: LAUNCH,
       pendingJobs: async () => [],
     })
@@ -1546,7 +1546,7 @@ describe('claude adapter default spawn', () => {
   })
 
   it('a run the keeper would refuse fails at its start, with the reason, before any keeper starts', async () => {
-    const adapter = (binPath = FAKE_BIN, injectSkills: ClaudeAdapterOptions['injectSkills'] = noSkills) => new ClaudeAdapter({ binPath, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [], injectSkills })
+    const adapter = (binPath = FAKE_BIN, injectSkills: ClaudeAdapterOptions['injectSkills'] = noSkills) => new ClaudeAdapter({ binPath, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [], injectSkills })
     for (const [run, binPath, reason] of [
       [{ ...newRun(), model: 'claude\nopus' }, FAKE_BIN, /Claude model "claude\\nopus" is not one argument/],
       [{ ...newRun(), model: '--dangerously-skip-permissions' }, FAKE_BIN, /starts with "-"/],
@@ -1569,7 +1569,7 @@ describe('claude adapter default spawn', () => {
   })
 
   it('forks a session whose id is not a UUID under a keeper, as a plain child does; a long title is cut, not refused', async () => {
-    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
     const run = { ...newRun(), forkFrom: 'sess-abc', title: 'T'.repeat(100_000) }
     await adapter.start(run, msg('hi'))
     expect(JSON.parse(readFileSync(join(dirOf(run.runId), KEEPER_FILES.child), 'utf8'))).toMatchObject({ forkFrom: 'sess-abc', resume: false })
@@ -1584,7 +1584,7 @@ describe('claude adapter default spawn', () => {
 
   it('runs a run that ends with Orbit (Tasks) as a plain child, whatever its id, resumes it as one, and dispose stops it', async () => {
     const bin = FAKE_BIN
-    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: bin, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: bin, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: LAUNCH, pendingJobs: async () => [] })
     const events: NormalizedEvent[] = []
     adapter.onEvent((_runId, e) => events.push(e))
     // Tasks' run ids are not plain ids, which no keeper folder could take.
@@ -1621,7 +1621,7 @@ describe('claude adapter: a start whose keeper is held', () => {
     return pid
   }
   const make = () => {
-    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: HELD_LAUNCH, pendingJobs: async () => [] })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: FAKE_BIN, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(home, 'projects') }, keeperLaunch: HELD_LAUNCH, pendingJobs: async () => [] })
     const events: { runId: string; e: NormalizedEvent }[] = []
     adapter.onEvent((runId, e) => events.push({ runId, e }))
     return { adapter, events }

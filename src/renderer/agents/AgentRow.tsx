@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { ArrowRight, ArrowUpRight, ChevronRight, CircleMinus, CircleX } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, ChevronRight, CircleDashed, CircleMinus, CircleX } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
@@ -17,7 +17,8 @@ import { agoWords, nextWords } from './words'
 
 /**
  * Each run result's mark, in the board's language: Working's spinning arc in blue, Needs you's triangle in amber, a
- * finished run's check in Done's green, a failure's cross in the system's red, and a skip in slate.
+ * finished run's check in Done's green, a failure's cross in the system's red, a skip in slate, and a run whose outcome
+ * its source never records as a dashed circle in tertiary text, read "Ran" (never Done without evidence).
  */
 const RESULT_LOOK: Record<AgentRunResult, { Icon: LucideIcon; color: string; label: string }> = {
   running: { ...STATUS_LOOK.working, label: 'Running' },
@@ -25,6 +26,7 @@ const RESULT_LOOK: Record<AgentRunResult, { Icon: LucideIcon; color: string; lab
   ok: { ...STATUS_LOOK.done, label: 'Done' },
   failed: { Icon: CircleX, color: 'var(--fg-system-destructive)', label: 'Failed' },
   skipped: { Icon: CircleMinus, color: 'var(--status-ready)', label: 'Skipped' },
+  unknown: { Icon: CircleDashed, color: 'var(--fg-tertiary)', label: 'Ran' },
 }
 
 /** A run result's mark, decorative unless `spoken` (then its word is read out). */

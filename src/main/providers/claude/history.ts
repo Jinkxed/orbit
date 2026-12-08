@@ -15,6 +15,7 @@ import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
+import { coworkTranscriptPath, isKnownCoworkSession } from '../../cowork/records'
 import { describeJobs, stepOf } from './jobs'
 import { isStopLoopText } from './stopLoop'
 
@@ -84,6 +85,44 @@ export async function findTranscript(projectsDir: string, sessionId: string): Pr
   let best: { path: string; mtimeMs: number } | null = null
   for (const f of found) if (f && (!best || f.mtimeMs > best.mtimeMs)) best = f
   return best?.path ?? null
+}
+
+/** The longest project folder name the CLI writes whole; a longer one is cut and given a hash of the path. */
+const PROJECT_NAME_MAX = 200
+
+/** The CLI's string hash (Java's String.hashCode over UTF-16 code units), as Claude Code 2.1.319 computes it. */
+function cliHash(s: string): number {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0
+  return h
+}
+
+/**
+ * The project folder name the CLI gives a cwd, as Claude Code 2.1.319 does: every character but an ASCII letter or digit
+ * as '-', and past PROJECT_NAME_MAX characters, the first PROJECT_NAME_MAX and the path's hash in base 36.
+ */
+export function claudeProjectName(path: string): string {
+  const name = path.replace(/[^a-zA-Z0-9]/g, '-')
+  return name.length > PROJECT_NAME_MAX ? `${name.slice(0, PROJECT_NAME_MAX)}-${Math.abs(cliHash(path)).toString(36)}` : name
+}
+
+/**
+ * Where the CLI keeps a session it runs in `cwd`: `<projects>/<claudeProjectName(cwd)>/<id>.jsonl`. `cwd` is the CLI's
+ * own, a resolved path (`/private/var`, never `/var`): a folder Orbit picks is resolved (realpath) before it is named.
+ */
+export const claudeTranscriptFile = (projectsDir: string, cwd: string, sessionId: string): string =>
+  join(projectsDir, claudeProjectName(cwd), `${sessionId}.jsonl`)
+
+/**
+ * A Claude session's transcript wherever the CLI wrote it: under the projects folder (findTranscript), or in the Cowork
+ * session that ran it (coworkTranscriptPath), read in place; null when neither has it. A session the last read of
+ * Cowork's records knows is looked for there first, sparing a pass over every project folder.
+ */
+export async function findClaudeTranscript(nativeRef: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const projects = () => findTranscript(claudeProjectsDir(env), nativeRef)
+  const cowork = () => coworkTranscriptPath(nativeRef, env)
+  const [first, then] = isKnownCoworkSession(nativeRef, env) ? [cowork, projects] : [projects, cowork]
+  return (await first()) ?? (await then())
 }
 
 /**
@@ -732,8 +771,12 @@ export async function readClaudeHistory(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ProviderHistory | null> {
   if (!SESSION_ID_RE.test(nativeRef)) return null
-  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
-  if (!path) return null
+  const path = await findClaudeTranscript(nativeRef, env)
+  return path ? readClaudeHistoryAt(path) : null
+}
+
+/** readClaudeHistory on the transcript at `path`, already found. */
+async function readClaudeHistoryAt(path: string): Promise<ProviderHistory> {
   const handle = await open(path, 'r')
   try {
     const { size } = await handle.stat()
@@ -930,7 +973,7 @@ export async function readClaudeHead(path: string): Promise<ClaudeHead> {
  */
 export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<BackgroundJob[]> {
   if (!SESSION_ID_RE.test(nativeRef)) return []
-  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
+  const path = await findClaudeTranscript(nativeRef, env)
   if (!path) return []
   const handle = await open(path, 'r')
   let started: JobStart[]
@@ -940,7 +983,11 @@ export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEn
     written = new Date(mtimeMs).toISOString()
     if (tailScan(path, size) !== null) {
       await handle.close()
-      const history = await readClaudeHistory(nativeRef, env)
+      // The transcript found above; one removed since has no jobs.
+      const history = await readClaudeHistoryAt(path).catch((err: unknown) => {
+        if (isMissing(err)) return null
+        throw err
+      })
       return liveBackgroundJobs(history?.jobs, written, now)
     }
     started = await resumeScan(path, handle, size)

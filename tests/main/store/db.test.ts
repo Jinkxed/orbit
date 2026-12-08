@@ -589,9 +589,10 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     [30, 'r-invoices', 'Reconcile the zebracorn invoices'],
   ])
   // Sessions, tasks and what runs own keep every other column.
-  // The filed session of a run that was in a goal waits on no one either; the board run's session still does.
+  // The filed session of a run that was in a goal waits on no one either; the board run's session still does. A column
+  // added since (continued_run_id) is empty.
   expect(db.prepare('SELECT * FROM external_sessions ORDER BY id').all()).toEqual(
-    without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => (e['id'] === 'e-invoices' ? { ...e, waits_on_you: 0 } : e)),
+    without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => ({ ...e, continued_run_id: null, ...(e['id'] === 'e-invoices' ? { waits_on_you: 0 } : {}) })),
   )
   expect(db.prepare("SELECT waits_on_you FROM external_sessions WHERE id = 'e-memo'").get()).toEqual({ waits_on_you: 1 })
   expect(db.prepare('SELECT * FROM todos ORDER BY id').all()).toEqual(without(before.todos, ['goal_id']))

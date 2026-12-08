@@ -1613,6 +1613,7 @@ describe('ThreadView: a new session in this card', () => {
         model: 'claude-opus-5-5',
         folder: '/Users/me/work/vale',
         forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it" },
+        forkMode: { claude: 'native', codex: 'context' },
         live: false,
       })),
       start: vi.fn(async () => run({ id: 'child-1', provider: 'claude' })),

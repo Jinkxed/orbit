@@ -2,9 +2,10 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readClaudeHistory } from '../../../../src/main/providers/claude/history'
-import { claudeSource } from '../../../../src/main/outside/sources/claude'
+import { isCoworkSessionWrite } from '../../../../src/main/cowork/paths'
+import { ClaudeAppState, claudeSource } from '../../../../src/main/outside/sources/claude'
 import { LiveSnapshot } from '../../../../src/main/outside/liveness'
 import { readThread } from '../../../../src/main/outside/thread/tail'
 import { runSourceContract } from './contract'
@@ -15,15 +16,18 @@ const line = (o: Record<string, unknown>) => JSON.stringify(o)
 let root: string
 let projects: string
 let desktop: string
+let cowork: string
 let env: NodeJS.ProcessEnv
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-claude-source-'))
   projects = join(root, 'projects')
   desktop = join(root, 'claude-code-sessions')
+  cowork = join(root, 'local-agent-mode-sessions')
   mkdirSync(join(projects, '-tmp-orbit-fixture-project'), { recursive: true })
   mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
-  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop }
+  mkdirSync(join(cowork, 'acct', 'org'), { recursive: true })
+  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CLAUDE_COWORK_SESSIONS_DIR: cowork }
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
@@ -125,23 +129,23 @@ describe('claudeSource', () => {
 
   it('a desktop session opens by url, a terminal session by resume command', () => {
     const source = make()
-    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x' })).toEqual({
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x', startedIn: null })).toEqual({
       url: 'claude://code/continue?session=local_x',
       resume: 'claude --resume abc',
     })
-    expect(source.open({ nativeRef: 'abc', desktopSessionId: null })).toEqual({ url: null, resume: 'claude --resume abc' })
-    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null })).toEqual({ url: null, resume: null })
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: null, startedIn: null })).toEqual({ url: null, resume: 'claude --resume abc' })
+    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, startedIn: null })).toEqual({ url: null, resume: null })
   })
 
   // claude://resume is what Claude Code's /desktop opens; the app imports the session by it, sdk-cli ones included.
   it("a run's session the app does not have opens by the resume link that hands it over; one the app has, by its own id", () => {
     const source = make()
-    expect(source.open({ nativeRef: 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2', desktopSessionId: null, ofRun: true })).toEqual({
+    expect(source.open({ nativeRef: 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2', desktopSessionId: null, startedIn: null, ofRun: true })).toEqual({
       url: 'claude://resume?session=a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
       resume: 'claude --resume a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
     })
-    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x', ofRun: true }).url).toBe('claude://code/continue?session=local_x')
-    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, ofRun: true })).toEqual({ url: null, resume: null })
+    expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x', startedIn: null, ofRun: true }).url).toBe('claude://code/continue?session=local_x')
+    expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, startedIn: null, ofRun: true })).toEqual({ url: null, resume: null })
   })
 
   it("archived is the asked refs the desktop app has archived, or as a scheduled task's run that does not wait on Chad", async () => {
@@ -247,10 +251,26 @@ describe('claudeSource', () => {
     expect(byRef.get('2b000000-0000-4000-8000-000000000003')).toMatchObject({ excluded: null, startedIn: 'claude' })
   })
 
-  it('watches the projects and desktop sessions folders, and caps a cursor one second behind the listing start', () => {
+  it('watches the projects, desktop sessions and Cowork folders, and caps a cursor one second behind the listing start', () => {
     const source = make()
-    expect(source.folders()).toEqual([projects, desktop])
+    expect(source.folders()).toEqual([projects, desktop, { path: cowork, accepts: isCoworkSessionWrite }])
     expect(source.cursorCap(5000)).toBe(4000)
+  })
+
+  it("takes only Cowork's session records, scheduled tasks and transcripts as a change, never its other files", () => {
+    for (const rel of ['acct/org/local_ab-1.json', 'acct/org/scheduled-tasks.json', 'acct/org/local_ab-1/.claude/projects/-sessions-vm/abc.jsonl']) {
+      expect(isCoworkSessionWrite(rel)).toBe(true)
+    }
+    for (const rel of [
+      'acct/org/local_ab-1/outputs/report.md',
+      'acct/org/local_ab-1/.claude/backups/x.json',
+      'acct/org/local_ab-1/audit.jsonl',
+      'acct/org/cowork_plugins/installed_plugins.json',
+      'acct/org/todos.json',
+      'acct/local_ab-1.json',
+    ]) {
+      expect(isCoworkSessionWrite(rel)).toBe(false)
+    }
   })
 
   it('reads a session thread from its transcript, and names the transcript as its record', async () => {
@@ -387,7 +407,7 @@ describe('claudeSource approval signals', () => {
   })
 
   it('watches the signals dir too, without creating it (launch does)', () => {
-    expect(makeWithSignals().folders()).toEqual([projects, desktop, signals])
+    expect(makeWithSignals().folders()).toEqual([projects, desktop, { path: cowork, accepts: isCoworkSessionWrite }, signals])
     expect(existsSync(signals)).toBe(false)
   })
 
@@ -403,5 +423,168 @@ describe('claudeSource approval signals', () => {
     expect((await makeWithSignals().appState!()).size).toBe(0)
     expect(markerExists(DESKTOP_REF)).toBe(false)
     expect(markerExists(TERMINAL_REF)).toBe(false)
+  })
+})
+
+describe('claudeSource: Cowork sessions', () => {
+  const VM = 'placeholder-vm-name'
+  const SELECTED = '/Users/placeholder/fixture/selected'
+
+  /** A Cowork record (`local_<id>.json`) as the Claude app writes it; `over` replaces fields. */
+  function coworkRecord(id: string, cliSessionId: string, over: Record<string, unknown> = {}): void {
+    writeFileSync(
+      join(cowork, 'acct', 'org', `local_${id}.json`),
+      JSON.stringify({
+        sessionId: `local_${id}`,
+        cliSessionId,
+        title: 'Placeholder Cowork task',
+        createdAt: 1_790_000_000_000,
+        lastActivityAt: 1_790_000_100_000,
+        isArchived: false,
+        userSelectedFolders: [SELECTED, '/Users/placeholder/fixture/other'],
+        vmProcessName: VM,
+        cwd: `/sessions/${VM}`,
+        systemPrompt: 'Placeholder system prompt',
+        ...over,
+      }),
+    )
+  }
+
+  /** Its transcript, in the session's own folder, as the VM's Claude Code writes it; returns its path. */
+  function coworkTranscript(id: string, cliSessionId: string, activeAt = 5000): string {
+    const dir = join(cowork, 'acct', 'org', `local_${id}`, '.claude', 'projects', `-sessions-${VM}`)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, `${cliSessionId}.jsonl`)
+    writeFileSync(
+      path,
+      [
+        line({ type: 'user', uuid: 'u-1', cwd: `/sessions/${VM}`, entrypoint: 'local-agent', isSidechain: false, timestamp: '2026-11-25T12:00:01.000Z', message: { role: 'user', content: 'Placeholder Cowork prompt' } }),
+        line({ type: 'assistant', uuid: 'a-1', timestamp: '2026-11-25T12:00:02.000Z', message: { id: 'm-1', content: [{ type: 'text', text: 'Placeholder Cowork answer' }] } }),
+      ].join('\n') + '\n',
+    )
+    utimesSync(path, new Date(activeAt), new Date(activeAt))
+    return path
+  }
+
+  const REF = '3c000000-0000-4000-8000-000000000001'
+
+  it('lists under a new listing version, so an install that listed before Cowork lists the first-scan window once more', () => {
+    // Version 2's cursor is past every Cowork transcript older than it; version 3 starts without one.
+    expect(make().listingVersion).toBe(3)
+  })
+
+  it('lists a Cowork session read from its transcript in place: started in Cowork, in its first selected folder, with its title', async () => {
+    coworkRecord('cw1', REF)
+    coworkTranscript('cw1', REF)
+    expect(await make().list(0, {})).toEqual([
+      {
+        provider: 'claude',
+        nativeRef: REF,
+        folder: SELECTED,
+        title: 'Placeholder Cowork task',
+        firstMessage: 'Placeholder Cowork prompt',
+        lastActivityAt: 5000,
+        startedAt: Date.parse('2026-11-25T12:00:01.000Z'),
+        startedIn: 'cowork',
+        excluded: null,
+        archived: false,
+        scheduled: false,
+        parentRef: null,
+      },
+    ])
+  })
+
+  it('lists one with no selected folder in none (never the VM path), and an archived one as archived', async () => {
+    coworkRecord('cw1', REF, { userSelectedFolders: [], isArchived: true })
+    coworkTranscript('cw1', REF)
+    expect(await make().list(0, {})).toMatchObject([{ nativeRef: REF, folder: null, archived: true }])
+  })
+
+  it('skips a record without a transcript, one that is not JSON, and a transcript older than since', async () => {
+    coworkRecord('cw1', REF)
+    coworkRecord('cw2', '3c000000-0000-4000-8000-000000000002')
+    writeFileSync(join(cowork, 'acct', 'org', 'local_cw3.json'), '{not json')
+    const source = make()
+    expect(await source.list(0, {})).toEqual([])
+    coworkTranscript('cw1', REF, 5000)
+    expect((await source.list(0, {})).map((s) => s.nativeRef)).toEqual([REF])
+    expect(await source.list(6000, {})).toEqual([])
+  })
+
+  it("lists a scheduled task's run as quiet (scheduled), whether by its session type or its task id, and archives it", async () => {
+    const byType = '3c000000-0000-4000-8000-000000000002'
+    const byTask = '3c000000-0000-4000-8000-000000000003'
+    coworkRecord('cw1', REF)
+    coworkRecord('cw2', byType, { sessionType: 'scheduled' })
+    coworkRecord('cw3', byTask, { scheduledTaskId: 'placeholder-task' })
+    for (const [id, ref] of [['cw1', REF], ['cw2', byType], ['cw3', byTask]] as const) coworkTranscript(id, ref)
+    const source = make()
+    const byRef = new Map((await source.list(0, {})).map((s) => [s.nativeRef, s.scheduled]))
+    expect(byRef).toEqual(new Map([[REF, false], [byType, true], [byTask, true]]))
+    expect(await source.archived!([REF, byType, byTask])).toEqual(new Set([byType, byTask]))
+  })
+
+  it("gives a Cowork session app state in Cowork's own map, with its own desktop id and no process check", async () => {
+    coworkRecord('cw1', REF, { scheduledTaskId: 'placeholder-task' })
+    coworkTranscript('cw1', REF)
+    const live = vi.fn(async () => null)
+    const source = claudeSource({ env, readHistory: (ref) => readClaudeHistory(ref, env), live })
+    const all = await source.appState!()
+    expect(all).toBeInstanceOf(ClaudeAppState)
+    const scanned = all as ClaudeAppState
+    expect(scanned.desktop.has(REF)).toBe(false)
+    expect(scanned.cowork.get(REF)).toBe(all.get(REF))
+    const state = all.get(REF)
+    expect(state).toMatchObject({ desktopSessionId: 'local_cw1', title: 'Placeholder Cowork task', cwd: SELECTED, scheduledTaskId: 'placeholder-task', startedAt: 1_790_000_000_000 })
+    expect(state?.hostRunning).toBeUndefined()
+    expect(live).toHaveBeenCalledWith([])
+  })
+
+  it('keeps Cowork apart from the desktop app when both use the same local id: each session keeps its own, and no parent crosses over', async () => {
+    const code = '3c000000-0000-4000-8000-00000000000c'
+    const parent = '3c000000-0000-4000-8000-00000000000d'
+    desktopFile('local_same', { sessionId: 'local_same', cliSessionId: code, title: 'Code session', spawnedFrom: { sessionId: 'local_parent' } })
+    coworkRecord('same', REF)
+    coworkRecord('parent', parent)
+    coworkTranscript('same', REF)
+    transcript(code, 5000)
+    const source = make()
+    const state = await source.appState!()
+    expect(state.get(code)).toMatchObject({ desktopSessionId: 'local_same', title: 'Code session', parentRef: null })
+    const parts = state as ClaudeAppState
+    expect([...parts.desktop.keys()]).toEqual([code])
+    expect([...parts.cowork.keys()].sort()).toEqual([REF, parent])
+    expect(state.get(REF)).toMatchObject({ desktopSessionId: 'local_same' })
+    const listed = new Map((await source.list(0, { appState: state })).map((s) => [s.nativeRef, s]))
+    expect(listed.get(code)).toMatchObject({ startedIn: 'claude', title: 'Code session', parentRef: null })
+    expect(listed.get(REF)).toMatchObject({ startedIn: 'cowork', title: 'Placeholder Cowork task' })
+  })
+
+  it('the desktop app wins a CLI session id both name, and lists that session once', async () => {
+    desktopFile('local_code', { sessionId: 'local_code', cliSessionId: REF, title: 'Code session' })
+    transcript(REF, 5000)
+    coworkRecord('cw1', REF)
+    coworkTranscript('cw1', REF)
+    const source = make()
+    const state = await source.appState!()
+    expect(state.get(REF)).toMatchObject({ desktopSessionId: 'local_code', title: 'Code session' })
+    expect(await source.list(0, { appState: state })).toMatchObject([{ nativeRef: REF, startedIn: 'claude', title: 'Code session' }])
+  })
+
+  it('a Cowork session opens in Cowork by its own id and resumes nowhere in place', () => {
+    const source = make()
+    expect(source.open({ nativeRef: REF, desktopSessionId: 'local_cw1', startedIn: 'cowork' })).toEqual({ url: 'claude://cowork/local_cw1', resume: null })
+    expect(source.open({ nativeRef: REF, desktopSessionId: 'local_cw1', startedIn: 'claude' }).url).toBe('claude://code/continue?session=local_cw1')
+  })
+
+  it('reads a Cowork session thread and history from its transcript in place', async () => {
+    coworkRecord('cw1', REF)
+    const path = coworkTranscript('cw1', REF)
+    const source = make()
+    expect(await source.recordPath(REF)).toBe(path)
+    expect((await readThread(path, source.parseThread))?.items.map((i) => i.kind)).toEqual(['user', 'assistant'])
+    const history = await source.readHistory(REF)
+    expect(history?.turns.at(-1)).toMatchObject({ userText: 'Placeholder Cowork prompt' })
+    expect(await source.recordPath('3c000000-0000-4000-8000-0000000000ff')).toBeNull()
   })
 })

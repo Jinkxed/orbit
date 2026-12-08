@@ -21,7 +21,7 @@ function setup(seed: FixtureSeed = {}, phone?: (bridge: OrbitBridge) => Phone) {
   render(
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
-        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={phone ? phone(bridge) : bridge} />
+        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={phone ? phone(bridge) : bridge} />
       </UsageProvider>
     </AgentsProvider>,
   )

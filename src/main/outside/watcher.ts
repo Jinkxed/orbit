@@ -43,24 +43,40 @@ export const WAITING_PER_SCAN = 10
 /** The store loop yields to the event loop after this many listed sessions. */
 export const STORE_BATCH = 50
 
-/** Watches a folder tree and calls back on any change; read only. */
-export type FolderWatch = (dir: string, onChange: () => void) => { close(): void }
+/**
+ * Watches a folder tree and calls back on any change, with the changed path relative to `dir` when known, and with the
+ * error a watch that fails once started reports (EMFILE, say); read only. One that cannot start throws.
+ */
+export type FolderWatch = (dir: string, onChange: (relativePath?: string) => void, onError: (err: Error) => void) => { close(): void }
 
 /** fs.watch over the whole tree (FSEvents on macOS); never keeps the process alive. */
-const watchTree: FolderWatch = (dir, onChange) => fsWatch(dir, { recursive: true, persistent: false }, () => onChange())
+const watchTree: FolderWatch = (dir, onChange, onError) =>
+  fsWatch(dir, { recursive: true, persistent: false }, (_event, changed) => onChange(changed === null ? undefined : String(changed))).on('error', onError)
 
-/** Watches one file and calls back on any change to it; read only. */
-export type FileWatch = (file: string, onChange: () => void) => { close(): void }
+/** `watch` calling back only for the writes `accepts` takes (and any whose path is not known). */
+const watchOnly =
+  (watch: FolderWatch, accepts: (relativePath: string) => boolean): FolderWatch =>
+  (dir, onChange, onError) =>
+    watch(
+      dir,
+      (changed) => {
+        if (changed === undefined || accepts(changed)) onChange(changed)
+      },
+      onError,
+    )
+
+/** Watches one file and calls back on any change to it, and with the error a watch that fails once started reports; read only. */
+export type FileWatch = (file: string, onChange: () => void, onError: (err: Error) => void) => { close(): void }
 
 /**
  * fs.watch on the file's folder, not recursively, calling back only for that file's name: a file created after the
  * watch starts, or replaced, is still followed. Never keeps the process alive.
  */
-const watchInFolder: FileWatch = (file, onChange) => {
+const watchInFolder: FileWatch = (file, onChange, onError) => {
   const name = basename(file)
   return fsWatch(dirname(file), { persistent: false }, (_event, changed) => {
     if (changed !== null && String(changed) === name) onChange()
-  })
+  }).on('error', onError)
 }
 
 /** Which row data a scan pass changed (WatcherDeps.onRowDataChange): at least one is true. */
@@ -239,7 +255,7 @@ export class SessionWatcher {
    * Scans a provider as soon as its records change, so the board follows a session within a moment instead of at the
    * next interval: every source's folders() and its app titles file are watched, each one's writes are gathered for
    * WATCH_DEBOUNCE_MS, then only that source's provider is scanned (when a window is open). One that cannot be watched
-   * (a missing folder) is logged and left to the interval. Read only.
+   * (a missing folder), or whose watch fails later (EMFILE), is logged and left to the interval. Read only.
    */
   watchFolders(): void {
     if (this.disposed) return
@@ -247,14 +263,15 @@ export class SessionWatcher {
     const watchFile = this.deps.watchFile ?? watchInFolder
     for (const { provider, folders, appTitles } of this.deps.sources) {
       const targets = [
-        ...folders().map((path) => ({ path, start: watch })),
+        ...folders().map((f) => (typeof f === 'string' ? { path: f, start: watch } : { path: f.path, start: watchOnly(watch, f.accepts) })),
         ...(appTitles ? [{ path: appTitles.file(), start: watchFile }] : []),
       ]
       for (const { path, start } of targets) {
+        const failed = (err: unknown) => this.log(`[orbit] watching ${path} failed; ${provider} sessions update each minute: ${errorMessage(err)}`)
         try {
-          this.watches.push(start(path, () => this.changed(provider)))
+          this.watches.push(start(path, () => this.changed(provider), failed))
         } catch (err) {
-          this.log(`[orbit] watching ${path} failed; ${provider} sessions update each minute: ${errorMessage(err)}`)
+          failed(err)
         }
       }
     }

@@ -125,6 +125,7 @@ const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
   { column: 'desktop_running', decl: 'INTEGER' },
   { column: 'background_job_list', decl: 'TEXT' },
   { column: 'session_step', decl: 'TEXT' },
+  { column: 'continued_run_id', decl: 'TEXT REFERENCES runs(id)' },
 ]
 
 /** The table's column names; none for a table it does not have. */

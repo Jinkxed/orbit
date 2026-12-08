@@ -46,7 +46,7 @@ export const LAST_TURN: Record<RunStatus, NonNullable<OutsideRow['lastTurn']>> =
 }
 
 /** Where each kind of outside session lives, as a sentence names it. */
-export const OUTSIDE_PLACE: Record<StartedIn, string> = { claude: 'Claude', codex_app: 'the Codex app', terminal: 'a terminal' }
+export const OUTSIDE_PLACE: Record<StartedIn, string> = { claude: 'Claude', cowork: 'Cowork', codex_app: 'the Codex app', terminal: 'a terminal' }
 
 /**
  * Where a listed session was started: a CLI entry point (Claude's `cli`, Codex's `cli` source) is a terminal; any

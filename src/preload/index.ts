@@ -30,6 +30,10 @@ const orbit: OrbitBridge = {
   },
   agents: {
     detect: (fresh) => ipcRenderer.invoke('orbit:agents:detect', fresh === true),
+    install: (provider) => ipcRenderer.invoke('orbit:agents:install', provider),
+    claudeAuth: () => ipcRenderer.invoke('orbit:agents:claudeAuth'),
+    claudeSignIn: () => ipcRenderer.invoke('orbit:agents:claudeSignIn'),
+    stop: (provider) => ipcRenderer.invoke('orbit:agents:stop', provider),
   },
   themes: {
     list: () => ipcRenderer.invoke('orbit:themes:list'),
@@ -54,6 +58,11 @@ const orbit: OrbitBridge = {
   storage: {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),
     reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),
+  },
+  cowork: {
+    setup: () => ipcRenderer.invoke('orbit:cowork:setup'),
+    importPlugins: () => ipcRenderer.invoke('orbit:cowork:importPlugins'),
+    moveTasks: () => ipcRenderer.invoke('orbit:cowork:moveTasks'),
   },
   approvals: {
     answer: (approvalId, answer, sawFull) => ipcRenderer.invoke('orbit:approvals:answer', approvalId, answer, sawFull === true),

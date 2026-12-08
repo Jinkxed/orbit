@@ -8,7 +8,7 @@ import type { SessionRef } from './thread'
 import type { Provider } from './types'
 
 /** Where a standing agent was read from: a provider's store, or (`dot`) the ChatGPT dot Orbit keeps connected. */
-export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' | 'codex-cloud' | 'dot'
+export type StandingSourceId = 'claude-desktop' | 'claude-cowork' | 'claude-cloud' | 'codex-app' | 'codex-cloud' | 'dot'
 
 /**
  * Each source: what it is called where it could not be read, and whether its rows and its problem show In the cloud (a
@@ -16,6 +16,7 @@ export type StandingSourceId = 'claude-desktop' | 'claude-cloud' | 'codex-app' |
  */
 export const STANDING_SOURCES: Record<StandingSourceId, { name: string; cloud: boolean }> = {
   'claude-desktop': { name: 'Claude scheduled tasks', cloud: false },
+  'claude-cowork': { name: 'Cowork scheduled tasks', cloud: false },
   'claude-cloud': { name: 'Claude routines', cloud: false },
   'codex-app': { name: 'Codex automations', cloud: false },
   'codex-cloud': { name: 'Codex Cloud', cloud: true },
@@ -23,8 +24,11 @@ export const STANDING_SOURCES: Record<StandingSourceId, { name: string; cloud: b
   dot: { name: 'your ChatGPT dot', cloud: true },
 }
 
-/** How one run of a standing agent ended, or that it still runs or waits on Chad. */
-export type AgentRunResult = 'running' | 'needs-you' | 'ok' | 'failed' | 'skipped'
+/**
+ * How one run of a standing agent ended, or that it still runs or waits on Chad. `unknown`: it ran, and its source records
+ * nothing of how it went (a Cowork task's run).
+ */
+export type AgentRunResult = 'running' | 'needs-you' | 'ok' | 'failed' | 'skipped' | 'unknown'
 
 /** One run of a standing agent. */
 export interface AgentRun {

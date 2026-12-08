@@ -399,6 +399,7 @@ describe('opening a session in its app', () => {
   const s = (over: { provider: 'claude' | 'codex'; nativeRef?: string; desktopSessionId?: string | null }) => ({
     nativeRef: '01a1d0a2-b2a7-7a10-a2b7-3557588a4341',
     desktopSessionId: null,
+    startedIn: null,
     ...over,
   })
 

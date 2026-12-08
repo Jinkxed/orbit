@@ -1,10 +1,9 @@
-import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { mayTouchInBackground } from '../backgroundAccess'
 import { exists, sizeOf } from '../fsErrors'
 import { inBatches } from '../outside/observe'
 import { claudeTranscriptPath } from '../outside/thread/claude'
-import { claudeProjectsDir, readClaudeCwd, SESSION_ID_RE } from '../providers/claude/history'
+import { claudeProjectsDir, claudeTranscriptFile, readClaudeCwd, SESSION_ID_RE } from '../providers/claude/history'
 import type { FollowedSession } from '../store/workFolders'
 import { GIT_RECENT_MS } from './progress'
 
@@ -36,14 +35,14 @@ interface Followed {
 }
 
 /**
- * A session's transcript: where the CLI keeps it for the folder it works in, then the one it started in (the CLI
- * names a project folder by its path with every other character than a letter or digit made `-`, and moves a session's
- * transcript into the project folder of a worktree it entered), else wherever claudeTranscriptPath finds it.
+ * A session's transcript: where the CLI keeps it for the folder it works in, then the one it started in (both the CLI's
+ * own resolved cwd, named as it names project folders, claudeTranscriptFile; it moves a session's transcript into the
+ * project folder of a worktree it entered), else wherever claudeTranscriptPath finds it.
  */
 export async function transcriptOf(session: FollowedSession, projectsDir: string): Promise<string | null> {
   if (!SESSION_ID_RE.test(session.nativeRef)) return null
   for (const folder of new Set([session.workFolder ?? session.folder, session.folder])) {
-    const path = join(projectsDir, folder.replace(/[^A-Za-z0-9]/g, '-'), `${session.nativeRef}.jsonl`)
+    const path = claudeTranscriptFile(projectsDir, folder, session.nativeRef)
     if (await exists(path)) return path
   }
   return claudeTranscriptPath(session.nativeRef)

@@ -3,9 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeDesktopStanding, nextCronFire, parseTasksFile } from '../../../src/main/standing/claudeDesktop'
+import { claudeCoworkStanding, claudeDesktopStanding, nextCronFire, parseTasksFile } from '../../../src/main/standing/claudeDesktop'
+import { ClaudeAppState } from '../../../src/main/outside/sources/claude'
 import type { AppState } from '../../../src/main/outside/sources/types'
 import { STANDING_RUNS_MAX } from '../../../src/shared/standing'
+
+/** A scan's Claude app state holding these desktop sessions, and these Cowork ones. */
+const scanOf = (desktop: [string, AppState][], cowork: [string, AppState][] = []): ClaudeAppState => new ClaudeAppState(new Map(desktop), new Map(cowork))
 
 let root: string
 let sessions: string
@@ -225,7 +229,7 @@ describe('claudeDesktopStanding read', () => {
     mkdirSync(sessions)
     chmodSync(sessions, 0)
     try {
-      await expect(make().read()).rejects.toThrow("the desktop app's sessions folder could not be read")
+      await expect(make().read()).rejects.toThrow(`${sessions} could not be read`)
     } finally {
       chmodSync(sessions, 0o700)
     }
@@ -255,22 +259,22 @@ describe("claudeDesktopStanding with the scan's app state", () => {
     tasksFile(fileOf([task()]))
     // On disk the run has ended; the scan saw it held on a tool approval (folded in from Orbit's approval hook).
     runSession('local_held', 'placeholder-task', NOW - 3_600_000)
-    let state: Map<string, AppState> | null = null
+    let state: ClaudeAppState | null = null
     const reader = claudeDesktopStanding({ env, now: () => NOW, appState: () => state })
     // Before the first scan, the metadata is read here.
     expect(await reader.read()).toMatchObject([{ state: 'scheduled', lastRun: { id: 'local_held', result: 'ok' } }])
-    state = new Map([['cli-held', scanned('local_held', 'placeholder-task', NOW - 3_600_000, { awaitingPerson: true })]])
+    state = scanOf([['cli-held', scanned('local_held', 'placeholder-task', NOW - 3_600_000, { awaitingPerson: true })]])
     expect(await reader.read()).toMatchObject([{ state: 'needs-you', lastRun: { id: 'local_held', result: 'needs-you' } }])
     expect(await reader.link('placeholder-task')).toBe('claude://code/continue?session=local_held')
     // A run only the scan knows is listed and opens; the metadata on disk is not read.
-    state = new Map([['cli-new', scanned('local_scanned', 'placeholder-task', NOW - 60_000)]])
+    state = scanOf([['cli-new', scanned('local_scanned', 'placeholder-task', NOW - 60_000)]])
     expect((await reader.read())[0]!.runs.map((r) => r.id)).toEqual(['local_scanned'])
     expect(await reader.link('placeholder-task', 'local_held')).toBeNull()
   })
   it('reads a run whose turn is open as running only while no app state says its host is gone', async () => {
     tasksFile(fileOf([task({ id: 'gone' }), task({ id: 'gone-failed' }), task({ id: 'live' }), task({ id: 'unknown' })]))
     const at = NOW - 60_000
-    const state = new Map([
+    const state = scanOf([
       // Orbit quit (or the app did) mid-turn without waiting on Chad: the turn never ends on disk, and no process holds it.
       ['cli-gone', scanned('local_gone', 'gone', at, { turnOpen: true, hostRunning: false })],
       ['cli-gone-failed', scanned('local_gone_failed', 'gone-failed', at, { turnOpen: true, hostRunning: false, summary: { category: 'failed', needsAction: null, detail: null, turnRef: null } })],
@@ -353,5 +357,114 @@ describe('nextCronFire', () => {
     ['nothing', ''],
   ])('null for %s', (_, expression) => {
     expect(nextCronFire(expression, FRIDAY_NOON)).toBeNull()
+  })
+})
+
+describe('claudeCoworkStanding', () => {
+  let cowork: string
+  beforeEach(() => {
+    cowork = join(root, 'local-agent-mode-sessions')
+    env = { CLAUDE_DESKTOP_SESSIONS_DIR: sessions, CLAUDE_COWORK_SESSIONS_DIR: cowork }
+  })
+  const makeCowork = (appState?: () => Map<string, AppState> | null) => claudeCoworkStanding({ env, now: () => NOW, ...(appState ? { appState } : {}) })
+
+  /** A Cowork task as Cowork writes it: the desktop app's fields without displayName, cwd or permissionMode. */
+  const coworkTask = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 'placeholder-task',
+    cronExpression: '0 8 * * *',
+    enabled: true,
+    filePath: '/Users/placeholder/Documents/Claude/Scheduled/placeholder-task/SKILL.md',
+    createdAt: 1_790_000_000_000,
+    lastRunAt: '2026-12-04T08:01:00.000Z',
+    userSelectedFolders: ['/Users/placeholder/fixture'],
+    ...over,
+  })
+
+  function coworkTasks(tasks: unknown[]): void {
+    mkdirSync(join(cowork, 'acct', 'org'), { recursive: true })
+    writeFileSync(join(cowork, 'acct', 'org', 'scheduled-tasks.json'), JSON.stringify(fileOf(tasks)))
+  }
+
+  /** A Cowork session record that is a run of `taskId`, created at `createdAt`. */
+  function coworkRun(id: string, taskId: string, createdAt: number): void {
+    mkdirSync(join(cowork, 'acct', 'org'), { recursive: true })
+    writeFileSync(
+      join(cowork, 'acct', 'org', `${id}.json`),
+      JSON.stringify({
+        sessionId: id,
+        cliSessionId: `00000000-0000-4000-8000-${String(++cli).padStart(12, '0')}`,
+        title: 'Placeholder run',
+        createdAt,
+        isArchived: false,
+        scheduledTaskId: taskId,
+        sessionType: 'scheduled',
+        userSelectedFolders: [],
+      }),
+    )
+  }
+
+  /** A run as a scan's app state holds it, ended and not waiting. */
+  const scanned = (desktopSessionId: string, startedAt: number): AppState => ({
+    title: null,
+    desktopSessionId,
+    lastFocusedAt: null,
+    awaitingPerson: false,
+    cwd: null,
+    archived: false,
+    scheduledTaskId: 'placeholder-task',
+    scheduled: true,
+    startedAt,
+    turnOpen: false,
+    summary: null,
+    wrapUp: null,
+    parentRef: null,
+  })
+
+  it("reads Cowork's tasks with their runs from Cowork's records, under its own source; a task opens Cowork's tasks, a run its session", async () => {
+    coworkTasks([coworkTask(), coworkTask({ id: 'never-ran' })])
+    const older = NOW - 2 * 86_400_000
+    const newer = NOW - 86_400_000
+    coworkRun('local_older', 'placeholder-task', older)
+    coworkRun('local_newer', 'placeholder-task', newer)
+    const reader = makeCowork()
+    expect(reader.id).toBe('claude-cowork')
+    const agents = await reader.read()
+    expect(agents.map((a) => a.key)).toEqual(['claude-cowork:placeholder-task', 'claude-cowork:never-ran'])
+    expect(agents[0]).toMatchObject({
+      source: 'claude-cowork',
+      provider: 'claude',
+      name: 'placeholder-task',
+      schedule: '0 8 * * *',
+      state: 'scheduled',
+      // Cowork records no run's outcome (no summary, no turn state): a run is never Done or Failed without one.
+      runs: [
+        { id: 'local_newer', at: iso(newer), result: 'unknown', opens: true },
+        { id: 'local_older', at: iso(older), result: 'unknown', opens: true },
+      ],
+      opens: true,
+    })
+    expect(agents[1]).toMatchObject({ runs: [], opens: true })
+    expect(await reader.link('placeholder-task', 'local_older')).toBe('claude://cowork/local_older')
+    expect(await reader.link('placeholder-task')).toBe('claude://cowork/local_newer')
+    expect(await reader.link('never-ran')).toBe('claude://cowork/tasks')
+    expect(await reader.link('placeholder-task', 'local_gone')).toBeNull()
+  })
+
+  it("keeps the desktop app's and Cowork's runs apart when their task ids match, from the scan's app state too", async () => {
+    tasksFile(fileOf([task()]))
+    coworkTasks([coworkTask()])
+    runSession('local_code', 'placeholder-task', NOW - 86_400_000)
+    coworkRun('local_cowork', 'placeholder-task', NOW - 3_600_000)
+    const runIds = async (reader: ReturnType<typeof makeCowork>) => (await reader.read())[0]!.runs.map((r) => r.id)
+    expect(await runIds(make())).toEqual(['local_code'])
+    expect(await runIds(makeCowork())).toEqual(['local_cowork'])
+
+    const scan = scanOf([['ref-code', scanned('local_code_scan', NOW - 7_200_000)]], [['ref-cowork', scanned('local_cowork_scan', NOW - 3_600_000)]])
+    expect(await runIds(claudeDesktopStanding({ env, now: () => NOW, appState: () => scan }))).toEqual(['local_code_scan'])
+    expect(await runIds(makeCowork(() => scan))).toEqual(['local_cowork_scan'])
+  })
+
+  it('no Cowork folder is no agents', async () => {
+    expect(await makeCowork().read()).toEqual([])
   })
 })

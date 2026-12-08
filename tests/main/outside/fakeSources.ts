@@ -14,7 +14,7 @@ const noCaller = { call: () => Promise.reject(new Error('no Codex app-server in 
  * their env points at folders that do not exist.
  */
 export const REAL_SOURCES: Record<CliProvider, SessionSource> = {
-  claude: claudeSource({ readHistory: noRecord, live: async () => null, env: { CLAUDE_PROJECTS_DIR: '/nonexistent/orbit-test-claude', CLAUDE_DESKTOP_SESSIONS_DIR: '/nonexistent/orbit-test-desktop' } }),
+  claude: claudeSource({ readHistory: noRecord, live: async () => null, env: { CLAUDE_PROJECTS_DIR: '/nonexistent/orbit-test-claude', CLAUDE_DESKTOP_SESSIONS_DIR: '/nonexistent/orbit-test-desktop', CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork' } }),
   codex: codexSource({ codex: noCaller, readHistory: noRecord, env: { CODEX_HOME: '/nonexistent/orbit-test-codex' } }),
   gemini: geminiSource({ readHistory: noRecord, home: '/nonexistent/orbit-test-agy' }),
 }
@@ -47,7 +47,8 @@ export interface ProviderDeps {
   desktopMeta?: () => Promise<Map<string, DesktopFields>>
   codexArchived?: (ids: string[]) => Promise<Set<string>>
   readHistory?: (provider: Provider, nativeRef: string) => Promise<ProviderHistory | null>
-  folders?: { provider: Provider; dir: string }[]
+  /** Watched folders; one with `accepts` takes only the writes it accepts (WatchedFolder). */
+  folders?: { provider: Provider; dir: string; accepts?: (relativePath: string) => boolean }[]
 }
 
 const notListed = (): Promise<OutsideSession[]> => Promise.reject(new Error('not listed in this test'))
@@ -71,7 +72,8 @@ const archivedIn = (desktopMeta: () => Promise<Map<string, DesktopFields>>) => a
 /** WatcherDeps with a Claude and a Codex fake source built from the per-provider dependencies. */
 export function watcherDeps(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps & Pick<WatcherDeps, 'housekeeper' | 'onChange'>): WatcherDeps {
   const { listClaude, listCodex, desktopMeta, codexArchived, readHistory, folders = [], ...rest } = over
-  const dirs = (provider: Provider) => () => folders.filter((f) => f.provider === provider).map((f) => f.dir)
+  const dirs = (provider: Provider) => () =>
+    folders.filter((f) => f.provider === provider).map((f) => (f.accepts ? { path: f.dir, accepts: f.accepts } : f.dir))
   const history = (provider: Provider) => (readHistory ? { readHistory: (ref: string) => readHistory(provider, ref) } : {})
   const claude = fakeSource('claude', {
     list: listClaude === null ? notListed : (since, ctx) => (listClaude ?? (async () => []))(since, ctx.appState),

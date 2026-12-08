@@ -35,7 +35,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   projects = join(root, 'claude-projects')
   desktop = join(root, 'claude-desktop')
-  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CODEX_HOME: join(root, 'codex-home') }
+  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CLAUDE_COWORK_SESSIONS_DIR: join(root, 'no-cowork'), CODEX_HOME: join(root, 'codex-home') }
   mkdirSync(join(projects, '-tmp-orbit-fixture-rename'), { recursive: true })
   mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
   mkdirSync(join(root, 'codex-home'), { recursive: true })
@@ -134,7 +134,7 @@ describe('app titles reach Orbit (Claude desktop)', () => {
     expect(titled).toEqual([['claude', CLAUDE_REF, 'changed']])
 
     // The listing has moved past the transcript, which is never written again: only the desktop file changes.
-    setSetting(db, cursorKey('claude', 2), String(NOW - 59_000))
+    setSetting(db, cursorKey('claude', sources()[0]!.listingVersion), String(NOW - 59_000))
     const transcriptMtime = statSync(transcriptPath).mtimeMs
     desktopFile('local_rename', CLAUDE_REF, 'Renamed in Claude', NOW - 30_000)
     changes.length = 0
@@ -156,7 +156,7 @@ describe('app titles reach Orbit (Claude desktop)', () => {
     desktopFile('local_rename', CLAUDE_REF, 'First title', NOW - 60_000)
     const { w, changes, titled } = watcher()
     await w.scan()
-    setSetting(db, cursorKey('claude', 2), String(NOW - 59_000))
+    setSetting(db, cursorKey('claude', sources()[0]!.listingVersion), String(NOW - 59_000))
     // App states are stored before the listing, so the second scan gives the new row its desktop id (its own
     // broadcast); the third has nothing new.
     await w.scan()

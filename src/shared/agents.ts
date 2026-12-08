@@ -11,11 +11,24 @@ export type DetectedAgents = Record<CliProvider, AgentPresence>
 /** Every agent at one presence: all unknown stands for a detection that failed. */
 export const everyAgent = (p: AgentPresence): DetectedAgents => ({ claude: p, codex: p, gemini: p })
 
-/** What `orbit:agents:detect` answers: the detection, and the stored preferred agent after any auto-pick it made. */
+/**
+ * What `orbit:agents:detect` answers: the detection, the stored preferred agent after any auto-pick it made, and whether
+ * setup was finished (wasOnboarded, as Orbit launched, or since).
+ */
 export interface AgentDetection {
   detected: DetectedAgents
   preferred: string | null
+  onboarded: boolean
 }
+
+/** What an install or sign-in from Orbit ended with: whether it worked, and the end of what it printed (why, when not). */
+export interface AgentActionResult {
+  ok: boolean
+  output: string
+}
+
+/** Whether an agent CLI says it is signed in; unknown when it cannot say, or its sign-in is not Orbit's to show. */
+export type AgentAuth = 'signed-in' | 'signed-out' | 'unknown'
 
 /** The setting that holds the providers Chad hid (Settings > Providers): a JSON array of agent CLIs (CliProvider). */
 export const HIDDEN_KEY = 'providers.hidden'
@@ -96,6 +109,35 @@ export type SetupAsking = Extract<SetupState, { kind: 'choose' | 'none' }>
 
 /** The setup state when setup is on screen, asking the user (to choose, or to install an agent); else null. */
 export const setupAsking = (s: SetupState): SetupAsking | null => (s.kind === 'choose' || s.kind === 'none' ? s : null)
+
+/** The setting setup's Continue stores: until it is set, setup shows on launch, so every first run sees it. */
+export const ONBOARDED_KEY = 'onboarding.done'
+
+/**
+ * '1' once a first run's auto-pick stores a preferred agent before setup's Continue ('0'), so that agent is not read as
+ * an older Orbit's finished setup (wasOnboarded).
+ */
+export const ONBOARDING_PENDING_KEY = 'onboarding.pending'
+
+/**
+ * Whether setup was already finished on this Mac: Continue stored ONBOARDED_KEY, or (an Orbit from before that setting)
+ * a preferred agent is stored while no setup is pending (ONBOARDING_PENDING_KEY), so quitting a first run's setup
+ * after its auto-pick still shows setup on the next launch.
+ */
+export const wasOnboarded = (onboarded: string | null, preferred: string | null, pending: string | null): boolean =>
+  onboarded !== null || (preferred !== null && pending !== '1')
+
+/**
+ * What the setup page shows: setup's own asking (setupAsking), or before onboarding is done, the installed agents to
+ * choose from even when setup decided on its own (one agent installed, a stored one), so a first run can install the
+ * others and bring Cowork over. Nothing before onboarding when detection found none installed and is undecided.
+ */
+export function setupPage(state: SetupState, d: DetectedAgents | null, onboarded: boolean): SetupAsking | null {
+  const asking = setupAsking(state)
+  if (asking || onboarded || !d) return asking
+  const installed = installedAgents(d)
+  return installed.length > 0 ? { kind: 'choose', installed, stale: null } : null
+}
 
 /**
  * The agent defaults follow: the stored one unless it is missing, else the first installed, else the first unknown

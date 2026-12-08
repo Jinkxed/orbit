@@ -181,7 +181,7 @@ describe('readDotRecord and the dot source', () => {
     await expect(source.recordPath('../x')).rejects.toThrow('Not a dot room id')
     expect(await source.list(0, {})).toEqual([])
     expect(source.folders()).toEqual([])
-    expect(source.open({ nativeRef: 'room-1', desktopSessionId: null })).toEqual({ url: null, resume: null })
+    expect(source.open({ nativeRef: 'room-1', desktopSessionId: null, startedIn: null })).toEqual({ url: null, resume: null })
     expect(source.readRecord).toBe(readDotRecord)
   })
 })

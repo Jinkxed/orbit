@@ -85,7 +85,7 @@ export async function skillSources(folder: string, home: string = homedir()): Pr
 }
 
 /** The leading `---` block: single-line `key: value` plus `>` / `|` block scalars. No closing `---` means no frontmatter. */
-function frontmatter(text: string): Record<string, string> {
+export function frontmatter(text: string): Record<string, string> {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
   const fields: Record<string, string> = {}
   if (lines[0]?.trim() !== '---') return fields

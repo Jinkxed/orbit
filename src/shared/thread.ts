@@ -387,6 +387,15 @@ export interface ChildDefaults {
   folder: string | null
   /** Why Fork is off for a new session on each provider; null when it may fork. */
   forkBlocked: Record<Provider, string | null>
-  /** A turn is running in it now: a fork across providers carries its context as of its last finished turn. */
+  /**
+   * How a fork into each provider starts: `native`, the provider's own fork of the session (commands go as typed), or
+   * `context`, fresh with the session's context around Chad's words (across providers, or from a Cowork session), never
+   * a command.
+   */
+  forkMode: Record<Provider, ForkMode>
+  /** A turn is running in it now: a context fork carries its context as of its last finished turn. */
   live: boolean
 }
+
+/** How a fork starts (ChildDefaults.forkMode). */
+export type ForkMode = 'native' | 'context'

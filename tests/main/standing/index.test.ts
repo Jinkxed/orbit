@@ -342,17 +342,20 @@ describe('standingHub refresh', () => {
 })
 
 describe('invalidateAfterScan', () => {
-  it("reads the Codex app's automations again at every scan's end, and Claude desktop's tasks when the scan read Claude", async () => {
+  it("reads the Codex app's automations again at every scan's end, and Claude desktop's and Cowork's tasks when the scan read Claude", async () => {
     const desktop = reader('claude-desktop', [])
+    const cowork = reader('claude-cowork', [])
     const local = reader('codex-app', [])
     const cloud = reader('claude-cloud', [])
-    const { hub } = hubOf([desktop, local, cloud])
+    const { hub } = hubOf([desktop, cowork, local, cloud])
     await hub.list()
     invalidateAfterScan(hub, false)
     await waitUntil(() => expect(local.read).toHaveBeenCalledTimes(2))
     expect(desktop.read).toHaveBeenCalledTimes(1)
+    expect(cowork.read).toHaveBeenCalledTimes(1)
     invalidateAfterScan(hub, true)
-    await waitUntil(() => expect([vi.mocked(desktop.read).mock.calls.length, vi.mocked(local.read).mock.calls.length]).toEqual([2, 3]))
+    const calls = () => [desktop, cowork, local].map((r) => vi.mocked(r.read).mock.calls.length)
+    await waitUntil(() => expect(calls()).toEqual([2, 2, 3]))
     expect(cloud.read).toHaveBeenCalledTimes(1)
   })
 })

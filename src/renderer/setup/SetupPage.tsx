@@ -1,13 +1,13 @@
 import { Button, InputControlItem, RadioGroup, Text } from '@orbit/design-system'
-import { ArrowUpRight } from 'lucide-react'
-import { useContext, useState } from 'react'
+import { useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { installedAgents } from '../../shared/agents'
 import type { AgentPresence, SetupAsking } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { CLI_PROVIDERS } from '../../shared/types'
-import type { CliProvider } from '../../shared/types'
-import { OpenExternal } from '../openExternal'
+import type { CliProvider, OrbitBridge } from '../../shared/types'
+import { AgentStatus } from '../AgentActions'
+import { CoworkSetupBlock } from '../CoworkSetup'
 import { SettingsError } from '../HousekeepingPicker'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { useAgents } from '../state/useAgents'
@@ -15,34 +15,37 @@ import { useDot } from '../state/useDot'
 import { saveFailed } from '../state/useSettingsChoice'
 import styles from './SetupPage.module.css'
 
-/** What each agent is, as installed, and where to get it. */
-const AGENT: Record<CliProvider, { what: string; install: string }> = {
-  claude: { what: 'Claude Code', install: 'https://claude.com/claude-code' },
-  codex: { what: 'Codex, in the ChatGPT app', install: 'https://openai.com/chatgpt/download' },
-  gemini: { what: 'Antigravity', install: 'https://antigravity.google/download' },
+/** What each agent is, as installed. */
+const AGENT_WHAT: Record<CliProvider, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex, in the ChatGPT app',
+  gemini: 'Antigravity',
 }
 
 /**
- * The first-run page, over the content area before the board. Choose: the installed agents as radios (the first one
- * picked to begin), the others dimmed with Install; with ChatGPT picked, whether Chad already has a ChatGPT dot (Yes or
- * No, answered before Continue). Continue stores the dot's answer, then the pick as the preferred agent, and the board
- * opens. None: every agent with Install. Both offer Check again, which runs detection again.
+ * The setup page, over the content area before the board: on every first run until its Continue (setupPage), and
+ * whenever setup must ask. Choose: the installed agents as radios (the first one picked to begin), each marked Found
+ * (Claude with Sign in while signed out), the others dimmed with Install, which installs them from Orbit; with ChatGPT
+ * picked, whether Chad already has a ChatGPT dot (Yes or No, answered before Continue); with Claude installed and Cowork
+ * data on this Mac, bringing Cowork's plugins and scheduled tasks to Claude Code. Continue stores the dot's answer, then
+ * the pick as the preferred agent and setup as finished, and the board opens. None: every agent with Install. Both
+ * offer Check again, which runs detection again.
  */
-export function SetupPage({ state }: { state: SetupAsking }) {
+export function SetupPage({ state, cowork }: { state: SetupAsking; cowork: OrbitBridge['cowork'] }) {
   return (
     <div className={styles.page}>
       <div className={styles.panel}>
         <Text variant="heading-h3" as="h1">
           Welcome to Orbit
         </Text>
-        {state.kind === 'choose' ? <Choose installed={state.installed} stale={state.stale} /> : <NoneFound />}
+        {state.kind === 'choose' ? <Choose installed={state.installed} stale={state.stale} cowork={cowork} /> : <NoneFound />}
       </div>
     </div>
   )
 }
 
-function Choose({ installed, stale }: { installed: CliProvider[]; stale: CliProvider | null }) {
-  const { detected, setPreferred } = useAgents()
+function Choose({ installed, stale, cowork }: { installed: CliProvider[]; stale: CliProvider | null; cowork: OrbitBridge['cowork'] }) {
+  const { detected, finishSetup } = useAgents()
   const [picked, setPicked] = useState<CliProvider>(installed[0]!)
   // A Check again can change the list under the pick: one no longer installed falls back to the first.
   const choice = installed.includes(picked) ? picked : installed[0]!
@@ -58,9 +61,9 @@ function Choose({ installed, stale }: { installed: CliProvider[]; stale: CliProv
     setSaving(true)
     setError(null)
     try {
-      // The dot's answer first: storing the preferred agent ends setup.
+      // The dot's answer first: finishing setup closes the page.
       if (asksDot && hasDot !== null) await setDot(hasDot)
-      await setPreferred(choice)
+      await finishSetup(choice)
     } catch (err) {
       setError(saveFailed(err))
       setSaving(false)
@@ -81,17 +84,7 @@ function Choose({ installed, stale }: { installed: CliProvider[]; stale: CliProv
       <div className={styles.list}>
         <RadioGroup aria-label="Default agent" className={styles.radios}>
           {installed.map((p, i) => (
-            <InputControlItem
-              key={p}
-              variant="radio"
-              className={styles.choice}
-              style={rise(i)}
-              aria-label={PROVIDER_NAME[p]}
-              aria-description={AGENT[p].what}
-              label={<Name provider={p} />}
-              state={p === choice ? 'selected' : 'enabled'}
-              onToggle={() => setPicked(p)}
-            />
+            <Pick key={p} provider={p} picked={p === choice} onPick={() => setPicked(p)} index={i} />
           ))}
         </RadioGroup>
         {others.map((p, i) => (
@@ -99,6 +92,7 @@ function Choose({ installed, stale }: { installed: CliProvider[]; stale: CliProv
         ))}
       </div>
       {asksDot && <DotQuestion answer={hasDot} onAnswer={setHasDot} />}
+      {installed.includes('claude') && <CoworkSetupBlock cowork={cowork} layout="setup" />}
       <CheckAgain before={installed} nothingNew="No other agents found.">
         <Button hierarchy="primary" size="sm" disabled={saving || (asksDot && hasDot === null)} onClick={() => void save()}>
           Continue
@@ -150,8 +144,8 @@ function NoneFound() {
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Orbit runs sessions on Claude, ChatGPT or Gemini, and needs at least one of them installed on this Mac. Install one,
-        sign in to it, then check again.
+        Orbit runs sessions on Claude, ChatGPT or Gemini, and needs at least one of them on this Mac. Install one here,
+        or install it yourself and check again.
       </Text>
       <div className={styles.list}>
         {CLI_PROVIDERS.map((p, i) => (
@@ -165,7 +159,7 @@ function NoneFound() {
 
 /**
  * The page's action row: `children` (Continue), then Check again, which runs detection again so an agent installed
- * from its Install link turns up without a restart. A check that finds no agent installed beyond `before` says
+ * outside Orbit turns up without a restart. A check that finds no agent installed beyond `before` says
  * `nothingNew` (one gone and another found is something new); one that finds something changes the page (a new radio,
  * or the board); a failed one says why. With every agent already in `before` there is nothing left to find: only
  * `children`.
@@ -219,31 +213,55 @@ function Name({ provider, dimmed = false }: { provider: CliProvider; dimmed?: bo
         {PROVIDER_NAME[provider]}
       </Text>
       <Text as="span" variant="body-sm" tone="tertiary">
-        {AGENT[provider].what}
+        {AGENT_WHAT[provider]}
       </Text>
     </span>
   )
 }
 
 /**
- * An agent that cannot be picked: dimmed, with Install when it is missing, or a note when its lookup failed. Indented
- * under radios so the names line up.
+ * An installed agent: its radio, then Found at the right, or for Claude while signed out, Sign in; a failed sign-in
+ * says why under it.
+ */
+function Pick({ provider, picked, onPick, index }: { provider: CliProvider; picked: boolean; onPick(): void; index: number }) {
+  return (
+    <div className={styles.pick} style={rise(index)}>
+      <AgentStatus provider={provider} presence="installed" fallback="Found" failureClassName={styles.failure}>
+        {(status) => (
+          <div className={styles.pickRow}>
+            <InputControlItem
+              variant="radio"
+              className={styles.choice}
+              aria-label={PROVIDER_NAME[provider]}
+              aria-description={AGENT_WHAT[provider]}
+              label={<Name provider={provider} />}
+              state={picked ? 'selected' : 'enabled'}
+              onToggle={onPick}
+            />
+            <span className={styles.status}>{status}</span>
+          </div>
+        )}
+      </AgentStatus>
+    </div>
+  )
+}
+
+/**
+ * An agent that cannot be picked: dimmed, Not found with Install (which installs it from Orbit, then detects again), or
+ * a note when its lookup failed; a failed install says why, with its output, under it. Indented under radios so the
+ * names line up.
  */
 function AgentRow({ provider, presence, indent = false, index }: { provider: CliProvider; presence: AgentPresence; indent?: boolean; index: number }) {
-  const open = useContext(OpenExternal)
-  const name = PROVIDER_NAME[provider]
   return (
-    <div className={styles.row} data-indent={indent || undefined} style={rise(index)}>
-      <Name provider={provider} dimmed />
-      {presence === 'missing' ? (
-        <Button hierarchy="link" size="xs" endIcon={<ArrowUpRight />} aria-label={`Install ${name}`} onClick={() => open(AGENT[provider].install)}>
-          Install
-        </Button>
-      ) : (
-        <Text variant="body-sm" tone="tertiary">
-          Could not check
-        </Text>
-      )}
+    <div className={styles.agent} data-indent={indent || undefined} style={rise(index)}>
+      <AgentStatus provider={provider} presence={presence} fallback={presence === 'missing' ? 'Not found' : 'Could not check'} failureClassName={styles.failure}>
+        {(status) => (
+          <div className={styles.row}>
+            <Name provider={provider} dimmed />
+            <span className={styles.status}>{status}</span>
+          </div>
+        )}
+      </AgentStatus>
     </div>
   )
 }

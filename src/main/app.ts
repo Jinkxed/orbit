@@ -57,7 +57,7 @@ import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
 import { isExecutable } from './providers/common'
 import { claudeCloudStanding } from './standing/claudeCloud'
-import { claudeDesktopStanding } from './standing/claudeDesktop'
+import { claudeCoworkStanding, claudeDesktopStanding } from './standing/claudeDesktop'
 import { codexAppDbFiles, codexAppStanding } from './standing/codexApp'
 import { codexCloudStanding } from './standing/codexCloud'
 import { chatgptSitesReader, parseSavedChatgptSites } from './sites/chatgptSites'
@@ -87,6 +87,7 @@ import { approvalSocketPath, claudeSignalsDir, dbPath, orbitHome, themesDir } fr
 import { HeldReplies, recordPathOf, SessionWatches } from './sessions'
 import { commandCatalog, endsWithOrbitCount } from './wiring'
 import { skillInjector } from './skills/catalog'
+import { stoppableByKey } from './serial'
 import { adoptTerminalEnv, ShellRuns } from './shell'
 import { registerTerminalIpc, sendTerminalData } from './terminal/ipc'
 import { TerminalManager } from './terminal/manager'
@@ -193,6 +194,11 @@ let watches: SessionWatches | undefined
 let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
 let shellRuns: ShellRuns | undefined
+/**
+ * Agent installs, Claude Code's sign-in and status reads, and the Cowork plugin import (each stoppable): a quit kills
+ * what still runs and waits, bounded, for its cleanup.
+ */
+const agentRuns = stoppableByKey<string>()
 /** The sessions' terminal panels' terminals, each a pty in the terminal host (a utility process). */
 let terminals: TerminalManager | undefined
 /** Session renames pushed from Orbit to the provider apps. */
@@ -668,7 +674,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     dotSource({ dataRoot: orbitHome(), readHistory: (nativeRef) => supervisor.readHistory('dot', nativeRef) }),
   ]
   // The Agents tab's standing agents, each read only from its own store, and Codex Cloud from its last fetch, kept in the
-  // hub, which tells the windows only when a source's read changed. Claude desktop's tasks are read again at each session
+  // hub, which tells the windows only when a source's read changed. Claude desktop's and Cowork's tasks are read again at each session
   // scan's end, from the Claude app state that scan read (onScanned), and the routines sessions saw when a scan found
   // new ones (onRoutinesChange); the Codex app's automations when its database is written, watched here, and at each
   // scan's end too (invalidateAfterScan), for a database the watch could not see.
@@ -704,6 +710,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const hub = standingHub(
     [
       claudeDesktopStanding({ appState: () => claudeAppState }),
+      claudeCoworkStanding({ appState: () => claudeAppState }),
       claudeCloudStanding(db),
       codexAppStanding(),
       codexCloudStanding({ codexBinary }),
@@ -762,6 +769,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const visibilitySetting = visibilityOnSetting(usageService, modelService)
   registerIpc(db, supervisor, jobs, {
     agents,
+    agentRuns,
     env: envAdopted,
     ready,
     outside: {
@@ -1069,8 +1077,18 @@ app.on('before-quit', (event) => {
   jobs?.dispose()
   // Each is waited on whatever the others do: a failed housekeeping cleanup never lets the quit leave a usage or model
   // CLI or a cloud fetch behind, and is still logged.
-  // Every terminal is hung up (as closing a terminal window does) before its host stops.
-  const cleanup = allCleanup([housekeepers?.dispose(), usage?.stop(), models?.stop(), standing?.dispose(), sites?.dispose(), terminals?.dispose()])
+  // Every terminal is hung up (as closing a terminal window does) before its host stops. An install, a sign-in, a
+  // Claude Code status read or a plugin import still running ends too: each one's process group is killed, and the
+  // quit waits for what it cleans up after (an install's staging copy, its disk image's mount, its download).
+  const cleanup = allCleanup([
+    housekeepers?.dispose(),
+    usage?.stop(),
+    models?.stop(),
+    standing?.dispose(),
+    sites?.dispose(),
+    terminals?.dispose(),
+    agentRuns.stopAll(),
+  ])
   watcher?.dispose()
   ticketRefresher?.dispose()
   stopStandingWatch?.()

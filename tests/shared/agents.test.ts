@@ -10,7 +10,9 @@ import {
   parseHidden,
   preferredAgent,
   runnable,
+  setupPage,
   setupState,
+  wasOnboarded,
   withHidden,
 } from '../../src/shared/agents'
 import { housekeepingChoice } from '../../src/shared/housekeeping'
@@ -82,6 +84,50 @@ describe('setupState', () => {
   it('is none when every agent is missing', () => {
     expect(setupState(d('missing', 'missing', 'missing'), null)).toEqual({ kind: 'none' })
     expect(setupState(d('missing', 'missing', 'missing'), 'claude')).toEqual({ kind: 'none' })
+  })
+})
+
+describe('setupPage', () => {
+  const page = (detected: DetectedAgents | null, preferred: string | null, onboarded: boolean) =>
+    setupPage(setupState(detected, preferred), detected, onboarded)
+
+  it('before onboarding, shows every first run, offering the installed agents even when setup would decide alone', () => {
+    // One installed (setup auto-picks), and that pick stored (ready): still asked.
+    expect(page(d('installed', 'missing', 'missing'), null, false)).toEqual({ kind: 'choose', installed: ['claude'], stale: null })
+    expect(page(d('installed', 'missing', 'missing'), 'claude', false)).toEqual({ kind: 'choose', installed: ['claude'], stale: null })
+    // Another still unknown (setup pending): the installed one is offered.
+    expect(page(d('installed', 'unknown', 'missing'), null, false)).toEqual({ kind: 'choose', installed: ['claude'], stale: null })
+    expect(page(d('installed', 'installed', 'missing'), null, false)).toEqual({ kind: 'choose', installed: ['claude', 'codex'], stale: null })
+    expect(page(everyAgent('missing'), null, false)).toEqual({ kind: 'none' })
+  })
+
+  it('before onboarding, waits for detection, and never shows for a detection that found nothing installed and something unknown', () => {
+    expect(page(null, null, false)).toBeNull()
+    expect(page(everyAgent('unknown'), null, false)).toBeNull()
+    expect(page(d('missing', 'unknown', 'missing'), null, false)).toBeNull()
+  })
+
+  it("once onboarded, shows only when setup asks, as setupAsking does", () => {
+    expect(page(d('installed', 'missing', 'missing'), 'claude', true)).toBeNull()
+    expect(page(d('installed', 'missing', 'missing'), null, true)).toBeNull()
+    expect(page(d('installed', 'installed', 'missing'), 'gemini', true)).toEqual({ kind: 'choose', installed: ['claude', 'codex'], stale: 'gemini' })
+    expect(page(everyAgent('missing'), 'claude', true)).toEqual({ kind: 'none' })
+  })
+})
+
+describe('wasOnboarded', () => {
+  it('is setup finished (the setting stored), or a preferred agent stored by an Orbit from before the setting', () => {
+    expect(wasOnboarded(null, null, null)).toBe(false)
+    expect(wasOnboarded('1', null, null)).toBe(true)
+    expect(wasOnboarded(null, 'codex', null)).toBe(true)
+  })
+
+  it('a preferred agent stored while setup is pending (a first run quit before Continue) is not setup finished', () => {
+    expect(wasOnboarded(null, 'claude', '1')).toBe(false)
+    // Continue: finished, the marker cleared or not.
+    expect(wasOnboarded('1', 'claude', '1')).toBe(true)
+    expect(wasOnboarded('1', 'claude', '0')).toBe(true)
+    expect(wasOnboarded(null, 'claude', '0')).toBe(true)
   })
 })
 

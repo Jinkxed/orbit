@@ -33,7 +33,7 @@ export function runSourceContract(name: string, make: () => { source: SessionSou
       const { source } = make()
       const folders = source.folders()
       expect(folders.length).toBeGreaterThan(0)
-      expect(folders.every((f) => isAbsolute(f))).toBe(true)
+      expect(folders.every((f) => isAbsolute(typeof f === 'string' ? f : f.path))).toBe(true)
     })
 
     it('readHistory of an unknown ref is null', async () => {
@@ -49,7 +49,7 @@ export function runSourceContract(name: string, make: () => { source: SessionSou
 
     it('open of a stored session gives a url or null, and a resume command or null', () => {
       const { source } = make()
-      const { url, resume } = source.open({ nativeRef: 'abc123', desktopSessionId: null })
+      const { url, resume } = source.open({ nativeRef: 'abc123', desktopSessionId: null, startedIn: null })
       expect(url === null || typeof url === 'string').toBe(true)
       expect(resume === null || typeof resume === 'string').toBe(true)
     })

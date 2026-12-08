@@ -37,6 +37,7 @@ const { FakeAdapter } = await import('../../src/main/providers/fake')
 const { WriterHeldError } = await import('../../src/main/providers/types')
 const { getRun, listEventsForRun } = await import('../../src/main/store/runs')
 const { ShellRuns } = await import('../../src/main/shell')
+const { stoppableByKey } = await import('../../src/main/serial')
 const { commandCall } = await import('../../src/shared/commands')
 const { DEFAULT_MODEL } = await import('../../src/shared/models')
 
@@ -44,7 +45,7 @@ let root: string
 let db: DatabaseSync
 
 /** Detection for tests that do not ask for it: every lookup failed, nothing stored. */
-const AGENTS: IpcOptions['agents'] = { detect: async () => ({ detected: everyAgent('unknown'), preferred: null }) }
+const AGENTS: IpcOptions['agents'] = { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) }
 /** HousekeeperJobs as IPC uses it, with housekeeping off. */
 type IpcJobs = Parameters<typeof registerIpc>[2]
 const NO_JOBS: IpcJobs = { housekeeper: () => null, limited: (fn) => fn() }
@@ -309,7 +310,7 @@ describe('models channel', () => {
 describe('agent detection channel', () => {
   it('waits for the terminal environment (it reads PATH) but not for the launch check', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    const found = { detected: everyAgent('installed'), preferred: 'claude' } as const
+    const found = { detected: everyAgent('installed'), preferred: 'claude', onboarded: true } as const
     const detect = vi.fn(async () => found)
     let adopt!: () => void
     const env = new Promise<void>((r) => (adopt = r))
@@ -326,7 +327,7 @@ describe('agent detection channel', () => {
 
   it('answers before the launch check and passes fresh only when it is true', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'unknown' }, preferred: 'claude' } as const
+    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'unknown' }, preferred: 'claude', onboarded: true } as const
     const detect = vi.fn(async () => found)
     const never = new Promise<void>(() => {})
     registerIpc(db, sup, NO_JOBS, { agents: { detect }, ready: never })
@@ -338,7 +339,7 @@ describe('agent detection channel', () => {
 
   it('calls onAgentsChecked after a fresh detection only, once it finished', async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'missing' }, preferred: 'claude' } as const
+    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'missing' }, preferred: 'claude', onboarded: true } as const
     const order: string[] = []
     const detect = vi.fn(async (fresh?: boolean) => (order.push(`detect:${fresh}`), found))
     const onAgentsChecked = vi.fn(() => void order.push('checked'))
@@ -347,6 +348,85 @@ describe('agent detection channel', () => {
     expect(onAgentsChecked).not.toHaveBeenCalled()
     await expect(handlers.get('orbit:agents:detect')!({}, true)).resolves.toEqual(found)
     expect(order).toEqual(['detect:false', 'detect:true', 'checked'])
+  })
+
+  /** Claude Code's sign-in as IPC uses it, its calls recorded. */
+  const fakeAuth = (order: string[] = []) => ({
+    status: vi.fn(async () => 'signed-in' as const),
+    signIn: vi.fn(async () => ({ ok: true, output: '' })),
+    forget: vi.fn(() => void order.push('forget')),
+  })
+
+  it("a fresh detection drops Claude Code's kept sign-in status first; a plain one keeps it", async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const order: string[] = []
+    const found = { detected: everyAgent('installed'), preferred: 'claude', onboarded: true } as const
+    const detect = vi.fn(async (fresh?: boolean) => (order.push(`detect:${fresh}`), found))
+    const claudeAuth = fakeAuth(order)
+    registerIpc(db, sup, NO_JOBS, { agents: { detect }, ready: Promise.resolve(), claudeAuth })
+    await handlers.get('orbit:agents:detect')!({})
+    expect(claudeAuth.forget).not.toHaveBeenCalled()
+    await handlers.get('orbit:agents:detect')!({}, true)
+    expect(order).toEqual(['detect:false', 'forget', 'detect:true'])
+    await expect(handlers.get('orbit:agents:claudeAuth')!({})).resolves.toBe('signed-in')
+  })
+
+  it('an install runs once per provider (a second call joins it), detects fresh, then calls onAgentsChecked before it answers', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const order: string[] = []
+    const found = { detected: { claude: 'installed', codex: 'missing', gemini: 'missing' }, preferred: 'claude', onboarded: true } as const
+    const detect = vi.fn(async (fresh?: boolean) => (order.push(`detect:${fresh}`), found))
+    const claudeAuth = fakeAuth(order)
+    const held = deferred()
+    const install = vi.fn(async (provider: string, detectFresh: () => Promise<unknown>, stop: AbortSignal) => {
+      order.push(`install:${provider}`)
+      expect(stop.aborted).toBe(false)
+      await held.promise
+      expect(await detectFresh()).toEqual(found.detected)
+      return { ok: true, output: `installed ${provider}` }
+    })
+    const onAgentsChecked = vi.fn(() => void order.push('checked'))
+    registerIpc(db, sup, NO_JOBS, { agents: { detect }, ready: Promise.resolve(), claudeAuth, install, onAgentsChecked })
+    const first = handlers.get('orbit:agents:install')!({}, 'claude')
+    const second = handlers.get('orbit:agents:install')!({}, 'claude')
+    await waitUntil(() => expect(install).toHaveBeenCalledTimes(1))
+    expect(onAgentsChecked).not.toHaveBeenCalled()
+    held.resolve()
+    expect(await first).toEqual({ ok: true, output: 'installed claude' })
+    expect(await second).toEqual({ ok: true, output: 'installed claude' })
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['install:claude', 'forget', 'detect:true', 'checked'])
+    // Once it settled, a new call starts a new install.
+    await handlers.get('orbit:agents:install')!({}, 'claude')
+    expect(install).toHaveBeenCalledTimes(2)
+  })
+
+  it('an install for something other than an agent CLI is refused before anything runs', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const install = vi.fn(async () => ({ ok: true, output: '' }))
+    const onAgentsChecked = vi.fn()
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), claudeAuth: fakeAuth(), install, onAgentsChecked })
+    for (const bad of ['dot', 'nope', undefined, { provider: 'claude' }]) {
+      await expect(Promise.resolve(handlers.get('orbit:agents:install')!({}, bad))).rejects.toThrow('Invalid provider')
+    }
+    expect(install).not.toHaveBeenCalled()
+    expect(onAgentsChecked).not.toHaveBeenCalled()
+  })
+
+  it("orbit:agents:stop stops that provider's install and sign-in in the app's agent runs, and no other provider's", async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const agentRuns = stoppableByKey<string>()
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), agentRuns })
+    const untilStopped = (stop: AbortSignal) => new Promise<string>((resolve) => stop.addEventListener('abort', () => resolve('stopped')))
+    const install = agentRuns.run('install:claude', untilStopped)
+    const signIn = agentRuns.run('signIn:claude', untilStopped)
+    const other = agentRuns.run('install:codex', untilStopped)
+    await handlers.get('orbit:agents:stop')!({}, 'claude')
+    expect(await install).toBe('stopped')
+    expect(await signIn).toBe('stopped')
+    await expect(Promise.resolve(handlers.get('orbit:agents:stop')!({}, 'nope'))).rejects.toThrow('Invalid provider')
+    expect(agentRuns.stop('install:codex')).toBe(true)
+    expect(await other).toBe('stopped')
   })
 
   it("answers orbit:claude:version with the adapter's read, and tells onClaudeVersion each version it read", async () => {

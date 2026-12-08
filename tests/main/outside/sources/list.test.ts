@@ -50,7 +50,7 @@ describe('listClaudeSessions', () => {
     projects = join(root, 'projects')
     desktop = join(root, 'claude-code-sessions')
     mkdirSync(join(projects, '-tmp-orbit-fixture-project'), { recursive: true })
-    env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop }
+    env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CLAUDE_COWORK_SESSIONS_DIR: join(root, 'no-cowork') }
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 

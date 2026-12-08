@@ -183,13 +183,16 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
 }
 
 /**
- * What a session scan's end reads again: the Claude desktop app's tasks when the scan read Claude's app state
+ * What a session scan's end reads again: the Claude desktop app's and Cowork's tasks when the scan read Claude's app state
  * (`claudeRead`), whose runs it holds; and the Codex app's automations every time, one narrow query, so a database
  * created after launch, or a write its watch missed (the folder was not there yet, the watch stopped), shows within a
  * scan. The hub tells the windows only when a read changed.
  */
 export function invalidateAfterScan(hub: Pick<StandingHub, 'invalidate'>, claudeRead: boolean): void {
-  if (claudeRead) void hub.invalidate('claude-desktop')
+  if (claudeRead) {
+    void hub.invalidate('claude-desktop')
+    void hub.invalidate('claude-cowork')
+  }
   void hub.invalidate('codex-app')
 }
 

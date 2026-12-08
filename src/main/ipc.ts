@@ -11,6 +11,7 @@ import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlP
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { NO_UPDATE } from '../shared/updates'
+import { type CliProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
@@ -45,6 +46,8 @@ import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
 import { warmTerminalEnv, type ShellRuns } from './shell'
+import { appInstallDeps, type ClaudeAuth, createClaudeAuth, installAgent, runClaude } from './install/agents'
+import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
 import { terminalKey } from '../shared/terminal'
 import { cleanUpWithTerminals } from './terminal/cleanup'
 import type { TerminalManager } from './terminal/manager'
@@ -63,11 +66,14 @@ import { isRecorded, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
-import { HIDDEN_KEY } from '../shared/agents'
+import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY } from '../shared/agents'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
 import { TITLE_EDIT_MAX } from '../shared/siteCollections'
 import { openableLink, standingLink, type StandingHub } from './standing'
+import { claudeAppRunning, importCoworkPlugins, moveCoworkTasks, readCoworkSetup } from './cowork/setup'
+import { newScratchFolder } from './sessions'
+import { orbitHome } from './paths'
 
 type Hours = ReturnType<typeof createHours>
 
@@ -238,6 +244,18 @@ export interface IpcOptions {
   onSetting?: (key: string) => void
   /** Check again finished its fresh detection, before it is answered (usage and models are read again for what it found). */
   onAgentsChecked?: () => void
+  /**
+   * The installs, Claude Code's sign-in and the Cowork plugin import Orbit runs, each with a Stop (orbit:agents:stop);
+   * the app's quit stops every one (stopAll), killing their process groups. A new set when none is given.
+   */
+  agentRuns?: StoppableByKey<string>
+  /** Claude Code's sign-in; without one, `claude` itself, its status reads run in `agentRuns`. */
+  claudeAuth?: ClaudeAuth
+  /**
+   * Installs an agent CLI, `detect` being a fresh detection and `stop` its Stop; without one, installAgent with the
+   * app's deps.
+   */
+  install?: (provider: CliProvider, detect: () => Promise<DetectedAgents>, stop: AbortSignal) => Promise<AgentActionResult>
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
   onClaudeVersion?: (version: string | null) => void
 }
@@ -276,6 +294,9 @@ export function registerIpc(
     folderChecks = macOSBlocks(),
     onSetting,
     onAgentsChecked,
+    agentRuns = stoppableByKey<string>(),
+    claudeAuth = createClaudeAuth(runClaude, agentRuns),
+    install = (provider, detect, stop) => installAgent(provider, appInstallDeps(detect, (path) => shell.trashItem(path)), stop),
     onClaudeVersion,
     remoteControl,
     dot,
@@ -389,11 +410,39 @@ export function registerIpc(
   // Agent detection answers at once too: setup decides from it before the board opens.
   // Detection reads PATH, so it waits for the terminal's environment; not for the check of last time's runs.
   // Check again (fresh) also reads usage and models again, for the providers it found (onAgentsChecked).
+  // Claude Code's sign-in status is read once and kept (a process start each read) until a sign-in or a fresh detection.
+  const detectFresh = () => {
+    claudeAuth.forget()
+    return agents.detect(true)
+  }
   ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
     await env
-    const detection = await agents.detect(fresh === true)
-    if (fresh === true) onAgentsChecked?.()
+    if (fresh !== true) return agents.detect(false)
+    const detection = await detectFresh()
+    onAgentsChecked?.()
     return detection
+  })
+  // Installing an agent CLI from Orbit (setup, Settings > Providers): one per provider at a time, a second call joining
+  // the first. It ends with a fresh detection, so it also reads usage and models again (onAgentsChecked). An install and
+  // Claude Code's sign-in each have a Stop (orbit:agents:stop), after which a new call starts afresh.
+  const providerArg = (p: unknown): CliProvider => {
+    if (!isCliProvider(p)) throw new Error('Invalid provider')
+    return p
+  }
+  handle('orbit:agents:install', (_e, p: unknown) => {
+    const provider = providerArg(p)
+    return agentRuns.run(`install:${provider}`, async (stop) => {
+      const result = await install(provider, async () => (await detectFresh()).detected, stop)
+      onAgentsChecked?.()
+      return result
+    })
+  })
+  handle('orbit:agents:claudeAuth', () => claudeAuth.status())
+  handle('orbit:agents:claudeSignIn', () => agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop)))
+  handle('orbit:agents:stop', (_e, p: unknown) => {
+    const provider = providerArg(p)
+    agentRuns.stop(`install:${provider}`)
+    agentRuns.stop(`signIn:${provider}`)
   })
   // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.
   early('orbit:themes:list', () => readThemeFiles(themesDir()))
@@ -437,6 +486,20 @@ export function registerIpc(
     const failed = await shell.openPath(storageDir(kind))
     if (failed) throw new Error(failed)
   })
+  // Bring my Cowork setup (setup, Settings > Providers): what Cowork has, then its plugins and its scheduled tasks
+  // brought into Claude Code. Each bringing runs once at a time, a second call joining the first.
+  handle('orbit:cowork:setup', () => readCoworkSetup(orbitHome()))
+  // The plugin import's claude runs are stoppable, so the quit (stopAll) kills any still running.
+  const coworkImport = () =>
+    agentRuns.run('cowork:importPlugins', async (stop) => {
+      await env
+      return importCoworkPlugins({ orbitHome: orbitHome(), runClaude: (args) => runClaude(args, { stop }), stop })
+    })
+  const coworkMove = joinInFlight(() =>
+    moveCoworkTasks({ orbitHome: orbitHome(), claudeRunning: () => claudeAppRunning(), newScratchFolder: () => newScratchFolder() }),
+  )
+  handle('orbit:cowork:importPlugins', () => coworkImport())
+  handle('orbit:cowork:moveTasks', () => coworkMove())
   // An answer to a tool approval an outside session waits on, written back to its hook, and the whole input of one
   // whose preview is cut. Without the approval socket (a launch that does not manage the hooks) there is none.
   handle('orbit:approvals:answer', (_e, approvalId: unknown, answer: unknown, sawFull: unknown) => {

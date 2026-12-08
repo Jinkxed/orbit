@@ -149,6 +149,9 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   followups_through TEXT,
   -- The native ref of the session (same provider) that started it as a side session; null when none is known.
   parent_ref TEXT,
+  -- A session Orbit continues as another one it made from it (a Cowork session, converted): the run continuing that
+  -- one, whose own row it is. This row is dismissed (hidden), and a reply to it goes to that run.
+  continued_run_id TEXT REFERENCES runs(id),
   created_at INTEGER NOT NULL,
   UNIQUE (provider, native_ref)
 );

@@ -51,7 +51,7 @@ function compose() {
   codex.commands = async () => [{ name: 'compact', description: 'Compact' }]
   const supervisor = new RunSupervisor(db, adapters, () => {})
   const commands = commandCatalog(db, adapters, () => supervisor)
-  registerIpc(db, supervisor, { housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null }) }, commands })
+  registerIpc(db, supervisor, { housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) }, commands })
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
   return { claude, codex, supervisor, call }
 }

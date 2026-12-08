@@ -141,8 +141,8 @@ describe('codexSource', () => {
 
   it('a ref with path characters has no open target', () => {
     const source = make()
-    expect(source.open({ nativeRef: '../etc/passwd', desktopSessionId: null })).toEqual({ url: null, resume: null })
-    expect(source.open({ nativeRef: 'abc-123', desktopSessionId: null })).toEqual({ url: 'codex://threads/abc-123', resume: 'codex resume abc-123' })
+    expect(source.open({ nativeRef: '../etc/passwd', desktopSessionId: null, startedIn: null })).toEqual({ url: null, resume: null })
+    expect(source.open({ nativeRef: 'abc-123', desktopSessionId: null, startedIn: null })).toEqual({ url: 'codex://threads/abc-123', resume: 'codex resume abc-123' })
   })
 
   it('has no app state, watches the sessions folder, and caps a cursor to the whole second', () => {

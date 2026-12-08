@@ -30,7 +30,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-const read = async () => (await readClaudeHistory(session, { CLAUDE_PROJECTS_DIR: root }))!
+const read = async () => (await readClaudeHistory(session, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root }))!
 const step = (tool: { name: string; input: object } | null, text: string | null = null) =>
   line({
     type: 'assistant',

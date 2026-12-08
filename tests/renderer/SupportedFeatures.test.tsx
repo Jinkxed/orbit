@@ -142,8 +142,18 @@ describe('Supported features', () => {
     expect(items.map((li) => li.textContent)).toEqual(EXPERIMENTAL)
     expect(EXPERIMENTAL).toHaveLength(1)
     expect(EXPERIMENTAL[0]).toMatch(/^ChatGPT dot: .*unpublished interface, so it may stop working\.$/)
-    expect(NOT_SUPPORTED[0]).toBe('Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork')
+    expect(NOT_SUPPORTED[0]).toBe('Other providers or surfaces: ChatGPT or Claude chat')
     expect(supportedFeatures().map((f) => f.name).join('\n')).not.toMatch(/dot/i)
+  })
+
+  // Pinned: Cowork is supported (TOOL-354, reversing TOOL-303 for Cowork only), and each agent installs from Orbit.
+  it('lists Cowork and installing the agents as supported, and Cowork no longer as not supported', () => {
+    const shown = rows()
+    expect(shown).toContainEqual(['Claude Cowork sessions on the board, its scheduled tasks in Agents', 'Yes', 'No', 'No'])
+    expect(shown).toContainEqual(['Continue a Cowork session in Orbit', 'Yes; as a Claude Code session', 'No', 'No'])
+    expect(shown).toContainEqual(['Bring Cowork plugins and scheduled tasks to Claude Code', 'Yes', 'No', 'No'])
+    expect(shown).toContainEqual(['Install the agent from Orbit', 'Yes', 'Yes; installs the ChatGPT app', 'Yes'])
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/cowork/i)
   })
 
   it('lists what Orbit does not support under its own heading, and no longer an effort picker', () => {

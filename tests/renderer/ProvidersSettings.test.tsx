@@ -6,7 +6,7 @@ import { ProvidersSettings } from '../../src/renderer/ProvidersSettings'
 import { HostFilter } from '../../src/renderer/board/HostFilter'
 import { AgentsProvider } from '../../src/renderer/state/useAgents'
 import { UsageProvider } from '../../src/renderer/usage/useUsage'
-import { type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { type AgentActionResult, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import type { UsageSnapshot } from '../../src/shared/usage'
 
 /** Three days out, so it reads by weekday and time in this machine's local time ("resets Sun 4:00 PM"). */
@@ -48,7 +48,7 @@ function setup(agents: DetectedAgents = everyAgent('installed'), settings: Recor
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
         <HostFilter host={null} onChange={() => {}} />
-        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
+        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
       </UsageProvider>
     </AgentsProvider>,
   )
@@ -213,6 +213,122 @@ describe('ProvidersSettings', () => {
   })
 })
 
+describe('ProvidersSettings install, sign-in and Cowork', () => {
+  it('a missing provider has Install, which installs it from Orbit and shows it installed', async () => {
+    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    const install = vi.spyOn(bridge.agents, 'install')
+    await waitFor(() => expect(block('Gemini').getByText('Not found')).toBeInTheDocument())
+    expect(block('Claude').queryByRole('button', { name: 'Install Claude' })).not.toBeInTheDocument()
+    fireEvent.click(block('Gemini').getByRole('button', { name: 'Install Gemini' }))
+    expect(install).toHaveBeenCalledWith('gemini')
+    await waitFor(() => expect(block('Gemini').getByText('Installed')).toBeInTheDocument())
+    expect(block('Gemini').queryByRole('button', { name: 'Install Gemini' })).not.toBeInTheDocument()
+    expect(await block('Gemini').findByRole('group', { name: 'Gemini models' })).toBeInTheDocument()
+  })
+
+  it('a failed install says why under its row, with the output', async () => {
+    const bridge = createFixtureBridge({ agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, usage: USAGE, installs: { codex: { ok: false, output: 'ditto: /Applications/ChatGPT.app: Permission denied' } } })
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    fireEvent.click(await block('ChatGPT').findByRole('button', { name: 'Install ChatGPT' }))
+    const alert = await block('ChatGPT').findByRole('alert')
+    expect(alert).toHaveTextContent('Could not install ChatGPT.')
+    expect(alert).toHaveTextContent('Permission denied')
+    expect(block('ChatGPT').getByText('Not found')).toBeInTheDocument()
+  })
+
+  it('Claude signed out says so with Sign in; signed in, neither', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE, claudeAuth: 'signed-out' })
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    expect(await block('Claude').findByText('Not signed in')).toBeInTheDocument()
+    fireEvent.click(block('Claude').getByRole('button', { name: 'Sign in to Claude' }))
+    await waitFor(() => expect(block('Claude').getByText('Installed')).toBeInTheDocument())
+    expect(block('Claude').queryByRole('button', { name: 'Sign in to Claude' })).not.toBeInTheDocument()
+    expect(block('ChatGPT').queryByRole('button', { name: /^Sign in/ })).not.toBeInTheDocument()
+  })
+
+  it("installing another agent reads Claude's sign-in again (main forgot it): one made outside Orbit flips the row to Installed", async () => {
+    const bridge = createFixtureBridge({ agents: { ...everyAgent('installed'), codex: 'missing' }, usage: USAGE })
+    let auth: 'signed-in' | 'signed-out' = 'signed-out'
+    bridge.agents.claudeAuth = vi.fn(async () => auth)
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    expect(await block('Claude').findByText('Not signed in')).toBeInTheDocument()
+    auth = 'signed-in'
+    fireEvent.click(block('ChatGPT').getByRole('button', { name: 'Install ChatGPT' }))
+    await waitFor(() => expect(block('Claude').getByText('Installed')).toBeInTheDocument())
+    expect(block('Claude').queryByText('Not signed in')).not.toBeInTheDocument()
+    expect(block('Claude').queryByRole('button', { name: 'Sign in to Claude' })).not.toBeInTheDocument()
+  })
+
+  it('an install under way has a Stop beside it: Stop ends it, with no failure shown, and Install comes back', async () => {
+    const bridge = createFixtureBridge({ agents: { ...everyAgent('installed'), codex: 'missing' }, usage: USAGE })
+    let end: (r: AgentActionResult) => void = () => {}
+    bridge.agents.install = vi.fn(() => new Promise<AgentActionResult>((resolve) => (end = resolve)))
+    bridge.agents.stop = vi.fn(async () => end({ ok: false, output: 'Downloading...\nStopped' }))
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    expect(block('ChatGPT').queryByRole('button', { name: 'Stop installing ChatGPT' })).not.toBeInTheDocument()
+    fireEvent.click(await block('ChatGPT').findByRole('button', { name: 'Install ChatGPT' }))
+    expect(await block('ChatGPT').findByRole('button', { name: 'Install ChatGPT' })).toHaveTextContent('Installing')
+    fireEvent.click(block('ChatGPT').getByRole('button', { name: 'Stop installing ChatGPT' }))
+    expect(bridge.agents.stop).toHaveBeenCalledWith('codex')
+    await waitFor(() => expect(block('ChatGPT').getByRole('button', { name: 'Install ChatGPT' })).toHaveTextContent(/^Install$/))
+    expect(block('ChatGPT').queryByRole('button', { name: 'Stop installing ChatGPT' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('a sign-in under way has a Stop beside it too', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE, claudeAuth: 'signed-out' })
+    let end: (r: AgentActionResult) => void = () => {}
+    bridge.agents.claudeSignIn = vi.fn(() => new Promise<AgentActionResult>((resolve) => (end = resolve)))
+    bridge.agents.stop = vi.fn(async () => end({ ok: false, output: 'Stopped' }))
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Sign in to Claude' }))
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Stop signing in to Claude' }))
+    expect(bridge.agents.stop).toHaveBeenCalledWith('claude')
+    await waitFor(() => expect(block('Claude').getByRole('button', { name: 'Sign in to Claude' })).toHaveTextContent(/^Sign in$/))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it("Claude's lines end with Cowork: what is left to bring, and its buttons", async () => {
+    setup()
+    expect(await block('Claude').findByText('1 plugin and 2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
+    expect(block('ChatGPT').queryByText('Cowork')).not.toBeInTheDocument()
+    fireEvent.click(block('Claude').getByRole('button', { name: 'Add plugins to Claude Code' }))
+    expect(await block('Claude').findByText('legal@knowledge-work-plugins: Installed')).toBeInTheDocument()
+    expect(block('Claude').getByText('2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
+    expect(block('Claude').getByRole('button', { name: 'Move scheduled tasks' })).toBeInTheDocument()
+  })
+})
+
 describe('ProvidersSettings Chrome', () => {
   const toggle = (provider: 'Claude' | 'ChatGPT') => screen.getByRole('button', { name: new RegExp(`^Chrome in ${provider} sessions:`) })
   const pick = (provider: 'Claude' | 'ChatGPT', label: string) => {
@@ -259,7 +375,7 @@ describe('ProvidersSettings Chrome', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={chrome} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={chrome} cowork={bridge.cowork} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )

@@ -16,12 +16,13 @@ import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
 import type { StandingList } from './standing'
-import type { AgentDetection } from './agents'
+import type { AgentActionResult, AgentAuth, AgentDetection } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
 import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
+import type { CoworkResults, CoworkSetup } from './cowork'
 
 /** The states a status icon and label show (STATUS_LOOK): a card's, an agent's, a task's. */
 export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
@@ -495,6 +496,23 @@ export interface OrbitBridge {
      * and the preferred agent as stored after it.
      */
     detect(fresh?: boolean): Promise<AgentDetection>
+    /**
+     * Installs an agent CLI from Orbit (Codex: the ChatGPT app, whose bundled CLI Orbit runs), then detects again. One
+     * per provider at a time: a second call joins the first. Fails with the end of the installer's output.
+     */
+    install(provider: CliProvider): Promise<AgentActionResult>
+    /**
+     * Whether Claude Code says it is signed in, the only sign-in Orbit shows (Codex and Antigravity sign in on their
+     * own). Read once and kept until a sign-in or a fresh detection.
+     */
+    claudeAuth(): Promise<AgentAuth>
+    /** Signs Claude Code in (`claude auth login`, in the browser), answered when it ends. */
+    claudeSignIn(): Promise<AgentActionResult>
+    /**
+     * Stops the provider's install or sign-in under way: its processes are killed, it answers ok false with its output
+     * and "Stopped", and the next install or sign-in starts afresh.
+     */
+    stop(provider: CliProvider): Promise<void>
   }
   themes: {
     /** The theme files in ORBIT_HOME/themes, checked: their themes, and every rejected file with why. */
@@ -544,6 +562,15 @@ export interface OrbitBridge {
     locations(): Promise<StorageLocation[]>
     /** Opens one of those folders in Finder; rejects with why when it cannot (one that does not exist yet). */
     reveal(kind: StorageKind): Promise<void>
+  }
+  /** Bring my Cowork setup (setup, Settings > Providers): Cowork's plugins and scheduled tasks, brought into Claude Code. */
+  cowork: {
+    /** What Cowork has on this Mac, each item marked with whether Claude Code has it; found is false with no Cowork data. */
+    setup(): Promise<CoworkSetup>
+    /** Adds Cowork's marketplaces and installs its plugins in Claude Code; one result per marketplace added and per plugin. */
+    importPlugins(): Promise<CoworkResults>
+    /** Moves Cowork's scheduled tasks to Claude Code's scheduler; rejects while the Claude app runs. One result per task. */
+    moveTasks(): Promise<CoworkResults>
   }
   /** Tool approvals that sessions Orbit does not drive wait on, as their thread view shows them (SessionThread.approvals). */
   approvals: {
@@ -892,8 +919,8 @@ export interface Run {
   outside: RunOutside | null
 }
 
-/** Where an outside session was started: the Claude app, the Codex app, or a CLI in a terminal. */
-export type StartedIn = 'claude' | 'codex_app' | 'terminal'
+/** Where an outside session was started: the Claude app (Claude Code in it, or Cowork), the Codex app, or a CLI in a terminal. */
+export type StartedIn = 'claude' | 'cowork' | 'codex_app' | 'terminal'
 
 /** What Orbit knows of a filed outside session it observes (and, once Chad continues it here, drives). */
 export interface RunOutside {

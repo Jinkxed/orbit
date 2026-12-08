@@ -171,9 +171,10 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
   // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session.
   const forkBlocked = child?.defaults.forkBlocked[picks.choice.provider] ?? null
   const forking = how === 'fork' && !forkBlocked
-  // Across providers a fork carries the parent's context, read from its record as it stands: while the parent works,
-  // that is as of its last finished turn.
-  const forkNote = forking && child?.defaults.live && child.defaults.provider !== picks.choice.provider ? FORK_CONTEXT_AS_OF : null
+  // A context fork (across providers, or from a Cowork session) carries the parent's context, read from its record as it
+  // stands: while the parent works, that is as of its last finished turn.
+  const forkByContext = forking && child?.defaults.forkMode[picks.choice.provider] === 'context'
+  const forkNote = forkByContext && child?.defaults.live ? FORK_CONTEXT_AS_OF : null
   // A provider that cannot fork puts the choice back to Fresh, so returning to one that can does not fork unasked.
   useEffect(() => {
     if (forkBlocked) setHow('fresh')
@@ -191,8 +192,7 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
     ...(command === undefined ? {} : { command }),
   })
-  // A fork across providers starts with the parent's context around Chad's words, never a command: no menu there.
-  const forkAcross = forking && child !== null && child.defaults.provider !== picks.choice.provider
+  // A context fork starts with the parent's context around Chad's words, never a command: no menu there.
   const folderCheck = useFolderCheck(mode, picks)
   return (
     <ComposerShell
@@ -233,7 +233,7 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
         </>
       }
       commands={{
-        target: traits.local && picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: traits.local && picks.folder && !forkByContext ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
@@ -708,12 +708,12 @@ function useStartPicks(mode: StartComposerMode) {
     choice,
     setPicked,
     // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
-    // Scratch, which always does.
+    // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.
     folder: child
       ? (childFolder ?? recent[0] ?? null)
       : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
         ? folder.value
-        : (recent[0] ?? null),
+        : (recent[0] ?? SCRATCH),
     recent,
     permission: permission.value,
     ready: recentLoaded && folder.ready,

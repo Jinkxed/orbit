@@ -32,6 +32,7 @@ interface TodoRow {
 interface SourcedRow extends TodoRow {
   source_title: string | null
   source_desktop_id: string | null
+  source_started_in: string | null
   source_run_id: string | null
   live_group_id: string | null
   screen_id: string | null
@@ -71,7 +72,7 @@ const snapshotOf = (r: TodoRow): Snapshot => ({
  * latest one that judged the todo's current text, so an edited task reads as not screened. The status of the run it was
  * sent to tells a failed send.
  */
-const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id,
+const SOURCED_COLUMNS = `t.*, coalesce(st.title, e.title, r.title) AS source_title, e.desktop_session_id AS source_desktop_id, e.started_in AS source_started_in,
   (SELECT o.id FROM runs o WHERE o.provider = t.source_provider AND o.native_ref = t.source_ref
     ORDER BY o.rowid DESC LIMIT 1) AS source_run_id,
   g.id AS live_group_id, sc.id AS screen_id, sc.verdict AS screen_verdict, sc.reason AS screen_reason,
@@ -98,7 +99,7 @@ function toTodo(r: SourcedRow, sources: SessionLinks[], lastEvent: TodoEvent | n
             nativeRef: r.source_ref,
             title: r.source_title,
             runId: r.source_run_id,
-            opens: openWays(sources, { provider: r.source_provider, nativeRef: r.source_ref, desktopSessionId: r.source_desktop_id }).url !== null,
+            opens: openWays(sources, { provider: r.source_provider, nativeRef: r.source_ref, desktopSessionId: r.source_desktop_id, startedIn: r.source_started_in }).url !== null,
           }
         : null,
     state: r.state,
@@ -367,9 +368,12 @@ export function deleteTodo(db: DatabaseSync, id: string): string {
 }
 
 /** The session a todo came from, for opening it in its app: provider, native ref and the desktop id; null when it has none. */
-export function todoSource(db: DatabaseSync, id: string): { provider: Provider; nativeRef: string; desktopSessionId: string | null } | null {
+export function todoSource(
+  db: DatabaseSync,
+  id: string,
+): { provider: Provider; nativeRef: string; desktopSessionId: string | null; startedIn: string | null } | null {
   const row = sourcedRow(db, id)
   return row.source_provider && row.source_ref
-    ? { provider: row.source_provider, nativeRef: row.source_ref, desktopSessionId: row.source_desktop_id }
+    ? { provider: row.source_provider, nativeRef: row.source_ref, desktopSessionId: row.source_desktop_id, startedIn: row.source_started_in }
     : null
 }

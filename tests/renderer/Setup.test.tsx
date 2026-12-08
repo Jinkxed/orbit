@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
@@ -40,9 +40,12 @@ describe('First-run setup', () => {
     expect(within(group).getByRole('radio', { name: 'Claude' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByRole('radio', { name: 'Gemini' })).not.toBeInTheDocument()
     expect(screen.getByText('Gemini')).toBeInTheDocument()
+    // Each row says what detection found: the radios Found, Gemini Not found.
+    expect(screen.getAllByText('Found')).toHaveLength(2)
+    expect(screen.getByText('Not found')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Install Claude' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Install Gemini' }))
-    expect(bridge.openExternal).toHaveBeenCalledWith('https://antigravity.google/download')
+    expect(screen.getByRole('button', { name: 'Install Gemini' })).toBeInTheDocument()
+    expect(bridge.openExternal).not.toHaveBeenCalled()
     // The board is not shown under it.
     expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument()
   })
@@ -159,10 +162,10 @@ describe('First-run setup', () => {
     expect(screen.getByRole('button', { name: 'Settings' }).closest('[inert]')).toBeNull()
   })
 
-  it('none installed: three Install links, a line saying Orbit needs one, and Check again re-runs detection', async () => {
+  it('none installed: three Install buttons, a line saying Orbit needs one, and Check again re-runs detection', async () => {
     const bridge = bridgeWith(NONE)
     let found: DetectedAgents = NONE
-    const detect = vi.fn(async () => ({ detected: found, preferred: null }))
+    const detect = vi.fn(async () => ({ detected: found, preferred: null, onboarded: false }))
     bridge.agents.detect = detect
     render(<App bridge={bridge} />)
     await welcome()
@@ -172,20 +175,20 @@ describe('First-run setup', () => {
       'Install ChatGPT',
       'Install Gemini',
     ])
-    fireEvent.click(screen.getByRole('button', { name: 'Install Claude' }))
-    expect(bridge.openExternal).toHaveBeenCalledWith('https://claude.com/claude-code')
-    fireEvent.click(screen.getByRole('button', { name: 'Install ChatGPT' }))
-    expect(bridge.openExternal).toHaveBeenCalledWith('https://openai.com/chatgpt/download')
+    expect(screen.getAllByText('Not found')).toHaveLength(3)
     expect(screen.getByText(/needs at least one/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(detect).toHaveBeenLastCalledWith(true))
     expect(await screen.findByText('Still none found.')).toBeInTheDocument()
 
+    // One found on a first run: setup asks with it as the one choice.
     found = { claude: 'installed', codex: 'missing', gemini: 'missing' }
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByRole('radio', { name: 'Claude' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(await bridge.settings.get('agent.preferred')).toBe('claude')
   })
 
   it('with a preferred agent stored, the board opens before detection answers; setup covers it if detection then asks', async () => {
@@ -220,7 +223,7 @@ describe('First-run setup', () => {
   it('choose: Check again finds an agent installed from its Install link, and it becomes a choice', async () => {
     const bridge = bridgeWith(TWO)
     let found: DetectedAgents = TWO
-    const detect = vi.fn(async () => ({ detected: found, preferred: null }))
+    const detect = vi.fn(async () => ({ detected: found, preferred: null, onboarded: false }))
     bridge.agents.detect = detect
     render(<App bridge={bridge} />)
     await welcome()
@@ -248,7 +251,7 @@ describe('First-run setup', () => {
   it('choose: a Check again that finds another agent as one goes (same count) is not "nothing new"', async () => {
     const bridge = bridgeWith(TWO)
     let found: DetectedAgents = TWO
-    bridge.agents.detect = vi.fn(async () => ({ detected: found, preferred: null }))
+    bridge.agents.detect = vi.fn(async () => ({ detected: found, preferred: null, onboarded: false }))
     render(<App bridge={bridge} />)
     await welcome()
     found = { claude: 'installed', codex: 'missing', gemini: 'installed' }
@@ -333,23 +336,235 @@ describe('First-run setup', () => {
     await welcome()
   })
 
-  it('exactly one installed: no setup page, and the one found is stored as the preferred agent', async () => {
+  it('exactly one installed on a first run: setup still asks, offering it, until Continue', async () => {
     const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing' })
+    render(<App bridge={bridge} />)
+    await welcome()
+    expect(within(screen.getByRole('radiogroup', { name: 'Default agent' })).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['ChatGPT'])
+    expect(screen.getAllByRole('button', { name: /^Install / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Install Claude', 'Install Gemini'])
+    // Detection picked it on its own, as main does; the page stays until Continue all the same.
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+    expect(await bridge.settings.get('onboarding.done')).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+    expect(await bridge.settings.get('onboarding.done')).toBe('1')
+  })
+
+  it("quitting a first run's setup after its auto-pick shows setup again on the next launch; Continue clears the pending mark", async () => {
+    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const { unmount } = render(<App bridge={first} />)
+    await welcome()
+    expect(await first.settings.get('agent.preferred')).toBe('claude')
+    expect(await first.settings.get('onboarding.pending')).toBe('1')
+    unmount()
+
+    const kept = { 'agent.preferred': 'claude', 'onboarding.pending': '1' }
+    const second = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' }, kept)
+    render(<App bridge={second} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await second.settings.get('onboarding.done')).toBe('1')
+    expect(await second.settings.get('onboarding.pending')).toBe('0')
+  })
+
+  it('Continue stores that setup is finished: a later launch with one agent and nothing else stored opens the board', async () => {
+    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const { unmount } = render(<App bridge={first} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await board()
+    expect(await first.settings.get('onboarding.done')).not.toBeNull()
+    unmount()
+
+    render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' }, { 'onboarding.done': '1' })} />)
+    await board()
+    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+  })
+
+  it("Check again reads Claude's sign-in again: one made outside Orbit flips the row from Not signed in to Found", async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: TWO })
+    let auth: 'signed-in' | 'signed-out' = 'signed-out'
+    bridge.agents.claudeAuth = vi.fn(async () => auth)
+    render(<App bridge={bridge} />)
+    await welcome()
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument()
+    expect(screen.getAllByText('Found')).toHaveLength(1)
+    auth = 'signed-in'
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(screen.getAllByText('Found')).toHaveLength(2))
+    expect(screen.queryByText('Not signed in')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in to Claude' })).not.toBeInTheDocument()
+  })
+
+  it('a sign-in that fails says why under its row', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: TWO, claudeAuth: 'signed-out' })
+    bridge.agents.claudeSignIn = async () => ({ ok: false, output: 'OAuth error: cancelled\nThe sign-in failed (exit 1).' })
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Claude' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not sign in to Claude.')
+    expect(alert).toHaveTextContent('OAuth error: cancelled')
+    expect(screen.getByRole('button', { name: 'Sign in to Claude' })).toBeEnabled()
+  })
+
+  it('exactly one installed with a stored agent gone missing: no setup page, the one found replaces it', async () => {
+    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing' }, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
     expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
   })
 
-  it('an agent whose lookup failed never brings up setup: the board opens, and nothing is stored', async () => {
+  it('an agent whose lookup failed: setup offers the one found, says the other could not be checked, and stores nothing', async () => {
     const bridge = bridgeWith({ claude: 'installed', codex: 'unknown', gemini: 'missing' })
     const set = vi.spyOn(bridge.settings, 'set')
     render(<App bridge={bridge} />)
-    await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
-    // Undecidable while codex is unknown: neither main (the fixture's detect) nor the renderer writes a preferred agent.
+    await welcome()
+    expect(screen.getAllByRole('radio', { name: 'Claude' })).toHaveLength(1)
+    expect(screen.getByText('Could not check')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install ChatGPT' })).not.toBeInTheDocument()
     expect(await bridge.settings.get('agent.preferred')).toBeNull()
     expect(set).not.toHaveBeenCalledWith('agent.preferred', expect.anything())
+  })
+
+  it('Install installs the agent from Orbit, saying so while it runs, and it becomes a choice', async () => {
+    const bridge = bridgeWith(TWO)
+    let finish: () => void = () => {}
+    const install = bridge.agents.install
+    bridge.agents.install = vi.fn(async (p) => {
+      await new Promise<void>((resolve) => (finish = resolve))
+      return install(p)
+    })
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Install Gemini' }))
+    expect(bridge.agents.install).toHaveBeenCalledWith('gemini')
+    expect(await screen.findByRole('button', { name: 'Install Gemini' })).toHaveTextContent('Installing')
+    expect(screen.getByRole('button', { name: 'Install Gemini' })).toBeDisabled()
+    finish()
+    expect(await screen.findByRole('radio', { name: 'Gemini' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install Gemini' })).not.toBeInTheDocument()
+  })
+
+  it('a failed install says why, with the end of its output, and leaves the agent to install', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: NONE, installs: { claude: { ok: false, output: 'curl: (6) Could not resolve host: claude.ai\nThe install failed (exit 6).' } } })
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Install Claude' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not install Claude.')
+    expect(alert).toHaveTextContent('curl: (6) Could not resolve host: claude.ai')
+    expect(screen.getByRole('button', { name: 'Install Claude' })).toHaveTextContent('Install')
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+  })
+
+  it('Claude signed out: its row says so with Sign in, which signs it in', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: TWO, claudeAuth: 'signed-out' })
+    const signIn = vi.spyOn(bridge.agents, 'claudeSignIn')
+    render(<App bridge={bridge} />)
+    await welcome()
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Claude' }))
+    expect(signIn).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in to Claude' })).not.toBeInTheDocument())
+    expect(screen.getAllByText('Found')).toHaveLength(2)
+    // ChatGPT signs in through its own app: never a Sign in here.
+    expect(screen.queryByRole('button', { name: 'Sign in to ChatGPT' })).not.toBeInTheDocument()
+  })
+
+  it('with Claude installed and Cowork data, brings Cowork plugins and tasks to Claude Code, each with its result', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    const cowork = within(await screen.findByRole('group', { name: 'Cowork' }))
+    expect(cowork.getByText('1 plugin and 2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
+    fireEvent.click(cowork.getByRole('button', { name: 'Add plugins to Claude Code' }))
+    expect(await cowork.findByText('2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
+    const results = within(cowork.getByRole('list', { name: 'Cowork results' }))
+    expect(results.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'legal@knowledge-work-plugins: Installed',
+      'productivity@knowledge-work-plugins: Already in Claude Code',
+    ])
+    expect(cowork.queryByRole('button', { name: 'Add plugins to Claude Code' })).not.toBeInTheDocument()
+    fireEvent.click(cowork.getByRole('button', { name: 'Move scheduled tasks' }))
+    expect(await cowork.findByText('Your Cowork plugins and scheduled tasks are in Claude Code.')).toBeInTheDocument()
+    expect(within(cowork.getByRole('list', { name: 'Cowork results' })).getAllByRole('listitem')).toHaveLength(4)
+  })
+
+  it('moving Cowork tasks while the Claude app runs says to quit it, and moves nothing', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: TWO, claudeAppRunning: true })
+    render(<App bridge={bridge} />)
+    await welcome()
+    const cowork = within(await screen.findByRole('group', { name: 'Cowork' }))
+    fireEvent.click(cowork.getByRole('button', { name: 'Move scheduled tasks' }))
+    expect(await cowork.findByRole('alert')).toHaveTextContent('Quit the Claude app to move scheduled tasks')
+    expect(cowork.getByRole('button', { name: 'Move scheduled tasks' })).toBeEnabled()
+  })
+
+  it('says why Cowork could not be read, instead of hiding the block', async () => {
+    const bridge = bridgeWith(TWO)
+    vi.spyOn(bridge.cowork, 'setup').mockRejectedValue(new Error("Error invoking remote method 'orbit:cowork:setup': Error: Orbit's cowork-moves.json is not valid JSON"))
+    render(<App bridge={bridge} />)
+    await welcome()
+    const cowork = within(await screen.findByRole('group', { name: 'Cowork' }))
+    expect(cowork.getByRole('alert')).toHaveTextContent("Cowork could not be read: Orbit's cowork-moves.json is not valid JSON")
+    expect(cowork.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('lists what Cowork could be read beside each part that could not', async () => {
+    const bridge = createFixtureBridge({
+      ...sampleSeed(),
+      settings: {},
+      agents: TWO,
+      cowork: { found: true, plugins: [], tasks: [{ id: 'digest', inClaudeCode: false }], errors: ["acct/org: Cowork's installed_plugins.json is not valid JSON"] },
+    })
+    render(<App bridge={bridge} />)
+    await welcome()
+    const cowork = within(await screen.findByRole('group', { name: 'Cowork' }))
+    expect(cowork.getByText('1 scheduled task is not in Claude Code yet.')).toBeInTheDocument()
+    expect(cowork.getByRole('button', { name: 'Move scheduled tasks' })).toBeInTheDocument()
+    expect(cowork.getByRole('alert')).toHaveTextContent("acct/org: Cowork's installed_plugins.json is not valid JSON")
+  })
+
+  it('claims nothing is left when a part could not be read: only the errors show', async () => {
+    const bridge = createFixtureBridge({
+      ...sampleSeed(),
+      settings: {},
+      agents: TWO,
+      cowork: { found: true, plugins: [{ id: 'legal@knowledge-work-plugins', inClaudeCode: true }], tasks: [], errors: ["acct/org: Cowork's scheduled-tasks.json is not valid JSON"] },
+    })
+    render(<App bridge={bridge} />)
+    await welcome()
+    const cowork = within(await screen.findByRole('group', { name: 'Cowork' }))
+    expect(cowork.getByRole('alert')).toHaveTextContent("acct/org: Cowork's scheduled-tasks.json is not valid JSON")
+    expect(cowork.queryByText(/are in Claude Code/)).not.toBeInTheDocument()
+    expect(cowork.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('no Cowork block without Cowork data', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: {}, agents: TWO, cowork: null })
+    const read = vi.spyOn(bridge.cowork, 'setup')
+    render(<App bridge={bridge} />)
+    await welcome()
+    await waitFor(() => expect(read).toHaveBeenCalled())
+    await act(async () => {
+      await read.mock.results[0]!.value
+    })
+    expect(screen.queryByRole('group', { name: 'Cowork' })).not.toBeInTheDocument()
+  })
+
+  it('no Cowork block while Claude is not installed: Cowork is not even read', async () => {
+    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'installed' })
+    const read = vi.spyOn(bridge.cowork, 'setup')
+    render(<App bridge={bridge} />)
+    await welcome()
+    await screen.findAllByText('Found')
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Cowork' })).not.toBeInTheDocument()
   })
 
   it('a detection that fails opens the board on the defaults', async () => {

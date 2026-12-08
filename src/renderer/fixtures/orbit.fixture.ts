@@ -17,7 +17,7 @@ import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNRE
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
-import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
+import type { ChildDefaults, ForkMode, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
@@ -25,7 +25,20 @@ import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, installedAgents, parseHidden, setupState, withHidden } from '../../shared/agents'
+import {
+  AGENT_PREFERRED_KEY,
+  type DetectedAgents,
+  everyAgent,
+  HIDDEN_KEY,
+  installedAgents,
+  ONBOARDED_KEY,
+  ONBOARDING_PENDING_KEY,
+  parseHidden,
+  setupState,
+  wasOnboarded,
+  withHidden,
+} from '../../shared/agents'
+import type { AgentActionResult, AgentAuth } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
 import { offUnlessOn } from '../../shared/onOff'
@@ -48,6 +61,7 @@ import type {
   BoardGroup,
   BoardLayout,
   ChangeEvent,
+  CliProvider,
   ForYouOp,
   NormalizedEvent,
   OrbitBridge,
@@ -72,6 +86,21 @@ import type {
 } from '../../shared/types'
 import { NO_UPDATE, shouldDownload } from '../../shared/updates'
 import { fixtureTerminals } from './terminals.fixture'
+import type { CoworkResults, CoworkSetup } from '../../shared/cowork'
+
+/** A Cowork user's setup: two plugins (one Claude Code already has) and two scheduled tasks. */
+const FIXTURE_COWORK: CoworkSetup = {
+  found: true,
+  plugins: [
+    { id: 'legal@knowledge-work-plugins', inClaudeCode: false },
+    { id: 'productivity@knowledge-work-plugins', inClaudeCode: true },
+  ],
+  tasks: [
+    { id: 'weekly-podcast-digest', inClaudeCode: false },
+    { id: 'morning-inbox-triage', inClaudeCode: false },
+  ],
+  errors: [],
+}
 
 /** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
 const FIXTURE_JOBS: BackgroundJob[] = [
@@ -171,6 +200,10 @@ export interface FixtureSeed {
   worktreeOf?: Record<string, Worktree>
   /** Storage folders that do not exist yet, so opening one fails as main's would. */
   missingStorage?: StorageKind[]
+  /** What Cowork has (cowork.setup); null: no Cowork data; absent: FIXTURE_COWORK. */
+  cowork?: CoworkSetup | null
+  /** The Claude app is running, so moving Cowork's tasks is refused as main refuses it. */
+  claudeAppRunning?: boolean
   /** The downloaded update's version; absent: none. */
   update?: string
   /** The newest published release a check finds; absent: none newer than the running version. */
@@ -190,6 +223,10 @@ export interface FixtureSeed {
    * Claude's, as with no detection at all.
    */
   agents?: DetectedAgents
+  /** What installing each agent from Orbit ends with; absent: it works, and the agent is installed after. */
+  installs?: Partial<Record<CliProvider, AgentActionResult>>
+  /** Whether Claude Code says it is signed in; absent: signed in. Signing in signs it in. */
+  claudeAuth?: AgentAuth
   /** The models each provider's CLI listed, as main's model service last read them; absent: none read yet (the built-in list). */
   models?: DiscoveredModels
 }
@@ -218,6 +255,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const pending = clone(seed.pending ?? [])
   const settings = new Map(Object.entries(seed.settings ?? {}))
   const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
+  let claudeAuth: AgentAuth = seed.claudeAuth ?? 'signed-in'
+  // As main reads it: before any detection auto-picks a preferred agent.
+  const onboardedAtLaunch = wasOnboarded(settings.get(ONBOARDED_KEY) ?? null, settings.get(AGENT_PREFERRED_KEY) ?? null, settings.get(ONBOARDING_PENDING_KEY) ?? null)
   const outside = clone(seed.outside ?? [])
   const todos = clone(seed.todos ?? [])
   const suggestions = clone(seed.suggestions ?? [])
@@ -622,6 +662,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const readable = r !== null || threads.has(o!.id)
     const blocked = (to: Run['provider']): string | null =>
       to === 'dot' ? FORK_INTO_DOT : to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
+    const mode = (to: Run['provider']): ForkMode => (to === provider ? 'native' : 'context')
     return {
       parent: ref,
       provider,
@@ -630,6 +671,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
       forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), dot: blocked('dot') },
+      forkMode: { claude: mode('claude'), codex: mode('codex'), gemini: mode('gemini'), dot: mode('dot') },
       live: working,
     }
   }
@@ -1175,12 +1217,31 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     agents: {
       // As main does: with exactly one agent installed and no usable preferred one, it is stored before the answer.
       detect: async (fresh) => {
+        // Before setup's Continue, the pick first marks setup pending.
+        const onboarded = onboardedAtLaunch || settings.has(ONBOARDED_KEY)
         const state = setupState(agents, settings.get(AGENT_PREFERRED_KEY) ?? null)
-        if (state.kind === 'auto') settings.set(AGENT_PREFERRED_KEY, state.agent)
+        if (state.kind === 'auto') {
+          if (!onboarded) settings.set(ONBOARDING_PENDING_KEY, '1')
+          settings.set(AGENT_PREFERRED_KEY, state.agent)
+        }
         // As main does: a fresh detection (Check again) reads usage again.
         if (fresh) emit({ kind: 'usage' })
-        return { detected: clone(agents), preferred: settings.get(AGENT_PREFERRED_KEY) ?? null }
+        return { detected: clone(agents), preferred: settings.get(AGENT_PREFERRED_KEY) ?? null, onboarded }
       },
+      // As main does: an install that works leaves the agent installed, and its fresh detection reads usage again.
+      install: async (provider) => {
+        const result = seed.installs?.[provider] ?? { ok: true, output: '' }
+        if (result.ok) agents[provider] = 'installed'
+        emit({ kind: 'usage' })
+        return clone(result)
+      },
+      claudeAuth: async () => claudeAuth,
+      claudeSignIn: async () => {
+        claudeAuth = 'signed-in'
+        return { ok: true, output: '' }
+      },
+      // The fixture's installs and sign-ins answer at once, so there is never one to stop.
+      stop: async () => {},
     },
     themes: {
       list: async () => ({ themes: [], errors: [] }),
@@ -1233,6 +1294,24 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (seed.missingStorage?.includes(kind)) throw new Error('The file couldn’t be opened because it doesn’t exist.')
       },
     },
+    // Like main: bringing an item over marks it in Claude Code, and a second bringing finds it already there.
+    cowork: (() => {
+      const state: CoworkSetup = structuredClone(seed.cowork === undefined ? FIXTURE_COWORK : (seed.cowork ?? { found: false, plugins: [], tasks: [], errors: [] }))
+      const bring = <T extends { id: string; inClaudeCode: boolean }>(items: T[], done: string): CoworkResults =>
+        items.map((item) => {
+          const already = item.inClaudeCode
+          item.inClaudeCode = true
+          return { id: item.id, outcome: already ? ('already' as const) : ('done' as const), message: already ? 'Already in Claude Code' : done }
+        })
+      return {
+        setup: async () => structuredClone(state),
+        importPlugins: async () => bring(state.plugins, 'Installed'),
+        moveTasks: async () => {
+          if (seed.claudeAppRunning) throw new Error('Quit the Claude app to move scheduled tasks')
+          return bring(state.tasks, 'Moved to Claude Code')
+        },
+      }
+    })(),
     // Like main: an answer takes the box away once, and a second answer finds it gone.
     approvals: {
       answer: async (approvalId: string) => {
@@ -1571,13 +1650,16 @@ const linearTicket = (id: string, title: string, statusType: TicketStateType, st
 
 /**
  * The agent states the fixture preview can open on (`?agents=<name>`): setup asking between Claude and Codex, setup
- * with nothing installed, only Claude installed (its Show locked on in Settings > Providers), and a machine whose
- * ChatGPT app was removed after housekeeping and Tasks were set to it.
+ * with nothing installed, only Claude installed and chosen (its Show locked on in Settings > Providers), a first run with
+ * only Claude installed (setup asks anyway), and a machine whose ChatGPT app was removed after housekeeping and Tasks
+ * were set to it.
  */
 const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<string, string> }> = {
   choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing' }, settings: {} },
   none: { agents: everyAgent('missing'), settings: {} },
-  one: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: {} },
+  one: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: { [AGENT_PREFERRED_KEY]: 'claude' } },
+  // A first run with only Claude installed: setup asks anyway, offering Install for the others.
+  first: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: {} },
   stale: {
     agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
     settings: { [AGENT_PREFERRED_KEY]: 'claude', [HOUSEKEEPING_KEY]: 'codex', [FOR_YOU_PROVIDER_KEY]: 'codex' },

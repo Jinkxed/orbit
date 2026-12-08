@@ -5,10 +5,13 @@ import {
   type AgentPresence,
   type DetectedAgents,
   HIDDEN_KEY,
+  ONBOARDED_KEY,
+  ONBOARDING_PENDING_KEY,
   parseHidden,
   preferredAgent,
   type SetupState,
   setupState,
+  wasOnboarded,
   withHidden,
 } from '../shared/agents'
 import { type CliProvider, isCliProvider, type Provider } from '../shared/types'
@@ -81,10 +84,13 @@ export function createAgentDetector(
 /**
  * After detection: with exactly one agent installed and not hidden, and no usable preferred one (setupState `auto`),
  * stores it as the preferred agent and returns it. Every other state writes nothing (null): a choice is the setup page's.
+ * `firstRun` (setup not finished): the pick first marks setup pending (ONBOARDING_PENDING_KEY), so the agent it stores
+ * never reads as an older Orbit's finished setup on the next launch (wasOnboarded).
  */
-export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents): CliProvider | null {
+export function applyAutoPick(db: DatabaseSync, detected: DetectedAgents, firstRun = false): CliProvider | null {
   const state = readSetupState(db, detected)
   if (state.kind !== 'auto') return null
+  if (firstRun) setSetting(db, ONBOARDING_PENDING_KEY, '1')
   setSetting(db, AGENT_PREFERRED_KEY, state.agent)
   return state.agent
 }
@@ -97,20 +103,27 @@ export interface Agents {
    */
   current(): DetectedAgents | null
   /**
-   * Detects (`fresh` runs it again, for Check again) and answers with the preferred agent as stored after it. The
-   * detection answered is as found, hidden providers included: the renderer applies the hidden set itself and shows
-   * hidden but installed providers in Settings.
+   * Detects (`fresh` runs it again, for Check again) and answers with the preferred agent as stored after it, and
+   * whether setup was finished. The detection answered is as found, hidden providers included: the renderer applies the
+   * hidden set itself and shows hidden but installed providers in Settings.
    */
   detect(fresh?: boolean): Promise<AgentDetection>
 }
 
+/**
+ * Detection with auto-pick. Whether setup was finished is read as the agents are created, at launch, before any
+ * detection auto-picks a preferred agent (wasOnboarded), then follows ONBOARDED_KEY, which setup's Continue stores. An
+ * auto-pick before then marks setup pending (applyAutoPick), so a quit before Continue leaves the next launch on setup.
+ */
 export function createAgents(db: DatabaseSync, detector: AgentDetector = createAgentDetector()): Agents {
+  const onboardedAtLaunch = wasOnboarded(getSetting(db, ONBOARDED_KEY), getSetting(db, AGENT_PREFERRED_KEY), getSetting(db, ONBOARDING_PENDING_KEY))
+  const onboarded = () => onboardedAtLaunch || getSetting(db, ONBOARDED_KEY) !== null
   return {
     current: () => shownAgents(db, detector.current()),
     async detect(fresh) {
       const detected = await detector.detect(fresh)
-      applyAutoPick(db, detected)
-      return { detected, preferred: getSetting(db, AGENT_PREFERRED_KEY) }
+      applyAutoPick(db, detected, !onboarded())
+      return { detected, preferred: getSetting(db, AGENT_PREFERRED_KEY), onboarded: onboarded() }
     },
   }
 }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
-import { CLAUDE_TAIL_BYTES, DOCUMENT_PROMPT, FILE_PROMPT, forgetOrbitPosters, IMAGE_PROMPT, PDF_PROMPT, promptText, trustOrbitPosters } from '../../../src/main/providers/claude/history'
+import { CLAUDE_TAIL_BYTES, claudeTranscriptFile, DOCUMENT_PROMPT, FILE_PROMPT, forgetOrbitPosters, IMAGE_PROMPT, PDF_PROMPT, promptText, trustOrbitPosters } from '../../../src/main/providers/claude/history'
 import { midTurnLines, peerLine, queueLine, spoofText, type PeerLineOpts, orbitPoster } from '../outside/peerLines'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
@@ -59,7 +59,7 @@ describe('Claude history', () => {
       mkdirSync(join(root, dir), { recursive: true })
       writeFileSync(join(root, dir, `${session}.jsonl`), content)
     }
-    return new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_PROJECTS_DIR: root } })
+    return new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root } })
   }
 
   it('claude history says the last turn waits on the person while a question Claude asked has no answer', async () => {
@@ -452,7 +452,7 @@ describe('Claude history', () => {
 
   it('claude history is null when the projects dir does not exist', async () => {
     root = mkdtempSync(join(tmpdir(), 'orbit-history-'))
-    const adapter = new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_PROJECTS_DIR: join(root, 'missing') } })
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, env: { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(root, 'missing') } })
     expect(await adapter.readHistory(SESSIONS.tools)).toBeNull()
   })
 
@@ -974,5 +974,21 @@ describe('promptText of a prompt carrying attachments', () => {
     expect(promptText(entry([textDoc]))).toBe(DOCUMENT_PROMPT)
     expect(DOCUMENT_PROMPT).toBe('Attached document')
     expect(promptText(entry([textDoc, img]))).toBe(IMAGE_PROMPT)
+  })
+})
+
+describe('claudeTranscriptFile', () => {
+  const ID = 'aaaaaaaa-0000-4000-8000-0000000000ff'
+
+  it('names a project folder as the CLI does: every character but an ASCII letter or digit as -', () => {
+    expect(claudeTranscriptFile('/p', '/Users/placeholder/My Project_2.0', ID)).toBe(`/p/-Users-placeholder-My-Project-2-0/${ID}.jsonl`)
+  })
+
+  it('cuts a name past 200 characters and adds the path hash in base 36, as Claude Code 2.1.319 does', () => {
+    // 260 characters once encoded; the é past the cut still counts in the hash (by UTF-16 code unit).
+    const cwd = `/Users/placeholder/${'deep-folder/'.repeat(20)}é`
+    // The hash, computed apart with the CLI's own function (Java's String.hashCode, absolute, base 36).
+    const expected = `${'-Users-placeholder-'.concat('deep-folder-'.repeat(20)).slice(0, 200)}-orjp9l`
+    expect(claudeTranscriptFile('/p', cwd, ID)).toBe(`/p/${expected}/${ID}.jsonl`)
   })
 })

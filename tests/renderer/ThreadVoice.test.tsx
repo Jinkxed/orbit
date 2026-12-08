@@ -135,6 +135,7 @@ function moving(
         model: 'claude-opus-5-5',
         folder: '/Users/me/work/vale',
         forkBlocked: { claude: null, codex: null },
+        forkMode: { claude: 'native', codex: 'context' },
         live: false,
       })),
       folders: vi.fn(async () => ['/Users/me/work/vale']),

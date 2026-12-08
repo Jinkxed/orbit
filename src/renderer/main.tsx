@@ -16,7 +16,7 @@ async function boot() {
   if (!window.orbit && import.meta.env.VITE_ORBIT_FIXTURES === '1') {
     const { createFixtureBridge, sampleSeed, withAgentPreview, withDotPreview, withPhonePreview, withTaskGroupsPreview } = await import('./fixtures/orbit.fixture')
     const params = new URLSearchParams(window.location.search)
-    // `?agents=choose|none|one|stale` opens on that agent state, for setup and the Settings rows that follow it;
+    // `?agents=choose|none|one|first|stale` opens on that agent state, for setup and the Settings rows that follow it;
     // `?tasks=groups` adds task groups in every state to the Tasks tab; `?phone=in-use|pair|unavailable` turns remote
     // control on with that phone state, for its lines in Settings > Providers; `?dot=ready|polling|error|none|looking`
     // puts the ChatGPT dot in that state, for the new-session picker and Settings > Experimental, and while found

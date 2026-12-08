@@ -1,7 +1,17 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { AGENT_PREFERRED_KEY, effectiveHidden, everyAgent, HIDDEN_KEY, parseHidden, preferredAgent, withHidden } from '../../shared/agents'
-import type { DetectedAgents } from '../../shared/agents'
+import {
+  AGENT_PREFERRED_KEY,
+  effectiveHidden,
+  everyAgent,
+  HIDDEN_KEY,
+  ONBOARDED_KEY,
+  ONBOARDING_PENDING_KEY,
+  parseHidden,
+  preferredAgent,
+  withHidden,
+} from '../../shared/agents'
+import type { AgentActionResult, AgentAuth, AgentDetection, DetectedAgents } from '../../shared/agents'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
 
 export interface Agents {
@@ -26,15 +36,33 @@ export interface Agents {
   preferred: CliProvider
   /** The stored `agent.preferred`, as stored: read at once, then as detection answers it (after any auto-pick). */
   stored: string | null
+  /** Whether setup was finished (AgentDetection.onboarded); false until detection answers. Until then setup shows on launch. */
+  onboarded: boolean
   /** Runs detection again (setup's Check again), answering what it found with hidden providers missing. Rejects when it fails. */
   refresh(): Promise<DetectedAgents>
   /** Stores the preferred agent. Rejects when the write fails, and then nothing changes. */
   setPreferred(p: CliProvider): Promise<void>
   /**
+   * Setup's Continue: stores the preferred agent, then that setup is finished (ONBOARDED_KEY) and no longer pending
+   * (ONBOARDING_PENDING_KEY). Rejects when a write fails.
+   */
+  finishSetup(p: CliProvider): Promise<void>
+  /**
    * Stores the hidden set (Settings > Providers), shown everywhere at once (pickers, setup, the host filter, Settings)
    * before the write lands. Rejects when the write fails, and then the stored set shows again.
    */
   setHidden(next: CliProvider[]): Promise<void>
+  /**
+   * Installs an agent from Orbit (main joins a second call to one running), then takes main's detection after it, so a
+   * newly installed agent shows everywhere. Rejects only when the call itself fails; a failed install answers ok false.
+   */
+  install(p: CliProvider): Promise<AgentActionResult>
+  /** Whether Claude Code says it is signed in, the only sign-in Orbit shows (main keeps the answer). */
+  claudeAuth(): Promise<AgentAuth>
+  /** Signs Claude Code in (in the browser), answered when it ends. */
+  claudeSignIn(): Promise<AgentActionResult>
+  /** Stops the provider's install or sign-in under way, which then answers ok false. */
+  stop(p: CliProvider): Promise<void>
 }
 
 /** Outside a provider (a control rendered on its own): nothing detected, so every default is today's Claude one. */
@@ -45,9 +73,15 @@ const NO_DETECTION: Agents = {
   storedHidden: [],
   preferred: 'claude',
   stored: null,
+  onboarded: true,
   refresh: async () => everyAgent('unknown'),
   setPreferred: async () => Promise.reject(new Error('Agents are not available here')),
+  finishSetup: async () => Promise.reject(new Error('Agents are not available here')),
   setHidden: async () => Promise.reject(new Error('Agents are not available here')),
+  install: async () => Promise.reject(new Error('Agents are not available here')),
+  claudeAuth: async () => 'unknown',
+  claudeSignIn: async () => Promise.reject(new Error('Agents are not available here')),
+  stop: async () => {},
 }
 
 const AgentsContext = createContext<Agents>(NO_DETECTION)
@@ -56,6 +90,9 @@ const AgentsContext = createContext<Agents>(NO_DETECTION)
 const readHidden = (bridge: Pick<OrbitBridge, 'settings'>): Promise<CliProvider[]> =>
   bridge.settings.get(HIDDEN_KEY).then(parseHidden, () => [])
 
+/** What detection answered, as the provider keeps it: the raw detection, the stored preferred agent, and onboarding. */
+const fromDetection = ({ detected, preferred, onboarded }: AgentDetection) => ({ raw: detected, stored: preferred, onboarded })
+
 /**
  * Detects the installed agents once (main's launch detection, cached) for every surface under it. The stored preferred
  * agent is read at once too, so a launch with one stored need not wait for detection; detection's answer replaces it. A
@@ -63,7 +100,7 @@ const readHidden = (bridge: Pick<OrbitBridge, 'settings'>): Promise<CliProvider[
  * again whenever the setting changes; `detected` waits for both, so a hidden provider never shows for a moment.
  */
 export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge, 'agents' | 'settings' | 'onChange'>; children: ReactNode }) {
-  const [state, setState] = useState<{ raw: DetectedAgents | null; stored: string | null }>({ raw: null, stored: null })
+  const [state, setState] = useState<{ raw: DetectedAgents | null; stored: string | null; onboarded: boolean }>({ raw: null, stored: null, onboarded: false })
   // Null until the first read answers.
   const [hidden, setHiddenState] = useState<CliProvider[] | null>(null)
 
@@ -74,7 +111,7 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       () => {},
     )
     bridge.agents.detect().then(
-      ({ detected, preferred }) => live && setState({ raw: detected, stored: preferred }),
+      (detection) => live && setState(fromDetection(detection)),
       () => live && setState((s) => ({ ...s, raw: everyAgent('unknown') })),
     )
     const reread = () => void readHidden(bridge).then((h) => live && setHiddenState(h))
@@ -89,15 +126,33 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
   }, [bridge])
 
   const refresh = useCallback(async () => {
-    const [{ detected, preferred }, hiddenNow] = await Promise.all([bridge.agents.detect(true), readHidden(bridge)])
-    setState({ raw: detected, stored: preferred })
+    const [detection, hiddenNow] = await Promise.all([bridge.agents.detect(true), readHidden(bridge)])
+    setState(fromDetection(detection))
     setHiddenState(hiddenNow)
-    return withHidden(detected, hiddenNow)
+    return withHidden(detection.detected, hiddenNow)
   }, [bridge])
+  const install = useCallback(
+    async (p: CliProvider) => {
+      const result = await bridge.agents.install(p)
+      // Main detected afresh as the install ended; its cached answer is that detection.
+      setState(fromDetection(await bridge.agents.detect()))
+      return result
+    },
+    [bridge],
+  )
   const setPreferred = useCallback(
     async (p: CliProvider) => {
       await bridge.settings.set(AGENT_PREFERRED_KEY, p)
       setState((s) => ({ ...s, stored: p }))
+    },
+    [bridge],
+  )
+  const finishSetup = useCallback(
+    async (p: CliProvider) => {
+      await bridge.settings.set(AGENT_PREFERRED_KEY, p)
+      await bridge.settings.set(ONBOARDED_KEY, '1')
+      await bridge.settings.set(ONBOARDING_PENDING_KEY, '0')
+      setState((s) => ({ ...s, stored: p, onboarded: true }))
     },
     [bridge],
   )
@@ -113,13 +168,29 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     },
     [bridge],
   )
-  const { raw, stored } = state
+  const { raw, stored, onboarded } = state
   const value = useMemo(() => {
     const detected = hidden ? withHidden(raw, hidden) : null
     const storedHidden = hidden ?? []
     const shownHidden = effectiveHidden(raw, storedHidden)
-    return { detected, raw, hidden: shownHidden, storedHidden, stored, preferred: preferredAgent(detected, stored), refresh, setPreferred, setHidden }
-  }, [raw, hidden, stored, refresh, setPreferred, setHidden])
+    return {
+      detected,
+      raw,
+      hidden: shownHidden,
+      storedHidden,
+      stored,
+      onboarded,
+      preferred: preferredAgent(detected, stored),
+      refresh,
+      setPreferred,
+      finishSetup,
+      setHidden,
+      install,
+      claudeAuth: bridge.agents.claudeAuth,
+      claudeSignIn: bridge.agents.claudeSignIn,
+      stop: bridge.agents.stop,
+    }
+  }, [bridge, raw, hidden, stored, onboarded, refresh, setPreferred, finishSetup, setHidden, install])
   return createElement(AgentsContext.Provider, { value }, children)
 }
 
